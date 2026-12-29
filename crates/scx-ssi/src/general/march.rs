@@ -113,7 +113,8 @@
 //!   over the span's uv box and the pcurve's Bézier derivatives (where a knot line inside
 //!   the box leaves the surface less than three times differentiable, the order-two form
 //!   `delta^2 / 8 (sup |e''| + sup |H''|)`); a knot line the ends straddle is first cut by a
-//!   vertex solved on it;
+//!   vertex solved on it, which takes the place of one so near that its own place would
+//!   bend the span between them (`March::sliver`);
 //! - its distance to the intersection: a parametric Krawczyk test on the four offsets of
 //!   the pcurves' points, `S_A - S_B = 0` and `n . ((S_A + S_B) / 2 - c(t)) = 0` (`n` the
 //!   chord's direction, or the ends' tangents' where the chord is too short to have one),
@@ -180,13 +181,18 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::patch::{Jet, Patch};
 
-use super::loops::{Critical, Seed, Side as RimSide};
+use super::SideReach;
+
+use super::Known;
+use super::loops::{Critical, CriticalKind, Loops, Plan, Seed, Side as RimSide};
 use super::net::up;
-use super::rim_curves::{band, on_branch, stands_for, strip_foot};
+use super::rim_curves::{band, on_branch, stands_for, strip_foot, within_of_branch};
 use super::rims;
 use super::sampled;
 use super::touch_end::{self, Arm, AtRim, Clear, Corner, Hairpin, Strip, TouchEnd};
-use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
+use super::traced::{
+    Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
+};
 use crate::error::SsiError;
 use held::Held;
 
@@ -194,7 +200,9 @@ mod certify;
 mod cone;
 mod held;
 
-pub(super) use certify::{inv4, jacobian, radius, reach, rounding_floor};
+pub(super) use certify::{
+    inv4, jacobian, over_torn, radius, reach, rounding_floor, span_residuals,
+};
 
 /// How the march takes a branch's spans: the decision site
 /// [`DecisionSite::MarchCert`](scx_num::cert::DecisionSite::MarchCert) (row PF3302, research 104
@@ -221,6 +229,8 @@ pub(crate) struct Rule {
     /// How many points the search of a span over a face's corner places at most
     /// ([`Rule::corner_tries`]).
     corner_tries: usize,
+    /// How far off the other surface a side may stand and be a stretch on it.
+    sides: SideReach,
 }
 
 /// [`Rule::corner_tries`], but in a test that sets it. Each halving of the stretch nearest the face
@@ -236,6 +246,7 @@ impl Rule {
         starts: false,
         proofs: Proofs::Prove,
         corner_tries: CORNER_TRIES,
+        sides: SideReach::Half,
     };
 
     /// Every span proved: the Prove arm.
@@ -245,6 +256,7 @@ impl Rule {
         starts: false,
         proofs: Proofs::Prove,
         corner_tries: CORNER_TRIES,
+        sides: SideReach::Half,
     };
 
     /// The sampled arm, made only with the fork's licence (research 105 §3.1).
@@ -255,6 +267,7 @@ impl Rule {
             starts: false,
             proofs: Proofs::Prove,
             corner_tries: CORNER_TRIES,
+            sides: SideReach::Half,
         }
     }
 
@@ -309,6 +322,32 @@ impl Rule {
         self.corner_tries
     }
 
+    /// This sampled rule, a side a stretch on the other surface up to `sides` off it. A proved
+    /// one keeps [`SideReach::Half`]: where such a side ends in the inside, the walls' second
+    /// curve ends at a touch beside it, and only the sampled arm takes its last span at its
+    /// distance from the walls (row PF7452: the cone 1.3e-5 aside of the loft at a tenth of the
+    /// size, `Uncertified` so, whose crossings are proved without it).
+    pub(crate) const fn with_sides(self, sides: SideReach) -> Self {
+        if self.sampled {
+            Self { sides, ..self }
+        } else {
+            self
+        }
+    }
+
+    /// How far off the other surface a side is still a stretch on it: [`SideReach::Half`]
+    /// unless set by [`Rule::with_sides`].
+    pub(crate) const fn sides(self) -> SideReach {
+        self.sides
+    }
+
+    /// Whether a part of the survey passed over without a proof, or an arm the answer is short of, may be owed: the sampled arm's
+    /// asks, and the certified ones a sampled pass makes on the way in an ask under
+    /// [`Proofs::Sample`] (the tangent curve pass surveys what is left of the pair, row PF7255).
+    pub(crate) const fn owes_passed(self) -> bool {
+        self.sampled || matches!(self.proofs, Proofs::Sample)
+    }
+
     /// The mode the pair is asked under: [`Proofs::Prove`] unless set by [`Rule::under`].
     pub(crate) const fn proofs(self) -> Proofs {
         self.proofs
@@ -329,7 +368,7 @@ impl Rule {
 }
 
 /// The largest turn of the tangent over one step (radians), as the pin's (`max_turn`).
-const THETA_MAX: f64 = 0.06;
+pub(super) const THETA_MAX: f64 = 0.06;
 
 /// `cos(2 THETA_MAX)`: a step whose tangent turns by more is rejected.
 const COS_TURN: f64 = 0.992_808_635_853_866_3;
@@ -344,7 +383,7 @@ const LONGEST: f64 = 10.0;
 
 /// The fraction of the coincidence a step's Hermite span is sized for: its deviation is
 /// about `kappa^3 h^4 / 384` (module docs).
-const FIT: f64 = 0.125;
+pub(super) const FIT: f64 = 0.125;
 
 /// A traced point [`through`] solves may move by this many coincidences: the trace's own
 /// bound on a point (its sag at a seam cut) is within the bar, eight of them.
@@ -364,7 +403,7 @@ pub(super) const NEAR: f64 = 4.0;
 /// point within ten times `this_approx_tol_3d` of a found curve as on it where the surfaces do
 /// not part between the two ([`March::on_found`]). Under the sampled rule a survey node whose
 /// curve passes further off than this is not a crossing (`Owed::NodeNotCrossing`).
-const PIN_ON_CURVE: f64 = 10.0;
+pub(super) const PIN_ON_CURVE: f64 = 10.0;
 
 /// The steps to either side of an exit on a stretch over which the point where the surfaces
 /// touch is bracketed ([`March::stretch_touch`]): the step's length in as many parts.
@@ -409,10 +448,42 @@ pub(crate) struct Marched {
     /// was ended at a touch it turned aside at ([`March::passed_touch`], row PF7392). The lowest
     /// code where several.
     pub owed: Option<Owed>,
+    /// Whether an arm of a crossing node by a side is not accounted for ([`Unmet::unread`]), which
+    /// the answer owes beside [`Self::owed`] ([`Traced::arm_unread`]).
+    pub arm_unread: bool,
+    /// Whether the answer owes [`Owed::FoundCurveEnd`], whatever lower code [`Self::owed`] holds
+    /// ([`Traced::found_end`]).
+    pub found_end: bool,
+    /// The stated ends whose arms the march has matched one to one with its curves
+    /// ([`March::tie`]).
+    pub by_each: Vec<Point3>,
+    /// The strips along which such an end's arcs were carried on into its disc, by the end's point
+    /// ([`March::join_by`]).
+    pub ways: Vec<(Point3, Strip)>,
     /// The starts that gave the answer nothing: of an arc dropped whole at its first step, whose
     /// next point lies on a curve already found (`Owed::TraceOnFoundCurve`), and of one no longer
     /// than the resolution.
     pub fruitless: Vec<Point3>,
+    /// Whether the parameters of its nodes and branches are written for the operands the other way
+    /// round than they were marched in ([`search`]'s `swap`).
+    pub swapped: bool,
+}
+
+/// What a held pair's plans found, against an answer ([`Marched::lacks`]).
+#[derive(Default)]
+pub(crate) struct Lacking<'p> {
+    /// The seeds the answer has no curve through.
+    pub seeds: Vec<Seed>,
+    /// Those not told from a found end beside them: a walk may pass them, and an answer that
+    /// walks none owes [`Owed::FoundCurveEnd`].
+    pub beside: Vec<Seed>,
+    /// Those on a branch by its bound alone, off its curve: a walk may pass them or end there, and
+    /// none starts from them.
+    pub within: Vec<Seed>,
+    /// The others.
+    pub held: Vec<Seed>,
+    /// The contacts and nodes it has no point at.
+    pub points: Vec<&'p Critical>,
 }
 
 impl Marched {
@@ -454,22 +525,374 @@ impl Marched {
         Ok(())
     }
 
+    /// What `plans` found and the answer lacks: a seed on no branch, at no node or one of
+    /// `touches` and no end of `ends`' own; a contact or node at no point of it. A seed whose
+    /// distance to the branches decides nothing is lacking. One on a branch by its bound alone is
+    /// not lacking, and not held as walked ([`Lacking::within`]). One beside an end of `settled` that
+    /// the march's own leftover seeds are taken for a point of ([`reaches_found_end`]) is not
+    /// told apart from it, and is set aside.
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's, from the distances to the branches.
+    pub(crate) fn lacks<'p>(
+        &mut self,
+        [a, b]: [&Surface; 2],
+        plans: &'p [Plan],
+        touches: &[Touch],
+        ends: &[TouchEnd],
+        settled: &[Point3],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Lacking<'p>, SsiError> {
+        let mut out = Lacking::default();
+        let at_point = |p: Point3| {
+            let marks = self.nodes.iter().map(|n| n.point);
+            let marks = marks.chain(self.grazed.iter().chain(touches).map(|t| t.point));
+            ends.iter().any(|t| (t.point - p).length() <= NEAR * t.err)
+                || marks.into_iter().any(|q| (q - p).length() <= NEAR * tol)
+        };
+        let mut seeds: Vec<&Seed> = Vec::new();
+        for plan in plans {
+            seeds.extend(&plan.seeds);
+            if let Loops::Critical { points, .. } = &plan.loops {
+                for c in points {
+                    let point = matches!(
+                        c.kind,
+                        CriticalKind::Touch
+                            | CriticalKind::Node
+                            | CriticalKind::Singular(_)
+                            | CriticalKind::Valley { .. }
+                    );
+                    // As for a seed below: its place in space does not make it the end's.
+                    let beside = ends.iter().any(|t| t.is_beside([a, b], c.uv, c.point));
+                    if point && (beside || !at_point(c.point)) {
+                        out.points.push(c);
+                    }
+                    seeds.extend(&c.ray);
+                }
+            }
+        }
+        for s in seeds {
+            let p = s.point;
+            // One beside an end on another sheet ([`TouchEnd::is_beside`]) is not told by its place
+            // from the end nor from the curves that end there: it is walked.
+            let into = if ends.iter().any(|t| t.is_beside([a, b], s.uv, p)) {
+                &mut out.seeds
+            } else if at_point(p) {
+                &mut out.held
+            } else {
+                match on_branch(p, &self.branches, tol, budget, stop) {
+                    // A branch's bound is its worst, beside a node as wide as the node's reach:
+                    // a seed within it and off the curve may be another arm's, which stalls at
+                    // a seed taken for one walked.
+                    // perf: a second distance a seed about a node.
+                    Ok(true) => {
+                        let near = |_: &Branch| NEAR * tol;
+                        match within_of_branch(p, &self.branches, near, tol, budget, stop) {
+                            Ok(true) => &mut out.held,
+                            Ok(false) | Err(rims::Cut::Undecided) => &mut out.within,
+                            Err(rims::Cut::End(e)) => return Err(e),
+                        }
+                    }
+                    Ok(false) | Err(rims::Cut::Undecided) => {
+                        let inner = [Approach::Above; 2];
+                        let normal =
+                            |s: &Surface, uv| Eval::of(s, uv, inner).and_then(|j| j.normal());
+                        let normals = [normal(a, s.uv[0]), normal(b, s.uv[1])];
+                        if reaches_found_end(tol, p, normals, settled.iter().copied()) {
+                            &mut out.beside
+                        } else {
+                            &mut out.seeds
+                        }
+                    }
+                    Err(rims::Cut::End(e)) => return Err(e),
+                }
+            };
+            if !into.iter().any(|o| o.is_one_with(s, [a, b], ends, tol)) {
+                into.push(*s);
+            }
+        }
+        Ok(out)
+    }
+
     /// Whether the march reached touch end `t`: a node of its branches lies within the
     /// end's reach, as an arc arriving there makes one ([`March::touch_vert`]).
-    pub(crate) fn reaches(&self, t: &TouchEnd) -> bool {
-        self.nodes
-            .iter()
-            .any(|n| (n.point - t.point).length() <= NEAR * t.err)
+    pub(crate) fn reaches(&self, surfaces: [&Surface; 2], t: &TouchEnd) -> bool {
+        (0..self.nodes.len()).any(|k| self.is_at(k, surfaces, t))
+    }
+
+    /// Whether the node `k` lies within the reach of touch end `t`, on the sheets of a stated one.
+    fn is_at(&self, k: usize, surfaces: [&Surface; 2], t: &TouchEnd) -> bool {
+        self.nodes.get(k).is_some_and(|n| {
+            let [a, b] = n.uv;
+            let uv = if self.swapped { [b, a] } else { [a, b] };
+            (n.point - t.point).length() <= NEAR * t.err && !t.is_beside(surfaces, uv, n.point)
+        })
+    }
+
+    /// The answer took a curve within a found end's reach for a point of that end
+    /// ([`reaches_found_end`]). Owed by itself: [`Self::owed`] holds one debt, the lowest.
+    pub(crate) fn owe_found_end(&mut self) {
+        self.found_end = true;
+        self.owed = [self.owed, Some(Owed::FoundCurveEnd)]
+            .into_iter()
+            .flatten()
+            .min();
+    }
+
+    /// Holds the answer to the arms of its crossing nodes by a side, each end with what the
+    /// answer lacks of its own: a meeting on no branch refuses it. What is not told apart from
+    /// the end is owed ([`Owed::FoundCurveEnd`]), and so is an arm not accounted for
+    /// ([`Self::arm_unread`]), each by itself; but one that runs into both extents ([`Unmet::short`])
+    /// is lost, and refuses the answer where `rule` does not let it be owed ([`Rule::owes_passed`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Unresolved`] at a node with a meeting on no branch, or short of an arm.
+    pub(crate) fn settle_arms(
+        &mut self,
+        states: &[(TouchEnd, Unmet)],
+        rule: Rule,
+    ) -> Result<(), SsiError> {
+        for (t, state) in states {
+            let short = state.short && !rule.owes_passed();
+            if short || !state.lost.is_empty() {
+                return Err(SsiError::Unresolved {
+                    at: t.point,
+                    size: Length::from_mm(t.err),
+                });
+            }
+            if state.beside {
+                self.owe_found_end();
+            }
+            self.arm_unread |= state.unread;
+        }
+        Ok(())
+    }
+
+    /// The march as the pair's answer, with its `touches` and what else it owes.
+    pub(crate) fn traced(
+        self,
+        touches: Vec<Touch>,
+        owed: impl IntoIterator<Item = Owed>,
+    ) -> Traced {
+        Traced {
+            branches: self.branches,
+            nodes: self.nodes,
+            touches,
+            owed: self.owed.into_iter().chain(owed).min(),
+            arm_unread: self.arm_unread,
+            found_end: self.found_end,
+            ..Traced::default()
+        }
+    }
+
+    /// What the answer lacks of `arms`, touch end `t`'s ([`arms_of`]). A branch ending at a node
+    /// within the end's reach leaves it along the arm of the four its way out lies nearest: that
+    /// settles that the arm leaves, not how far it is held. So every place found on an arm has to
+    /// lie on a branch, or on a curve `known` found before, whichever branch leaves along it. One
+    /// on none is lost, however near the end. One whose distances decide nothing is the end's own
+    /// by [`reaches_found_end`] alone, which is owed, or else is not accounted for. A stated end
+    /// whose arms are matched one to one ([`Self::by_each`]) has each of them leave its proved disc:
+    /// that settles the departures, and the places inside the disc, where the curve may pass the
+    /// end by and is carried on to it. An arc is carried on from a vertex outside the disc, over a
+    /// strip proved to hold one curve alone ([`Self::ways`]): a place over it is on the curve that
+    /// span stands for, where a branch does reach the strip's start. Either holds for the sheets it
+    /// was proved on, by their uv boxes, and not for another that comes back there. Nothing is said of how far a
+    /// branch is held beyond, so every other place is asked for as at any end.
+    ///
+    /// A place on a branch does not say whose the branch is: two arms that part slowly both lie on
+    /// one of them by the node. So the arms that run in ([`ArmSight::inward`]) are accounted for one
+    /// to one besides ([`Self::one_each`]).
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's, from the distances to the branches.
+    pub(super) fn unmet(
+        &self,
+        surfaces: [&Surface; 2],
+        t: &TouchEnd,
+        arms: &[ArmSight],
+        tol: f64,
+        mut known: Option<&mut Known<'_>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Unmet, SsiError> {
+        let matched = self.by_each.contains(&t.point);
+        let at = |e: &End| matches!(e, End::Node(k) if self.is_at(*k, surfaces, t));
+        let mut left = vec![false; arms.len()];
+        let mut slots: Vec<Slot> = Vec::new();
+        let mut others: Vec<&Branch> = Vec::new();
+        for b in &self.branches {
+            if !matches!(&b.ends, Ends::Open { start, end } if at(start) || at(end)) {
+                others.push(b);
+            }
+            let Ends::Open { start, end } = &b.ends else {
+                continue;
+            };
+            // One that stays within the end's reach is the node's own place, no arm of it.
+            let near = |q: &[f64; 3]| (Point3::from(*q) - t.point).length() <= NEAR * t.err;
+            let pts = b.curve.points();
+            if pts.iter().all(near) {
+                continue;
+            }
+            // The end spans' first legs of any length lie along the curve's tangents there.
+            let first = |mut pts: core::slice::Iter<'_, [f64; 3]>, back: bool| {
+                let p = if back { pts.next_back() } else { pts.next() }?;
+                let off = |q: &&[f64; 3]| *q != p;
+                let q = if back { pts.rfind(off) } else { pts.find(off) }?;
+                Some(Point3::from(*q) - Point3::from(*p))
+            };
+            let legs = [
+                (start, first(pts.iter(), false)),
+                (end, first(pts.iter(), true)),
+            ];
+            for (_, leg) in legs.into_iter().filter(|(e, _)| at(e)) {
+                let Some(d) = leg.and_then(Vec3::normalized).map(Vec3::from) else {
+                    continue;
+                };
+                let slot = Slot::of_leg(d, arms);
+                for (m, own) in left.iter_mut().zip(&slot.own) {
+                    *m |= own;
+                }
+                slots.push(slot);
+            }
+        }
+        let mut ways: Vec<Strip> = Vec::new();
+        for (_, way) in self.ways.iter().filter(|(at, _)| matched && *at == t.point) {
+            match on_branch(way.start(), &self.branches, tol, budget, stop) {
+                Ok(true) => ways.push(*way),
+                Ok(false) | Err(rims::Cut::Undecided) => {}
+                Err(rims::Cut::End(e)) => return Err(e),
+            }
+        }
+        let mut out = Unmet::default();
+        // The arms that have to be on the answer, each by a curve of its own.
+        let required: Vec<bool> = (arms.iter())
+            .map(|a| !matched && a.inward && !a.gone)
+            .collect();
+        // Those with a place on a curve found before the march.
+        let mut before = vec![false; arms.len()];
+        for ((arm, &left), before) in arms.iter().zip(&left).zip(&mut before) {
+            let unread = !matched && !left && !arm.gone && arm.places.is_empty();
+            out.unread |= unread;
+            out.short |= unread && arm.inward;
+            // The first miss past what the end may take for its own, else the farthest: a walk from
+            // a start nearer the end can stall where the branches are close.
+            let mut miss: Option<&ArmPlace> = None;
+            let settled = |p: &&ArmPlace| {
+                matched
+                    && (t.holds(surfaces, p.uv, p.point)
+                        || ways.iter().any(|w| w.holds(surfaces, p.uv, p.point)))
+            };
+            for place in arm.places.iter().filter(|p| !settled(p)) {
+                let mut held = on_branch(place.point, &self.branches, tol, budget, stop);
+                if !matches!(held, Ok(true) | Err(rims::Cut::End(_)))
+                    && let Some(known) = known.as_deref_mut()
+                {
+                    match known(place.point, place.uv, budget, stop) {
+                        Ok(false) => {}
+                        found => {
+                            *before |= matches!(found, Ok(true));
+                            held = found;
+                        }
+                    }
+                }
+                match held {
+                    Ok(true) => {}
+                    Err(rims::Cut::End(e)) => return Err(e),
+                    Err(rims::Cut::Undecided) if place.beside => out.beside = true,
+                    // The arm leaves, and its distance there decides nothing.
+                    Err(rims::Cut::Undecided) if left => out.unread = true,
+                    Ok(false) | Err(rims::Cut::Undecided) => {
+                        miss = Some(place);
+                        if !place.beside {
+                            break;
+                        }
+                    }
+                }
+            }
+            out.lost.extend(miss.map(|p| (p.point, p.uv)));
+        }
+        if before.contains(&true) {
+            slots.extend(Slot::uncut(before, usize::MAX));
+        }
+        // An arm with no place, taken above to leave by a heading that may lie as near another arm's,
+        // has to have an end of its own too, or is not told.
+        let wanted: Vec<bool> = (arms.iter().zip(&left).zip(&required))
+            .map(|((a, l), r)| *r || (*l && !matched && !a.gone && a.places.is_empty()))
+            .collect();
+        let mut one_each =
+            |of: &[bool]| Self::one_each(arms, of, slots.clone(), &others, tol, &mut *budget, stop);
+        if wanted.contains(&true) && !one_each(&wanted)? {
+            out.unread = true;
+            out.short |= required.contains(&true) && !one_each(&required)?;
+        }
+        Ok(out)
+    }
+
+    /// Whether every arm of `required` has a curve of its own: `slots`, the branch ends at the node,
+    /// stand for one arm each, and one of the `others`, that does not end there, for an arm with a
+    /// place on it, or for two that leave to opposite sides where it runs by the node. No arm that is a
+    /// branch end's own goes without, so an end stands for another only where a second one shares its
+    /// own. What is asked is whether such a choice exists, which is the same in any order of arms and
+    /// branches. The `others` can only add to it, so they are read where `slots` alone give none.
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's, from the distances to the branches.
+    fn one_each(
+        arms: &[ArmSight],
+        required: &[bool],
+        mut slots: Vec<Slot>,
+        others: &[&Branch],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SsiError> {
+        let filled =
+            |slots: &[Slot]| Slot::fill(slots, arms, required, &mut vec![None; arms.len()], 0);
+        if filled(&slots) {
+            return Ok(true);
+        }
+        // perf: a distance a place to each branch not ending at the node.
+        for (k, b) in others.iter().enumerate() {
+            let allowance = |b: &Branch| tol + b.certificate.curve.to_surfaces().mm();
+            let mut on = Vec::with_capacity(arms.len());
+            for arm in arms {
+                let mut any = false;
+                for p in &arm.places {
+                    match within_of_branch(
+                        p.point,
+                        core::slice::from_ref(*b),
+                        allowance,
+                        tol,
+                        budget,
+                        stop,
+                    ) {
+                        Ok(true) => {
+                            any = true;
+                            break;
+                        }
+                        Ok(false) | Err(rims::Cut::Undecided) => {}
+                        Err(rims::Cut::End(e)) => return Err(e),
+                    }
+                }
+                on.push(any);
+            }
+            if on.contains(&true) {
+                slots.extend(Slot::uncut(on, k));
+            }
+        }
+        Ok(filled(&slots))
     }
 
     /// How many branch ends meet touch end `t`: the ends at the nodes within its reach
     /// ([`Self::reaches`]), a branch from such a node back to one counted twice.
-    pub(crate) fn arms_at(&self, t: &TouchEnd) -> usize {
-        let at = |k: usize| {
-            self.nodes
-                .get(k)
-                .is_some_and(|n| (n.point - t.point).length() <= NEAR * t.err)
-        };
+    pub(crate) fn arms_at(&self, surfaces: [&Surface; 2], t: &TouchEnd) -> usize {
+        let at = |k: usize| self.is_at(k, surfaces, t);
         self.branches
             .iter()
             .map(|b| match b.ends {
@@ -480,6 +903,79 @@ impl Marched {
                 Ends::Closed => 0,
             })
             .sum()
+    }
+}
+
+/// What can stand for one arm of a crossing node ([`Marched::one_each`]).
+#[derive(Clone, Debug)]
+struct Slot {
+    /// The arm its heading lies nearest, more than one only where they tie; none for a branch that
+    /// does not end at the node.
+    own: Vec<bool>,
+    /// The arms it may stand for.
+    may: Vec<bool>,
+    /// The curve that does not end at the node, which has two slots.
+    by: Option<usize>,
+}
+
+impl Slot {
+    /// A branch end that leaves the node along the unit `d`. A second one with the same arm nearest may
+    /// stand for one it is no farther off than a step may turn ([`COS_TURN`]).
+    fn of_leg(d: Vec3, arms: &[ArmSight]) -> Self {
+        let near: Vec<f64> = arms.iter().map(|a| a.way.dot(d)).collect();
+        let most = near.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let own: Vec<bool> = near.iter().map(|x| *x >= most).collect();
+        let may = near.iter().map(|x| *x >= most || *x >= COS_TURN).collect();
+        Self { own, may, by: None }
+    }
+
+    /// The two of a curve by the node with no end there, on a place of each arm in `on`. The curves found
+    /// before the march count for one: which of them holds a place is not said.
+    fn uncut(on: Vec<bool>, by: usize) -> [Self; 2] {
+        let slot = Self {
+            own: Vec::new(),
+            may: on,
+            by: Some(by),
+        };
+        [slot.clone(), slot]
+    }
+
+    /// Whether `slots` can be given out from arm `k` on, `taken` naming each arm's so far.
+    fn fill(
+        slots: &[Self],
+        arms: &[ArmSight],
+        required: &[bool],
+        taken: &mut [Option<usize>],
+        k: usize,
+    ) -> bool {
+        let has = |v: &[bool], k: usize| v.get(k).copied().unwrap_or(false);
+        let Some(arm) = arms.get(k) else {
+            // No branch end's own arm goes without.
+            return slots.iter().all(|s| {
+                let mut own = s.own.iter().zip(&*taken).filter(|(own, _)| **own);
+                s.own.is_empty() || own.any(|(_, by)| by.is_some())
+            });
+        };
+        for (i, s) in slots.iter().enumerate() {
+            let free = taken.iter().zip(arms).all(|(by, other)| {
+                let Some(j) = *by else { return true };
+                let one = s.by.is_some() && slots.get(j).is_some_and(|o| o.by == s.by);
+                j != i && (!one || other.way.dot(arm.way) < 0.0)
+            });
+            if !has(&s.may, k) || !free {
+                continue;
+            }
+            if let Some(by) = taken.get_mut(k) {
+                *by = Some(i);
+            }
+            if Self::fill(slots, arms, required, taken, k + 1) {
+                return true;
+            }
+            if let Some(by) = taken.get_mut(k) {
+                *by = None;
+            }
+        }
+        !has(required, k) && Self::fill(slots, arms, required, taken, k + 1)
     }
 }
 
@@ -508,6 +1004,20 @@ struct Side<'a> {
     s: &'a Surface,
     /// The surface's NURBS form, for the certificate's enclosures.
     n: Option<Arc<NurbsSurface<3>>>,
+    /// How far the surface may be from `n`, and where alone ([`certify::Form`]).
+    gap: f64,
+    apart: Option<certify::Apart>,
+    /// Whether arcs may be held by `n`'s partials ([`certify::Form`]).
+    exact: bool,
+    /// `n` joined by the other row at each cut ([`certify::Above`]), until the march's points say
+    /// which it is proved on ([`March::joined_by`]).
+    above: Option<certify::Above>,
+    /// The cuts the surface jumps at ([`certify::Torn`]).
+    torn: Vec<certify::Torn>,
+    /// The extent's ends the form is carried on over ([`certify::Strip`]).
+    strips: Vec<certify::Strip>,
+    /// How the gap grows past the surface's open ends ([`certify::PastEnd`]).
+    past: Vec<certify::PastEnd>,
     e: Extent2d,
     /// Whether the extent's `u` (then `v`) edges are one curve of points: a periodic seam.
     seam: [bool; 2],
@@ -517,24 +1027,105 @@ struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    fn new(s: &'a Surface, e: &Extent2d, tol: f64) -> Self {
-        Self {
+    /// Errs only when the budget or the stop cuts the form ([`certify::nurbs`]); without a form for any
+    /// other cause nothing is shown over the extent.
+    fn new(
+        s: &'a Surface,
+        e: &Extent2d,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, SsiError> {
+        let form = certify::nurbs(s, e, budget, stop)?;
+        let (n, gap, apart, exact, above, torn, strips, past) = match form {
+            Some(f) => (
+                Some(f.n),
+                f.gap,
+                f.apart,
+                f.exact,
+                f.above,
+                f.torn,
+                f.strips,
+                f.past,
+            ),
+            None => (
+                None,
+                0.0,
+                None,
+                true,
+                None,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ),
+        };
+        Ok(Self {
             s,
-            n: certify::nurbs(s, e),
+            n,
+            gap,
+            apart,
+            exact,
+            above,
+            torn,
+            strips,
+            past,
             e: *e,
             seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
             around: OnceCell::new(),
-        }
+        })
+    }
+
+    /// How far the surface may be from the NURBS form over the box `uv`. A joined net's gap is bounded
+    /// over the net's own domain; past an open end the two part further ([`certify::PastEnd`]).
+    fn gap_over(&self, uv: [Ivl; 2]) -> f64 {
+        let of_rows = match self.apart {
+            _ if self.gap == 0.0 => 0.0,
+            Some(a) if !a.meets(uv) => 0.0,
+            _ => up(self.gap * self.run_on(uv).unwrap_or(f64::INFINITY)),
+        };
+        let met = self.strips.iter().filter(|s| s.meets(uv));
+        met.fold(of_rows, |g, s| up(g + s.off_over(uv)))
+    }
+
+    /// What the gap over the net's domain is taken times over the box `uv`: more than 1 past an open
+    /// end; `None` where that has no bound.
+    fn run_on(&self, uv: [Ivl; 2]) -> Option<f64> {
+        (self.past.iter()).try_fold(1.0_f64, |m, p| Some(m.max(p.grown(uv)?)))
+    }
+
+    /// The most [`Self::gap_over`] is over any box that keeps to the net's open ends.
+    fn gap_at_most(&self) -> f64 {
+        self.strips.iter().fold(up(self.gap), |g, s| up(g + s.off))
+    }
+
+    /// What is counted for the gap in a proof over boxes about `uv`, which may come out a little
+    /// larger: more than over any box within the open ends, and half as much again as over `uv` where
+    /// that is past one.
+    fn gap_counted(&self, uv: [Ivl; 2]) -> f64 {
+        let (over, most) = (self.gap_over(uv), self.gap_at_most());
+        if over > most { up(1.5 * over) } else { most }
+    }
+
+    /// Whether the surface jumps in the box `uv`, or a rounding beside it.
+    fn jumps_in(&self, uv: [Ivl; 2]) -> bool {
+        self.torn.iter().any(|t| t.meets(uv))
+    }
+
+    /// The NURBS form where it is the surface itself over the box `uv`, partials too: what an arc
+    /// may be held by.
+    fn held_by(&self, uv: [Ivl; 2]) -> Option<&NurbsSurface<3>> {
+        let itself = self.exact && self.gap_over(uv) == 0.0 && !self.jumps_in(uv);
+        self.n.as_deref().filter(|_| itself)
     }
 
     /// The NURBS form to enclose the surface over the box `uv` by. A box that passes a seam holds
     /// points of the piece on the seam's other side, and the end piece continued says nothing of
     /// them: there it is the net repeated across the seam, one continuous surface whose cut is a
     /// knot line like another. `None` where there is no NURBS form, or the box passes a seam the
-    /// net does not repeat across exactly ([`Self::repeated`]), or by more than the seam's period:
-    /// nothing is shown over it.
+    /// net does not repeat across exactly ([`Self::repeated`]), or by more than the seam's period,
+    /// or the form is not the surface itself there ([`Self::held_by`]): nothing is shown over it.
     fn net_over(&self, uv: [Ivl; 2]) -> Option<&NurbsSurface<3>> {
-        let n = self.n.as_deref()?;
+        let n = self.held_by(uv)?;
         let mut past = false;
         for (axis, t) in uv.into_iter().enumerate() {
             let (lo, hi) = (self.lo(axis), self.hi(axis));
@@ -580,6 +1171,20 @@ impl<'a> Side<'a> {
             net = long.surface;
         }
         Some(net)
+    }
+
+    /// `uv` moved into the extent by whole turns across a seam it is past.
+    fn wrapped(&self, uv: Point2) -> Point2 {
+        let [x, y] = [(uv.x, 0), (uv.y, 1)].map(|(x, axis)| {
+            let (lo, hi) = (self.lo(axis), self.hi(axis));
+            let past = self.seam.get(axis).copied().unwrap_or(false) && !(lo..=hi).contains(&x);
+            if past {
+                lo + (x - lo).rem_euclid(hi - lo)
+            } else {
+                x
+            }
+        });
+        Point2::new(x, y)
     }
 
     fn lo(&self, axis: usize) -> f64 {
@@ -1044,6 +1649,7 @@ enum Cut {
     Start,
 }
 
+#[derive(Clone)]
 struct Run {
     verts: Vec<Vert>,
     start: Cut,
@@ -1087,6 +1693,17 @@ struct SeedRec {
     /// On the very edge the curve leaves by there ([`March::at_edge`]).
     end: bool,
     used: bool,
+    /// Used by no walk, but set aside beside a crossing node a branch ended at
+    /// ([`reaches_found_end`]): a walk that comes to it all the same shows it on a curve of its
+    /// own, and takes it (row PF8658).
+    aside: bool,
+}
+
+impl SeedRec {
+    /// Whether an arc the march has made holds the seed: a walk that meets it is on that arc.
+    const fn taken(&self) -> bool {
+        self.used && !self.aside
+    }
 }
 
 /// A node the survey proved: the four directions its branches leave along.
@@ -1101,7 +1718,7 @@ struct NodeRec {
 }
 
 /// The marcher's state across arcs.
-struct March<'a, 'b> {
+pub(super) struct March<'a, 'b> {
     sides: [Side<'a>; 2],
     tol: f64,
     res: f64,
@@ -1134,6 +1751,8 @@ struct March<'a, 'b> {
     alone: Vec<(usize, Strip)>,
     /// The stated ends whose arms each have one of the curves answered ([`Self::all_by_each`]).
     accounted: Vec<usize>,
+    /// The balls the survey left to crossing nodes ([`search`]).
+    unread: Vec<(Point3, f64)>,
     /// The wedges about each such end proved clear of the curve within its node bound's
     /// reach, in `touch`'s order (row PF2533): no arc joins the end across one.
     clear: Vec<Vec<Clear>>,
@@ -1195,11 +1814,14 @@ impl<'a, 'b> March<'a, 'b> {
         aim: Option<Length>,
         budget: &'b mut Budget,
         stop: &'b Stop,
-    ) -> Self {
+    ) -> Result<Self, SsiError> {
         let [sa, sb] = surfaces;
         let [ea, eb] = extents;
-        let sides = [Side::new(sa, ea, tol), Side::new(sb, eb, tol)];
-        March {
+        let sides = [
+            Side::new(sa, ea, tol, budget, stop)?,
+            Side::new(sb, eb, tol, budget, stop)?,
+        ];
+        Ok(March {
             hmax: longest(&sides),
             sides,
             tol,
@@ -1215,6 +1837,7 @@ impl<'a, 'b> March<'a, 'b> {
             tied: Vec::new(),
             alone: Vec::new(),
             accounted: Vec::new(),
+            unread: Vec::new(),
             clear: Vec::new(),
             corners: Vec::new(),
             sampled_hairpin: false,
@@ -1230,6 +1853,19 @@ impl<'a, 'b> March<'a, 'b> {
             tries: 0,
             ends: BTreeMap::new(),
             strips: BTreeMap::new(),
+        })
+    }
+
+    /// Proves the march on the join of each closed net's cuts that is the surface beside them where
+    /// the points `at` of its curves are nearest one ([`certify::Above`]): asked before any proof.
+    fn joined_by<I: Iterator<Item = [Point2; 2]>>(&mut self, at: impl Fn() -> I) {
+        for (k, sd) in self.sides.iter_mut().enumerate() {
+            if let Some(above) = sd.above.take()
+                && above.nearest(at().filter_map(|uv| uv.get(k).copied()))
+            {
+                sd.n = Some(above.n);
+                sd.apart = Some(above.apart);
+            }
         }
     }
 }
@@ -1256,7 +1892,7 @@ pub(super) fn seam_point(
 ) -> Result<Option<([Point2; 2], Point3, f64)>, SsiError> {
     budget.charge(1)?;
     stop.check()?;
-    let m = March::new(surfaces, extents, &[], tol, res, None, budget, stop);
+    let m = March::new(surfaces, extents, &[], tol, res, None, budget, stop)?;
     let Some(fix) = m.on_seam(&uv) else {
         return Ok(None);
     };
@@ -1264,6 +1900,61 @@ pub(super) fn seam_point(
         Corr::Done(st) if (st.p - p).length() <= THROUGH_MOVE * tol => Some((st.uv, st.p, st.gap)),
         _ => None,
     })
+}
+
+/// The point of the intersection on the plane across the chord from `a` to `b` at its middle
+/// (each its uv on both surfaces and its point), solved from the middle of their uvs, to the
+/// rounding of its size where the corrections get there and at least to the coincidence `tol`:
+/// its uv on both surfaces. Held to the coincidence alone, a short chord's own middle passes
+/// where the surfaces cross at a small angle, and the point is left on the chord, not the curve
+/// (row PF11281). `None` where it will not solve, or solves no nearer the chord's middle than a
+/// quarter of the chord (another stretch of the curve). A unit of the budget, and what a net's
+/// copies cost where its extent is off its own knots.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn middle_point(
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    [a, b]: [([Point2; 2], Point3); 2],
+    tol: f64,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point2; 2]>, SsiError> {
+    budget.charge(1)?;
+    stop.check()?;
+    let chord = b.1 - a.1;
+    let Some(n) = chord.normalized().map(Vec3::from) else {
+        return Ok(None);
+    };
+    let x0 = a.1 + chord * 0.5;
+    let ([ua, va], [ub, vb]) = (a.0, b.0);
+    let uv = [ua + (ub - ua) * 0.5, va + (vb - va) * 0.5];
+    let m = March::new(surfaces, extents, &[], tol, res, None, budget, stop)?;
+    let mut at = uv;
+    let mut found = None;
+    // nearer in turn, each from the last: the corrections may stall on their own rounding short
+    // of the points', where the last point that solved stands
+    for part in [1.0, 1.0 / 256.0, 1.0 / 65_536.0, 0.0] {
+        let Corr::Done(st) = m.correct_to(at, Fix::Plane { x0, n }, tol, part * tol) else {
+            break;
+        };
+        at = st.uv;
+        found = Some(st);
+    }
+    Ok(found
+        .filter(|st| (st.p - x0).length() <= 0.25 * chord.length())
+        .map(|st| st.uv))
+}
+
+/// A march over `surfaces` that only reads: what [`span_residuals`] asks its enclosures of.
+pub(super) fn reader<'a, 'b>(
+    surfaces: [&'a Surface; 2],
+    extents: [&Extent2d; 2],
+    tol: f64,
+    budget: &'b mut Budget,
+    stop: &'b Stop,
+) -> Result<March<'a, 'b>, SsiError> {
+    March::new(surfaces, extents, &[], tol, tol, None, budget, stop)
 }
 
 /// The branch through `pts`, points of one arc of the intersection in order (each with its
@@ -1298,8 +1989,9 @@ pub(super) fn through(
     // a run of few spans proved deeper (a single span refined to depth eight).
     let thin = THROUGH_WORK * n as u64 + THROUGH_BASE;
     let (verts, spent) = on_share(budget, thin, |own| {
-        let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
+        let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop)?;
         m.rule = rule;
+        m.joined_by(|| pts.iter().map(|(uv, _)| *uv));
         thinned(&mut m, pts, closed)
     })?;
     let Some(verts) = verts else {
@@ -1308,8 +2000,9 @@ pub(super) fn through(
     let spans = verts.len().saturating_sub(1) as u64;
     let prove = certify::refine_work(spans).saturating_add(thin.saturating_sub(spent));
     let (b, _) = on_share(budget, prove, |own| {
-        let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
+        let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop)?;
         m.rule = rule;
+        m.joined_by(|| pts.iter().map(|(uv, _)| *uv));
         proved_through(&mut m, verts, pts, closed)
     })?;
     Ok(b)
@@ -1444,6 +2137,16 @@ fn proved_through(
     Ok(Some(b))
 }
 
+/// How far along `dir` a way that has the stated end `t` at `d` ahead of it comes inside the rim of
+/// the end's proved disc ([`TouchEnd::held`]), a twentieth of its size in; 0 from inside that.
+/// `None` where it passes the disc by, or leads away.
+fn into_disc(t: &TouchEnd, d: Vec3, dir: Vec3) -> Option<f64> {
+    let rim = 0.95 * t.held;
+    let along = d.dot(dir);
+    let aside = (d - dir * along).length();
+    (along > 0.0 && aside < rim).then(|| (along - ((rim - aside) * (rim + aside)).sqrt()).max(0.0))
+}
+
 /// The reaches of a node's bound for points of size `reach` (module docs, "The answer"):
 /// `near`, a quarter of a thousand coincidences or the rounding's square root at that size,
 /// and the cap, the larger of `near` and the square root of the coincidence times the size
@@ -1480,12 +2183,94 @@ pub(crate) fn march(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, SsiError> {
+    search(
+        surfaces,
+        extents,
+        seeds,
+        nodes,
+        along,
+        touch,
+        tol,
+        res,
+        aim,
+        gaps,
+        swap,
+        rule,
+        None,
+        &[],
+        false,
+        budget,
+        stop,
+    )
+    .map(|(m, _)| m)
+}
+
+/// What a march has walked, for [`search`] to go on from: its arcs, nodes and starts, all of
+/// them used.
+#[derive(Default)]
+pub(crate) struct Walked {
+    runs: Vec<Run>,
+    nodes: Vec<NodeRec>,
+    made: Vec<Node>,
+    seeds: Vec<SeedRec>,
+    tries: u64,
+    /// The stated ends already held to their arms ([`March::accounted`]).
+    accounted: Vec<usize>,
+}
+
+/// A march to go on with ([`search`]).
+pub(crate) struct Going<'s> {
+    /// Its answer so far, whose branches stay as they are.
+    pub marched: Marched,
+    pub walked: Walked,
+    /// Starts the answer holds: an arc may end at one, and none is walked.
+    pub held: &'s [Seed],
+    /// Those within a branch's bound and off its curve ([`Lacking::within`]).
+    pub within: &'s [Seed],
+    /// Those of the further seeds shown to be on no branch and on a node's arm: each is walked,
+    /// however near the node.
+    pub lost: &'s [Point3],
+}
+
+/// [`march`], or one gone on with: `seeds` and `nodes` are then the further ones, walked after
+/// the arcs already found as a leftover seed is, each passed over where it lies on one of them.
+/// With `keep`, also what was walked, to go on from again. `unread` are the balls about crossing
+/// nodes that the survey left to them ([`super::loops::LeftOut::unread`], their middles and radii):
+/// where an arc leaves the extents in one, no seed was sought.
+pub(crate) fn search(
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    seeds: &[Seed],
+    nodes: &[&Critical],
+    along: &[Along<'_>],
+    touch: &[TouchEnd],
+    tol: f64,
+    res: f64,
+    aim: Option<Length>,
+    gaps: Option<[f64; 2]>,
+    swap: bool,
+    rule: Rule,
+    from: Option<Going<'_>>,
+    unread: &[(Point3, f64)],
+    keep: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Marched, Option<Walked>), SsiError> {
     let [sa, sb] = surfaces;
     let [ea, eb] = extents;
-    let mut m = March::new([sa, sb], [ea, eb], along, tol, res, aim, budget, stop);
+    let mut m = March::new([sa, sb], [ea, eb], along, tol, res, aim, budget, stop)?;
     m.gaps = gaps;
     m.rule = rule;
     m.touch = touch;
+    m.unread = unread.to_vec();
+    m.joined_by(|| {
+        let known = from.iter().flat_map(|g| g.held.iter().chain(g.within));
+        let walked = from
+            .iter()
+            .flat_map(|g| g.walked.seeds.iter().map(|s| s.uv));
+        let new = (seeds.iter().chain(known).map(|s| s.uv)).chain(nodes.iter().map(|c| c.uv));
+        new.chain(walked)
+    });
     // The pin's torus/cylinder tacnode among the touch ends (row PF5124): its contact is
     // taken from the pin's closed form, not proved, and the spans beside it by the pin's span
     // test (`Owed::TacnodeSpan`; Prove arm pending, so every mode's answer owes it).
@@ -1509,11 +2294,37 @@ pub(crate) fn march(
                 .map_or_else(Vec::new, |(k, cap)| k.clear(*cap, m.res))
         })
         .collect();
-    for s in seeds {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut branches: Vec<Branch> = Vec::new();
+    let mut grazed = Vec::new();
+    let mut fruitless = Vec::new();
+    let mut ways = Vec::new();
+    let (mut held, mut within): (&[Seed], &[Seed]) = (&[], &[]);
+    let mut lost: &[Point3] = &[];
+    if let Some(going) = from {
+        let (old, walked) = (going.marched, going.walked);
+        (branches, grazed, fruitless) = (old.branches, old.grazed, old.fruitless);
+        ways = old.ways;
+        m.sampled_owed.extend(old.owed);
+        m.found_curve_end = old.found_end;
+        m.accounted = walked.accounted;
+        runs = walked.runs;
+        (m.nodes, m.made, m.seeds) = (walked.nodes, walked.made, walked.seeds);
+        m.tries = walked.tries;
+        (held, within, lost) = (going.held, going.within, going.lost);
+    }
+    let (old_runs, old_nodes, old_seeds) = (runs.len(), m.nodes.len(), m.seeds.len());
+    let first_start = old_seeds + held.len() + within.len();
+    let known = held.iter().map(|s| (s, true));
+    for (s, walked) in known.chain(within.iter().chain(seeds).map(|s| (s, false))) {
         // A seed within a touch end's reach is the end itself: the curve has no tangent
         // there to march along, and the branches through it arrive from the others
         // ([`March::owns`]).
-        let at_touch = touch.iter().any(|t| m.owns(t, s.point));
+        // One in the disc of an end whose arms are all answered is on one of those curves.
+        let answered = (m.accounted.iter())
+            .filter_map(|&k| touch.get(k))
+            .any(|t| m.in_disc(t, s.uv, s.point));
+        let at_touch = answered || touch.iter().any(|t| m.owns(t, s.uv, s.point));
         // A seed off its extent by rounding (a corner of a torus's two seams) is put on
         // its edge, where the walk from it starts inside (row PF1165).
         let uv = m.clamp(s.uv);
@@ -1525,7 +2336,8 @@ pub(crate) fn march(
             uv,
             rim,
             end,
-            used: at_touch,
+            used: at_touch || walked,
+            aside: false,
         });
     }
     let mut by_x: Vec<usize> = (0..m.seeds.len()).collect();
@@ -1557,6 +2369,15 @@ pub(crate) fn march(
         // A node within a touch end's reach is that end: no arc leaves it (the curve has
         // no direction to step along there), and the branches through it arrive from the
         // seeds (row PF1102).
+        // One on another sheet of a net that comes back there is a second crossing at the same place.
+        // Which of the two an arc that ends there belongs to is told by its parameters alone, and no
+        // walk is held to that: the pair is left open.
+        if touch.iter().any(|t| t.is_beside([sa, sb], c.uv, c.point)) {
+            return Err(SsiError::Unresolved {
+                at: c.point,
+                size: Length::from_mm(tol),
+            });
+        }
         let at_touch = touch
             .iter()
             .any(|t| (t.point - c.point).length() <= NEAR * t.err);
@@ -1573,9 +2394,27 @@ pub(crate) fn march(
         });
     }
     m.tied = m.crossings_by_ends();
-    let mut runs = Vec::new();
+    // The nodes made on the way are numbered after the crossing ones.
+    let more = m.nodes.len() - old_nodes;
+    if more > 0 {
+        let moved = |n: usize| if n >= old_nodes { n + more } else { n };
+        for c in runs.iter_mut().flat_map(|r| [&mut r.start, &mut r.end]) {
+            if let Cut::Node(n) = c {
+                *n = moved(*n);
+            }
+        }
+        for b in &mut branches {
+            if let Ends::Open { start, end } = &mut b.ends {
+                for e in [start, end] {
+                    if let End::Node(n) = e {
+                        *n = moved(*n);
+                    }
+                }
+            }
+        }
+    }
     // Arcs from the nodes, slot by slot.
-    for n in 0..m.nodes.len() {
+    for n in old_nodes..m.nodes.len() {
         for slot in 0..4 {
             let Some(&(d, used)) = m.nodes.get(n).and_then(|r| r.slots.get(slot)) else {
                 continue;
@@ -1593,10 +2432,8 @@ pub(crate) fn march(
     // piece's knot line, or where the curve touches another edge) reads as on the rim too, but
     // an arc started from it would end there, short of the edge: it is left to the walks that
     // pass it, or to the last loop, which walks it both ways to the edges (row PF6573).
-    let mut grazed = Vec::new();
-    let mut fruitless = Vec::new();
     let (ends, inside): (Vec<usize>, Vec<usize>) =
-        (0..m.seeds.len()).partition(|&i| m.seeds.get(i).is_some_and(|s| s.end));
+        (first_start..m.seeds.len()).partition(|&i| m.seeds.get(i).is_some_and(|s| s.end));
     for i in ends.into_iter().chain(inside) {
         let Some(s) = m.seeds.get(i) else { continue };
         let (Some(rim), false) = (s.rim, s.used) else {
@@ -1632,7 +2469,7 @@ pub(crate) fn march(
         }
     }
     // The seeds left: closed loops (or arcs between nodes, marched both ways).
-    for i in 0..m.seeds.len() {
+    for i in first_start..m.seeds.len() {
         let Some(s) = m.seeds.get(i) else { continue };
         if s.used {
             continue;
@@ -1652,8 +2489,18 @@ pub(crate) fn march(
             Cut::Node(n) => m.node_point(n),
             _ => None,
         });
-        if reaches_found_end(m.tol, point, normals, reached) {
+        // An end is none of what reached a place beside it on another sheet.
+        let reached = reached.filter(|p| {
+            let at = |t: &TouchEnd| (t.point - *p).length() <= NEAR * t.err;
+            !(touch.iter()).any(|t| at(t) && t.is_beside([sa, sb], uv, point))
+        });
+        if !lost.contains(&point) && reaches_found_end(m.tol, point, normals, reached) {
+            // Owed from here on, whatever walk comes to the seed later: it is taken on a chord
+            // that may yet be cut back, before any branch is made of it.
             m.found_curve_end = true;
+            if let Some(s) = m.seeds.get_mut(i) {
+                s.aside = true;
+            }
             continue;
         }
         if s_rim && matches!(m.inward(&st, point)?, Way::Along) {
@@ -1679,7 +2526,34 @@ pub(crate) fn march(
             runs.extend(join(bwd, fwd));
         }
     }
-    if let Err(e) = m.tie(&mut runs) {
+    // The arms of the stated ends that no arc has taken: an arc from one such end to another
+    // that meets no side of the extents has no seed of its own (row PF9740).
+    for t in touch {
+        for d in m.arms_to_walk(t) {
+            let Some(st) = m.on_arm(t, d)? else { continue };
+            // Sampled, as a start's own test is, yet nothing rests on it: the end is held to one
+            // curve by each of its four arms ([`March::tie`], [`March::all_by_each`]), so an arm
+            // passed over here for another curve's point refuses the answer. No debt is owed.
+            if m.on_found(&st, &runs)? {
+                continue;
+            }
+            m.met.clear();
+            let point = st.p;
+            let fwd = m.walk(st, 1.0, Cut::Start, None, None, &runs)?;
+            if fwd.is_empty() {
+                continue;
+            }
+            if fwd.last().is_some_and(|r| r.end == Cut::Start) {
+                return Err(stalled(point, 0.0));
+            }
+            let bwd = m.walk(st, -1.0, Cut::Start, None, None, &runs)?;
+            if bwd.last().is_some_and(|r| r.end == Cut::Start) {
+                return Err(stalled(point, 0.0));
+            }
+            runs.extend(join(bwd, fwd));
+        }
+    }
+    if let Err(e) = m.tie(runs.get_mut(old_runs..).unwrap_or_default()) {
         return Err(m.still_owing(e));
     }
     let mut out_nodes: Vec<Node> = m
@@ -1695,8 +2569,17 @@ pub(crate) fn march(
     let crossing = out_nodes.len();
     out_nodes.extend(m.made.iter().copied());
     fruitless.append(&mut m.dropped);
-    let mut branches = Vec::with_capacity(runs.len());
-    for r in runs {
+    let fresh = runs.split_off(old_runs);
+    // perf: the arcs' vertices copied once, only where the caller may go on.
+    let walked = keep.then(|| Walked {
+        runs: runs.into_iter().chain(fresh.iter().cloned()).collect(),
+        nodes: core::mem::take(&mut m.nodes),
+        made: m.made.clone(),
+        seeds: core::mem::take(&mut m.seeds),
+        tries: m.tries,
+        accounted: m.accounted.clone(),
+    });
+    for r in fresh {
         let first = r.verts.first().map(|v| v.p);
         match m.branch(r, crossing, swap).map_err(|e| m.still_owing(e))? {
             Some(b) => branches.push(b),
@@ -1705,7 +2588,7 @@ pub(crate) fn march(
         }
     }
     for t in m.accounted.iter().filter_map(|&k| m.touch.get(k)) {
-        if !m.all_by_each(t, &branches) {
+        if !m.all_by_each(t, &branches, swap) {
             return Err(SsiError::NodeArms { at: t.point });
         }
     }
@@ -1714,7 +2597,12 @@ pub(crate) fn march(
             n.uv.swap(0, 1);
         }
     }
-    Ok(Marched {
+    let new = m.alone.iter().filter_map(|(k, way)| {
+        let t = m.touch.get(*k)?;
+        Some((t.point, *way))
+    });
+    ways.extend(new);
+    let marched = Marched {
         branches,
         nodes: out_nodes,
         grazed,
@@ -1726,8 +2614,17 @@ pub(crate) fn march(
         .flatten()
         .chain(m.sampled_owed.iter().copied())
         .min(),
+        arm_unread: false,
+        found_end: m.found_curve_end,
+        by_each: (m.accounted.iter())
+            .filter_map(|&k| m.touch.get(k))
+            .map(|t| t.point)
+            .collect(),
+        ways,
         fruitless,
-    })
+        swapped: swap,
+    };
+    Ok((marched, walked))
 }
 
 /// Whether the points `rim`, from the stated end `t`, where an answer's curves cross the rim of its
@@ -1741,11 +2638,29 @@ pub(super) fn by_each_arm(
     res: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> bool {
-    let m = March::new(surfaces, extents, &[], res, res, None, budget, stop);
-    t.held > 0.0
+) -> Result<bool, SsiError> {
+    let m = March::new(surfaces, extents, &[], res, res, None, budget, stop)?;
+    Ok(t.held > 0.0
         && m.arms_inside(t)
-            .is_some_and(|inside| !inside.is_empty() && m.one_by_each(t, &inside, rim))
+            .is_some_and(|inside| !inside.is_empty() && m.one_by_each(t, &inside, rim)))
+}
+
+/// Whether all four arms of the stated end `t` lead into the extents, two curves crossing in its proved
+/// disc ([`March::crossed_through`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(super) fn crossed_through(
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    t: &TouchEnd,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    let m = March::new(surfaces, extents, &[], res, res, None, budget, stop)?;
+    Ok(m.crossed_through(t))
 }
 
 /// Whether a leftover seed at `point`, with the two surfaces' normals there, has reached one
@@ -1836,6 +2751,239 @@ fn across_touch(st: &State, d: Vec3) -> Vec3 {
         .unwrap_or(d)
 }
 
+/// One of the four arms of a touch end ([`arms_of`]).
+#[derive(Clone, Debug)]
+pub(crate) struct ArmSight {
+    /// The unit direction it leaves along.
+    pub(super) way: Vec3,
+    /// Proved out of an extent within the end's own reach ([`way_out`]).
+    gone: bool,
+    /// Whether it runs into both extents: from each side the end is not already clear of by its own
+    /// reach (`NEAR` times its error), it turns in by enough to be past that reach at a touch's
+    /// ([`node_reach`]), over which it bends by no more than about the coincidence. A guard, no proof
+    /// of the whole curve between. An arm along a side is not told.
+    pub(super) inward: bool,
+    /// Meetings of the surfaces found on it inside both extents.
+    pub(super) places: Vec<ArmPlace>,
+}
+
+/// A meeting of the two surfaces on an arm of a touch end.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ArmPlace {
+    pub(super) point: Point3,
+    pub(super) uv: [Point2; 2],
+    /// Where the march takes a leftover seed for the end's own ([`reaches_found_end`]).
+    beside: bool,
+}
+
+/// What an answer lacks of a touch end's arms ([`Marched::unmet`]): nothing where each arm is
+/// held as far as it was read, or proved to leave at once.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Unmet {
+    /// A meeting of the surfaces inside both extents and on no branch, one an arm.
+    pub lost: Vec<(Point3, [Point2; 2])>,
+    /// A place on an arm is the end's own by [`reaches_found_end`] alone: its distance to the
+    /// branches decides nothing.
+    pub beside: bool,
+    /// An arm is not accounted for: no branch leaves along it, it is not proved to leave the
+    /// extents and no place was found on it; or a place's distance to the branches decides
+    /// nothing.
+    pub unread: bool,
+    /// An arm that runs into both extents ([`ArmSight::inward`]) has no curve of its own
+    /// ([`Marched::one_each`]): the answer has lost it.
+    pub short: bool,
+}
+
+/// The most places sought on an arm, each twice as far out as the one before ([`arms_of`]).
+const ARM_PLACES: usize = 12;
+
+/// The four arms of touch end `t` ([`null_directions`]): each proved to leave an extent at once,
+/// or with the meetings of the surfaces found on it inside both. The places are solved, from
+/// twice the seeds' distance ([`NEAR`]) out, each on the plane across the arm: an arm at a
+/// slight angle to a side the end lies on is inside as surely as a steep one, only by less.
+/// `None` where the end has no such directions; a corner of both nets has its own arms.
+pub(crate) fn arms_of(
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    t: &TouchEnd,
+    tol: f64,
+) -> Option<Vec<ArmSight>> {
+    if !touch_end::arms(surfaces, t).is_empty() {
+        return Some(Vec::new());
+    }
+    let [a, b] = surfaces;
+    let [ae, be] = extents;
+    let near = NEAR * t.err;
+    // A point past the extent's middle is read from below, so that one on its side is read
+    // from inside it.
+    let eval = |uv: [Point2; 2]| {
+        let of = |s: &Surface, e: &Extent2d, p: Point2| {
+            let side = |x: f64, lo: f64, hi: f64| {
+                if x > 0.5 * (lo + hi) {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                }
+            };
+            let sides = [
+                side(p.x, e.x_min(), e.x_max()),
+                side(p.y, e.y_min(), e.y_max()),
+            ];
+            Eval::of(s, p, sides)
+        };
+        let [ua, ub] = uv;
+        Some(State::new(uv, &[of(a, ae, ua)?, of(b, be, ub)?]))
+    };
+    let st = eval(t.uv)?;
+    let (dirs, _) = null_directions(&st)?;
+    let told = branches(&st).filter(|b| b.least > b.noise);
+    let touch = node_reach(tol, t.point.max_dimension()).1;
+    // No certificate is made here: the NURBS forms are not built.
+    let side = |s, e: &Extent2d| Side {
+        s,
+        n: None,
+        gap: 0.0,
+        apart: None,
+        exact: true,
+        above: None,
+        torn: Vec::new(),
+        strips: Vec::new(),
+        past: Vec::new(),
+        e: *e,
+        seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
+        around: OnceCell::new(),
+    };
+    let sides = [side(a, ae), side(b, be)];
+    let longest = longest(&sides);
+    // How far inside the side `(axis, upper)` of extent `k` a state is, in the parameter, and the
+    // speed there; `None` at a seam, which is no side.
+    let rooms = |st: &State| {
+        let mut out: Vec<(usize, usize, f64, f64, f64)> = Vec::new();
+        for (k, (sd, j)) in sides.iter().zip(&st.j).enumerate() {
+            for axis in 0..2 {
+                if sd.seam.get(axis).copied().unwrap_or(false) {
+                    continue;
+                }
+                let x = coord(&st.uv, k, axis);
+                let speed = if axis == 0 { j.su } else { j.sv }.length();
+                out.push((k, axis, -1.0, x - sd.lo(axis), speed));
+                out.push((k, axis, 1.0, sd.hi(axis) - x, speed));
+            }
+        }
+        out
+    };
+    let at_end = rooms(&st);
+    let arm = |way: Vec3| {
+        let gone = at_end.iter().any(|&(k, axis, sign, room, speed)| {
+            let edge = Edge {
+                k,
+                axis,
+                sign,
+                room: up(room),
+                clear: up(NEAR * tol / speed),
+            };
+            speed > 0.0
+                && room * speed <= near
+                && way_out(surfaces, &st, way, &edge, Start::Node, [near, longest]).unwrap_or(false)
+        });
+        let inward = told.as_ref().is_some_and(|b| {
+            at_end.iter().all(|&(k, axis, sign, room, speed)| {
+                let velocity = st.j.get(k).and_then(|j| j.velocity(way));
+                velocity.is_some_and(|v| {
+                    let rate = if axis == 0 { v.x } else { v.y };
+                    let turn = -sign * rate * speed;
+                    let from = room * speed;
+                    from > near + touch || from.min(0.0) + (turn - b.off) * touch > near
+                })
+            })
+        });
+        let mut places = Vec::new();
+        let mut far = 2.0 * near;
+        for _ in 0..if gone { 0 } else { ARM_PLACES } {
+            if far > longest {
+                break;
+            }
+            let Some(at) = place(&eval, &st, way, far, tol) else {
+                far *= 2.0;
+                continue;
+            };
+            let rooms = rooms(&at);
+            // Steeply out: farther out is not sought. No proof that nothing of it is inside.
+            if rooms
+                .iter()
+                .any(|(.., room, speed)| room * speed < -0.25 * far)
+            {
+                break;
+            }
+            if rooms
+                .iter()
+                .all(|(.., room, speed)| room * speed >= 2.0 * tol)
+            {
+                let mut uv = at.uv;
+                for (p, sd) in uv.iter_mut().zip(&sides) {
+                    *p = sd.wrapped(*p);
+                }
+                let normals = [at.j[0].normal(), at.j[1].normal()];
+                places.push(ArmPlace {
+                    point: at.p,
+                    uv,
+                    beside: reaches_found_end(tol, at.p, normals, [t.point]),
+                });
+            }
+            far *= 2.0;
+        }
+        ArmSight {
+            way,
+            gone,
+            inward,
+            places,
+        }
+    };
+    Some(dirs.map(arm).into_iter().collect())
+}
+
+/// The meeting of the two surfaces on the plane across `way` that lies `far` along it from the
+/// node `st`, by Newton from the arm's tangent; `None` where it does not settle within a quarter
+/// of that way of it.
+fn place(
+    eval: &impl Fn([Point2; 2]) -> Option<State>,
+    st: &State,
+    way: Vec3,
+    far: f64,
+    tol: f64,
+) -> Option<State> {
+    let [ja, jb] = st.j;
+    let [ua, ub] = st.uv;
+    let to = st.p + way * far;
+    let mut at = eval([ua + ja.velocity(way)? * far, ub + jb.velocity(way)? * far])?;
+    let mut last = f64::INFINITY;
+    for _ in 0..16 {
+        let [ja, jb] = at.j;
+        let gap = ja.p - jb.p;
+        let off = (at.p - to).dot(way);
+        let row = |x: fn(Vec3) -> f64| [x(ja.su), x(ja.sv), -x(jb.su), -x(jb.sv), -x(gap)];
+        let half = |v: Vec3| 0.5 * v.dot(way);
+        let [du, dv, ds, dt] = solve4([
+            row(|v| v.x),
+            row(|v| v.y),
+            row(|v| v.z),
+            [half(ja.su), half(ja.sv), half(jb.su), half(jb.sv), -off],
+        ])?;
+        let step = (ja.su * du + ja.sv * dv).length();
+        if step >= 0.5 * last {
+            break;
+        }
+        last = step;
+        let [pa, pb] = at.uv;
+        at = eval([
+            Point2::new(pa.x + du, pa.y + dv),
+            Point2::new(pb.x + ds, pb.y + dt),
+        ])?;
+    }
+    let settled = last <= 1e-3 * far && at.gap <= 1e-3 * tol;
+    (settled && (at.p - to).length() <= 0.25 * far).then_some(at)
+}
+
 /// The branches through a node: the null directions of the difference of the surfaces' second
 /// fundamental forms (both along `n_A`) in the common tangent plane; `None` where it has none
 /// (it is not indefinite as computed; [`Branches::noise`] says how far that is known).
@@ -1900,33 +3048,21 @@ fn branches(st: &State) -> Option<Branches> {
     })
 }
 
-/// The branch nearest `along` of the two that cross where the surfaces `s` are tangent, at
-/// their parameters `uv` ([`branches`]), unit and headed as `along` is, each surface read from
-/// the pieces `sides` names; `along` is known within `within` radians. `None` where the choice
-/// is not settled: the relative form is not indefinite beyond what the two forms it is the
-/// difference of are known to, the two branches lie as near `along` as each other within what
-/// the directions are known to, or a surface has no second-order jet there.
-pub(crate) fn node_direction(
+/// The unit directions of the two branches that cross where the surfaces `s` are tangent, at
+/// their parameters `uv` ([`branches`]), each surface read from the pieces `sides` names. `None`
+/// where the relative form is not indefinite beyond what the two forms it is the difference of
+/// are known to, or a surface has no second-order jet there.
+pub(crate) fn node_branches(
     s: [&Surface; 2],
     uv: [Point2; 2],
     sides: [[Approach; 2]; 2],
-    along: Vec3,
-    within: f64,
-) -> Option<Vec3> {
+) -> Option<[Vec3; 2]> {
     let j = [
         Eval::of(s[0], uv[0], sides[0])?,
         Eval::of(s[1], uv[1], sides[1])?,
     ];
     let b = branches(&State::new(uv, &j))?;
-    if b.least <= b.noise {
-        return None;
-    }
-    let [d1, d2] = b.dirs.map(|d| if d.dot(along) < 0.0 { -d } else { d });
-    let angle = |d: Vec3| scx_num::fmath::atan2(d.cross(along).length(), d.dot(along));
-    let (o1, o2) = (angle(d1), angle(d2));
-    // both directions and `along` move by what they are known to
-    let clear = (o1 - o2).abs() > 2.0 * (b.off + within);
-    clear.then_some(if o1 < o2 { d1 } else { d2 })
+    (b.least > b.noise).then_some(b.dirs)
 }
 
 /// A march both ways from one seed, as runs in one direction: `bwd` reversed, then `fwd`,
@@ -2156,6 +3292,7 @@ impl March<'_, '_> {
     fn use_seed(&mut self, i: usize) {
         if let Some(s) = self.seeds.get_mut(i) {
             s.used = true;
+            s.aside = false;
         }
     }
 
@@ -2450,7 +3587,10 @@ impl March<'_, '_> {
     /// The uv rates of the curve on each surface over the box `bx`, `(S_u, S_v)` parts of
     /// `N_A x N_B` ([`Self::leaves_within`]), and the length of that vector.
     fn rates_over(&self, bx: [[Ivl; 2]; 2]) -> Option<([[Ivl; 2]; 2], Ivl)> {
-        let first = |k: usize| certify::firsts(self.side(k).n.as_deref()?, *bx.get(k)?);
+        let first = |k: usize| {
+            let on = *bx.get(k)?;
+            certify::firsts(self.side(k).held_by(on)?, on)
+        };
         let ([au, av], [bu, bv]) = (first(0)?, first(1)?);
         let (na, nb) = (au.cross(av), bu.cross(bv));
         let neg = |x: Ivl| Ivl::new(-x.hi, -x.lo);
@@ -2771,6 +3911,14 @@ impl March<'_, '_> {
         out
     }
 
+    /// Whether the place `p`, at `uv`, is `st`'s: within [`NEAR`] coincidences, and no stated end tells
+    /// their sheets apart ([`touch_end::on_one_sheet`]).
+    fn is_one(&self, (p, uv): (Point3, [Point2; 2]), st: &State) -> bool {
+        let surfaces = [self.side(0).s, self.side(1).s];
+        (p - st.p).length() <= NEAR * self.tol
+            && touch_end::on_one_sheet(surfaces, self.touch, (p, uv), (st.p, st.uv))
+    }
+
     /// The node of `kind` at `st`: a crossing node already there, or one made, if new.
     fn made_node(&mut self, st: &State, kind: NodeKind) -> usize {
         let at = self.nodes.len();
@@ -2780,14 +3928,14 @@ impl March<'_, '_> {
             && let Some(n) = self
                 .nodes
                 .iter()
-                .position(|n| (n.point - st.p).length() <= NEAR * self.tol)
+                .position(|n| self.is_one((n.point, n.uv), st))
         {
             return n;
         }
         if let Some(i) = self
             .made
             .iter()
-            .position(|n| n.kind == kind && (n.point - st.p).length() <= NEAR * self.tol)
+            .position(|n| n.kind == kind && self.is_one((n.point, n.uv), st))
         {
             return at + i;
         }
@@ -2822,7 +3970,7 @@ impl March<'_, '_> {
             off,
             at,
             along,
-        }) = self.along_node(e, h)?
+        }) = self.along_node(e, from, h)?
         else {
             return Ok(None);
         };
@@ -2877,7 +4025,7 @@ impl March<'_, '_> {
     ) -> Result<Option<(Vert, usize)>, SsiError> {
         match self.along_end(e, verts.last().map(|v| v.p), d, h)? {
             Some(end) => Ok(Some(end)),
-            None => self.strip_end(e, d, h),
+            None => self.strip_end(e, verts.last().map(|v| v.p), d, h),
         }
     }
 
@@ -2912,11 +4060,17 @@ impl March<'_, '_> {
 
     /// The last vertex of an arc whose step lands at `e` inside the coincidence strip of a
     /// crossing curve of [`Self::along`] ([`strip_foot`], row PF3006), arriving along the unit
-    /// `d`, with its node: the vertex is the curve's point at `e`'s foot on the side, a
+    /// `d` from the arc's last vertex `from`, with its node: the vertex is the curve's point at `e`'s foot on the side, a
     /// [`NodeKind::Stretch`] node whose distance to the intersection is `e`'s distance to it
     /// (the section stands within the coincidence all the way from the side to `e`), or the
     /// coincidence. `None` where `e` is in no such strip.
-    fn strip_end(&mut self, e: &State, d: Vec3, h: f64) -> Result<Option<(Vert, usize)>, SsiError> {
+    fn strip_end(
+        &mut self,
+        e: &State,
+        from: Option<Point3>,
+        d: Vec3,
+        h: f64,
+    ) -> Result<Option<(Vert, usize)>, SsiError> {
         let (mut found, mut i) = (None, 0);
         while found.is_none() {
             let Some(a) = self.along.get(i) else {
@@ -2937,7 +4091,7 @@ impl March<'_, '_> {
             };
             // Where the surfaces touch within the step, the node is the touch, as
             // [`Self::along_node`] takes it.
-            found = if let Some((touch, _)) = self.stretch_touch(a, t, h)? {
+            found = if let Some((touch, _)) = self.arrival_touch(a, t, from, h)? {
                 Some(touch)
             } else {
                 let [pa, pb] = a.pcurves;
@@ -3026,7 +4180,7 @@ impl March<'_, '_> {
             // Both touches of the nearest step that holds one are judged before either is
             // taken: which comes first is only the way the curve is written.
             let mut fit = self
-                .touches_beside(a, from, within, true)?
+                .touches_beside(a, from, within, Sides::Step)?
                 .into_iter()
                 .flatten()
                 .filter_map(|(touch, s)| {
@@ -3080,10 +4234,15 @@ impl March<'_, '_> {
     /// state and, at a touch, the curve's tangent ([`AlongNode`]). Two curves of the
     /// intersection meet only where the surfaces touch (where they cross, the intersection is
     /// one curve), so the node is the point of the curve where the normals agree
-    /// ([`Self::stretch_touch`]) when one lies within the step `h` of the exit: the exit
+    /// ([`Self::arrival_touch`]) when one lies within the step `h` of the exit: the exit
     /// itself is solved on a rim that is all intersection there, which fixes no point of it
     /// (PF1685).
-    fn along_node(&mut self, e: &State, h: f64) -> Result<Option<AlongNode>, SsiError> {
+    fn along_node(
+        &mut self,
+        e: &State,
+        from: Option<Point3>,
+        h: f64,
+    ) -> Result<Option<AlongNode>, SsiError> {
         for a in self.along {
             let f = match a
                 .curve
@@ -3107,7 +4266,7 @@ impl March<'_, '_> {
                     d.x.abs() <= self.uv_tol(e, k, 0) && d.y.abs() <= self.uv_tol(e, k, 1)
                 });
             if sheet {
-                let (at, off, along) = match self.stretch_touch(a, f.at, h)? {
+                let (at, off, along) = match self.arrival_touch(a, f.at, from, h)? {
                     Some((t, _)) if a.strip.is_some() => (t, t.gap, Some(Arrival::Across)),
                     Some((t, s)) => {
                         let tau = a.curve.jet::<1>(s, Approach::Above).d[0];
@@ -3147,13 +4306,35 @@ impl March<'_, '_> {
         s0: f64,
         h: f64,
     ) -> Result<Option<(State, f64)>, SsiError> {
-        let [below, above] = self.touches_beside(a, s0, h, false)?;
+        let [below, above] = self.touches_beside(a, s0, h, Sides::First)?;
         Ok(below.or(above))
     }
 
-    /// The touches [`Self::stretch_touch`] looks for in the first step out from `s0` that holds
-    /// one: below `s0` in the curve's parameter, and above. Without `both` the step's upper side
-    /// is not read where the lower one holds a touch. Neither where one found cannot be placed.
+    /// The touch an arc ends at whose last step, of `h`, ran from its vertex `from` to the curve
+    /// `a` at `s0`: [`Self::stretch_touch`]'s where the window holds a touch to one side of `s0`
+    /// only. Where it holds one to each side, the nearer `from`: the arc comes by that one first,
+    /// and the other lies ahead of its exit (row PF7452: a loft's circle that touches a cone at
+    /// `x = -3.8` and `3.8`; an arc come down at the first ran out over the rim at `0.04` in a step
+    /// of 6, and was ended at the second, 3.9 of stretch from its last vertex).
+    // perf: the window is read to its end on a side with no touch, once for an arc that ends here.
+    fn arrival_touch(
+        &mut self,
+        a: &Along<'_>,
+        s0: f64,
+        from: Option<Point3>,
+        h: f64,
+    ) -> Result<Option<(State, f64)>, SsiError> {
+        let Some(from) = from else {
+            return self.stretch_touch(a, s0, h);
+        };
+        Ok(match self.touches_beside(a, s0, h, Sides::Each)? {
+            [Some(x), Some(y)] if y.0.p.distance(from) < x.0.p.distance(from) => Some(y),
+            [below, above] => below.or(above),
+        })
+    }
+
+    /// The touches [`Self::stretch_touch`] looks for within `h` of `s0`, below `s0` in the curve's
+    /// parameter and above, as far as `sides` asks. Neither where one found cannot be placed.
     ///
     /// A parameter where `g` is exactly zero is the touch, at `s0` (then the only one), at a step
     /// or halfway: it has no sign to halve a bracket by.
@@ -3162,7 +4343,7 @@ impl March<'_, '_> {
         a: &Along<'_>,
         s0: f64,
         h: f64,
-        both: bool,
+        sides: Sides,
     ) -> Result<[Option<(State, f64)>; 2], SsiError> {
         let none = [None, None];
         let at = |m: &Self, s: f64| -> Option<(State, f64)> {
@@ -3188,6 +4369,9 @@ impl March<'_, '_> {
         let mut brackets = [None; 2];
         for i in 1..=TOUCH_SCAN {
             for ((k, dir), bracket) in [-1.0, 1.0].into_iter().enumerate().zip(&mut brackets) {
+                if bracket.is_some() {
+                    continue;
+                }
                 let s = a.over.clamp_value(s0 + dir * ds * f64::from(i));
                 self.budget.charge(1)?;
                 let Some((_, g)) = at(self, s) else { continue };
@@ -3200,7 +4384,7 @@ impl March<'_, '_> {
                     } else {
                         [(sp, gp), (s, g)]
                     });
-                    if both {
+                    if sides != Sides::First {
                         continue;
                     }
                     break;
@@ -3217,7 +4401,7 @@ impl March<'_, '_> {
                     && g.abs() * (s - sp).abs() * speed <= self.tol * (gp - g).abs();
                 if g == 0.0 || ends {
                     *bracket = Some([(s, g); 2]);
-                    if both {
+                    if sides != Sides::First {
                         continue;
                     }
                     break;
@@ -3226,7 +4410,11 @@ impl March<'_, '_> {
                     *l = (s, g);
                 }
             }
-            if brackets.iter().any(Option::is_some) {
+            let done = match sides {
+                Sides::First | Sides::Step => brackets.iter().any(Option::is_some),
+                Sides::Each => brackets.iter().all(Option::is_some),
+            };
+            if done {
                 break;
             }
         }
@@ -3706,7 +4894,12 @@ impl March<'_, '_> {
     /// do not part between the two points ([`March::joined_to`], the pin's
     /// `is_point_on_curve_gap_checked`). Sampled: nothing proves the two are one curve
     /// (`Owed::TraceOnFoundCurve`).
+    ///
+    /// Beside a stated end on another sheet ([`TouchEnd::is_beside`]) only an arc's spans on that other
+    /// sheet are asked: the end's own arcs come as near in space.
     fn on_found(&mut self, q: &State, found: &[Run]) -> Result<bool, SsiError> {
+        let ends = (self.touch.iter()).filter(|t| self.is_beside(t, q.uv, q.p));
+        let beside: Vec<TouchEnd> = ends.copied().collect();
         for r in found {
             self.budget.charge(1)?;
             self.stop.check()?;
@@ -3718,6 +4911,16 @@ impl March<'_, '_> {
                         let b = b.arriving();
                         let span = Hermite::new(a.p, a.t, b.p, b.t);
                         let s = span.nearest(q.p);
+                        let at = span.point(s);
+                        let mid =
+                            |k: usize| Some(*a.uv.get(k)? + (*b.uv.get(k)? - *a.uv.get(k)?) * s);
+                        let uv = [mid(0)?, mid(1)?];
+                        let own = |t: &TouchEnd| {
+                            (at - t.point).length() <= t.reach() && !self.is_beside(t, uv, at)
+                        };
+                        if beside.iter().any(own) {
+                            return None;
+                        }
                         Some(((span.point(s) - q.p).length(), *a, b, span, s))
                     }
                     _ => None,
@@ -3810,9 +5013,74 @@ impl March<'_, '_> {
             .map(|(_, t)| t)
     }
 
-    /// Whether `p` lies in a stated end's proved disc ([`TouchEnd::held`]).
-    fn by_stated(&self, p: Point3) -> bool {
-        (self.touch.iter()).any(|t| t.held > 0.0 && (p - t.point).length() <= t.held)
+    /// The arms to look for a curve on at `t`: all four of a stated end the curves cross
+    /// through ([`Self::crossed_through`]), none of any other end.
+    fn arms_to_walk(&self, t: &TouchEnd) -> Vec<Vec3> {
+        if self.crossed_through(t) {
+            self.arms_inside(t).unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// A point of the curve that leaves stated end `t` along its arm `d`, outside the end's
+    /// proved disc and nearer to it than to any other end; `None` where none is found.
+    fn on_arm(&mut self, t: &TouchEnd, d: Vec3) -> Result<Option<State>, SsiError> {
+        let mut at = t.uv;
+        let mut h = self.touch.iter().fold(self.hmax, |h, o| {
+            let away = (o.point - t.point).length();
+            if away > t.held { h.min(0.5 * away) } else { h }
+        });
+        // Each seam of each surface is crossed at most once.
+        for _ in 0..=4 {
+            let Some(st) = self.state(at) else {
+                return Ok(None);
+            };
+            let [ja, jb] = &st.j;
+            let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
+                return Ok(None);
+            };
+            let vel = [va, vb];
+            if let Some(over) = self.over_seam(&st, &vel) {
+                at = over;
+                continue;
+            }
+            while h > 2.0 * t.held {
+                self.budget.charge(1)?;
+                self.stop.check()?;
+                let x0 = t.point + d * h;
+                let fix = Fix::Plane { x0, n: d };
+                if let Corr::Done(q) = self.correct(ahead(&at, &vel, h), fix) {
+                    let way = q.p - t.point;
+                    // Beside its own arm, not carried on to another's.
+                    if way.dot(d) >= 0.99 * way.length() {
+                        return Ok(Some(*q));
+                    }
+                }
+                h *= 0.5;
+            }
+            return Ok(None);
+        }
+        Ok(None)
+    }
+
+    /// Whether `p`, the point of both surfaces at `uv`, lies in the proved disc of the stated end `t`
+    /// on the sheets it is proved on ([`TouchEnd::holds`]): another sheet of a folded net may pass
+    /// as near.
+    fn in_disc(&self, t: &TouchEnd, uv: [Point2; 2], p: Point3) -> bool {
+        t.holds([self.side(0).s, self.side(1).s], uv, p)
+    }
+
+    /// [`TouchEnd::is_beside`] of the march's surfaces.
+    fn is_beside(&self, t: &TouchEnd, uv: [Point2; 2], p: Point3) -> bool {
+        t.is_beside([self.side(0).s, self.side(1).s], uv, p)
+    }
+
+    /// Whether `p`, at `uv`, lies in a stated end's proved disc ([`TouchEnd::held`]) and on no other
+    /// sheet than it is proved on.
+    fn by_stated(&self, uv: [Point2; 2], p: Point3) -> bool {
+        (self.touch.iter())
+            .any(|t| t.held > 0.0 && (p - t.point).length() <= t.held && !self.is_beside(t, uv, p))
     }
 
     /// The seeds on the extents' sides inside a stated end's proved disc, by end: where the
@@ -3822,7 +5090,11 @@ impl March<'_, '_> {
         let mut out = Vec::new();
         for (k, t) in self.touch.iter().enumerate() {
             for (i, s) in self.seeds.iter().enumerate() {
-                if s.rim.is_some() && !s.used && (s.point - t.point).length() <= t.held {
+                if s.rim.is_some()
+                    && !s.used
+                    && (s.point - t.point).length() <= t.held
+                    && !self.is_beside(t, s.uv, s.point)
+                {
                     out.push((k, i));
                 }
             }
@@ -3858,11 +5130,13 @@ impl March<'_, '_> {
     /// Whether the curves `branches`, as they are answered, cross the rim of stated end `t`'s proved
     /// disc once by each arm that leads into the extents, and no more. All their crossings are found, off
     /// their control points ([`Branch::crosses`]): one that comes into the disc and leaves it between
-    /// two of the walk's points is seen, however the curve runs there.
+    /// two of the walk's points is seen, however the curve runs there. A curve on another sheet that
+    /// comes back there crosses nothing of the end's ([`Branch::crosses_rim`]).
     // perf: the control points of each span of every curve, beside a stated end alone.
-    fn all_by_each(&self, t: &TouchEnd, branches: &[Branch]) -> bool {
+    fn all_by_each(&self, t: &TouchEnd, branches: &[Branch], swapped: bool) -> bool {
+        let surfaces = [self.side(0).s, self.side(1).s];
         let rims: Option<Vec<Vec<AtRim>>> = (branches.iter())
-            .map(|b| b.crosses(t.point, t.held))
+            .map(|b| b.crosses_rim(surfaces, t, swapped))
             .collect();
         match (self.arms_inside(t), rims) {
             (Some(inside), Some(rims)) => self.one_by_each(t, &inside, &rims.concat()),
@@ -3915,6 +5189,8 @@ impl March<'_, '_> {
     /// each tied crossing is the end of one arc, each arc runs out of the disc by an arm of its
     /// own, and no arm is left over. An end the survey left squares to ([`TouchEnd::owes`]) is held
     /// to the same with no crossing beside it: a curve whose every seed was there is not passed over.
+    /// So is one the curves cross through ([`Self::crossed_through`]), which a walk may join from inside
+    /// its disc or pass a used seed at.
     /// It has as many arcs ending at the sides as the curves are proved to have ends there
     /// ([`TouchEnd::crossed`]), so a piece with both of its ends on them is not either. The arms are the
     /// form's at the end, the arc's side the arm nearest where it first stands outside the disc.
@@ -3928,7 +5204,9 @@ impl March<'_, '_> {
         for (k, t) in self.touch.iter().enumerate() {
             // the ends of arcs at a side inside the disc, by arc
             let at_side = |cut: Cut, v: Option<&Vert>| {
-                matches!(cut, Cut::Rim(_)) && v.is_some_and(|v| (v.p - t.point).length() <= t.held)
+                let here =
+                    |v: &Vert| (v.p - t.point).length() <= t.held && !self.is_beside(t, v.uv, v.p);
+                matches!(cut, Cut::Rim(_)) && v.is_some_and(here)
             };
             let mut ends = Vec::new();
             for (r, run) in runs.iter().enumerate() {
@@ -3940,6 +5218,14 @@ impl March<'_, '_> {
                 }
             }
             let refuse = SsiError::NodeArms { at: t.point };
+            // The arcs of a march gone on with have no end left in the disc of an end that has all
+            // of its arms.
+            if self.accounted.contains(&k) {
+                if ends.is_empty() {
+                    continue;
+                }
+                return Err(refuse);
+            }
             // every crossing seeded there is the end of an arc of its own
             let seeded = (self.tied.iter())
                 .filter(|(e, _)| *e == k)
@@ -3948,13 +5234,15 @@ impl March<'_, '_> {
                 let here = ends.iter().filter(|&&(r, first)| {
                     let vs = runs.get(r).map(|run| &run.verts);
                     let v = vs.and_then(|vs| if first { vs.first() } else { vs.last() });
-                    v.is_some_and(|v| (v.p - s.point).length() <= NEAR * self.tol)
+                    v.is_some_and(|v| {
+                        (v.p - s.point).length() <= NEAR * self.tol && !self.is_beside(t, v.uv, v.p)
+                    })
                 });
                 if here.count() != 1 {
                     return Err(refuse);
                 }
             }
-            if ends.is_empty() && !t.owes {
+            if ends.is_empty() && !t.owes && !self.crossed_through(t) {
                 continue;
             }
             if t.owes && ends.len() != t.crossed {
@@ -4069,13 +5357,34 @@ impl March<'_, '_> {
         Ok(None)
     }
 
-    /// The touch end ahead of `st` within two steps `h` along `dir`, and its distance.
+    /// The touch end ahead of `st` within two steps `h` along `dir`, and its distance. Two curves
+    /// that cross at a stated end ([`Self::crossed_through`]) pass it beside it, by nearly the size of
+    /// its proved disc where the nets stand apart at the touch, and head less and less for it: such
+    /// an end is ahead while the way leads into the disc ([`into_disc`], row PF9740), and from inside
+    /// it however short the step: the curve turns there, onto the other one's arm, on a radius of
+    /// the nets' gap, not of the surfaces.
     fn touch_ahead(&self, st: &State, dir: Vec3, h: f64) -> Option<(TouchEnd, f64)> {
         self.met_directly().find_map(|t| {
             let d = t.point - st.p;
             let dist = d.length();
-            (dist > 0.0 && dist <= 2.0 * h && d.dot(dir) >= 0.7 * dist).then_some((*t, dist))
+            let heads = dist <= 2.0 * h && d.dot(dir) >= 0.7 * dist;
+            let leads = || {
+                dist <= (2.0 * h).max(t.held)
+                    && into_disc(t, d, dir).is_some()
+                    && self.crossed_through(t)
+                    && (dist > t.held || self.in_disc(t, st.uv, st.p))
+            };
+            let ahead = dist > 0.0 && (heads || leads()) && !self.is_beside(t, st.uv, st.p);
+            ahead.then_some((*t, dist))
         })
+    }
+
+    /// Whether all four arms of the stated end `t` lead into the extents: two curves cross there, and
+    /// each is to run on along its own line. With fewer, one that passes the end by is all there is
+    /// beside it, and is answered as it runs.
+    // perf: one reading of the end's form, only where a walk is beside a stated end.
+    fn crossed_through(&self, t: &TouchEnd) -> bool {
+        t.held > 0.0 && self.arms_inside(t).is_some_and(|arms| arms.len() == 4)
     }
 
     /// The seeds on the last span of an arc, from `st` along `d0` into touch end `t` at its
@@ -4092,10 +5401,10 @@ impl March<'_, '_> {
         let c = Hermite::new(st.p, d0, t.point, end.t);
         for (_, i) in self.seeds_near(&c, &st.uv, &end.uv) {
             let Some(s) = self.seeds.get(i) else { continue };
-            if self.owns(t, s.point) || (s.point - st.p).length() <= NEAR * self.tol {
+            if self.owns(t, s.uv, s.point) || (s.point - st.p).length() <= NEAR * self.tol {
                 continue;
             }
-            if s.used {
+            if s.taken() {
                 return Err(stalled(s.point, (t.point - st.p).length()));
             }
             self.use_seed(i);
@@ -4103,7 +5412,8 @@ impl March<'_, '_> {
         Ok(())
     }
 
-    /// Whether the point `p` (a seed's) is touch end `t`'s own: within its reach, or, at a
+    /// Whether the point `p` (a seed's, at `uv`) is touch end `t`'s own: on the sheets a stated end is
+    /// proved on ([`TouchEnd::is_beside`]), and within its reach, or, at a
     /// crossing corner of both nets, inside the square about it of `p`'s distance (and the
     /// coincidence) over which the one-sided jets prove the nets within the resolution of
     /// each other ([`touch_end::covered`], row PF2546). No branch is resolved from the end
@@ -4111,7 +5421,10 @@ impl March<'_, '_> {
     /// survey's node judge reads a refusal there (row PF2542). The square is the whole of
     /// it about the end, not a strip toward `p`: along a branch's arm the nets stay within
     /// the resolution of each other far past where the branch is resolved across it.
-    fn owns(&self, t: &TouchEnd, p: Point3) -> bool {
+    fn owns(&self, t: &TouchEnd, uv: [Point2; 2], p: Point3) -> bool {
+        if self.is_beside(t, uv, p) {
+            return false;
+        }
         let d = (t.point - p).length();
         if d <= NEAR * t.err {
             return true;
@@ -4161,7 +5474,7 @@ impl March<'_, '_> {
     /// The touch end whose reach holds `st`: the walk has arrived.
     fn touch_within(&self, st: &State) -> Option<TouchEnd> {
         self.met_directly()
-            .find(|t| (t.point - st.p).length() <= t.err)
+            .find(|t| (t.point - st.p).length() <= t.err && !self.is_beside(t, st.uv, st.p))
             .copied()
     }
 
@@ -4234,7 +5547,8 @@ impl March<'_, '_> {
         let d = match self.tacnode.filter(|c| c.star() == t.point) {
             Some(c) if c.axis().dot(d) >= 0.0 => c.axis(),
             Some(c) => -c.axis(),
-            None => d,
+            // A parting's curves arrive along its line, against the way they leave.
+            None => t.along.map_or(d, |l| -l),
         };
         let [ja, jb] = at.j;
         let v = Vert {
@@ -4269,11 +5583,27 @@ impl March<'_, '_> {
                 .any(|(_, d, i)| {
                     self.seeds.get(i).is_some_and(|s| {
                         let x = (s.point - t.point).length();
-                        let own = self.owns(t, s.point) || (s.point - st.p).length() <= r;
+                        let own = self.owns(t, s.uv, s.point) || (s.point - st.p).length() <= r;
                         let off = t.err.min(t.err * t.err / x);
                         !own && d > r + off
                     })
                 })
+    }
+
+    /// Whether the way from `st` to the stated end `t`, at its vertex `end`, leads to another sheet than
+    /// `st`'s, asked from farther than the end's own reach ([`TouchEnd::reach`]), inside which the end's
+    /// sheets say it: the surfaces' points halfway along it in the parameters stand off its middle by
+    /// half its length. A shorter step then comes near enough to be told.
+    fn strays(&self, st: &State, end: &Vert, t: &TouchEnd) -> bool {
+        let far = (end.p - st.p).length();
+        if t.sheets.is_none() || far <= t.reach() {
+            return false;
+        }
+        let mid = st.p + (end.p - st.p) * 0.5;
+        (st.uv.iter().zip(&end.uv).enumerate()).any(|(k, (p, q))| {
+            let at = self.side(k).s.point(*p + (*q - *p) * 0.5);
+            (at - mid).length() > 0.5 * far
+        })
     }
 
     /// The node ahead of `st` within two steps `h` along `dir`, the slot it arrives by and
@@ -4297,6 +5627,46 @@ impl March<'_, '_> {
             }
         }
         None
+    }
+
+    /// Where a node or a touch end at `uv`, `dist` ahead of `st` along `sign` times its frame
+    /// `fr`'s tangent, lies on the extents as the walk comes to it: its uv, on a seam axis the
+    /// copy the walk's own velocity leads to (a node on the seam has one on either side). `None`
+    /// where that copy is past a seam: the curve crosses the seam before the node, and a span
+    /// straight to it would run the whole period back in uv (row PF7507).
+    fn end_uv_from(
+        &self,
+        st: &State,
+        fr: &Frame,
+        sign: f64,
+        mut uv: [Point2; 2],
+        dist: f64,
+    ) -> Option<[Point2; 2]> {
+        for (k, v) in fr.vel.iter().enumerate() {
+            let sd = self.side(k);
+            for axis in 0..2 {
+                if !sd.seam.get(axis).copied().unwrap_or(false) {
+                    continue;
+                }
+                let (lo, hi) = (sd.lo(axis), sd.hi(axis));
+                let rate = sign * if axis == 0 { v.x } else { v.y };
+                let x = coord(&uv, k, axis);
+                let off = coord(&st.uv, k, axis) + rate * dist - x;
+                if off.abs() <= 0.5 * (hi - lo) {
+                    continue;
+                }
+                let (edge, past) = if off > 0.0 {
+                    (hi, x - lo)
+                } else {
+                    (lo, hi - x)
+                };
+                if past > self.uv_tol(st, k, axis) {
+                    return None;
+                }
+                set_coord(&mut uv, k, axis, edge);
+            }
+        }
+        Some(uv)
     }
 
     /// The march from `st` along `sign` times `n_A x n_B` until it ends (module docs), as
@@ -4351,7 +5721,7 @@ impl March<'_, '_> {
                 for (a, fa, b, fb) in [(&st, &fr, &q, &qfr), (&q, &qfr, &far, &ffr)] {
                     for (_, i) in self.seeds_on(a, fa, b, fb, sign) {
                         let Some(s) = self.seeds.get(i) else { continue };
-                        if s.used {
+                        if s.taken() {
                             return Err(stalled(s.point, bound));
                         }
                         self.use_seed(i);
@@ -4367,7 +5737,12 @@ impl March<'_, '_> {
             let mut h = last_h.map_or(bound, |l: f64| bound.min(2.0 * l));
             // A touch end ahead: halfway first, then the arc ends on it (row PF1102), unless a
             // seed lies beside that last span: then halfway again, as to a node (PF1894).
-            if let Some((t, dist)) = self.touch_ahead(&st, dir, h) {
+            // Not one past a seam: a step meets the seam first (`end_uv_from`).
+            let mut coming = None;
+            if let Some((t, dist)) = self
+                .touch_ahead(&st, dir, h)
+                .filter(|(t, dist)| self.end_uv_from(&st, &fr, sign, t.uv, *dist).is_some())
+            {
                 // A crossing-corner end is joined only from within its node bound's reach (row
                 // PF2550): the pair of its arms the slope term pinches off turns back short of it.
                 // perf: up to log2(dist / cap) more halvings per corner arrival (49 on the slot
@@ -4378,20 +5753,33 @@ impl March<'_, '_> {
                 // Nor is a stated end joined from outside the disc its span is proved in
                 // ([`TouchEnd::held`]): the curve may leave the extents short of the end there,
                 // and that crossing is then carried on to it ([`Self::tie`]).
+                // Of two that cross there ([`Self::crossed_through`]) each is joined from inside the
+                // disc however short the step. Halfway is past the disc where the curve passes the
+                // end by more than half the disc's size, and on along another arm: such a step ends
+                // inside the rim (row PF9740). The curve bends away from the end, so it comes no
+                // nearer than its tangent.
                 // perf: up to log2(dist / held) more halvings per arrival at a stated end.
-                if dist > h
+                let through = self.crossed_through(&t);
+                coming = through.then_some(t);
+                // A step is no shorter than the resolution, so one from just outside the rim ends
+                // farther in, no farther than where the curve is nearest the end.
+                let least = self.res.min((t.point - st.p).dot(dir));
+                let halfway = into_disc(&t, t.point - st.p, dir)
+                    .filter(|_| through && dist > t.held)
+                    .map_or(0.5 * dist, |h| (0.5 * dist).min(h).max(least));
+                if (dist > h && !(through && self.in_disc(&t, st.uv, st.p)))
                     || (t.held > 0.0 && dist > t.held)
                     || (!self.arms_of(&t).is_empty() && dist > self.touch_cap(&t))
                     || self.pinched(&t, st.p, dist)
                 {
-                    h = 0.5 * dist;
+                    h = h.min(halfway);
                 } else {
                     let d = (t.point - st.p) * (1.0 / dist);
                     let (v, at) = self
                         .touch_vert(&st, &t, d)
                         .ok_or_else(|| stalled(st.p, h))?;
-                    if self.touch_beside(&st, dir, &t, &v) {
-                        h = 0.5 * dist;
+                    if self.touch_beside(&st, dir, &t, &v) || self.strays(&st, &v, &t) {
+                        h = h.min(halfway);
                     } else {
                         let n = self.made_node(&at, NodeKind::Crossing);
                         self.touch_seeds(&st, dir, &t, &v)?;
@@ -4405,13 +5793,25 @@ impl March<'_, '_> {
                     }
                 }
             }
-            let ahead = self.node_ahead(&st, dir, h);
+            // A node at such an end is the end, whose step is chosen above: halved again as for a node of
+            // its own, it falls short of the resolution outside the disc.
+            let ahead = self.node_ahead(&st, dir, h).filter(|&(n, ..)| {
+                let at = |t: &TouchEnd, p: Point3| (p - t.point).length() <= NEAR * t.err;
+                !(coming.as_ref()).is_some_and(|t| self.node_point(n).is_some_and(|p| at(t, p)))
+            });
             if let Some((_, _, dist)) = ahead
                 && dist > h
             {
                 // Halfway first, so the span to the node is within a step's bound.
                 h = 0.5 * dist;
-            } else if let Some((n, slot, dist)) = ahead {
+            } else if let Some((n, slot, dist)) = ahead
+                // Else a seam lies before the node: a step meets it, and the walk comes to the
+                // node from its other side.
+                && let Some(uv) = self
+                    .nodes
+                    .get(n)
+                    .and_then(|r| self.end_uv_from(&st, &fr, sign, r.uv, dist))
+            {
                 if self
                     .nodes
                     .get(n)
@@ -4426,7 +5826,10 @@ impl March<'_, '_> {
                     .get(n)
                     .and_then(|r| r.slots.get(slot))
                     .map_or(dir, |s| -s.0);
-                let nv = self.node_vert(n, t).ok_or_else(|| stalled(st.p, h))?;
+                let nv = Vert {
+                    uv,
+                    ..self.node_vert(n, t).ok_or_else(|| stalled(st.p, h))?
+                };
                 // The seeds the last span passes (a piece edge between the vertex and the
                 // node), used as a step's are. One beside it is met by a shorter step first.
                 let last = Hermite::new(st.p, dir, nv.p, nv.t);
@@ -4532,7 +5935,7 @@ impl March<'_, '_> {
             // The seeds on the span, in order.
             for (_, i) in self.seeds_on(&st, &fr, &next, &nfr, sign) {
                 let Some(s) = self.seeds.get(i) else { continue };
-                if s.used {
+                if s.taken() {
                     // The seed this chord starts at (met by the last chord, or the start).
                     if (s.point - st.p).length() <= NEAR * self.tol {
                         continue;
@@ -4551,7 +5954,16 @@ impl March<'_, '_> {
                         // again below.
                         continue;
                     }
-                    return Err(stalled(s.point, h));
+                    // One in the disc of a stated end that the curves cross through is on either
+                    // of them: the surfaces stand within the resolution there, and the arc that
+                    // used it ends at the end, as this one does. That each arm has its curve is
+                    // read off the answer ([`Self::all_by_each`]).
+                    let (point, uv) = (s.point, s.uv);
+                    let at_end = |t: &TouchEnd| self.in_disc(t, uv, point);
+                    if (self.met_directly()).any(|t| at_end(t) && self.crossed_through(t)) {
+                        continue;
+                    }
+                    return Err(stalled(point, h));
                 }
                 if exit.is_some() && s.rim.is_some() {
                     continue;
@@ -4647,8 +6059,15 @@ impl March<'_, '_> {
                             // windows). The pin's trace ends where it leaves the domain, and so
                             // does this arc. So does one inside a stated end's proved disc, whose
                             // square the survey left to the end: the solved exit is carried on to
-                            // it, or refused, by [`Self::tie`].
-                            if self.rule.starts || self.by_stated(next.p) {
+                            // it, or refused, by [`Self::tie`]. And so does one in a ball the
+                            // survey left to a crossing node (row PF7767).
+                            if self.rule.starts
+                                || self.by_stated(next.uv, next.p)
+                                || self
+                                    .unread
+                                    .iter()
+                                    .any(|(at, r)| (next.p - *at).length() <= *r)
+                            {
                                 let rim = self.rim_of(&next).unwrap_or(if k == 0 {
                                     Rim::A
                                 } else {
@@ -4678,7 +6097,7 @@ impl March<'_, '_> {
                     // (the seed within `NEAR` coincidences of the chord, the step's end short
                     // of the rim) is this walk's own: the exit at it ends the arc there
                     // (row PF2811: a ridge mitre's ask stalled 3e-5 short of its corner seed).
-                    if s.used && !self.met.contains(&i) {
+                    if s.taken() && !self.met.contains(&i) {
                         return Err(stalled(s.point, h));
                     }
                     self.use_seed(i);
@@ -4951,6 +6370,8 @@ impl March<'_, '_> {
         let sin = t.cross(rim).length() / (rl * tl);
         let mut best: Option<(f64, usize)> = None;
         for (i, s) in self.seeds.iter().enumerate() {
+            // One set aside is no exit either: this rule moves the arc's end to the seed, and
+            // nothing shows the curve gets there (row PF8658).
             if s.used || s.rim.is_none() {
                 continue;
             }
@@ -4984,7 +6405,9 @@ impl March<'_, '_> {
                 break;
             }
             let d = (s.point - e.p).length();
-            if d <= r && best.is_none_or(|(b, j)| d < b || (d == b && i < j)) {
+            if self.is_one((s.point, s.uv), e)
+                && best.is_none_or(|(b, j)| d < b || (d == b && i < j))
+            {
                 best = Some((d, i));
             }
         }
@@ -5081,7 +6504,7 @@ impl March<'_, '_> {
     /// step between two near-parallel curves of the intersection (two walls' offsets meeting
     /// near tangentially, their normal curvatures small) is not taken from one to the other.
     /// The span's cubic Hermite and its pcurves' (the vertices' uv velocities), read at the
-    /// pin's inner samples ([`sampled::span_reading`]) within the bars the sampled span
+    /// pin's inner samples, in each piece of the walls ([`sampled::span_reading`]), within the bars the sampled span
     /// certificate takes. The certified rule steps by the curvature bounds alone: its spans
     /// are proved afterwards.
     fn span_reads(&self, a: &State, fa: &Frame, b: &State, fb: &Frame, sign: f64) -> bool {
@@ -5105,14 +6528,15 @@ impl March<'_, '_> {
             Point2::new(x, y)
         };
         let [pa, pb] = &pc;
-        let mut points = [(a.p, a.uv); sampled::SPAN_POINTS];
-        for (i, pt) in points.iter_mut().enumerate().skip(1) {
-            // usize to f64: a point's index, exact
-            #[allow(clippy::cast_precision_loss)]
-            let t = i as f64 / (sampled::SPAN_POINTS - 1) as f64;
-            *pt = (c.point(t), self.clamp([bez(pa, t), bez(pb, t)]));
-        }
-        sampled::span_reading(&points, [self.side(0).s, self.side(1).s]).is_some_and(|r| {
+        let at = |s: f64| {
+            if s <= 0.0 {
+                (a.p, a.uv)
+            } else {
+                (c.point(s), self.clamp([bez(pa, s), bez(pb, s)]))
+            }
+        };
+        let walls = [self.side(0).s, self.side(1).s];
+        sampled::span_reading(at, walls, Some(sign), self.tol).is_some_and(|r| {
             r.on.iter().all(|&o| o <= certify::RESIDUAL * self.tol)
                 && r.dist <= certify::DISTANCE * self.tol
         })
@@ -5366,7 +6790,7 @@ impl March<'_, '_> {
         let looped = runs
             .iter()
             .any(|r| matches!((r.start, r.end), (Cut::Node(a), Cut::Node(b)) if a == b));
-        let back = self.closing(last.verts.last(), f);
+        let back = self.closed_on(last.verts.last(), f);
         if away
             && !looped
             && back.uv != f.uv
@@ -5387,18 +6811,56 @@ impl March<'_, '_> {
             );
             return runs;
         }
+        // The first run's points are the start's own here (`away`), or the join is refused.
+        let from = last.verts.last().copied();
+        let verts: Vec<Vert> = first
+            .verts
+            .into_iter()
+            .map(|v| {
+                if away {
+                    v
+                } else {
+                    self.closed_on(from.as_ref(), v)
+                }
+            })
+            .collect();
         if let Some(last) = runs.last_mut() {
-            last.verts.extend(first.verts);
+            last.verts.extend(verts);
             last.end = first.end;
         }
         runs
     }
 
+    /// [`Self::closing`]'s vertex as an open run's end at a seam node: where a seam the start is
+    /// only near was read as met, its point is the middle of the two surfaces' there, as a walk's
+    /// is that was moved across two seams at once ([`Self::across_seam`]).
+    fn closed_on(&self, last: Option<&Vert>, f: Vert) -> Vert {
+        let mut v = self.closing(last, f);
+        let near = [(0, 0), (0, 1), (1, 0), (1, 1)]
+            .into_iter()
+            .any(|(k, axis)| {
+                let (sd, x) = (self.side(k), coord(&f.uv, k, axis));
+                coord(&v.uv, k, axis) != x && x != sd.lo(axis) && x != sd.hi(axis)
+            });
+        if near && let Some(st) = self.state(v.uv) {
+            v.p = st.p;
+        }
+        v
+    }
+
     /// The first vertex `f` of a closed run again as its last, after `last`: where `f` lies
     /// on a periodic seam, on the seam's side nearer `last`, so the closing span does not
     /// cross the whole period in uv.
+    ///
+    /// A start as near a seam as a chord meets a seed ([`Self::uv_tol`]) is on it. The two
+    /// surfaces may have seams a resolution apart, and the start lie on the one and just past the
+    /// other: the last chord meets the start and the loop is closed before the walk is moved
+    /// across that other seam (row PF8339, the two bevels of a slit torus turned 0.001 degrees).
+    /// It is the one crossing [`Self::seams_beside`] makes of two such seams ahead. What the end
+    /// is moved by is in the span's certificate, as there.
     fn closing(&self, last: Option<&Vert>, mut f: Vert) -> Vert {
         let Some(l) = last else { return f };
+        let at = f.uv;
         for k in 0..2 {
             let sd = self.side(k);
             for axis in 0..2 {
@@ -5407,15 +6869,15 @@ impl March<'_, '_> {
                 }
                 let (lo, hi) = (sd.lo(axis), sd.hi(axis));
                 let (x, from) = (coord(&f.uv, k, axis), coord(&l.uv, k, axis));
-                let other = if x == lo {
-                    hi
-                } else if x == hi {
-                    lo
-                } else {
+                // Half a period or less from `last`: the span crosses no seam.
+                if (x - from).abs() <= 0.5 * (hi - lo) {
                     continue;
-                };
-                if (other - from).abs() < (x - from).abs() {
-                    set_coord(&mut f.uv, k, axis, other);
+                }
+                let near = self.state(at).map_or(0.0, |st| self.uv_tol(&st, k, axis));
+                if x - lo <= near {
+                    set_coord(&mut f.uv, k, axis, hi);
+                } else if hi - x <= near {
+                    set_coord(&mut f.uv, k, axis, lo);
                 }
             }
         }
@@ -5579,6 +7041,17 @@ fn assemble(
 
 /// An extent edge: the surface (0 or 1) and the axis across it.
 type ExtentEdge = (usize, usize);
+
+/// How far [`March::touches_beside`] looks to either side of a parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sides {
+    /// To the first touch, the lower side of a step first.
+    First,
+    /// Through the first step that holds a touch, on both sides of it.
+    Step,
+    /// To the first touch on each side.
+    Each,
+}
 
 /// Where an exit lands on a curve of `March::along` (`March::along_node`).
 struct AlongNode {
@@ -6014,7 +7487,8 @@ mod node_way_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let st = m.state([Point2::new(0.0, 0.0); 2]).unwrap();
         let (dirs, _) = null_directions(&st).unwrap();
         let up = unit(ey + ex * q1);
@@ -6099,7 +7573,8 @@ mod node_way_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let on_seam = Point2::new(core::f64::consts::TAU, 0.0);
         let st = m.state([on_seam, Point2::new(sn, c - cs)]).unwrap();
         let fr = frame(&st).unwrap();
@@ -6160,7 +7635,8 @@ mod node_way_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let st = m.state([Point2::new(0.0, 0.0); 2]).unwrap();
         let d = Vec3::new(1.0, 0.0, 0.0);
         m.way_past([&up, &down], &st, d, (0, 0), start)
@@ -6221,7 +7697,8 @@ mod node_way_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let st = m
             .state([Point2::new(0.0, 0.0), Point2::new(off, 0.0)])
             .unwrap();
@@ -6349,7 +7826,8 @@ mod strip_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         let width = tol / s;
         let ask = |v: f64| [Point2::new(5.0, v), Point2::new(5.0, v * c)];
         let fresh = |v: f64| {
@@ -6429,7 +7907,8 @@ mod strip_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         m.rule = rule;
         let vert = |p: Point3, uv: Point2, t: Vec3| Vert {
             p,
@@ -6513,6 +7992,79 @@ mod strip_tests {
         assert_eq!(ends([-0.1, 0.1], 0.0), None);
         // under Prove the arc goes on
         assert_eq!(between([-0.9, 0.1], [0.3, 0.1, 0.0], Rule::CERTIFIED), None);
+    }
+
+    /// Row PF7452: a last step of 6 over the side between its two touches. The arc ends at the one
+    /// on the side it came from, whichever is nearer its exit, whichever way the side is written.
+    #[test]
+    fn a_step_out_between_two_touches_ends_at_the_one_the_arc_came_by() {
+        const TOL: f64 = 1e-5;
+        const K: f64 = 1.0 / 2048.0;
+        let ended = |dir: f64, roots: [f64; 2], from: f64| {
+            let ku = || KnotVector::new(2, vec![-8.0, -8.0, -8.0, 8.0, 8.0, 8.0]).unwrap();
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
+            let xs = [-8.0, 0.0, 8.0].map(|u| dir * u);
+            let qs = bernstein([-8.0, 8.0], |u| (dir * u - roots[0]) * (dir * u - roots[1]));
+            let sheet = |k: f64| {
+                let row = |(x, q): (f64, f64)| [[x, 0.0, 0.0], [x, 2.0, 2.0 * k * q]];
+                let net = Net::new(3, 2, xs.into_iter().zip(qs).flat_map(row).collect()).unwrap();
+                let s = NurbsSurface::new(ku(), kv.clone(), net, None).unwrap();
+                Surface::Nurbs(Arc::new(s))
+            };
+            let (floor, wall) = (sheet(0.0), sheet(K));
+            let e = Extent2d::from_bounds(-8.0, 0.0, 8.0, 2.0).unwrap();
+            let side = NurbsCurve::new(ku(), xs.map(|x| [x, 0.0, 0.0]).to_vec(), None).unwrap();
+            let foot =
+                Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+            let along = [Along {
+                curve: &Curve::Nurbs(Arc::new(side)),
+                over: Extent1d::new(-8.0, 8.0).unwrap(),
+                pcurves: &[foot.clone(), foot],
+                strip: Some((0, RimSide::VLow)),
+                aim: None,
+            }];
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let res = Resolution::new(Length::from_mm(TOL)).unwrap().approx().mm();
+            let mut m = March::new(
+                [&floor, &wall],
+                [&e, &e],
+                &along,
+                TOL,
+                res,
+                None,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            let way = Vec3::new(-from, -1.0, 0.0);
+            let last = Vert {
+                p: Point3::new(from, 1.0, 0.0),
+                uv: [Point2::new(dir * from, 1.0); 2],
+                t: way * (1.0 / way.length()),
+                vel: [Vec2::new(0.0, 0.0); 2],
+                node: None,
+                arrive: None,
+                sided: false,
+                limited: None,
+            };
+            let t = last.t;
+            let exit = m.state([Point2::new(0.0, 0.0); 2]).unwrap();
+            m.curve_end(&[last], &exit, t, 6.0).unwrap().unwrap().0.p.x
+        };
+        for dir in [1.0, -1.0] {
+            // both touches in one step of the search, then the other in an earlier one
+            for (roots, from, want) in [
+                ([-3.8, 3.8], -4.2, -3.8),
+                ([-3.8, 3.8], 4.2, 3.8),
+                ([-3.8, 1.5], -4.2, -3.8),
+                ([-1.5, 3.8], 4.2, 3.8),
+                // the only touch, ahead
+                ([-7.0, 1.5], -4.2, 1.5),
+            ] {
+                let x = ended(dir, roots, from);
+                assert!((x - want).abs() < 1e-9, "{x}, not {want}, written {dir}");
+            }
+        }
     }
 
     /// PF7392: a touch exactly at the end of the side, which the search's first step is clamped to,
@@ -6697,6 +8249,209 @@ mod seam_close_tests {
                         last = Some(x);
                     }
                 }
+            }
+        }
+    }
+
+    /// Row PF9141: the plane `z = 0` through the centre of a sphere of radius 5 whose axis leans,
+    /// its extent one turn from `from`, so that the sphere's knot at 0 or at 1 lies `4e-14` of a
+    /// turn inside the seam the loop is seeded on. The end beside the knot is put on it, and the
+    /// loop's other end was put on the same line, a turn away from where it stands: the last span
+    /// ran the whole turn back, and was split to the resolution under the sampled rule.
+    #[test]
+    fn a_loop_from_a_seam_a_rounding_off_a_knot_goes_round_once() {
+        let x = Vec3::new(1.0, 0.2, 0.0);
+        let lean = Frame::new(Point3::ORIGIN, Vec3::new(0.3, -0.4, 0.86), x).unwrap();
+        let ball = Sphere::new(lean, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let ball = Surface::Sphere(ball);
+        let level = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+        let ex = Vec3::from(level.x());
+        let ey = Vec3::from(level.z()).cross(ex);
+        let level = Surface::Plane(Plane::new(level));
+        let flat = Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap();
+        for from in [0.0, -4e-14, 4e-14] {
+            let turn = Extent2d::from_bounds(from, 0.0, from + 1.0, 1.0).unwrap();
+            // where the seam's meridian, from the pole below to the one above, is level
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if ball.point(Point2::new(from, mid)).z < 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let on = Point2::new(from, 0.5 * (lo + hi));
+            let at = ball.point(on);
+            let foot = {
+                let v = at - Point3::ORIGIN;
+                Point2::new(v.dot(ex), v.dot(ey))
+            };
+            for rule in [Rule::SAMPLED, Rule::CERTIFIED] {
+                let seed = Seed::found(at, [foot, on], super::super::loops::Site::Interior);
+                // 119 steps round, each span tested once or twice
+                let mut budget = Budget::new(2_000);
+                let got = march(
+                    [&level, &ball],
+                    [&flat, &turn],
+                    &[seed],
+                    &[],
+                    &[],
+                    &[],
+                    1e-5,
+                    1e-9,
+                    Some(Length::from_mm(1e-6)),
+                    None,
+                    false,
+                    rule,
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("from {from:e}: {e:?}"));
+                let (mut long, mut gone) = (0.0, 0.0);
+                for b in &got.branches {
+                    let mut ks = b.curve.knots().to_vec();
+                    ks.dedup();
+                    let p = |t: f64| {
+                        let [x, y, z] = b.curve.point(t, Approach::Above).unwrap();
+                        Point3::new(x, y, z)
+                    };
+                    for w in ks.windows(2) {
+                        long += p(w[0]).distance(p(w[1]));
+                        gone += (b.pcurves[1].point(w[1]).x - b.pcurves[1].point(w[0]).x).abs();
+                    }
+                }
+                let once = 10.0 * core::f64::consts::PI;
+                assert!((gone - 1.0).abs() < 1e-9, "from {from:e}: {gone} turns");
+                assert!(
+                    long < once + 1e-6 && long > 0.99 * once,
+                    "from {from:e}: {long}"
+                );
+            }
+        }
+    }
+
+    /// Row PF8339: a cylinder and a cone about one axis cross in a circle of radius 10, their
+    /// seams `gap` apart along it. The loop is seeded on the cylinder's seam, just before the
+    /// cone's or just past it. Just past, the walk met its start again before it was moved across
+    /// the cone's seam, and the closing span crossed the cone's whole period.
+    #[test]
+    fn a_loop_seeded_beside_two_seams_is_closed_across_both() {
+        let mm = Length::from_mm;
+        // a cylinder's `u` is the length round it
+        let once = 20.0 * core::f64::consts::PI;
+        let round = Extent2d::from_bounds(0.0, -2.0, once, 2.0).unwrap();
+        // a cone's `u` is in turns
+        let turn = Extent2d::from_bounds(0.0, -2.0, 1.0, 2.0).unwrap();
+        let net = |s: Surface, e: &Extent2d| Surface::Nurbs(Arc::new(s.to_nurbs(e).unwrap()));
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let about = |a: f64| {
+            let (sn, cs) = scx_num::fmath::sin_cos(a);
+            Frame::new(Point3::ORIGIN, z, Vec3::new(cs, sn, 0.0)).unwrap()
+        };
+        let wall = scx_surface::Cylinder::new(about(0.0), mm(10.0), Sense::Forward).unwrap();
+        let wall = net(Surface::Cylinder(wall), &round);
+        let tol = 1e-5;
+        for gap in [-9e-6, -1e-6, 0.0, 1e-6, 9e-6] {
+            let a = core::f64::consts::FRAC_PI_4;
+            let cone = scx_surface::Cone::new(about(gap / 10.0), mm(10.0), a, Sense::Forward);
+            let cone = net(Surface::Cone(cone.unwrap()), &turn);
+            let on = |s: &Surface, u: f64, v: f64| s.point(Point2::new(u, v));
+            let at = on(&wall, 0.0, 0.0);
+            // the start's place on the cone, past its seam by `-gap` or a turn on from there
+            let (end, by) = if gap > 0.0 { (1.0, -1e-7) } else { (0.0, 1e-7) };
+            let step = on(&cone, end + by, 0.0).distance(on(&cone, end, 0.0));
+            let u = end + by * gap.abs() / step;
+            assert!(on(&cone, u, 0.0).distance(at) < 1e-8, "{gap:e}");
+            for swap in [false, true] {
+                let mut extents = [&round, &turn];
+                let (mut pair, mut uv) =
+                    ([&wall, &cone], [Point2::new(0.0, 0.0), Point2::new(u, 0.0)]);
+                if swap {
+                    pair.reverse();
+                    uv.reverse();
+                    extents.reverse();
+                }
+                let seed = Seed::found(at, uv, super::super::loops::Site::Interior);
+                let got = march(
+                    pair,
+                    extents,
+                    &[seed],
+                    &[],
+                    &[],
+                    &[],
+                    tol,
+                    1e-9,
+                    None,
+                    None,
+                    false,
+                    Rule::SAMPLED,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("gap {gap:e} swap {swap}: {e:?}"));
+                let mut long = 0.0;
+                for b in &got.branches {
+                    let mut ks = b.curve.knots().to_vec();
+                    ks.dedup();
+                    let p = |t: f64| {
+                        let [x, y, z] = b.curve.point(t, Approach::Above).unwrap();
+                        Point3::new(x, y, z)
+                    };
+                    for w in ks.windows(2) {
+                        long += p(w[0]).distance(p(w[1]));
+                        for s in [0.0, 0.3, 0.5, 0.8] {
+                            let t = w[0] + s * (w[1] - w[0]);
+                            let q = p(t);
+                            assert!(
+                                (scx_num::fmath::hypot(q.x, q.y) - 10.0).abs() < tol
+                                    && q.z.abs() < tol,
+                                "{q:?}"
+                            );
+                            for (c, sf) in b.pcurves.iter().zip(pair) {
+                                assert!(sf.point(c.point(t)).distance(q) < 4.0 * tol, "{t} {q:?}");
+                            }
+                        }
+                    }
+                }
+                for b in &got.branches {
+                    // each end, the last knot's among them: both images within their stated bounds
+                    // of the curve, and the curve at its node within the coincidence
+                    let d = b.curve.domain();
+                    for (t, side, last) in [
+                        (d.min(), Approach::Above, false),
+                        (d.max(), Approach::Below, true),
+                    ] {
+                        let [x, y, z] = b.curve.point(t, side).unwrap();
+                        let q = Point3::new(x, y, z);
+                        let round = scx_num::fmath::hypot(x, y) - 10.0;
+                        assert!(round.abs() < tol && z.abs() < tol, "gap {gap:e}: {q:?}");
+                        for ((c, sf), on) in
+                            b.pcurves.iter().zip(pair).zip(&b.certificate.on_surface)
+                        {
+                            let off = sf.point(c.point(t)).distance(q);
+                            let within = match on {
+                                OnSurface::Exact => 0.0,
+                                OnSurface::Within(l) => l.mm(),
+                            };
+                            let what = format!("gap {gap:e} swap {swap} at {t}: {off:e}");
+                            assert!(off <= within + 1e-12, "{what} past {within:e}");
+                        }
+                        if let Ends::Open { start, end } = b.ends {
+                            let End::Node(n) = (if last { end } else { start }) else {
+                                panic!("gap {gap:e} swap {swap}: {:?}", b.ends);
+                            };
+                            let node = got.nodes[n];
+                            assert_eq!(node.kind, NodeKind::Seam);
+                            assert!(node.point.distance(q) < tol, "gap {gap:e} swap {swap}");
+                        }
+                    }
+                }
+                // less the sag of the chords
+                assert!(
+                    long < once + 1e-4 && long > 0.98 * once,
+                    "gap {gap:e}: {long}"
+                );
             }
         }
     }
@@ -7105,47 +8860,31 @@ mod node_tests {
         Vec3::new(c, s, 0.0)
     }
 
-    /// Both orders of the pair give `want` degrees (or no direction).
-    fn gives(a: &Surface, b: &Surface, along: f64, within: f64, want: Option<f64>) {
+    /// Both orders of the pair have a branch along `want` degrees, either way (or none at all).
+    fn gives(a: &Surface, b: &Surface, want: Option<f64>) {
         for s in [[a, b], [b, a]] {
-            let got = node_direction(s, AT, ABOVE, heading(along), within);
-            match (got, want) {
+            match (node_branches(s, AT, ABOVE), want) {
                 (None, None) => {}
-                (Some(d), Some(w)) => {
-                    assert!((d - heading(w)).length() < 1e-8, "{along}: {d:?}, not {w}");
+                (Some(dirs), Some(w)) => {
+                    let off = dirs.map(|d| d.cross(heading(w)).length());
+                    assert!(off[0].min(off[1]) < 1e-8, "{dirs:?}, not {w}");
                 }
-                _ => panic!("{along}: {got:?}, not {want:?}"),
+                (got, _) => panic!("{got:?}, not {want:?}"),
             }
         }
     }
 
     /// A floor and `z = x y` cross along the two axes, on neither of which the relative form
-    /// has a square term (row PF6450): each axis is found from 10 degrees off it.
+    /// has a square term (row PF6450): both axes are found.
     #[test]
     fn a_node_whose_branches_are_the_axes_has_both() {
         let (floor, saddle) = (graph(0.0, 0.0, 0.0), graph(0.0, 1.0, 0.0));
-        for want in [0.0, 90.0, 180.0, 270.0] {
-            for off in [-10.0, 10.0] {
-                gives(&floor, &saddle, want + off, 0.0, Some(want));
+        for want in [0.0, 90.0] {
+            gives(&floor, &saddle, Some(want));
+            // the same at any size of the forms
+            for size in [1e-100, 1e100] {
+                gives(&floor, &graph(0.0, size, 0.0), Some(want));
             }
-        }
-        // the same at any size of the forms
-        for size in [1e-100, 1e100] {
-            gives(&floor, &graph(0.0, size, 0.0), 10.0, 0.0, Some(0.0));
-        }
-    }
-
-    /// `z = y^2 - tan^2(10 deg) x^2` meets the floor along two lines 10 degrees to each side
-    /// of the x axis: from along the axis neither is nearer, and from a degree to a side the
-    /// one on that side is, unless the heading is not known to a degree.
-    #[test]
-    fn a_node_is_left_open_between_two_branches_as_near() {
-        let t = scx_num::fmath::tan(10.0_f64.to_radians());
-        let (floor, saddle) = (graph(0.0, 0.0, 0.0), graph(-t * t, 0.0, 1.0));
-        gives(&floor, &saddle, 0.0, 0.0, None);
-        for side in [-1.0, 1.0] {
-            gives(&floor, &saddle, side, 1e-3, Some(10.0 * side));
-            gives(&floor, &saddle, side, 2.0_f64.to_radians(), None);
         }
     }
 
@@ -7166,7 +8905,8 @@ mod node_tests {
         at: [Point2; 2],
     ) -> Vec<(Vec3, Result<Option<State>, SsiError>)> {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut m = March::new([a, b], [ea, eb], &[], 1e-5, 1e-5, None, &mut budget, &stop);
+        let mut m =
+            March::new([a, b], [ea, eb], &[], 1e-5, 1e-5, None, &mut budget, &stop).unwrap();
         let st = m.state(at).unwrap();
         let (dirs, _) = null_directions(&st).unwrap();
         m.nodes.push(NodeRec {
@@ -7220,7 +8960,7 @@ mod node_tests {
         for (eb, arms) in [(eb, 4), (half, 2)] {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let (s, e) = ([&ring, &ball], [&ea, &eb]);
-            let mut m = March::new(s, e, &[], 1e-5, 1e-5, None, &mut budget, &stop);
+            let mut m = March::new(s, e, &[], 1e-5, 1e-5, None, &mut budget, &stop).unwrap();
             assert!(!m.rule.samples());
             let st = m.state(at).unwrap();
             let (dirs, _) = null_directions(&st).unwrap();
@@ -7310,7 +9050,7 @@ mod node_tests {
             ] {
                 for far in [1.48, 1.6, 1.95] {
                     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                    let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+                    let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
                     m.hmax = 1024.0 * far * r;
                     m.nodes.push(NodeRec {
                         point: Point3::new(0.0, 0.0, 10.0),
@@ -7429,6 +9169,7 @@ mod node_tests {
                         rim: Some(rim),
                         end: true,
                         used: false,
+                        aside: false,
                     }
                 });
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -7437,7 +9178,7 @@ mod node_tests {
                 } else {
                     ([&floor, &saddle], [&cut, &whole])
                 };
-                let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+                let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
                 m.seeds = seeds.collect();
                 m.by_x = (0..m.seeds.len()).collect();
                 m.nodes.push(NodeRec {
@@ -7495,7 +9236,7 @@ mod node_tests {
                 ([&saddle, &floor], [&whole, &cut]),
             ] {
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+                let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
                 m.nodes.push(NodeRec {
                     point: Point3::new(0.0, 0.0, 0.0),
                     uv: AT,
@@ -7530,7 +9271,7 @@ mod node_tests {
             ([&near, &bowl], [&whole, &cut]),
         ] {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+            let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
             m.nodes.push(NodeRec {
                 point: Point3::new(0.0, 0.0, 0.0),
                 uv: AT,
@@ -7683,7 +9424,7 @@ mod node_tests {
             ([flat, round], [&cut, &whole], [AT[0], here])
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+        let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
         assert_eq!(m.side(usize::from(!swap)).seam, [true, false]);
         m.nodes.push(NodeRec {
             point: Point3::new(0.0, 0.0, 0.0),
@@ -7816,7 +9557,7 @@ mod node_tests {
                 let back = Point2::new((1.0 - leaves) * long, -floor * long);
                 for seeded in [false, true] {
                     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                    let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+                    let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop).unwrap();
                     m.hmax = long;
                     if seeded {
                         m.seeds.push(SeedRec {
@@ -7825,6 +9566,7 @@ mod node_tests {
                             rim: Some(if swap { Rim::B } else { Rim::A }),
                             end: true,
                             used: false,
+                            aside: false,
                         });
                         m.by_x = vec![0];
                     }
@@ -7894,8 +9636,8 @@ mod node_tests {
         let near = by(4.0 * f64::EPSILON);
         let jets = [&bowl, &near].map(|s| Eval::of(s, AT[0], ABOVE[0]).unwrap());
         assert!(branches(&State::new(AT, &jets)).is_some());
-        gives(&bowl, &near, 40.0, 0.0, None);
-        gives(&bowl, &by(1e-6), 40.0, 0.0, Some(45.0));
+        gives(&bowl, &near, None);
+        gives(&bowl, &by(1e-6), Some(45.0));
     }
 }
 
@@ -7981,6 +9723,181 @@ mod start_tests {
             &mut Budget::unlimited(),
             &Stop::new(),
         )
+    }
+
+    /// A walk along the line `y = 0` that comes to a seed set aside beside a found end takes it: the
+    /// seed is on this walk's own curve, and on no end (row PF8658). One an arc already holds still
+    /// stops the walk: the curve would be traced twice.
+    #[test]
+    fn a_walk_takes_a_seed_that_was_only_set_aside() {
+        let s = floor_and_wall([0.0; 3]);
+        let whole = [
+            Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap(),
+            Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap(),
+        ];
+        for aside in [true, false] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut m = March::new(
+                [&s[0], &s[1]],
+                [&whole[0], &whole[1]],
+                &[],
+                TOL,
+                TOL,
+                None,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            // The start, the seed on the way, and the two ends on the rims.
+            for (x, used, aside) in [
+                (0.3, true, false),
+                (0.6, true, aside),
+                (0.0, false, false),
+                (1.0, false, false),
+            ] {
+                let uv = [Point2::new(x, 0.0); 2];
+                let st = m.state(uv).unwrap();
+                m.seeds.push(SeedRec {
+                    point: st.p,
+                    uv,
+                    rim: m.seed_rim(&st),
+                    end: false,
+                    used,
+                    aside,
+                });
+            }
+            m.by_x = vec![2, 0, 1, 3];
+            let st = m.state([Point2::new(0.3, 0.0); 2]).unwrap();
+            let on = f64::copysign(1.0, frame(&st).unwrap().t.x);
+            let got = m.walk(st, on, Cut::Start, Some(0), None, &[]);
+            if aside {
+                let to = got.unwrap().last().unwrap().verts.last().unwrap().p.x;
+                assert!((to - 1.0).abs() < 1e-9, "{to}");
+                assert!(m.seeds[1].taken() && !m.seeds[1].aside);
+            } else {
+                match got {
+                    Err(SsiError::Stalled { at, .. }) => assert!((at.x - 0.6).abs() < 1e-9),
+                    Err(e) => panic!("{e:?}"),
+                    Ok(_) => panic!("a second arc over a seed an arc holds"),
+                }
+            }
+        }
+    }
+
+    /// A bilinear sheet over `x` by `y`, its `uv` its `x` and `y`, `z` at its corners (`x` slower).
+    fn sheet(x: [f64; 2], y: [f64; 2], z: [f64; 4]) -> Surface {
+        let kv = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let at = [(x[0], y[0]), (x[0], y[1]), (x[1], y[0]), (x[1], y[1])];
+        let net = at.iter().zip(z).map(|(&(x, y), z)| [x, y, z]).collect();
+        let net = Net::new(2, 2, net).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(kv(x), kv(y), net, None).unwrap(),
+        ))
+    }
+
+    /// The floor cut at `y = 0`, met by `z = (y + x / 1000) / 100`: their line leaves the floor at the
+    /// origin, a thousandth off its rim's way. A seed set aside on the line a thousandth *before* that,
+    /// within the rim's reach and on the line to rounding, is no end of it: the arc leaves at the origin
+    /// and does not go back to the seed (row PF8658).
+    #[test]
+    fn an_exit_does_not_go_back_to_a_seed_set_aside() {
+        let slope = |x: f64, y: f64| 0.01 * (y + 0.001 * x);
+        let floor = sheet([-1.0, 1.0], [0.0, 1.0], [0.0; 4]);
+        let across = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].map(|(x, y)| slope(x, y));
+        let across = sheet([-1.0, 1.0], [-1.0, 1.0], across);
+        let cut = Extent2d::from_bounds(-1.0, 0.0, 1.0, 1.0).unwrap();
+        let whole = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut m = March::new(
+            [&floor, &across],
+            [&cut, &whole],
+            &[],
+            TOL,
+            TOL,
+            None,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        m.rule = Rule::SAMPLED.at_starts();
+        for (x, aside) in [(-0.01, false), (-0.001, true)] {
+            let uv = [Point2::new(x, -0.001 * x); 2];
+            let st = m.state(uv).unwrap();
+            m.seeds.push(SeedRec {
+                point: st.p,
+                uv,
+                rim: m.seed_rim(&st),
+                end: false,
+                used: true,
+                aside,
+            });
+        }
+        m.by_x = vec![0, 1];
+        assert!(m.seeds[1].rim.is_some(), "the seed is on the rim");
+        let st = m.state(m.seeds[0].uv).unwrap();
+        let on = f64::copysign(1.0, frame(&st).unwrap().t.x);
+        let runs = m.walk(st, on, Cut::Start, Some(0), None, &[]).unwrap();
+        let to = runs.last().unwrap().verts.last().unwrap().p;
+        assert!((to - Point3::ORIGIN).length() < 1e-9, "{to:?}");
+        assert!(m.seeds[1].aside, "no walk ended at it");
+    }
+
+    /// The floor and a shallow saddle `z = x y / 500`, which touch at the origin and cross along both
+    /// axes. The curve along `x` is walked into the touch from its two rims; the seed a thousandth up
+    /// the other one is then set aside, within a found end's reach. The walk from the seed half way
+    /// up passes it on its way in, and the curve along `y` is whole. The debt for having set it aside
+    /// stays (row PF8658).
+    #[test]
+    fn a_seed_set_aside_and_walked_over_is_still_owed() {
+        let (span, c) = ([-1.0, 1.0], 0.002);
+        let floor = sheet(span, span, [0.0; 4]);
+        let saddle = sheet(span, span, [c, -c, -c, c]);
+        let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let end = TouchEnd {
+            point: Point3::ORIGIN,
+            uv: [Point2::new(0.0, 0.0); 2],
+            err: TOL,
+            by: TOL,
+            held: 0.0,
+            chart: None,
+            sheets: None,
+            crossed: 0,
+            owes: false,
+            bend: None,
+            along: None,
+        };
+        let seeds = [[-1.0, 0.0], [1.0, 0.0], [0.0, 1e-3], [0.0, 0.5]].map(|[x, y]| {
+            let uv = [Point2::new(x, y); 2];
+            Seed::found(Point3::new(x, y, 0.0), uv, Site::Interior)
+        });
+        let got = march(
+            [&floor, &saddle],
+            [&e, &e],
+            &seeds,
+            &[],
+            &[],
+            &[end],
+            TOL,
+            TOL,
+            None,
+            None,
+            false,
+            Rule::SAMPLED.at_starts(),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let ends = |b: &Branch| {
+            let (lo, hi) = b.curve.knot_vector().ends();
+            [lo, hi].map(|t| b.curve.point(t, Approach::Above).unwrap())
+        };
+        let up = got.branches.iter().map(ends).any(|e| {
+            let (lo, hi) = (e[0][1].min(e[1][1]), e[0][1].max(e[1][1]));
+            lo.abs() < 1e-5 && (hi - 1.0).abs() < 1e-9
+        });
+        assert!(up, "the curve up `y` is not whole");
+        assert!(got.found_end);
     }
 
     /// The line `y = 0` from one start in its middle: it leaves the floor at both ends where no
@@ -8109,5 +10026,117 @@ mod start_tests {
         let got = run([out(1.0), out(0.4)]);
         assert_eq!((got.branches.len(), got.fruitless.len()), (1, 0));
         assert_eq!(refused_at(&got, &[]), None);
+    }
+}
+
+#[cfg(test)]
+mod sliver_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+    use super::*;
+    use scx_num::fmath::sin_cos;
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::{Cylinder, Plane};
+
+    /// The run of vertices near the angles `at` on the unit circle a cylinder and a plane meet in, each
+    /// found from where the surfaces stand its second number apart, certified under `rule`. The
+    /// cylinder has a knot line at the quarter turn.
+    fn certified(rule: Rule, at_angles: &[(f64, f64)]) -> Vec<Vert> {
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let at = |h: f64| Frame::new(Point3::new(0.0, 0.0, h), z, x).unwrap();
+        let wall = Cylinder::new(at(-1.0), Length::from_mm(1.0), Sense::Forward).unwrap();
+        let (wall, flat) = (Surface::Cylinder(wall), Surface::Plane(Plane::new(at(0.0))));
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let over_wall = Extent2d::from_bounds(0.0, 0.0, 2.0 * quarter, 2.0).unwrap();
+        let over_flat = Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut m = March::new(
+            [&wall, &flat],
+            [&over_wall, &over_flat],
+            &[],
+            6.25e-7,
+            1e-5,
+            None,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let found = |m: &mut March<'_, '_>, angle: f64, gap: f64| {
+            let (s, c) = sin_cos(angle);
+            let fix = Fix::Plane {
+                x0: Point3::new(c, s, 0.0),
+                n: Vec3::new(-s, c, 0.0),
+            };
+            let uv = [Point2::new(angle, 1.0 + gap), Point2::new(c, s)];
+            let Corr::Done(st) = m.correct(uv, fix) else {
+                panic!("no point at {angle}");
+            };
+            let fr = frame(&st).unwrap();
+            March::vert(&st, &fr, if fr.t.x < 0.0 { 1.0 } else { -1.0 })
+        };
+        m.rule = rule;
+        let run = at_angles
+            .iter()
+            .map(|&(angle, gap)| found(&mut m, angle, gap));
+        let run = run.collect();
+        m.certify(run, false).unwrap().0
+    }
+
+    /// A run on the unit circle a cylinder and a plane meet in, one of its vertices 1e-4 short of
+    /// the cylinder's knot line at a quarter turn, or past it, found from where the surfaces stand
+    /// 1.5e-7 apart, within the corrector's bar (row PF8847). The line's cut takes that vertex's
+    /// place: every span proves and bends as the circle does, by 1 (45 beside that vertex where
+    /// it stays). A vertex 0.02 off the line stays beside the cut.
+    #[test]
+    fn a_vertex_a_sliver_off_a_knot_line_gives_way_to_the_cut() {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        for (off, spans) in [(-1e-4, 2), (1e-4, 2), (-0.02, 3), (0.02, 3)] {
+            let run = certified(
+                Rule::CERTIFIED,
+                &[
+                    (quarter - 0.05, 0.0),
+                    (quarter + off, 1.5e-7),
+                    (quarter + 0.05, 0.0),
+                ],
+            );
+            assert_eq!(run.len(), spans + 1, "off {off}");
+            assert!(
+                run.iter().any(|v| v.uv[0].x.to_bits() == quarter.to_bits()),
+                "off {off}: no vertex on the line"
+            );
+            for w in run.windows(2) {
+                let l = span_length(w[0].p, w[0].t, w[1].p, w[1].arriving().t);
+                let span = Hermite::new(w[0].p, w[0].t, w[1].p, w[1].arriving().t);
+                for end in [0.0, 1.0] {
+                    let bend = span.derivs(end).1.length() / (l * l);
+                    assert!((bend - 1.0).abs() < 1e-2, "off {off}: {bend} at {end}");
+                }
+            }
+        }
+    }
+
+    /// The span run on to the cut is proved again, not taken as it was (row PF8847, t2 1295G): with a
+    /// vertex 0.0007 off the quarter turn and a far end the span beyond just reaches, that span no longer
+    /// passes once it starts at the cut and is split, on either side and under either rule.
+    #[test]
+    fn a_span_run_on_to_a_knot_line_s_cut_is_split_where_it_no_longer_passes() {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        for (rule, far) in [(Rule::CERTIFIED, 0.0845), (Rule::SAMPLED, 0.1155)] {
+            for side in [1.0, -1.0] {
+                let near = quarter + side * 0.0007;
+                let mut at = [
+                    (quarter - side * 0.025, 0.0),
+                    (near, 0.0),
+                    (quarter + side * far, 0.0),
+                ];
+                at.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let alone = certified(rule, if side > 0.0 { &at[1..] } else { &at[..2] });
+                assert_eq!(alone.len(), 2, "far {far}, side {side}: passes alone");
+                let run = certified(rule, &at);
+                let angles: Vec<f64> = run.iter().map(|v| v.uv[0].x).collect();
+                assert_eq!(angles.len(), 4, "far {far}, side {side}: {angles:?}");
+                assert!(angles.iter().any(|a| a.to_bits() == quarter.to_bits()));
+                assert!(angles.iter().all(|a| (a - near).abs() > 1e-4), "{angles:?}");
+            }
+        }
     }
 }

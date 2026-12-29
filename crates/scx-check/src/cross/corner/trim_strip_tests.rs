@@ -153,6 +153,10 @@ fn upright(stand: Stand, corners: &[[f64; 3]], mm: f64) -> (Brep, VertexId) {
 }
 
 fn ball(body: &Brep, tip: VertexId) -> Local {
+    ball_with(body, tip, REACH, &mut KeptCorners::default())
+}
+
+fn ball_with(body: &Brep, tip: VertexId, allowed: f64, kept: &mut KeptCorners) -> Local {
     let faces: Vec<Face<'_>> = body.faces().collect();
     let (a, b) = (faces[0], faces[1]);
     let (ba, bb) = (
@@ -160,19 +164,127 @@ fn ball(body: &Brep, tip: VertexId) -> Local {
         crate::cross::bounds(b).unwrap(),
     );
     local(
+        kept,
         body,
         [a, b],
         [a.surface(), b.surface()],
         [&ba, &bb],
         tip,
         0.0,
-        REACH,
+        allowed,
         0.0,
         0.0,
         &Trims::of(body, &[]),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
+}
+
+#[test]
+fn a_corner_graph_keeps_its_own_reach() {
+    for far in [false, true] {
+        let stand = Stand {
+            form: Form::Net,
+            far,
+        };
+        let (body, tip) = upright(
+            stand,
+            &[[SIDE, 0.0, 0.2 * SIDE], [SIDE, 0.0, SIDE], [0.0, 0.0, SIDE]],
+            REACH,
+        );
+        let mut kept = KeptCorners::default();
+        let read = |allowed, memo: &mut KeptCorners| {
+            let Local::Ball { r, inner, .. } = ball_with(&body, tip, allowed, memo) else {
+                panic!("missing ball");
+            };
+            (r.to_bits(), inner.to_bits())
+        };
+        let first = read(REACH, &mut kept);
+        assert_eq!(kept.graphs.len(), 2);
+        let inputs = |m: &KeptCorners| m.graphs.values().map(|g| g.inputs).collect::<Vec<_>>();
+        let original = inputs(&kept);
+        assert_eq!(first, read(REACH, &mut kept));
+        assert_eq!(
+            read(2.0 * REACH, &mut kept),
+            read(2.0 * REACH, &mut KeptCorners::default())
+        );
+        assert_ne!(inputs(&kept), original);
+        assert_eq!(first, read(REACH, &mut kept));
+        assert_eq!(inputs(&kept), original);
+    }
+}
+
+/// A kept answer is handed out only where every part of its key is the one asked: with a wrong
+/// answer kept in its place, the ball is lost; with any one part changed as well, it is read
+/// afresh and is the ball of a fresh memo.
+#[test]
+fn a_kept_answer_is_read_only_under_its_whole_key() {
+    let stand = Stand {
+        form: Form::Net,
+        far: true,
+    };
+    let (body, tip) = upright(
+        stand,
+        &[[SIDE, 0.0, 0.2 * SIDE], [SIDE, 0.0, SIDE], [0.0, 0.0, SIDE]],
+        REACH,
+    );
+    // every digit is printed, so bit for bit
+    let ask = |memo: &mut KeptCorners| format!("{:?}", ball_with(&body, tip, REACH, memo));
+    let fresh = ask(&mut KeptCorners::default());
+    assert!(fresh.starts_with("Ball"), "{fresh}");
+    // The graphs kept wrong, `change` made to each.
+    let graphs = |change: &dyn Fn(&mut KeptGraph)| {
+        let mut memo = KeptCorners::default();
+        ask(&mut memo);
+        assert_eq!(memo.graphs.len(), 2);
+        for g in memo.graphs.values_mut() {
+            let wide = Ivl::new(-1e9, 1e9);
+            g.graph.grad = (wide, wide);
+            change(g);
+        }
+        ask(&mut memo)
+    };
+    assert_ne!(graphs(&|_| {}), fresh);
+    for k in 0..20 {
+        assert_eq!(graphs(&|g| g.inputs[k] ^= 1), fresh, "input {k}");
+    }
+    let copied = |g: &mut KeptGraph| g.net = Arc::new((*g.net).clone());
+    assert_eq!(graphs(&copied), fresh);
+}
+
+/// The same of an edge's kept directions, on a loft whose edges are nets' curves.
+#[test]
+fn kept_directions_are_read_only_under_their_whole_ball() {
+    let doc = Document::default();
+    let text = include_str!("../../../tests/data/loft_tangent_tip.scx.txt");
+    let body = scx_record::read_text(text, &doc, scx_record::Limits::default()).unwrap();
+    let mut seen = 0;
+    for e in body.edges() {
+        let (id, at) = (e.start().id(), e.start().point());
+        let mut memo = KeptCorners::default();
+        let Some(fresh) = memo.directions(e, id, true, at, 0.1) else {
+            continue;
+        };
+        if memo.ends.is_empty() {
+            continue;
+        }
+        seen += 1;
+        let mut kept = |k: Option<usize>| {
+            for d in memo.ends.values_mut() {
+                d.ball = [at.x, at.y, at.z, 0.1].map(f64::to_bits);
+                d.directions.clear();
+                if let Some(k) = k {
+                    d.ball[k] ^= 1;
+                }
+            }
+            memo.directions(e, id, true, at, 0.1).unwrap()
+        };
+        assert!(kept(None).is_empty());
+        for k in 0..4 {
+            assert_eq!(kept(Some(k)), fresh, "part {k} of the ball");
+        }
+    }
+    assert!(seen > 0);
 }
 
 /// The square with its low corner `y` off its plane and `low` under the x axis.
@@ -368,5 +480,117 @@ fn a_disc_far_from_the_origin_counts_what_the_feet_are_rounded_by() {
         let grad = (Ivl::from(0.0), Ivl::from(side / 8.0));
         let r = disc_at((grad, lift), allowed, 0.0, &cone);
         assert!(fmath::hypot(r, above) <= allowed, "{r:e}");
+    }
+}
+
+/// A net drawn to a point at the origin, `z = -bend x^2` over the triangle `|y| <= 0.3 x`,
+/// `x <= out`, beside a flat triangle on `x < 0` on the plane `z = lean x`: they share the
+/// origin alone, and no other edge of either comes near it.
+fn drawn_to_a_point(bend: f64, out: f64, lean: f64) -> (Brep, VertexId) {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let mut d = Draft::new();
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let mut vertex = |x: f64, y: f64, z: f64| {
+        let p = Point3::new(x, y, z);
+        (d.add_vertex(VertexRecord::new(p)).unwrap(), p)
+    };
+    let tip = vertex(0.0, 0.0, 0.0);
+    let (wide, low) = (0.3 * out, -bend * out * out);
+    let ends = [vertex(out, -wide, low), vertex(out, wide, low)];
+    let back = [vertex(-1.0, 0.5, -lean), vertex(-1.0, -0.5, -lean)];
+    let rows = [
+        [[0.0; 3]; 2],
+        [[0.5 * out, -0.5 * wide, 0.0], [0.5 * out, 0.5 * wide, 0.0]],
+        [[out, -wide, low], [out, wide, low]],
+    ];
+    let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let round = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = Net::new(3, 2, rows.iter().flatten().copied().collect()).unwrap();
+    let net = NurbsSurface::new(along.clone(), round, points, None).unwrap();
+    let side = |k: usize| {
+        let points = rows.iter().map(|r| r[k]).collect();
+        let curve = scx_nurbs::NurbsCurve::new(along.clone(), points, None).unwrap();
+        Curve::Nurbs(Arc::new(curve))
+    };
+    let line = |a: Point3, b: Point3| Curve::Line(Line::new(a, b - a).unwrap());
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let mut edge =
+        |shape: EdgeShape, ends: [VertexId; 2]| d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+    let mut curved = |curve: Curve, ends: [VertexId; 2]| {
+        let interval = whole;
+        edge(EdgeShape::Curve { curve, interval }, ends)
+    };
+    let [e0, e1] = ends;
+    let [b0, b1] = back;
+    let on_net = [
+        curved(side(0), [tip.0, e0.0]),
+        curved(line(e0.1, e1.1), [e0.0, e1.0]),
+        curved(side(1), [tip.0, e1.0]),
+    ];
+    let flat = [
+        curved(line(tip.1, b0.1), [tip.0, b0.0]),
+        curved(line(b0.1, b1.1), [b0.0, b1.0]),
+        curved(line(b1.1, tip.1), [b1.0, tip.0]),
+    ];
+    let point = edge(EdgeShape::Collapsed, [tip.0; 2]);
+    let used = |id: EdgeId, sense: Sense, a: Point2, b: Point2| {
+        let curve = Curve2::Line(Line2::new(a, b - a).unwrap());
+        EdgeUse::new(
+            id,
+            sense,
+            UseGeom::Pcurve {
+                curve,
+                interval: whole,
+            },
+        )
+    };
+    let at = Point2::new;
+    let net_loop = vec![
+        used(on_net[0], Sense::Forward, at(0.0, 0.0), at(1.0, 0.0)),
+        used(on_net[1], Sense::Forward, at(1.0, 0.0), at(1.0, 1.0)),
+        used(on_net[2], Sense::Reversed, at(0.0, 1.0), at(1.0, 1.0)),
+        used(point, Sense::Forward, at(0.0, 1.0), at(0.0, 0.0)),
+    ];
+    let root = (1.0 + lean * lean).sqrt();
+    let frame = Frame::from_axes(tip.1, Vec3::Y, Vec3::new(-lean / root, 0.0, 1.0 / root)).unwrap();
+    let plane = Plane::new(frame);
+    let foot = |p: Point3| {
+        let d = p - tip.1;
+        Point2::new(d.dot(*frame.x()), d.dot(*frame.y()))
+    };
+    let turn = [(tip.1, b0.1), (b0.1, b1.1), (b1.1, tip.1)];
+    let flat_loop = flat
+        .iter()
+        .zip(turn)
+        .map(|(&e, (p, q))| used(e, Sense::Forward, foot(p), foot(q)))
+        .collect();
+    for (surface, uses) in [
+        (Surface::Nurbs(Arc::new(net)), net_loop),
+        (Surface::Plane(plane), flat_loop),
+    ] {
+        let loops = vec![LoopRecord::new(uses)];
+        d.add_face(FaceRecord::new(surface, [shell; 2], loops))
+            .unwrap();
+    }
+    let done = d.finish(&Document::default()).map_err(|u| u.cause);
+    (done.unwrap().0, tip.0)
+}
+
+/// The curved face falls 1 to 2 mm below its corner within the ball, so a strip beside its far
+/// edge is bounded by more than the edge is away; in the corner's plane that edge lies 0.7 out,
+/// and the ball, 0.57, is not cut. With the edge 0.5 out the ball ends short of it.
+#[test]
+fn a_steep_pointed_faces_far_edge_cuts_the_ball_by_where_it_lies_in_the_plane() {
+    for bend in [2.0, 5.0, 20.0] {
+        let (body, tip) = drawn_to_a_point(bend, 0.7, 0.1);
+        let Local::Ball { r, .. } = ball(&body, tip) else {
+            panic!("no ball, bend {bend}")
+        };
+        assert!(r > 0.57 && r < 0.7, "{r:e}, bend {bend}");
+        let (body, tip) = drawn_to_a_point(bend, 0.5, 0.1);
+        if let Local::Ball { r, .. } = ball(&body, tip) {
+            assert!(r < 0.5, "{r:e}, bend {bend}");
+        }
     }
 }

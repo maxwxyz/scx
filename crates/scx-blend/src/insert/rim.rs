@@ -333,7 +333,7 @@ pub(super) fn over(
     let recognition = budget.used();
     let removed = cx
         .metered(&mut budget, |cx| {
-            scx_local::delete_faces(b, &belt.into_iter().collect::<Vec<_>>(), cx)
+            scx_local::delete_picks_alone(b, &belt.into_iter().collect::<Vec<_>>(), cx)
         })
         .map_err(|cause| match cause {
             scx_local::LocalError::Stopped => InsertError::Stopped,
@@ -429,6 +429,14 @@ pub(super) fn over(
         }
     }
     first.made.retain(|m| last.done.body.face(m.face).is_some());
+    // the corners the arcs were are gone from `b`, and the restoring rounds' are the first's
+    first.corners = crate::made_corner::joined(
+        first.corners,
+        last.corners,
+        &first.done.changes,
+        &last.done.changes,
+        &last.done.body,
+    );
     first.done = removed.kind().then(first.done).then(last.done);
     first.done.report.work = first.done.report.work.saturating_add(recognition);
     for (f, src) in &mut first.done.changes.faces.created {
@@ -446,6 +454,5 @@ pub(super) fn over(
             first.made.push(m.clone());
         }
     }
-    first.fills.extend(last.fills);
     Ok(Some(first))
 }

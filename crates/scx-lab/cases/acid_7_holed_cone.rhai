@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-// Acid test 7, stage 6 (PF7688). The shape is from the CAD acid tests of
+// Acid test 7, stages 1 to 6 (PF7688); the point `final` is the whole test. The shape is from the CAD acid tests of
 // github.com/theironchef/cad-acid-tests (Apache-2.0), made here again from its plain dimensions.
 //
 // The shape: a cone frustum, radius 100 at z 0 to 40 at z 200.
@@ -22,9 +22,9 @@
 //   holes + draft + pocket        288349.172 +- 0.1   (the lining 85476.453 of it)
 //   holes + draft + rounds        202861.602 +- 0.5   (the smallest body refused before PF7688)
 //   the same + pocket             288338.055 +- 0.55  (the acid test's own stage 6)
-// Not derived: holes, no draft (both kernels 212722.801).
+//   holes, no draft               212722.801 +- 0.01   (the grown holes just break the void's rim)
 
-describe("acid_7_holed_cone", "Acid test 7: a cone with six holes, drafted until the holes break its top rim, the outline rounded, shelled 2 from below. Fails today: wall with nurbs on (PF7834)");
+describe("acid_7_holed_cone", "Acid test 7: a cone with six holes, drafted until the holes break its top rim, the outline rounded, shelled 2 from below.");
 
 let lean   = choice("lean", "18_deg", ["18_deg", "none"]);
 let rounds = choice("rounds", "no", ["yes", "no"]);     // on the drafted body only
@@ -66,7 +66,8 @@ if lean != "none" {
                 picks.push([32.0 * cos_deg(a) + 5.0 * cos_deg(b), 32.0 * sin_deg(a) + 5.0 * sin_deg(b), H]);
             }
         }
-        // PF6007: with nurbs on and a seam `one_inside`, scx builds four faces more than the pin
+        // a seam `one_inside`: 27 faces, which is right (PF9139, PF6007), for the pin's 28; 32 with nurbs on under
+        // Prove (PF9138)
         out = round(out, edges_at(picks), 0.5);
         expect(out, #{ check: "clean" });
         show(out);
@@ -78,7 +79,7 @@ if pocket == "yes" {
     show(out);
 }
 if wall > 0.0 {
-    // The rounds build since PF7688. PF7834: with nurbs on scx refuses here, with the rounds or without.
+    // The rounds build since PF7688, with nurbs on since PF8819.
     out = shell(out, [[80.0, 0.0, 0.0]], wall);
     let solids = if pocket == "yes" { 2 } else { 1 };
     if wall == 2.0 && lean == "18_deg" {
@@ -86,6 +87,8 @@ if wall > 0.0 {
         let tol = if rounds == "yes" { 0.5 } else { 0.05 };
         if pocket == "yes" { truth += 85476.453; tol += 0.05; }
         expect(out, #{ check: "clean", solids: solids, volume: [truth, tol] });
+    } else if wall == 2.0 && pocket == "no" {
+        expect(out, #{ check: "clean", solids: solids, volume: [212722.801, 0.01] });
     } else {
         expect(out, #{ check: "clean", solids: solids });
     }

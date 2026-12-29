@@ -50,9 +50,11 @@
 //!   nearest the first loop's.
 
 use core::fmt;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, AngleWave2, BoostLine2, Circle, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
@@ -67,17 +69,18 @@ use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{Ended, FitError};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Closest, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
-    PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
-    flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap, pcurve_edge_gap_then,
-    pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_of_projection, pcurve_seen_gap,
-    pcurve_standing, rounding_covers_radius, ruling_past_apex, samples_bound_a_turn,
-    spline_off_plane, spline_pcurve, standing_of, standing_rounding,
+    PcurveFitError, PcurveStart, Pole, Short, Sphere, Standing, Surface, SurfaceKind,
+    curve_surface_gap, flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap,
+    pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_net_proof,
+    pcurve_of_projection, pcurve_seen_gap, pcurve_standing, pcurve_standing_from,
+    rounding_covers_radius, ruling_past_apex, samples_bound_a_turn, spline_off_plane,
+    spline_pcurve, standing_of, standing_rounding,
 };
 
 use crate::check::{dog_legs, jumps};
@@ -85,7 +88,7 @@ use crate::document::Document;
 use crate::draft::Draft;
 use crate::error::Absent;
 use crate::id::{EdgeId, FaceId};
-use crate::op::Raise;
+use crate::op::{Raise, afresh, of_pcurve_gap};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::use_proof::{OnSurface, UseProof};
 
@@ -358,7 +361,7 @@ impl fmt::Display for PcurveWriteError {
             ),
             Self::Gap { edge, cause } => write!(
                 f,
-                "edge {edge}: the gap of its projected pcurve has no certified bound: {cause}"
+                "edge {edge}: how far its projected pcurve stands off it is not found: {cause}"
             ),
             Self::PastReach { edge, gap } => write!(
                 f,
@@ -403,9 +406,10 @@ impl Draft {
         let EdgeShape::Curve { curve, interval } = view.shape()? else {
             return None;
         };
-        let re = reach(off_surfaces(view.accuracy()), res.zone().mm());
+        let own = off_surfaces(view.accuracy());
+        let re = reach(own, res.zone().mm());
         let cause = pcurve_standing(curve, surface, *interval, res).err()?;
-        match refusal(edge, cause, re) {
+        match refusal_alone(edge, cause, (curve, surface, *interval), (own, re)) {
             PcurveWriteError::OffSurface { miss, .. } => Some(miss),
             _ => None,
         }
@@ -551,6 +555,44 @@ impl Draft {
                 u.bound = b;
             }
         })
+    }
+
+    /// [`Draft::restate_surface`] for a face whose pcurves need not be exact: what the face's edges
+    /// state of their distance from its surface grows by `by` too. A record of nothing says "within
+    /// the resolution", which leaves no room to grow, and to call it `by` would be less than the
+    /// truth. So every use must state its bound, and an edge that states no accuracy stays so only
+    /// where each of its uses here is still within `zone`, the body's resolution (row `PF9058`).
+    ///
+    /// `None`, with nothing changed, where that does not hold, and as [`Draft::restate_surface`].
+    #[must_use]
+    pub fn recut_surface(
+        &mut self,
+        face: FaceId,
+        surface: Surface,
+        by: f64,
+        zone: Length,
+    ) -> Option<()> {
+        let mut edges: BTreeMap<EdgeId, Option<Arc<Recorded>>> = BTreeMap::new();
+        if by > 0.0 {
+            for u in self.face(face)?.record().loops.iter().flat_map(|l| &l.uses) {
+                let stated = |r: Option<&Recorded>| r.and_then(Recorded::stated).is_some();
+                let bound = u.bound.as_deref().filter(|r| stated(Some(*r)))?;
+                let grown = widened(Some(bound), by)?;
+                let edge = self.edge(u.edge)?.accuracy();
+                if stated(edge) {
+                    edges.insert(u.edge, Some(widened(edge, by)?));
+                } else if grown.acc.length() > zone {
+                    return None;
+                }
+            }
+        }
+        self.restate_surface(face, surface, by)?;
+        for (id, accuracy) in edges {
+            if let Some(g) = self.edge_mut(id) {
+                g.accuracy = accuracy;
+            }
+        }
+        Some(())
     }
 
     /// [`Draft::exact_loops`], resolving only the uses `kept` does not hold already and
@@ -912,7 +954,7 @@ impl Draft {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {
                     u.geom = w.geom;
-                    u.bound = w.bound;
+                    u.bound = afresh(u.bound.as_deref(), w.bound, of_pcurve_gap);
                 }
             }
         })
@@ -1060,19 +1102,12 @@ impl Draft {
                 let gap = certified_gap(&surface, pc, curve, interval, width, budget, stop)
                     .map_err(|cause| PcurveWriteError::Gap { edge, cause })?;
                 let bound = Length::from_mm(gap.upper());
-                let acc = Accuracy::new(bound).ok_or(PcurveWriteError::Gap {
-                    edge,
-                    cause: GapError::NotFinite,
-                })?;
-                lb.push(Some(Arc::new(Recorded {
-                    acc,
-                    basis: Basis::Certified(Cert {
-                        claim: Claim::PcurveOnSurface,
-                        bound,
-                        method: Method::Interval,
-                        reads: Reads::NONE,
-                    }),
-                })));
+                let rec = Recorded::certified(Claim::PcurveOnSurface, Method::Interval, bound)
+                    .ok_or(PcurveWriteError::Gap {
+                        edge,
+                        cause: GapError::NotFinite,
+                    })?;
+                lb.push(Some(Arc::new(rec)));
                 out.push(Projected { edge, gap });
             }
             bounds.push(lb);
@@ -1081,7 +1116,7 @@ impl Draft {
             for ((l, w), b) in rec.loops.iter_mut().zip(written).zip(bounds) {
                 for ((u, w), b) in l.uses.iter_mut().zip(w.uses).zip(b) {
                     u.geom = w.geom;
-                    u.bound = b;
+                    u.bound = afresh(u.bound.as_deref(), b, of_pcurve_gap);
                 }
             }
         })
@@ -1103,10 +1138,41 @@ impl Draft {
         res: Resolution,
         mode: &mut Mode<'_>,
     ) -> Result<ExactLoop, PcurveWriteError> {
-        let mut items = Vec::with_capacity(uses.len());
-        for &(edge, sense) in uses {
-            items.push(self.item(surface, (edge, sense), uses, res, mode)?);
+        // Once round the loop from the first use whose place on the surface is known, each
+        // other use going on from where the one before it ends.
+        let n = uses.len();
+        let first = match &*mode {
+            Mode::Fit(f) => uses.iter().position(|u| f.known(*u).is_some()),
+            _ => None,
+        };
+        let mut items = Vec::with_capacity(n);
+        let mut end: Option<Point2> = None;
+        for &(edge, sense) in uses.iter().cycle().skip(first.unwrap_or(0)).take(n) {
+            if let Mode::Fit(f) = mode {
+                f.from = f.known((edge, sense)).or_else(|| {
+                    let view = self.edge(edge)?;
+                    let EdgeShape::Curve { interval, .. } = view.shape()? else {
+                        return None;
+                    };
+                    let at = match sense {
+                        Sense::Forward => interval.min(),
+                        Sense::Reversed => interval.max(),
+                    };
+                    end.map(|uv| PcurveStart { at, uv })
+                });
+            }
+            let item = self.item(surface, (edge, sense), uses, res, mode)?;
+            // A collapsed edge leaves its pole at any place along it, which says nothing.
+            end = match &item.kind {
+                Kind::Curve { pc, interval, .. } if first.is_some() => {
+                    let [_, end] = use_ends(pc, *interval, sense);
+                    Some(end)
+                }
+                _ => None,
+            };
+            items.push(item);
         }
+        items.rotate_right(first.unwrap_or(0));
         place_items(self, surface, lp, &items, res)
     }
 
@@ -1155,7 +1221,8 @@ impl Draft {
             entity: edge.into(),
         })?;
         let shape = view.shape().ok_or(PcurveWriteError::Pending { edge })?;
-        let re = reach(off_surfaces(view.accuracy()), zone);
+        let own = off_surfaces(view.accuracy());
+        let re = reach(own, zone);
         let start = match sense {
             Sense::Forward => view.start(),
             Sense::Reversed => view.end(),
@@ -1169,16 +1236,13 @@ impl Draft {
         let given = match &*mode {
             Mode::Fit(f) => f
                 .given
-                .iter()
-                .find(|g| g.edge == edge && g.sense == sense)
-                .cloned(),
+                .get(&(edge, sense == Sense::Forward))
+                .map(|&g| g.clone()),
             _ => None,
         };
-        // A given use that states no length and only owes a proof still owes it where its exact
-        // form is written afresh with nothing to record (row PF8087).
-        let debt = (given.as_ref())
-            .and_then(|g| g.bound.clone())
-            .filter(|r| r.stated().is_none());
+        // What a given use owes beside its pcurve's own gap it owes in any form (rows PF8087,
+        // PF8524).
+        let had = given.as_ref().and_then(|g| g.bound.clone());
         // The face's own tolerance, the pin's tau_f of Edge test 13: a given trim is held to
         // the edge's reach plus it ([`given_bound`]); the zone where the caller states none.
         let face = match &*mode {
@@ -1219,7 +1283,11 @@ impl Draft {
                     )?;
                     (g.pcurve, false, bound, None)
                 } else {
-                    let mut exact = pcurve_standing(curve, surface, interval, res);
+                    let from = match &*mode {
+                        Mode::Fit(f) => f.from,
+                        _ => None,
+                    };
+                    let mut exact = pcurve_standing_from(curve, surface, interval, from, res);
                     // An exact chart form ending at a pole whose angle turns there (a weld's
                     // circle cut beside a pole, PF3997): the body's check reads it as a
                     // dog-leg (`DogLeg`), so it is no exact form; a fit holds its `u` over the
@@ -1350,13 +1418,31 @@ impl Draft {
                         ) => {
                             let within = Length::from_mm(*within);
                             let pc = pcurve_of_projection(curve, surface, interval, res, within)
-                                .map_err(|cause| refusal(edge, cause, re))?;
+                                .map_err(|cause| {
+                                    refusal_alone(
+                                        edge,
+                                        cause,
+                                        (curve, surface, interval),
+                                        (own, re),
+                                    )
+                                })?;
                             (pc, true, None, None)
                         }
                         (Err(cause), Mode::Fit(fitter)) => {
                             // Only what the exact writer would call `NeedsFit` is fitted.
-                            let PcurveWriteError::NeedsFit { .. } = refusal(edge, cause, re) else {
-                                return Err(refusal(edge, cause, re));
+                            // An edge fitted here before was near then.
+                            let near = fitter.done.contains_key(&edge)
+                                || is_near(
+                                    &cause,
+                                    (curve, surface, interval),
+                                    (own, re),
+                                    fitter.budget,
+                                    fitter.stop,
+                                )
+                                .map_err(|cause| PcurveWriteError::Fit { edge, cause })?;
+                            let refused = refusal(edge, cause, near);
+                            let PcurveWriteError::NeedsFit { .. } = refused else {
+                                return Err(refused);
                             };
                             if let Some(g) = given {
                                 let bound = given_bound(
@@ -1393,7 +1479,8 @@ impl Draft {
                                 // surface's near circle (a sphere's meridian off it by more
                                 // than `NEAR` and less than the tolerance; PF2899: a ball's
                                 // seam on a ball 5.6e-6 beside it, whose fit runs into the
-                                // pole).
+                                // pole). So too a copy of a revolution's generator beside it
+                                // (PF8463: a spindle's seam on its twin slid 5e-6).
                                 // Any other curve has no form the exact writer did not
                                 // try. Either form is taken only on its certified gap.
                                 let exact = match cause {
@@ -1408,12 +1495,37 @@ impl Draft {
                                         flat_projection,
                                     ),
                                     PcurveError::NoClosedForm { .. }
-                                        if matches!(curve, Curve::Circle(_)) =>
+                                        if matches!(
+                                            (curve, surface),
+                                            (Curve::Nurbs(_), Surface::Sphere(_))
+                                        ) =>
+                                    {
+                                        // No circle of the ball is near it, so what its
+                                        // neighbours do at its ends is not asked.
+                                        let vertex = [view.start(), view.end()].map(|v| {
+                                            v.map(|v| (v.point(), reach(v.accuracy(), zone)))
+                                        });
+                                        let c = (curve, surface, interval);
+                                        fitter.ended_at_pole(edge, c, res, target, vertex).map_err(
+                                            |cause| PcurveWriteError::Fit { edge, cause },
+                                        )?
+                                    }
+                                    PcurveError::NoClosedForm { .. }
+                                        if matches!(curve, Curve::Circle(_))
+                                            || matches!(surface, Surface::Procedural(_)) =>
                                     {
                                         let vertex = [view.start(), view.end()].map(|v| {
                                             v.map(|v| (v.point(), reach(v.accuracy(), zone)))
                                         });
                                         let [a, b] = vertex;
+                                        // The scan reads every use of the loop: a unit each 64, so that an
+                                        // ordinary loop's work is as it was.
+                                        fitter.budget.charge(uses.len() as u64 / 64).map_err(
+                                            |x| PcurveWriteError::Fit {
+                                                edge,
+                                                cause: FitCause::Exhausted(x),
+                                            },
+                                        )?;
                                         let [before, after] = self.neighbours_ends(uses, edge);
                                         let held = [
                                             Held {
@@ -1425,12 +1537,18 @@ impl Draft {
                                                 next: after,
                                             },
                                         ];
-                                        fitter
+                                        let c = (curve, surface, interval);
+                                        match fitter
                                             .near(edge, curve, surface, interval, target, &held)
-                                            .or_else(|| {
-                                                let c = (curve, surface, interval);
-                                                fitter.ended_at_pole(edge, c, res, target, vertex)
-                                            })
+                                        {
+                                            Some(found) => Some(found),
+                                            None => fitter
+                                                .ended_at_pole(edge, c, res, target, vertex)
+                                                .map_err(|cause| PcurveWriteError::Fit {
+                                                    edge,
+                                                    cause,
+                                                })?,
+                                        }
                                     }
                                     _ => None,
                                 };
@@ -1443,10 +1561,17 @@ impl Draft {
                                 (f.pc, false, f.recorded, f.proof)
                             }
                         }
-                        (Err(cause), _) => return Err(refusal(edge, cause, re)),
+                        (Err(cause), _) => {
+                            return Err(refusal_alone(
+                                edge,
+                                cause,
+                                (curve, surface, interval),
+                                (own, re),
+                            ));
+                        }
                     }
                 };
-                let bound = bound.or(debt);
+                let bound = afresh(had.as_deref(), bound, of_pcurve_gap);
                 Kind::Curve {
                     pc,
                     interval,
@@ -1477,6 +1602,7 @@ impl Draft {
                             (Surface::Nurbs(n), Some((p, rv))) => net_pole(n, p, zone + re + rv),
                             _ => None,
                         }),
+                        bound: afresh(had.as_deref(), None, of_pcurve_gap),
                     },
                 }
             }
@@ -1617,7 +1743,7 @@ fn place_items(
                     ends,
                 )
             }
-            Kind::Collapsed { pole } => {
+            Kind::Collapsed { pole, .. } => {
                 let Some((start, _)) = at else {
                     return Err(PcurveWriteError::NoCurveUse { lp });
                 };
@@ -1766,9 +1892,8 @@ fn place_items(
             _ => false,
         };
         let mut u = EdgeUse::new(item.edge, item.sense, geom);
-        if let Kind::Curve { bound, .. } = &item.kind {
-            u.bound.clone_from(bound);
-        }
+        let (Kind::Curve { bound, .. } | Kind::Collapsed { bound, .. }) = &item.kind;
+        u.bound.clone_from(bound);
         // One moved across a seam inferred from the net's closure (no period of the surface's
         // own) is proved against its edge over its whole interval ([`seam_moved_bound`]). The
         // use is kept, so its new record is written over the old one keeping any mark the old
@@ -2153,7 +2278,9 @@ fn common_ends(
 /// `to`: its geometry, its ends and how far its image moved ([`lifted`]). `Some(None)` where
 /// there is nothing to move; `None` where the move cannot be written or bounded. A stub of a
 /// span at that end goes first ([`without_end_stub`], within the `zone`), where that changes the
-/// curve by no more than the move does.
+/// curve by no more than the move does; and so does one at the other end where the move reaches
+/// it, since [`end_moved`] then cuts the curve there too (row PF9058: a use ending 8e-15 past a
+/// knot kept that much of a span).
 #[allow(clippy::option_option)]
 fn end_move(
     surface: &Surface,
@@ -2169,11 +2296,22 @@ fn end_move(
         return Some(None);
     }
     let t = end_param(over, sense, last);
-    let (whole, off) = without_end_stub(surface, pc, over, t, zone, (to - from).length())?;
-    let pc2 = end_moved(whole.as_ref().unwrap_or(pc), over, sense, last, to)?;
+    let by = (to - from).length();
+    let (near, off) = without_end_stub(surface, pc, over, t, zone, by)?;
+    let near = near.as_ref().unwrap_or(pc);
+    let far = end_param(over, sense, !last);
+    let (both, more) = if let Curve2::Nurbs(n) = near
+        && ramp_end(n, t, far).is_none()
+    {
+        without_end_stub(surface, near, over, far, zone, by)?
+    } else {
+        (None, 0.0)
+    };
+    let pc2 = end_moved(both.as_ref().unwrap_or(near), over, sense, last, to)?;
     // The curve without its stub stands within `off` of `pc`, and its end moves by at most `off`
     // more than `pc`'s would.
-    let off = Ivl::from(off).add_ulp(Ivl::from(off));
+    let off = Ivl::from(off).add_ulp(Ivl::from(more));
+    let off = off.add_ulp(off);
     let grown = |d: f64| off.add_ulp(Ivl::from(d.abs())).hi;
     let d = to - from;
     let by = lifted(surface, pc, &pc2, over, Vec2::new(grown(d.x), grown(d.y)))?;
@@ -2306,6 +2444,20 @@ fn clamped_end(n: &NurbsCurve<2>, t: f64) -> Option<usize> {
     }
 }
 
+/// The knot where a move of `n`'s end at `t` falls off to none ([`end_moved`]): the second from
+/// `t`, towards the use's other end `far`; `None` where that is no nearer than `far`.
+fn ramp_end(n: &NurbsCurve<2>, t: f64, far: f64) -> Option<f64> {
+    let kv = n.knot_vector();
+    let second = if far < t {
+        let inward = kv.breakpoints_down_from(t).map(|(k, _)| k);
+        inward.filter(|&k| k < t).nth(1)
+    } else {
+        let inward = kv.breakpoints_from(t).map(|(k, _)| k);
+        inward.filter(|&k| k > t).nth(1)
+    };
+    second.filter(|k| (k - t).abs() < (far - t).abs())
+}
+
 /// `pc` with the end [`movable`] names moved to `to`, the same over `over` elsewhere as far
 /// as the kind allows: a line turned about its other end over the same parameters (each
 /// point moves by its share of the move), a NURBS curve's end control point moved and the
@@ -2335,26 +2487,12 @@ fn end_moved(pc: &Curve2, over: Extent1d, sense: Sense, last: bool, to: Point2) 
             // point stays; where that end is no clamped end even so (an unclamped domain end),
             // the end control point moves alone, as before.
             let far = if below { over.min() } else { over.max() };
-            let next = if below {
-                n.knot_vector()
-                    .breakpoints_down_from(t)
-                    .map(|(k, _)| k)
-                    .filter(|&k| k < t)
-                    .nth(1)
+            let (n, reach) = if let Some(k) = ramp_end(&n, t, far) {
+                (n, Some(k))
             } else {
-                n.knot_vector()
-                    .breakpoints_from(t)
-                    .map(|(k, _)| k)
-                    .filter(|&k| k > t)
-                    .nth(1)
-            };
-            let (n, reach) = match next {
-                Some(k) if (k - t).abs() < (far - t).abs() => (n, Some(k)),
-                _ => {
-                    let cut = cut_at(&n, far, !below)?;
-                    let held = clamped_end(&cut, far).is_some();
-                    (cut, held.then_some(far))
-                }
+                let cut = cut_at(&n, far, !below)?;
+                let held = clamped_end(&cut, far).is_some();
+                (cut, held.then_some(far))
             };
             let i = clamped_end(&n, t)?;
             let mut points = n.points().to_vec();
@@ -2396,27 +2534,35 @@ fn end_moved(pc: &Curve2, over: Extent1d, sense: Sense, last: bool, to: Point2) 
 /// the image moves by at most `|S_u| |d_u| + |S_v| |d_v|` with the partials enclosed over
 /// that box. `None` where the surface's partials have no enclosure there.
 fn lifted(surface: &Surface, pc: &Curve2, pc2: &Curve2, over: Extent1d, d: Vec2) -> Option<f64> {
-    let pts: Vec<Point2> = match (pc, pc2) {
-        (Curve2::Nurbs(a), Curve2::Nurbs(b)) => a
-            .points()
-            .iter()
-            .chain(b.points())
-            .map(|&[x, y]| Point2::new(x, y))
-            .collect(),
-        _ => [over.min(), over.max()]
-            .into_iter()
-            .flat_map(|t| [pc.point(t), pc2.point(t)])
-            .collect(),
-    };
-    let jet = surface.jet1_over(Extent2d::hull(pts)?)?;
-    let size = |v: scx_num::vector3d::Vec3<Ivl>| {
+    let pts = corners(pc, over).into_iter().chain(corners(pc2, over));
+    speeds(surface, Extent2d::hull(pts)?, [d.x.abs(), d.y.abs()])
+}
+
+/// A certified bound (mm) on how far the point of `surface` moves where its parameters move by at
+/// most `by` inside `over`: `|S_u| by_u + |S_v| by_v`, the partials enclosed. `None` where they have
+/// no enclosure there.
+fn speeds(surface: &Surface, over: Extent2d, by: [f64; 2]) -> Option<f64> {
+    let (su, sv) = (surface.jet1_over(over).map(|j| (j.su, j.sv)))
+        .or_else(|| surface.swept_jet_over(over).map(|j| (j.su, j.sv)))?;
+    let size = |v: Vec3<Ivl>| {
         let sq = |c: Ivl| Ivl::from(c.mag()).mul_ulp(Ivl::from(c.mag()));
         sq(v.x).add_ulp(sq(v.y)).add_ulp(sq(v.z)).sqrt()
     };
-    let by = size(jet.su)
-        .mul_ulp(Ivl::from(d.x.abs()))
-        .add_ulp(size(jet.sv).mul_ulp(Ivl::from(d.y.abs())));
+    let by = size(su)
+        .mul_ulp(Ivl::from(by[0]))
+        .add_ulp(size(sv).mul_ulp(Ivl::from(by[1])));
     by.hi.is_finite().then_some(by.hi)
+}
+
+/// Points whose hull `pc` over `over` lies in: a NURBS curve's control points, and the ends of a
+/// line.
+fn corners(pc: &Curve2, over: Extent1d) -> Vec<Point2> {
+    match pc {
+        Curve2::Nurbs(n) => (n.points().iter())
+            .map(|&[x, y]| Point2::new(x, y))
+            .collect(),
+        _ => vec![pc.point(over.min()), pc.point(over.max())],
+    }
 }
 
 /// `bound` grown by `by` (mm), on its own basis: an exact pcurve's (no bound) becomes a
@@ -2564,21 +2710,104 @@ enum Kind {
         proof: Option<Length>,
     },
     /// A collapsed edge; `pole` is the axis the pole's line runs along in uv, when its
-    /// vertex is a pole of the surface.
-    Collapsed { pole: Option<ParamAxis> },
+    /// vertex is a pole of the surface, and `bound` what a given use there still owes.
+    Collapsed {
+        pole: Option<ParamAxis>,
+        bound: Option<Arc<Recorded>>,
+    },
 }
 
-/// The writer's refusal for a pcurve cause on `edge`, whose reach is `re`: a curve near
-/// the surface (within `re`) with no exact pcurve needs a fitted one; one farther leaves it.
-fn refusal(edge: EdgeId, cause: PcurveError, re: f64) -> PcurveWriteError {
+/// The writer's refusal for a pcurve cause on `edge`: a curve near the surface ([`is_near`]) with
+/// no exact pcurve needs a fitted one; one farther leaves it.
+fn refusal(edge: EdgeId, cause: PcurveError, near: bool) -> PcurveWriteError {
     match cause {
         PcurveError::NoClosedForm { .. } | PcurveError::Inexact { .. } => {
             PcurveWriteError::NeedsFit { edge }
         }
-        PcurveError::NotOnSurface { miss, .. } if miss <= re => PcurveWriteError::NeedsFit { edge },
+        PcurveError::NotOnSurface { .. } if near => PcurveWriteError::NeedsFit { edge },
         PcurveError::NotOnSurface { at, miss } => PcurveWriteError::OffSurface { edge, at, miss },
         PcurveError::CrossesPole { at } => PcurveWriteError::CrossesPole { edge, at },
         cause => PcurveWriteError::Pcurve { edge, cause },
+    }
+}
+
+/// [`refusal`] where the caller gives no budget: a gap not proved within [`NEAR_WORK`] is not near.
+fn refusal_alone(
+    edge: EdgeId,
+    cause: PcurveError,
+    of: (&Curve, &Surface, Extent1d),
+    reach: (Option<&Recorded>, f64),
+) -> PcurveWriteError {
+    let mut budget = Budget::new(NEAR_WORK);
+    let near = is_near(&cause, of, reach, &mut budget, &Stop::new());
+    refusal(edge, cause, near.unwrap_or(false))
+}
+
+/// The most points [`is_near`]'s search evaluates; a conic's series on an analytic surface takes a
+/// few dozen.
+const NEAR_WORK: u64 = 4096;
+
+/// Whether `cause` is a curve off `surface` by no more than its edge's reach `re`.
+///
+/// The miss is a rounded sample's. A circle or an ellipse whose edge has no record of its own
+/// (`own`) and whose gap is within the reach by less than a coordinate rounds may read past it, by
+/// no more than [`standing_rounding`]: it is near where its gap is proved within `re` all along
+/// `over` (row PF10536). A record states what its edge is allowed, and no rounding is added to it.
+///
+/// The search is charged to `budget`, at most [`NEAR_WORK`] of it; ended by that ceiling alone, the
+/// miss stands.
+///
+/// perf: one gap search, only for a miss that close to the reach.
+///
+/// # Errors
+///
+/// [`FitCause::Stopped`] and [`FitCause::Exhausted`] where `stop` or `budget` ended the search.
+fn is_near(
+    cause: &PcurveError,
+    (curve, surface, over): (&Curve, &Surface, Extent1d),
+    (own, re): (Option<&Recorded>, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, FitCause> {
+    let PcurveError::NotOnSurface { miss, .. } = *cause else {
+        return Ok(false);
+    };
+    if miss <= re {
+        return Ok(true);
+    }
+    let asked = own.is_none()
+        && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+        && miss <= re + standing_rounding(curve, surface, over);
+    if !asked {
+        return Ok(false);
+    }
+    stop.check().map_err(|_| FitCause::Stopped)?;
+    let left = budget.remaining();
+    let mut work = Budget::new(left.min(NEAR_WORK));
+    let gap = curve_surface_gap(curve, &over, surface, Aim::Against(re), &mut work, stop);
+    let spent = work.remaining() == 0;
+    match gap {
+        Err(GapError::Undecided {
+            why: Short::Exhausted(_),
+            ..
+        }) if spent && left <= NEAR_WORK => {
+            budget.record(work.used());
+            Err(FitCause::Exhausted(Exhausted {
+                limit: budget.limit(),
+            }))
+        }
+        gap => {
+            // The charge the ceiling refused was not worked off.
+            budget.record(work.used().min(work.limit()));
+            match gap {
+                Ok(gap) => Ok(gap.exceeds(re) == Some(false)),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => Err(FitCause::Stopped),
+                Err(_) => Ok(false),
+            }
+        }
     }
 }
 
@@ -3502,7 +3731,7 @@ pub struct Projected {
 
 /// The share of the zone within which two distances of a circle from a pole are one: above the
 /// rounding of a place at a part's size.
-const POLE_ROUNDING: f64 = 1e-5;
+pub(crate) const POLE_ROUNDING: f64 = 1e-5;
 
 /// Whether an end of `curve` over `interval` lies within `reach` of a pole of `surface`
 /// ([`poles`]).
@@ -3561,6 +3790,138 @@ fn circle_to_pole(
     let (x, y) = (c.frame().x().as_vec(), c.frame().y().as_vec());
     let frame = Frame::new(o, z, x * fmath::cos(turn) + y * fmath::sin(turn))?;
     Circle::new(frame, Length::from_mm(to.length()), c.sense()).ok()
+}
+
+/// The spline `curve` of the ball `ball` over `interval`, moved on the ball so that each end within
+/// `zone` of a pole and held to it ([`held_to_pole`]) is at the pole, and an end that is not stays;
+/// `None` where neither end is moved.
+///
+/// Each place `p` moves by `w x (p - o)`, `o` the ball's centre: a turn of the ball to first order,
+/// so the curve stays on the ball, and by no more than its ends do. `w` runs evenly over the
+/// interval from the first end's turn to the last's, read at the control points' own parameters,
+/// and a translation that runs evenly too takes up what that leaves at the two ends.
+///
+/// The curve is not cut to the interval: a section cut a rounding past one of its knots would get
+/// a span that long, over which no fit is proved. So all its control points are read, however short
+/// the interval: only once an end is to be moved, and charged first ([`POLE_WALKS`] units each),
+/// the stop flag read between blocks of them.
+///
+/// # Errors
+///
+/// [`FitCause::Exhausted`] and [`FitCause::Stopped`].
+fn spline_to_poles(
+    curve: &NurbsCurve<3>,
+    ball: &Sphere,
+    interval: Extent1d,
+    zone: f64,
+    held: [Option<(Point3, f64)>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NurbsCurve<3>>, FitCause> {
+    stop.check().map_err(|_| FitCause::Stopped)?;
+    budget.charge(2).map_err(FitCause::Exhausted)?;
+    let Some(ends) = turns_to_poles(curve, ball, interval, zone, held) else {
+        return Ok(None);
+    };
+    let work = POLE_WALKS.saturating_mul(curve.points().len() as u64);
+    budget.charge(work).map_err(FitCause::Exhausted)?;
+    turned_to_poles(curve, ball, interval, &ends, stop)
+}
+
+/// The walks [`turned_to_poles`] takes over a spline's control points: their shares, and the points,
+/// the weights and the knots of each of the two curves it makes.
+const POLE_WALKS: u64 = 7;
+
+/// The control points [`turned_to_poles`] walks between two looks at the stop flag.
+const POLE_POLL: usize = 1024;
+
+/// An end of a spline to be moved: its place on the curve, and the pole it goes to with the turn
+/// that takes it there, where it is to go to one.
+type PoleEnd = ([f64; 3], Option<(Point3, Vec3)>);
+
+/// Which ends of [`spline_to_poles`]' curve are moved; `None` where neither is.
+fn turns_to_poles(
+    curve: &NurbsCurve<3>,
+    ball: &Sphere,
+    interval: Extent1d,
+    zone: f64,
+    held: [Option<(Point3, f64)>; 2],
+) -> Option<[PoleEnd; 2]> {
+    let o = ball.frame().origin();
+    let r2 = ball.radius().mm() * ball.radius().mm();
+    let (lo, hi) = (interval.min(), interval.max());
+    let from = curve.point(lo, Approach::Above).ok()?;
+    let to = curve.point(hi, Approach::Below).ok()?;
+    let ends = [(from, held[0]), (to, held[1])].map(|(own, held)| {
+        let e = Point3::from(own);
+        let turn = (ball.poles().into_iter())
+            .map(|p| (e.distance(p.point), p.point))
+            // One a zone off to rounding is not moved, as in `circle_to_pole`. One a rounding off is:
+            // unlike a circle's, a spline's image there turns half round the pole in that rounding.
+            .filter(|&(off, p)| {
+                off > 0.0
+                    && off <= zone * (1.0 + POLE_ROUNDING)
+                    && held_to_pole(e, held, zone, p)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, p)| (p, (e - o).cross(p - o) / r2));
+        (own, turn)
+    });
+    ends.iter().any(|(_, turn)| turn.is_some()).then_some(ends)
+}
+
+/// [`spline_to_poles`]' curve, its `ends` read; `None` where the moved points make no curve.
+fn turned_to_poles(
+    curve: &NurbsCurve<3>,
+    ball: &Sphere,
+    interval: Extent1d,
+    &[(from, first), (to, last)]: &[PoleEnd; 2],
+    stop: &Stop,
+) -> Result<Option<NurbsCurve<3>>, FitCause> {
+    let o = ball.frame().origin();
+    let (lo, hi) = (interval.min(), interval.max());
+    let (degree, knots) = (curve.degree(), curve.knots());
+    let mut shares = Vec::with_capacity(curve.points().len());
+    for i in 0..curve.points().len() {
+        if i % POLE_POLL == 0 {
+            stop.check().map_err(|_| FitCause::Stopped)?;
+        }
+        let Some((own, n)) = knots
+            .get(i + 1..=i + degree)
+            .zip(u32::try_from(degree).ok())
+        else {
+            return Ok(None);
+        };
+        shares.push((own.iter().sum::<f64>() / f64::from(n) - lo) / (hi - lo));
+    }
+    // The curve with each control point `p`, at the share `s` of the interval, at `to(p, s)`.
+    let moved = |c: &NurbsCurve<3>, to: &dyn Fn(Point3, f64) -> Point3| {
+        let mut points = Vec::with_capacity(shares.len());
+        for (some, at) in c.points().chunks(POLE_POLL).zip(shares.chunks(POLE_POLL)) {
+            stop.check().map_err(|_| FitCause::Stopped)?;
+            points.extend(some.iter().zip(at).map(|(&p, &s)| {
+                let q = to(Point3::from(p), s);
+                [q.x, q.y, q.z]
+            }));
+        }
+        let weights = c.weights().map(<[f64]>::to_vec);
+        Ok(NurbsCurve::new(c.knot_vector().clone(), points, weights).ok())
+    };
+    let even = |[a, b]: [Vec3; 2], s: f64| a * (1.0 - s) + b * s;
+    let turns = [first, last].map(|e| e.map_or(Vec3::ZERO, |(_, turn)| turn));
+    let Some(turned) = moved(curve, &|p, s| p + even(turns, s).cross(p - o))? else {
+        return Ok(None);
+    };
+    let [first, last] = [first, last].map(|e| e.map(|(pole, _)| pole));
+    let miss = |t: f64, side: Approach, own: [f64; 3], pole: Option<Point3>| {
+        let at = turned.point(t, side).ok()?;
+        Some(pole.unwrap_or_else(|| Point3::from(own)) - Point3::from(at))
+    };
+    let left = miss(lo, Approach::Above, from, first).zip(miss(hi, Approach::Below, to, last));
+    let Some(left) = left.map(|(a, b)| [a, b]) else {
+        return Ok(None);
+    };
+    moved(&turned, &|p, s| p + even(left, s))
 }
 
 /// What holds one end of an edge in its loop.
@@ -3643,8 +4004,7 @@ fn turns_beside_pole(
         };
         let end = pc.point(s);
         let jet = surface.jet::<1>(end, [Approach::Above; 2]);
-        let len =
-            |d: Option<scx_num::vector3d::Vec3>| d.map_or(0.0, scx_num::vector3d::Vec3::length);
+        let len = |d: Option<Vec3>| d.map_or(0.0, Vec3::length);
         let speed = len(jet.get(1, 0)).max(len(jet.get(0, 1)));
         if apart(end, own) * speed <= sum {
             return false;
@@ -4070,10 +4430,15 @@ fn whole(gap: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
 }
 
 /// `pc` moved by `m[i]` whole periods along u and v; `None` for a kind that has no exact
-/// move here (one `pcurve_of` gives only on a plane, which has no period). A NURBS
-/// pcurve (a fitted one) moves its control points, exact up to their rounding.
+/// move here (one `pcurve_of` gives only on a plane, which has no period), and for an angle or a
+/// chart's curve whose own turn is not the period ([`one_turn`]). A direction with no period does
+/// not move. A NURBS pcurve (a fitted one) moves its stored points, exact up to their rounding, and
+/// stays as stored along a direction it does not move ([`NurbsCurve::moved`]). A joint of its pieces
+/// that the rounding of its points alone would turn is kept straight, within that rounding
+/// ([`joints_laid`]).
 pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
     let tau = core::f64::consts::TAU;
+    let m = turns_of(m, periods);
     let d = Vec2::new(
         m[0] * periods[0].unwrap_or(0.0),
         m[1] * periods[1].unwrap_or(0.0),
@@ -4102,10 +4467,11 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
         }
         Curve2::AngleLine(a) => {
             // The angle moves by whole turns, the other coordinate by the period itself.
-            let (turns, other) = match a.axis() {
-                AngleAxis::U => (m[0], d.y),
-                AngleAxis::V => (m[1], d.x),
+            let (turns, period, other) = match a.axis() {
+                AngleAxis::U => (m[0], periods[0], d.y),
+                AngleAxis::V => (m[1], periods[1], d.x),
             };
+            one_turn(turns, turn_of(a.arcs()), period)?;
             AngleLine2::new(
                 a.arcs(),
                 a.axis(),
@@ -4138,6 +4504,7 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
             .map(Curve2::BoostLine)
         }
         Curve2::AngleWave(w) => {
+            one_turn(m[0], turn_of(w.arcs()), periods[0])?;
             let (c, s) = w.amplitudes();
             AngleWave2::new(
                 w.arcs(),
@@ -4150,24 +4517,136 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
             .ok()
             .map(Curve2::AngleWave)
         }
-        // The chart's periods are the surface's.
-        Curve2::OnChart(o) => o.shifted(m).ok().map(Curve2::from),
+        Curve2::OnChart(o) => {
+            let own = o.chart().periods();
+            one_turn(m[0], own[0], periods[0])?;
+            one_turn(m[1], own[1], periods[1])?;
+            o.shifted(m).ok().map(Curve2::from)
+        }
         Curve2::Nurbs(n) => {
-            let points = n
-                .points()
-                .iter()
-                .map(|&[x, y]| [x + d.x, y + d.y])
-                .collect();
-            NurbsCurve::new(
-                n.knot_vector().clone(),
-                points,
-                n.weights().map(<[f64]>::to_vec),
-            )
-            .ok()
-            .map(|c| Curve2::Nurbs(Arc::new(c)))
+            let now = n.moved([d.x, d.y]).ok()?;
+            let laid = joints_laid(n, &now, [d.x, d.y]);
+            Some(Curve2::Nurbs(Arc::new(laid.unwrap_or(now))))
         }
         _ => None,
     }
+}
+
+/// `now`, the polynomial `was` moved by `d` point by point, with the legs at each joint of its pieces
+/// (a knot inside the domain, of its degree's multiplicity) in one line again where the rounding of
+/// their stored points is all that turned them.
+///
+/// A point moved nearer 0 keeps the rounding of the place it was made at: a joint made at `u = 1.18`
+/// and moved to 0.18 turns by `8.5e-13` over a leg of `2e-4`, and a trim's certificate reads a
+/// corner (row PF4051). The joint's own point stays, and so does every coordinate not moved. Along
+/// one moved axis the two points beside it are laid on a line through it, each by no more than half
+/// an ulp of its own coordinate as stored in `was` ([`leg_ends`]); where no line does that, the
+/// points are left as moved. Where both axes are moved the one is tried, then the other, each
+/// within its own rounding. `None` where no joint is laid. Below degree 3 a point may be of two
+/// joints' legs, and nothing is laid.
+fn joints_laid(was: &NurbsCurve<2>, now: &NurbsCurve<2>, d: [f64; 2]) -> Option<NurbsCurve<2>> {
+    let p = was.degree();
+    if p < 3 || was.is_rational() {
+        return None;
+    }
+    let mut to = Cow::Borrowed(now.points());
+    let (knots, over) = (was.knots(), was.domain());
+    let mut first = 0;
+    while let Some(&k) = knots.get(first) {
+        let times = knots.iter().skip(first).take_while(|&&x| x == k).count();
+        // the curve at a knot of full multiplicity is the point before its first copy
+        let at = first.checked_sub(1);
+        first += times;
+        let Some(i) = at.filter(|_| times == p && over.min() < k && k < over.max()) else {
+            continue;
+        };
+        let three = |points: &[[f64; 2]]| -> Option<[[f64; 2]; 3]> {
+            points.get(i.checked_sub(1)?..=i + 1)?.try_into().ok()
+        };
+        let (Some(old), Some(new)) = (three(was.points()), three(&to)) else {
+            continue;
+        };
+        let laid = (d[0] != 0.0)
+            .then(|| {
+                leg_ends(
+                    old.map(|[u, _]| u),
+                    new.map(|[u, _]| u),
+                    new.map(|[_, v]| v),
+                )
+            })
+            .flatten()
+            .map(|[a, b]| [[a, new[0][1]], [b, new[2][1]]])
+            .or_else(|| {
+                (d[1] != 0.0)
+                    .then(|| {
+                        leg_ends(
+                            old.map(|[_, v]| v),
+                            new.map(|[_, v]| v),
+                            new.map(|[u, _]| u),
+                        )
+                    })
+                    .flatten()
+                    .map(|[a, b]| [[new[0][0], a], [new[2][0], b]])
+            });
+        let Some([a, b]) = laid else { continue };
+        for (j, q) in [(i - 1, a), (i + 1, b)] {
+            if let Some(at) = to.to_mut().get_mut(j) {
+                *at = q;
+            }
+        }
+    }
+    let Cow::Owned(points) = to else { return None };
+    NurbsCurve::new(was.knot_vector().clone(), points, None).ok()
+}
+
+/// The coordinate along a moved axis of the two points beside a joint that puts them on one line
+/// through it: `old` and `new` the three points' own before the move and after, `other` their
+/// coordinates across, which stay. `None` where no line through the joint is proved to pass both
+/// within half an ulp of their `old` ([`one_line_fits`]; two points as rounded can both be that near
+/// where none does), or where the two as stored are farther from `new` than that; where a leg does
+/// not go across, or the two turn back (no move along the axis lines those up); where the joint is
+/// moved no nearer 0; and where the stored points would turn no less.
+fn leg_ends(old: [f64; 3], new: [f64; 3], other: [f64; 3]) -> Option<[f64; 2]> {
+    let ([_, was, _], [a, m, b], [x, y, z]) = (old, new, other);
+    let nearer = m.abs() < was.abs();
+    let (back, on) = (y - x, z - y);
+    let across = back * on > 0.0;
+    if !nearer || !across {
+        return None;
+    }
+    let half = |x: f64| 0.5 * (x.abs().next_up() - x.abs());
+    let [ha, _, hb] = old.map(half);
+    if !one_line_fits(new, other, [ha, hb]) {
+        return None;
+    }
+    // each leg's slope, and how far its end's rounding lets it turn; the mean weighed by the other's
+    // room is within both rooms wherever any slope is
+    let (sa, sb) = ((m - a) / back, (b - m) / on);
+    let (ra, rb) = (ha / back.abs(), hb / on.abs());
+    let slope = sa + (sb - sa) * (ra / (ra + rb));
+    let (a1, b1) = (m - slope * back, m + slope * on);
+    let within = |x: f64, y: f64, h: f64| Ivl::difference(x, y).mag() <= h;
+    let turn = |a: f64, b: f64| ((m - a) * on - (b - m) * back).abs();
+    (within(a1, a, ha) && within(b1, b, hb) && turn(a1, b1) < turn(a, b)).then_some([a1, b1])
+}
+
+/// Whether a line through the middle one of three points passes the first within `rooms[0]` and the
+/// last within `rooms[1]`, each along the axis of their coordinates `at` with those `other` across
+/// fixed: `|(m - a) on - (b - m) back| <= rooms[0] |on| + rooms[1] |back|` for legs `back` and `on`
+/// that go across the same way. Every difference and product is enclosed; `false` where that does
+/// not settle it.
+fn one_line_fits([a, m, b]: [f64; 3], [x, y, z]: [f64; 3], rooms: [f64; 2]) -> bool {
+    let (back, on) = (Ivl::difference(y, x), Ivl::difference(z, y));
+    if !((back.lo > 0.0 && on.lo > 0.0) || (back.hi < 0.0 && on.hi < 0.0)) {
+        return false;
+    }
+    let size = |x: Ivl| Ivl::new(x.lo.abs().min(x.hi.abs()), x.mag());
+    let [ha, hb] = rooms.map(Ivl::from);
+    let (first, second) = (Ivl::difference(m, a), Ivl::difference(b, m));
+    let off = first.mul_ulp(on).sub_ulp(second.mul_ulp(back)).mag();
+    let room = ha.mul_ulp(size(on)).add_ulp(hb.mul_ulp(size(back))).lo;
+    // (written to refuse: a NaN fits nothing)
+    off <= room
 }
 
 /// The joint from `end` to `start` holds within `budget` (3-D) taken to uv by the
@@ -4188,7 +4667,7 @@ fn joint(
         return Ok(());
     }
     let jet = surface.jet::<1>(end, [Approach::Above; 2]);
-    let len = |d: Option<scx_num::vector3d::Vec3>| d.map_or(0.0, scx_num::vector3d::Vec3::length);
+    let len = |d: Option<Vec3>| d.map_or(0.0, Vec3::length);
     let speed = len(jet.get(1, 0)).max(len(jet.get(0, 1)));
     let allowed = if speed > 0.0 { budget / speed } else { 0.0 };
     if gap <= allowed || crate::check::joint_off_pole(surface, end, start, budget) {
@@ -4239,7 +4718,9 @@ const fn off_pole(e: PcurveWriteError, after_point: bool) -> PcurveWriteError {
 /// only; what is left across it the next joint holds, as after a periodic pole's turn.
 /// Decided from the net before it is written: the part of the iso line from `start` to
 /// `target` is proved within `reach` of one point ([`NurbsSurface::collapsed`], certified on
-/// the control points).
+/// the control points). An offset of a net is one point along that line where the net is and its
+/// normal has one limit there ([`Surface::is_smooth_pole`], row `PF9136`: the net of the next offset
+/// takes these uses as they are).
 fn open_pole(
     surface: &Surface,
     start: Point2,
@@ -4248,19 +4729,62 @@ fn open_pole(
     periods: [Option<f64>; 2],
     run: u32,
 ) -> Option<Vec2> {
-    let Surface::Nurbs(n) = surface else {
-        return None;
+    // the net the line is read on, and which of its parameters run the other way there
+    let (n, [fu, fv], moved) = match surface {
+        Surface::Nurbs(n) => (n, [false; 2], None),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Offset(o) => match o.base() {
+                Surface::Nurbs(n) => (n, o.flip(), Some(o.base())),
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
     };
+    let of = |x: f64, flip: bool| if flip { -x } else { x };
     [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
         let (d, period, range) = match axis {
-            ParamAxis::U => (target.x - start.x, periods[0], [start.x, target.x]),
-            ParamAxis::V => (target.y - start.y, periods[1], [start.y, target.y]),
+            ParamAxis::U => {
+                let range = [start.x, target.x].map(|x| of(x, fu));
+                (target.x - start.x, periods[0], range)
+            }
+            ParamAxis::V => {
+                let range = [start.y, target.y].map(|x| of(x, fv));
+                (target.y - start.y, periods[1], range)
+            }
         };
         if period.is_some() || d == 0.0 || !d.is_finite() {
             return None;
         }
-        if n.collapsed(axis, [start.x, start.y], reach, Some(range)) != Ok(true) {
+        if n.collapsed(axis, [of(start.x, fu), of(start.y, fv)], reach, Some(range)) != Ok(true) {
             return None;
+        }
+        // The base short along the line says nothing of its offset: the side the line runs along has
+        // to be the pole, not one that ends at it.
+        if let Some(base) = moved {
+            let have = n.domain();
+            let (at, [lo, hi], [min, max]) = match axis {
+                ParamAxis::U => (
+                    of(start.y, fv),
+                    [have.y_min(), have.y_max()],
+                    [Boundary::VMin, Boundary::VMax],
+                ),
+                ParamAxis::V => (
+                    of(start.x, fu),
+                    [have.x_min(), have.x_max()],
+                    [Boundary::UMin, Boundary::UMax],
+                ),
+            };
+            let side = if at == lo {
+                min
+            } else if at == hi {
+                max
+            } else {
+                return None;
+            };
+            if base.is_smooth_pole(side) != Ok(true) {
+                return None;
+            }
         }
         let step = d / f64::from(run);
         Some(match axis {
@@ -4559,7 +5083,7 @@ fn unturned(
     let turn = order.clone().position(|k| {
         matches!(
             items.get(k).map(|i| &i.kind),
-            Some(Kind::Collapsed { pole: Some(_) })
+            Some(Kind::Collapsed { pole: Some(_), .. })
         ) && matches!(placed.get(k), Some(Some((_, [s, e]))) if whole(*e - *s, periods) == w)
     })?;
     let mut end = None;
@@ -4770,6 +5294,30 @@ fn nearest_first(loops: &mut [ExactLoop], domain: &UvDomain) -> Result<(), Pcurv
     Ok(())
 }
 
+/// `m` turns along u and v, none in a direction with no period.
+fn turns_of(m: [f64; 2], periods: [Option<f64>; 2]) -> [f64; 2] {
+    let of = |m: f64, p: Option<f64>| p.map_or(0.0, |_| m);
+    [of(m[0], periods[0]), of(m[1], periods[1])]
+}
+
+/// How far a whole turn of the angle moves the parameter of `arcs`; `None` where it does not go round.
+fn turn_of(arcs: Arcs) -> Option<f64> {
+    arcs.is_turn().then(|| arcs.length())
+}
+
+/// How far (at most) `m` turns of a pcurve's own chart, each `own` long, fall from `m` of the
+/// surface's `period`. A pcurve turned about its own angle lands on the surface's next copy only
+/// where the two are one length: `None` where they differ by more than their rounding, or one is
+/// missing, and nothing is moved so.
+fn one_turn(m: f64, own: Option<f64>, period: Option<f64>) -> Option<f64> {
+    if m == 0.0 {
+        return Some(0.0);
+    }
+    let (own, period) = own.zip(period)?;
+    let apart = Ivl::from(own).sub_ulp(Ivl::from(period)).mag();
+    (apart <= READ * period.abs()).then(|| Ivl::from(apart).mul_ulp(Ivl::from(m.abs())).hi)
+}
+
 /// A use's image on `surface` moved by `m` whole periods along u and v, as [`placed`] moves
 /// a loop after the first (a direction with no period does not move). `None` for a pcurve
 /// whose kind has no exact move by a period.
@@ -4777,6 +5325,297 @@ fn nearest_first(loops: &mut [ExactLoop], domain: &UvDomain) -> Result<(), Pcurv
 pub fn moved_by_periods(surface: &Surface, geom: &UseGeom, m: [f64; 2]) -> Option<UseGeom> {
     let domain = surface.domain();
     moved(geom, m, [domain.u.period(), domain.v.period()])
+}
+
+/// Moves `u`, a use on `surface`, by `m` whole periods along u and v ([`moved_by_periods`]), and
+/// grows the bound it records by how far the pcurve as stored stands from the old one a whole
+/// number of periods on ([`Shift`]), times the surface's partials enclosed over the strip between
+/// the two. What a proof says of the use still holds after it, or it is no longer said:
+///
+/// - A use that records none stays so where the shift is the period's to the rounding of the
+///   place the pcurve lies at, and records the certified gap otherwise.
+/// - Where the partials have no enclosure (an offset's, a blend's that is not its net), a shift
+///   that is the period's to that rounding leaves a certified record [`Basis::Unproven`], its
+///   bound as it was; any other is declined.
+///
+/// `None`, with `u` as it was, for a move declined, and for a pcurve whose kind has no exact move
+/// by a period.
+pub fn move_use(surface: &Surface, u: &mut EdgeUse, m: [f64; 2]) -> Option<()> {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let to = moved(&u.geom, m, periods)?;
+    let shift = Shift::of(&u.geom, &to, m, periods)?;
+    let bound = match (u.bound.as_deref(), shift.rounds()) {
+        (None, true) => None,
+        (had, rounds) => match (shift.lifted(surface), had) {
+            (Some(by), _) => Some(widened(had, by)?),
+            (None, Some(had)) if rounds => Some(Arc::new(unproven(*had))),
+            (None, _) => return None,
+        },
+    };
+    u.bound = bound;
+    u.geom = to;
+    Some(())
+}
+
+/// `r` with nothing proved of it any more: a certified bound is kept as a stated one, with the
+/// certificate that would prove it.
+fn unproven(r: Recorded) -> Recorded {
+    Recorded {
+        basis: match r.basis {
+            Basis::Certified(c) => Basis::Unproven(c),
+            b @ (Basis::Unproven(_)
+            | Basis::Measured
+            | Basis::Stated
+            | Basis::Sampled { .. }
+            | Basis::Deferred { .. }
+            | Basis::Decided { .. }
+            | Basis::Several(_)) => b,
+        },
+        ..r
+    }
+}
+
+/// How the pcurve [`moved`] stored stands to the one it moved by whole periods: the numbers a kind
+/// is moved by (a line's origin, a spline's points, an angle's start) are sums, each rounded, and
+/// may be far larger than any point of the use, so that the ends as evaluated tell nothing.
+struct Shift([Along; 2]);
+
+/// A [`Shift`] in one direction.
+#[derive(Clone, Copy)]
+struct Along {
+    /// At every parameter, how far the new image is from the old one's exact move.
+    off: f64,
+    /// The largest number the coordinate is evaluated from.
+    from: f64,
+    /// How far it moves.
+    step: f64,
+    /// The images over the use's interval, the old and the new; none where they have no enclosure.
+    images: Option<[Ivl; 2]>,
+}
+
+impl Along {
+    /// The largest coordinate of the two images, or no more than it: one of two places `step` apart
+    /// is half of it from 0.
+    fn place(&self) -> f64 {
+        self.images.map_or_else(
+            || 0.5 * self.step.abs(),
+            |[was, now]| was.mag().max(now.mag()),
+        )
+    }
+
+    /// `off` and what both images are read to; a direction with the same numbers is read as it was.
+    fn by(&self) -> f64 {
+        if self.off == 0.0 {
+            return 0.0;
+        }
+        let read = READ * self.from.max(self.place());
+        Ivl::from(self.off).add_ulp(Ivl::from(read)).hi
+    }
+}
+
+/// The roundings, in units of the last place, a pcurve's coordinate is read with: its own
+/// evaluation from its stored numbers and the surface's turn back into its domain, a few each.
+const READ: f64 = 16.0 * f64::EPSILON;
+
+impl Shift {
+    /// The shift of `was` to `now`, by `m` of `periods` along u and v. `None` for a kind [`shifted`]
+    /// does not move.
+    fn of(was: &UseGeom, now: &UseGeom, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Self> {
+        let [dx, dy] = [
+            m[0] * periods[0].unwrap_or(0.0),
+            m[1] * periods[1].unwrap_or(0.0),
+        ];
+        let tau = core::f64::consts::TAU;
+        let m = turns_of(m, periods);
+        // (how far `b` is from `a + d`, `d` itself a product rounded once; the larger of the two)
+        let one = |a: f64, b: f64, d: f64| {
+            if d == 0.0 && a == b {
+                return (0.0, a.abs());
+            }
+            let off = Ivl::from(b).sub_ulp(Ivl::from(a)).sub_ulp(Ivl::from(d));
+            let d = Ivl::from(d.abs()).mul_ulp(Ivl::from(f64::EPSILON));
+            (Ivl::from(off.mag()).add_ulp(d).hi, a.abs().max(b.abs()))
+        };
+        let (was, now, over) = match (was, now) {
+            (UseGeom::Point(p), UseGeom::Point(q)) => {
+                let at = |p: &Point2| [Ivl::from(p.x), Ivl::from(p.y)];
+                let (x, y) = (one(p.x, q.x, dx), one(p.y, q.y, dy));
+                return Self::new([x, y], [dx, dy], Some([at(p), at(q)]));
+            }
+            (
+                UseGeom::Pcurve { curve, interval },
+                UseGeom::Pcurve {
+                    curve: now,
+                    interval: _,
+                },
+            ) => (curve, now, *interval),
+            _ => return None,
+        };
+        // an angle's own coordinate and the other one, back in u and v
+        let turned = |axis, own, other| match axis {
+            AngleAxis::U => [own, other],
+            AngleAxis::V => [other, own],
+        };
+        let off = match (was, now) {
+            (Curve2::Line(a), Curve2::Line(b)) => {
+                let (a, b) = (a.origin(), b.origin());
+                [one(a.x, b.x, dx), one(a.y, b.y, dy)]
+            }
+            (Curve2::Nurbs(a), Curve2::Nurbs(b)) => spline_shift(a, b, [dx, dy])?,
+            (Curve2::AngleLine(a), Curve2::AngleLine(b)) => {
+                let (own, other, turns, period) = match a.axis() {
+                    AngleAxis::U => (dx, dy, m[0], periods[0]),
+                    AngleAxis::V => (dy, dx, m[1], periods[1]),
+                };
+                let own = if a.arcs().is_mobius() {
+                    one(a.offset(), b.offset(), own)
+                } else {
+                    let apart = one_turn(turns, turn_of(a.arcs()), period)?;
+                    on_arcs(a.arcs(), one(a.start(), b.start(), turns * tau), apart)
+                };
+                turned(a.axis(), own, one(a.other(), b.other(), other))
+            }
+            // the spline's own parameter is not moved
+            (Curve2::BoostLine(a), Curve2::BoostLine(b)) => {
+                let other = match a.axis() {
+                    AngleAxis::U => dy,
+                    AngleAxis::V => dx,
+                };
+                turned(a.axis(), (0.0, 0.0), one(a.other(), b.other(), other))
+            }
+            (Curve2::AngleWave(a), Curve2::AngleWave(b)) => [
+                on_arcs(
+                    a.arcs(),
+                    one(a.start(), b.start(), m[0] * tau),
+                    one_turn(m[0], turn_of(a.arcs()), periods[0])?,
+                ),
+                one(a.mean(), b.mean(), dy),
+            ],
+            // no sum is stored: each point is the chart's own angle and the turns it lies on
+            (Curve2::OnChart(a), Curve2::OnChart(_)) => {
+                let own = a.chart().periods();
+                let of = |d: f64, apart: f64| {
+                    let (off, from) = one(0.0, d, d);
+                    (Ivl::from(off).add_ulp(Ivl::from(apart)).hi, from)
+                };
+                [
+                    of(dx, one_turn(m[0], own[0], periods[0])?),
+                    of(dy, one_turn(m[1], own[1], periods[1])?),
+                ]
+            }
+            _ => return None,
+        };
+        let images = image_of(was, over).zip(image_of(now, over));
+        Self::new(off, [dx, dy], images.map(|(a, b)| [a, b]))
+    }
+
+    /// The shift from each coordinate's miss and largest number, asked in a direction that does not
+    /// move too: what is stored there may have been rounded again.
+    fn new(of: [(f64, f64); 2], d: [f64; 2], images: Option<[[Ivl; 2]; 2]>) -> Option<Self> {
+        let along = |(off, from): (f64, f64), step: f64, images| {
+            (off.is_finite() && from.is_finite()).then_some(Along {
+                off,
+                from,
+                step,
+                images,
+            })
+        };
+        let [x, y] = of;
+        let (u, v) = images
+            .map(|[[u0, v0], [u1, v1]]| ([u0, u1], [v0, v1]))
+            .unzip();
+        Some(Self([along(x, d[0], u)?, along(y, d[1], v)?]))
+    }
+
+    /// Whether the new image is the old one's move to the rounding of the place they lie at.
+    fn rounds(&self) -> bool {
+        self.0.iter().all(|a| a.off <= READ * a.place())
+    }
+
+    /// A certified bound (mm) on how far the point of `surface` at the new pcurve stands from the one
+    /// at the old, at any one parameter, both as read: over the strip between the new image and
+    /// the old one's exact move, or the same strip where the old one lies. `None` where the images
+    /// have no enclosure, or the partials none on either.
+    fn lifted(&self, surface: &Surface) -> Option<f64> {
+        let [u, v] = self.0;
+        let by = [u.by(), v.by()];
+        let over = |x: Ivl, y: Ivl| {
+            let wide = |x: Ivl, by: f64| x.add_ulp(Ivl::new(-by, by));
+            let (x, y) = (wide(x, by[0]), wide(y, by[1]));
+            speeds(surface, Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?, by)
+        };
+        let ([u0, u1], [v0, v1]) = u.images.zip(v.images)?;
+        over(u1, v1).or_else(|| over(u0, v0))
+    }
+}
+
+/// A box of `c` over `over`: read whole, or in [`IMAGE_PIECES`] where that has no enclosure, as a
+/// chart's curve has none over an arc whose own box holds the chart's axis.
+fn image_of(c: &Curve2, over: Extent1d) -> Option<[Ivl; 2]> {
+    let read = |a: f64, b: f64| {
+        let p = c.enclose_over(a, b);
+        (p.x.is_finite() && p.y.is_finite()).then_some([p.x, p.y])
+    };
+    let (a, b) = (over.min(), over.max());
+    read(a, b).or_else(|| {
+        let at = |i: u32| {
+            if i == IMAGE_PIECES {
+                b
+            } else {
+                a + (b - a) * (f64::from(i) / f64::from(IMAGE_PIECES))
+            }
+        };
+        let mut whole: Option<[Ivl; 2]> = None;
+        for i in 0..IMAGE_PIECES {
+            let [x, y] = read(at(i), at(i + 1))?;
+            whole = Some(whole.map_or([x, y], |[u, v]| [u.hull(x), v.hull(y)]));
+        }
+        whole
+    })
+}
+
+/// The pieces [`image_of`] cuts a use into: a turn's are under a quarter turn each.
+const IMAGE_PIECES: u32 = 16;
+
+/// How far a spline's points stand from `was`'s moved by `d`, and their largest coordinate: the
+/// curve is `sum N_i q_i / sum N_i w_i` of its stored `q_i = w_i P_i`, so the miss is a mean of
+/// `(q'_i - q_i) / w_i - d` with positive weights, whatever they are.
+fn spline_shift(was: &NurbsCurve<2>, now: &NurbsCurve<2>, d: [f64; 2]) -> Option<[(f64, f64); 2]> {
+    fn stored(c: &NurbsCurve<2>) -> &[[f64; 2]] {
+        c.weighted_points().unwrap_or_else(|| c.points())
+    }
+    let one = |(off, from): (f64, f64), a: f64, b: f64, w: f64, d: f64| {
+        if d == 0.0 && a == b {
+            return (off, from.max(round_up(a.abs() / w)));
+        }
+        let step = Ivl::from(b).sub_ulp(Ivl::from(a));
+        let miss = step.sub_ulp(Ivl::from(d).mul_ulp(Ivl::from(w)));
+        let miss = Ivl::from(miss.mag()).div_ulp(Ivl::from(w));
+        let product = Ivl::from(d.abs()).mul_ulp(Ivl::from(f64::EPSILON));
+        (
+            off.max(miss.add_ulp(product).hi),
+            from.max(round_up(a.abs().max(b.abs()) / w)),
+        )
+    };
+    let mut out = [(0.0_f64, 0.0_f64); 2];
+    for (i, (&[ax, ay], &[bx, by])) in stored(was).iter().zip(stored(now)).enumerate() {
+        let w = was.weights().map_or(Some(1.0), |w| w.get(i).copied());
+        let w = w.filter(|w| *w > 0.0)?;
+        let [x, y] = out;
+        out = [one(x, ax, bx, w, d[0]), one(y, ay, by, w, d[1])];
+    }
+    Some(out)
+}
+
+/// An angle's miss and largest number, in the parameter of quarter `arcs`: the angle turns by at most
+/// [`Arcs::rates_most`] at an arc's middle, and slower by `1 + tan^2(pi / 8)`, under 1.172, at its ends.
+/// `apart` is what its turns miss the surface's by, in the parameter already ([`one_turn`]).
+fn on_arcs(arcs: Arcs, (off, from): (f64, f64), apart: f64) -> (f64, f64) {
+    let [most, _] = arcs.rates_most();
+    let slowest = Ivl::from(1.25).div_ulp(Ivl::from(most));
+    let on = |x: f64| slowest.mul_ulp(Ivl::from(x)).hi;
+    (Ivl::from(on(off)).add_ulp(Ivl::from(apart)).hi, on(from))
 }
 
 /// `geom` moved by `m` whole `periods` along u and v.
@@ -4837,12 +5676,19 @@ struct Fitter<'a> {
     /// Whether a fit's span gaps are proved or, where seen well within the aim, deferred
     /// ([`PcurveAim::with_proofs`]).
     proofs: Proofs,
-    given: &'a [Given],
+    /// The pcurves given, by edge and whether the use runs forward.
+    given: BTreeMap<(EdgeId, bool), &'a Given>,
+    /// Where uses are known to run on the surface, by edge and whether the use is forward.
+    starts: BTreeMap<(EdgeId, bool), PcurveStart>,
+    /// The place the use being written is followed from: its own known one, or where the use
+    /// before it in the loop ends ([`Draft::loop_uses`]).
+    from: Option<PcurveStart>,
     /// The face's own tolerance, where its caller states one ([`Draft::fitted_loops_in_face`]).
     face: Option<Length>,
     /// As [`Mode::Exact`]'s, for the uses with an exact form.
     near: &'a [OnSurface],
-    done: Vec<(EdgeId, Fit)>,
+    /// The first fit made of each edge on this surface, which its other uses take.
+    done: BTreeMap<EdgeId, Fit>,
     out: Vec<FittedUse>,
 }
 
@@ -4868,6 +5714,11 @@ struct Target {
 }
 
 impl Fitter<'_> {
+    /// The known place of the use `(edge, sense)`.
+    fn known(&self, (edge, sense): (EdgeId, Sense)) -> Option<PcurveStart> {
+        self.starts.get(&(edge, sense == Sense::Forward)).copied()
+    }
+
     /// `curve`'s pcurve on `surface` over `interval` as the exact form of its nearest-point
     /// projection (`pcurve_of_projection`: a cylinder's ruling for a line along its axis),
     /// its gap certified within D10's sum (the edge's reach and the zone), so no edge's
@@ -4883,7 +5734,7 @@ impl Fitter<'_> {
         t: Target,
         project: Project,
     ) -> Option<Fit> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Some(done.clone());
         }
         // Exact forms only: a line or conic on an analytic surface. A spline curve, or a spline
@@ -4908,7 +5759,7 @@ impl Fitter<'_> {
 
     /// `curve`'s pcurve on `surface` over `interval` as the surface's near circle
     /// (`scx_surface::near_form`: a parallel, a sphere's meridian or a torus's tube circle
-    /// within D10's sum of the circle), its gap certified within that sum as
+    /// within D10's sum of the circle, or a procedural revolution's generator turned), its gap certified within that sum as
     /// [`projected`](Self::projected)'s: for a circle the exact writer read within the
     /// tolerance at every sample but with no form on the surface, off its nearest exact
     /// form by more than `NEAR` (PF2899: a ball's seam on a ball 5.623e-6 beside it, the
@@ -4926,7 +5777,7 @@ impl Fitter<'_> {
         t: Target,
         held: &[Held; 2],
     ) -> Option<Fit> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Some(done.clone());
         }
         let pc = scx_surface::near_form(curve, surface, interval, Length::from_mm(t.re + t.zone))?;
@@ -4936,13 +5787,17 @@ impl Fitter<'_> {
         self.certified(edge, curve, surface, interval, pc, t)
     }
 
-    /// The pcurve of a ball's circle that ends beside a pole, up to a zone off it: the fit of the
-    /// ball's circle beside it, in a plane as its own, that ends at the pole itself, its gap
-    /// certified within D10's sum. The circle followed to the letter goes round the pole there in
-    /// no length at all, and a pcurve so fitted turns sharply next to its end (the check's
-    /// `TrimShape` `Sharp`, row PF7666). `None` for any other curve, and where the gap is not so
-    /// certified; the caller fits the curve.
-    // perf: a circle on a ball that ends within a zone of a pole: one gap search past the fit's.
+    /// The pcurve of a ball's circle or spline that ends beside a pole, up to a zone off it: the fit
+    /// of the ball's curve beside it that ends at the pole itself ([`circle_to_pole`],
+    /// [`spline_to_poles`]), its gap certified within D10's sum. The curve followed to the letter
+    /// goes round the pole there in no length at all, and a pcurve so fitted turns sharply next to
+    /// its end (the check's `TrimShape` `Sharp`, rows PF7666 and PF10296). `None` for any other
+    /// curve, and where the gap is not so certified; the caller fits the curve.
+    ///
+    /// # Errors
+    ///
+    /// [`FitCause::Exhausted`] and [`FitCause::Stopped`], which are no answer about the curve.
+    // perf: a curve on a ball that ends within a zone of a pole: one gap search past the fit's.
     fn ended_at_pole(
         &mut self,
         edge: EdgeId,
@@ -4950,15 +5805,41 @@ impl Fitter<'_> {
         res: Resolution,
         t: Target,
         held: [Option<(Point3, f64)>; 2],
-    ) -> Option<Fit> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
-            return Some(done.clone());
+    ) -> Result<Option<Fit>, FitCause> {
+        if let Some(done) = self.done.get(&edge) {
+            return Ok(Some(done.clone()));
         }
-        let beside = Curve::Circle(circle_to_pole(curve, surface, interval, t.zone, held)?);
+        let beside = match (curve, surface) {
+            (Curve::Nurbs(c), Surface::Sphere(ball)) => {
+                spline_to_poles(c, ball, interval, t.zone, held, self.budget, self.stop)?
+                    .map(|c| Curve::Nurbs(Arc::new(c)))
+            }
+            _ => circle_to_pole(curve, surface, interval, t.zone, held).map(Curve::Circle),
+        };
+        let Some(beside) = beside else {
+            return Ok(None);
+        };
         let aim = PcurveAim::within(t.zone / 4.0).with_proofs(self.proofs);
-        let fit =
-            spline_pcurve(&beside, surface, interval, aim, res, self.budget, self.stop).ok()?;
-        self.certified(edge, curve, surface, interval, fit.curve(), t)
+        let fit = spline_pcurve(&beside, surface, interval, aim, res, self.budget, self.stop);
+        let fit = match fit {
+            Ok(fit) => fit,
+            Err(PcurveFitError::Exhausted(x)) => return Err(FitCause::Exhausted(x)),
+            Err(PcurveFitError::Stopped) => return Err(FitCause::Stopped),
+            // A fit that missed its aim because its search was ended says so by the budget and flag.
+            Err(_) => return self.ended().map(|()| None),
+        };
+        let found = self.certified(edge, curve, surface, interval, fit.curve(), t);
+        if found.is_none() {
+            self.ended()?;
+        }
+        Ok(found)
+    }
+
+    /// Whether the work limit or the caller has ended this face's searches: a form not found then
+    /// is not one that is not there.
+    fn ended(&mut self) -> Result<(), FitCause> {
+        self.stop.check().map_err(|_| FitCause::Stopped)?;
+        self.budget.charge(0).map_err(FitCause::Exhausted)
     }
 
     /// `pc` as `curve`'s pcurve on `surface` where its certified gap is within D10's sum
@@ -5014,7 +5895,7 @@ impl Fitter<'_> {
             recorded,
             proof: Some(Length::from_mm(bound)),
         };
-        self.done.push((edge, fit.clone()));
+        self.done.entry(edge).or_insert_with(|| fit.clone());
         Some(fit)
     }
 
@@ -5070,7 +5951,7 @@ impl Fitter<'_> {
         res: Resolution,
         t: Target,
     ) -> Result<Fit, PcurveWriteError> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Ok(done.clone());
         }
         let fail = |cause| PcurveWriteError::Fit { edge, cause };
@@ -5083,7 +5964,10 @@ impl Fitter<'_> {
                 curve,
                 surface,
                 interval,
-                PcurveAim::within(within).with_proofs(self.proofs),
+                PcurveAim {
+                    start: self.from,
+                    ..PcurveAim::within(within).with_proofs(self.proofs)
+                },
                 res,
                 self.budget,
                 self.stop,
@@ -5157,7 +6041,7 @@ impl Fitter<'_> {
             recorded,
             proof,
         };
-        self.done.push((edge, fit.clone()));
+        self.done.entry(edge).or_insert_with(|| fit.clone());
         Ok(fit)
     }
 }
@@ -5184,6 +6068,42 @@ pub struct Given {
     pub interval: Extent1d,
     /// The record it carries, `None` where its caller knows of none.
     pub bound: Option<Arc<Recorded>>,
+}
+
+/// A place where a use is known to run on its face's surface
+/// ([`Draft::write_pcurves_fitting_from`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Start {
+    /// The edge.
+    pub edge: EdgeId,
+    /// The use's sense.
+    pub sense: Sense,
+    /// The edge's parameter, in its interval, and the uv there.
+    pub from: PcurveStart,
+}
+
+impl FaceRecord {
+    /// Every pcurve use on this face whose edge satisfies `keep`, packaged as [`Given`] for
+    /// [`Draft::fitted_loops`] and [`Draft::write_pcurves_fitting_given`]. Collapsed point
+    /// uses ([`UseGeom::Point`]) are skipped.
+    #[must_use]
+    pub fn given_where(&self, mut keep: impl FnMut(EdgeId) -> bool) -> Vec<Given> {
+        self.loops
+            .iter()
+            .flat_map(|lp| lp.uses.iter())
+            .filter(|u| keep(u.edge))
+            .filter_map(|u| match &u.geom {
+                UseGeom::Pcurve { curve, interval } => Some(Given {
+                    edge: u.edge,
+                    sense: u.sense,
+                    pcurve: curve.clone(),
+                    interval: *interval,
+                    bound: u.bound.clone(),
+                }),
+                UseGeom::Point(_) => None,
+            })
+            .collect()
+    }
 }
 
 /// An edge the fitting writer fitted ([`Draft::fitted_loops`]), once however many uses it
@@ -5261,7 +6181,7 @@ pub enum FitCause {
     NotFinite,
     /// The fit's own cause.
     Fit(FitError),
-    /// The budget ran out with no certified span.
+    /// The budget ran out while spans were fitted or checked.
     Exhausted(Exhausted),
     /// The caller stopped it.
     Stopped,
@@ -5376,7 +6296,9 @@ impl fmt::Display for FitCause {
             Self::PoleTangent { at } => write!(f, "curve ends on the surface's axis at {at}"),
             Self::NotFinite => f.write_str("curve, uv or bound is not finite"),
             Self::Fit(e) => write!(f, "{e}"),
-            Self::Exhausted(_) => f.write_str("budget ran out with no certified span"),
+            Self::Exhausted(_) => {
+                f.write_str("the work limit was reached while fitting the edge's curve on the face")
+            }
             Self::Stopped => f.write_str("stopped"),
             Self::Missed { ended, points } => write!(
                 f,
@@ -5447,7 +6369,7 @@ impl Draft {
         let (alone, fitted) = self.fitted_loops_near(
             surface,
             loops,
-            (given, Some(face)),
+            (given, &[], Some(face)),
             &[],
             *doc,
             proofs,
@@ -5478,7 +6400,7 @@ impl Draft {
         let (alone, fitted) = self.fitted_loops_near(
             surface,
             loops,
-            (given, None),
+            (given, &[], None),
             near,
             *doc,
             proofs,
@@ -5580,7 +6502,7 @@ impl Draft {
         self.fitted_loops_near(
             surface,
             loops,
-            (given, None),
+            (given, &[], None),
             &[],
             *doc,
             proofs,
@@ -5595,7 +6517,7 @@ impl Draft {
         &self,
         surface: &Surface,
         loops: &[Vec<(EdgeId, Sense)>],
-        (given, face): (&[Given], Option<Length>),
+        (given, starts, face): (&[Given], &[Start], Option<Length>),
         near: &[OnSurface],
         doc: Document,
         proofs: Proofs,
@@ -5603,14 +6525,23 @@ impl Draft {
         stop: &Stop,
     ) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError> {
         let res = doc.resolution();
+        // the first given of a use counts
+        let given = (given.iter().rev())
+            .map(|g| ((g.edge, g.sense == Sense::Forward), g))
+            .collect();
         let mut mode = Mode::Fit(Fitter {
             budget,
             stop,
             proofs,
             given,
+            starts: starts
+                .iter()
+                .map(|s| ((s.edge, s.sense == Sense::Forward), s.from))
+                .collect(),
+            from: None,
             face,
             near,
-            done: Vec::new(),
+            done: BTreeMap::new(),
             out: Vec::new(),
         });
         let mut alone = Vec::with_capacity(loops.len());
@@ -5656,6 +6587,27 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<FittedUse>, PcurveWriteError> {
+        self.write_pcurves_fitting_from(face, (given, &[]), doc, proofs, budget, stop)
+    }
+
+    /// [`Draft::write_pcurves_fitting_given`], where some uses are known to run on the face's
+    /// surface at `starts`: a net continued past the face may pass an edge twice, and the
+    /// surface's nearest point is then either place. Each such use is followed from its own
+    /// place, every other use of its loop from where the use before it ends. A loop with no
+    /// known use is written as before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::write_pcurves_fitting`].
+    pub fn write_pcurves_fitting_from(
+        &mut self,
+        face: FaceId,
+        (given, starts): (&[Given], &[Start]),
+        doc: &Document,
+        proofs: Proofs,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<FittedUse>, PcurveWriteError> {
         let view = self.face(face).ok_or_else(|| Absent {
             entity: face.into(),
         })?;
@@ -5666,13 +6618,22 @@ impl Draft {
             .iter()
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
-        let (written, fitted) =
-            self.fitted_loops(&surface, &loops, given, doc, proofs, budget, stop)?;
+        let (alone, fitted) = self.fitted_loops_near(
+            &surface,
+            &loops,
+            (given, starts, None),
+            &[],
+            *doc,
+            proofs,
+            budget,
+            stop,
+        )?;
+        let written = placed(&surface, alone)?;
         self.edit_face(face, |rec| {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {
                     u.geom = w.geom;
-                    u.bound = w.bound;
+                    u.bound = afresh(u.bound.as_deref(), w.bound, of_pcurve_gap);
                 }
             }
         })
@@ -5783,6 +6744,7 @@ mod pole_turns {
         let at = Point2::new;
         let pole = Kind::Collapsed {
             pole: Some(ParamAxis::U),
+            bound: None,
         };
         let items = [
             line(0, at(0.0, 0.5), at(wide, 0.5)),
@@ -6144,5 +7106,536 @@ mod side_runs {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod moved_pole_tests {
+    use std::sync::Arc;
+
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_surface::{Offset, Procedural, Surface};
+
+    use super::open_pole;
+
+    /// Row `PF9136`: a loop is run along the pole's own side of a moved net, and not along a side that ends
+    /// at the pole, however short the base is on the way: on each of the four sides, and with the moved
+    /// net run the other way. Far out on the parameter line the middle of a step of one rounding from the
+    /// corner is the corner itself, which is on the pole's side too.
+    #[test]
+    fn a_moved_nets_loop_runs_along_the_poles_side_alone() {
+        let near = |h: f64| h - 1e-9;
+        moved_net_runs(1.0, 1.0, 0.1, 1e-3, 1e-6, near);
+        // 2^40 and 2^41
+        moved_net_runs(1_099_511_627_776.0, 8e-6, 1.0, 1e-5, 1e-5, f64::next_down);
+        moved_net_runs(2_199_023_255_552.0, 8e-6, 0.1, 1e-5, 1e-5, f64::next_down);
+    }
+
+    /// A net `size` across with its pole at the end `h` of the unit span below it, moved `d`; asked to run
+    /// along the pole, and from the pole's corner to `near` of `h` along the side that ends there.
+    fn moved_net_runs(h: f64, size: f64, d: f64, tol: f64, reach: f64, near: fn(f64) -> f64) {
+        let ring = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let p = (ring.iter())
+            .flat_map(|&[x, y]| [[x, y, -0.4], [0.5 * x, 0.5 * y, 0.0], [0.0; 3]])
+            .map(|p| p.map(|x| x * size))
+            .collect();
+        let kv = |lo: f64, hi: f64| KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap();
+        let off = near(h);
+        let up = NurbsSurface::new(
+            kv(0.0, 1.0),
+            kv(h - 1.0, h),
+            Net::new(3, 3, p).unwrap(),
+            None,
+        );
+        let up = up.unwrap();
+        // the pole on v max, v min, u max and u min, with where it is and a step off it; a net turned
+        // over is moved the other way, which is the same way in space
+        let down = up.reversed(ParamAxis::V);
+        let nets = [
+            (up.swapped(), ParamAxis::U, [h, off], -d),
+            (down.swapped(), ParamAxis::U, [-h, -off], d),
+            (up, ParamAxis::V, [h, off], d),
+            (down, ParamAxis::V, [-h, -off], -d),
+        ];
+        for (net, across, [pole, off], d) in nets {
+            let over = net.domain();
+            let moved = Offset::new(
+                Surface::Nurbs(Arc::new(net)),
+                Length::from_mm(d),
+                Extent2d::from_bounds(over.x_min(), over.y_min(), over.x_max(), over.y_max())
+                    .unwrap(),
+                tol,
+                &mut Budget::new(50_000_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            let s = Surface::Procedural(Arc::new(Procedural::new(moved).unwrap()));
+            let turned = s.reversed(across).0;
+            for (s, way) in [(&s, 1.0), (&turned, -1.0)] {
+                let what = format!("{across:?} {pole} {off} {way}");
+                let at = |along: f64, c: f64| match across {
+                    ParamAxis::U => Point2::new(way * c, along),
+                    ParamAxis::V => Point2::new(along, way * c),
+                };
+                assert_ne!(pole, off, "{what}");
+                let step = |to: Point2| open_pole(s, at(0.0, pole), to, reach, [None; 2], 1);
+                let whole = match across {
+                    ParamAxis::U => Vec2::new(0.0, 1.0),
+                    ParamAxis::V => Vec2::new(1.0, 0.0),
+                };
+                assert_eq!(step(at(1.0, pole)), Some(whole), "{what}");
+                assert_eq!(step(at(0.0, off)), None, "{what}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod joints_laid_tests {
+    use core::f64::consts::PI;
+    use std::sync::Arc;
+
+    use scx_curve::Curve2;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::fmath::{cos, sin};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::{ImageBound, ImageRefusal, Surface, certify_image};
+
+    use super::shifted;
+
+    /// Row PF4051: two cubic pieces of a line, joined at `u = 63.1` with legs of 1.4e-4 and 2.6e-4
+    /// and moved a period down to 0.3. Moved point by point some of them turn by more there than the
+    /// check takes for rounding; as [`shifted`] moves them none does, and each point is within the
+    /// old place's rounding of where the period takes it. A corner of 2e-10, a little past what that
+    /// rounding can turn those legs (4e-11), is moved point by point and refused.
+    #[test]
+    fn a_joint_moved_a_period_keeps_its_legs_in_line() {
+        let turn = 20.0 * PI;
+        let rod = scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward)
+            .unwrap();
+        let net = rod
+            .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, turn, 20.0).unwrap())
+            .unwrap();
+        let rod = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()));
+        let kv = || {
+            let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
+            KnotVector::new(3, knots.to_vec()).unwrap()
+        };
+        let read = |c: &NurbsCurve<2>| certify_image(c, &rod, 0.0, 1.0, ImageBound::Radius(1e-3));
+        let corner = Err(ImageRefusal::CornerKnot { at: 0.5 });
+        let mut refused = 0;
+        for i in 0..24 {
+            let (at, way) = (turn + 0.3 + 0.001 * f64::from(i), 0.2 + 0.1 * f64::from(i));
+            let made = |bend: f64| {
+                let point = |k: f64| {
+                    let way = if k > 0.0 { way + bend } else { way };
+                    [at + 2e-4 * k * cos(way), 0.1 + 2e-4 * k * sin(way)]
+                };
+                [-2.1, -1.4, -0.7, 0.0, 1.3, 2.6, 3.9].map(point).to_vec()
+            };
+            let by_points = |points: &[[f64; 2]]| {
+                let points = points.iter().map(|&[u, v]| [u - turn, v]).collect();
+                NurbsCurve::new(kv(), points, None).unwrap()
+            };
+            let moved = |points: Vec<[f64; 2]>| {
+                let c = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv(), points, None).unwrap()));
+                match shifted(&c, [-1.0, 0.0], [Some(turn), None]) {
+                    Some(Curve2::Nurbs(c)) => c,
+                    other => panic!("{other:?}"),
+                }
+            };
+            let smooth = made(0.0);
+            let (plain, laid) = (by_points(&smooth), moved(smooth));
+            refused += usize::from(read(&plain) == corner);
+            assert_eq!(read(&laid), Ok(()), "{i}");
+            for (a, b) in plain.points().iter().zip(laid.points()) {
+                assert_eq!(a[1], b[1], "{i}");
+                assert!((a[0] - b[0]).abs() <= 16.0 * f64::EPSILON, "{i}");
+            }
+            let bent = made(2e-10);
+            let (plain, laid) = (by_points(&bent), moved(bent));
+            assert_eq!(plain.points(), laid.points(), "{i}");
+            assert_eq!(read(&laid), corner, "{i}");
+        }
+        assert!(refused > 0);
+    }
+    /// Two joints that no rounding of the moved coordinate made, `2^36` turns out, where it rounds
+    /// to 6e-5, and back: legs along the axis and up by 6e-5, and a joint of an unclamped curve, whose
+    /// first point is a knot before its domain. Neither is touched, nor along the other axis.
+    #[test]
+    fn a_turn_across_the_moved_axis_is_the_curves_own() {
+        let turns = 68_719_476_736.0;
+        let tau = 2.0 * PI;
+        let far = turns * tau;
+        let d = 1.0 / 16384.0;
+        let level = [
+            [0.0, 0.0],
+            [0.5, 0.0],
+            [1.0, 0.0],
+            [3.0, 0.0],
+            [4.0, d],
+            [5.0, 2.0 * d],
+            [6.0, 3.0 * d],
+        ];
+        let open = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [3.0, 0.0],
+            [4.0, d],
+            [4.0, 1.0],
+            [5.0, 1.0],
+            [6.0, 1.0],
+        ];
+        for (points, start) in [(level, 0.0), (open, -1.0)] {
+            for axis in [0, 1] {
+                let place =
+                    |[u, v]: [f64; 2], by: f64| if axis == 0 { [u + by, v] } else { [v, u + by] };
+                let knots = [start, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
+                let kv = KnotVector::new(3, knots.to_vec()).unwrap();
+                let made = points.map(|q| place(q, far)).to_vec();
+                let c = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, made, None).unwrap()));
+                let (m, periods) = if axis == 0 {
+                    ([-turns, 0.0], [Some(tau), None])
+                } else {
+                    ([0.0, -turns], [None, Some(tau)])
+                };
+                let Some(Curve2::Nurbs(back)) = shifted(&c, m, periods) else {
+                    panic!("{start} {axis}");
+                };
+                // the far place takes the points to its own spacing, and the move is exact
+                let stored = points.map(|q| place([(q[0] + far) - far, q[1]], 0.0));
+                assert_eq!(back.points(), stored, "{start} {axis}");
+            }
+        }
+    }
+    /// A turn no line through the joint undoes: beside it the points may move by `h`, so the first
+    /// leg's slope can be 5/4 at most and the second's 5/3.875 at least. Both can still be rounded to
+    /// `(5, 5) h`, each within its room, the turn a tenth of what it was. The points stay as moved,
+    /// at `2^35` turns and at one, along either axis.
+    #[test]
+    fn a_turn_no_line_undoes_is_left_though_the_rounded_points_fit() {
+        let units = [
+            [-12.0, -12.0],
+            [-8.0, -8.0],
+            [-4.0, -4.0],
+            [0.0, 0.0],
+            [6.0, 3.875],
+            [12.0, 7.75],
+            [18.0, 11.625],
+        ];
+        let far = 34_359_738_368.0;
+        for (period, h) in [
+            (2.0 * PI * far, 1.0 / 32768.0),
+            (2.0 * PI, 4.0 * f64::EPSILON),
+        ] {
+            let made = units.map(|[x, y]| [1.5 * period + x * h, y * h]);
+            let moved = made.map(|[u, v]| [u - period, v]);
+            // the points are stored as given, and the move is exact
+            let read = |c: [[f64; 2]; 7], off: f64| c.map(|[u, v]| [(u - off) / h, v / h]);
+            assert_eq!(read(made, 1.5 * period), units);
+            assert_eq!(read(moved, 0.5 * period), units);
+            for axis in [0, 1] {
+                let place = |[u, v]: [f64; 2]| if axis == 0 { [u, v] } else { [v, u] };
+                let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
+                let kv = KnotVector::new(3, knots.to_vec()).unwrap();
+                let c = NurbsCurve::new(kv, made.map(place).to_vec(), None).unwrap();
+                let (m, periods) = if axis == 0 {
+                    ([-1.0, 0.0], [Some(period), None])
+                } else {
+                    ([0.0, -1.0], [None, Some(period)])
+                };
+                let Some(Curve2::Nurbs(back)) = shifted(&Curve2::Nurbs(Arc::new(c)), m, periods)
+                else {
+                    panic!("{period} {axis}");
+                };
+                assert_eq!(back.points(), moved.map(place), "{period} {axis}");
+            }
+        }
+    }
+}
+
+/// Row PF10296: a spline on a ball that ends beside a pole.
+#[cfg(test)]
+mod pole_spline_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::Proofs;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+    use scx_surface::{Sphere, Surface};
+
+    use super::{FitCause, Fitter, Mode, PcurveWriteError, Target, spline_to_poles};
+    use crate::{Draft, EdgeGeom, EdgeShape, VertexRecord};
+
+    const ZONE: f64 = 1e-5;
+    /// The angle the splines begin at from the ball's pole: half a zone on a ball of 10.
+    const FROM: f64 = 5e-7;
+
+    fn ball() -> Sphere {
+        let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        Sphere::new(at, Length::from_mm(10.0), Sense::Forward).unwrap()
+    }
+
+    /// The place at the angle `a` from the pole, on a half circle aslant to the ball's own.
+    fn at(a: f64) -> [f64; 3] {
+        let (s, c) = fmath::sin_cos(a);
+        [6.0 * s, 8.0 * s, 10.0 * c]
+    }
+
+    /// A polygon of `n` sides from [`FROM`] to a radian on.
+    fn polygon(n: usize) -> NurbsCurve<3> {
+        let share =
+            |i: usize| f64::from(u32::try_from(i).unwrap()) / f64::from(u32::try_from(n).unwrap());
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(share));
+        knots.push(1.0);
+        let points = (0..=n).map(|i| at(FROM + share(i))).collect();
+        NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap()
+    }
+
+    /// The arc from [`FROM`] to a radian on, exactly, as a rational spline.
+    fn arc() -> NurbsCurve<3> {
+        let half = 0.5_f64;
+        let w = fmath::cos(half);
+        let points = vec![at(FROM), at(FROM + half).map(|x| x / w), at(FROM + 1.0)];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(knots, points, Some(vec![1.0, w, 1.0])).unwrap()
+    }
+
+    /// Two sides of twenty thousand: the polygon is walked only where an end is to be moved, and is
+    /// charged before it is. A limit reached or a stop is told as that, not as an end to be left.
+    #[test]
+    fn a_dense_spline_is_charged_before_it_is_walked() {
+        let (n, ball) = (20_000, ball());
+        let curve = polygon(n);
+        let two = |i: u32| Extent1d::new(f64::from(i) / 2e4, f64::from(i + 2) / 2e4).unwrap();
+        let run = |over: Extent1d, budget: &mut Budget, stop: &Stop| {
+            spline_to_poles(&curve, &ball, over, ZONE, [None; 2], budget, stop)
+        };
+        let mut all = Budget::unlimited();
+        let moved = run(two(0), &mut all, &Stop::new()).unwrap().unwrap();
+        let first = Point3::from(moved.point(0.0, Approach::Above).unwrap());
+        assert!(
+            first.distance(Point3::new(0.0, 0.0, 10.0)) < 1e-12,
+            "{first:?}"
+        );
+        let last = Point3::from(moved.point(1e-4, Approach::Below).unwrap());
+        assert!(last.distance(Point3::from(curve.point(1e-4, Approach::Below).unwrap())) < 1e-12);
+        assert_eq!(all.used(), 2 + 7 * (n as u64 + 1));
+
+        for grant in [0, 1, 2, 100, all.used() - 1] {
+            let got = run(two(0), &mut Budget::new(grant), &Stop::new());
+            assert!(matches!(got, Err(FitCause::Exhausted(_))), "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = run(two(0), &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(FitCause::Stopped)));
+        // away from the pole two places are read and nothing is walked
+        let mut few = Budget::new(2);
+        assert!(run(two(9_000), &mut few, &Stop::new()).unwrap().is_none());
+        assert_eq!(few.used(), 2);
+    }
+
+    fn fitter<'a>(budget: &'a mut Budget, stop: &'a Stop) -> Fitter<'a> {
+        Fitter {
+            budget,
+            stop,
+            proofs: Proofs::Prove,
+            given: BTreeMap::new(),
+            starts: BTreeMap::new(),
+            from: None,
+            face: None,
+            near: &[],
+            done: BTreeMap::new(),
+            out: Vec::new(),
+        }
+    }
+
+    /// A limit that ends the fit or the proof of its gap is never told as a curve that has no such
+    /// pcurve, at any grant; nor is a stop.
+    #[test]
+    fn a_form_not_reached_is_not_told_as_none() {
+        let (curve, surface) = (Curve::Nurbs(Arc::new(arc())), Surface::Sphere(ball()));
+        let edge = crate::EdgeId::from_raw(0);
+        let t = Target {
+            zone: ZONE,
+            re: 0.5 * ZONE,
+            rec: None,
+        };
+        let c = (&curve, &surface, Extent1d::new(0.0, 1.0).unwrap());
+        let res = Resolution::new(Length::from_mm(ZONE)).unwrap();
+        let run = |budget: &mut Budget, stop: &Stop| {
+            fitter(budget, stop)
+                .ended_at_pole(edge, c, res, t, [None; 2])
+                .map(|f| f.is_some())
+        };
+        let mut all = Budget::unlimited();
+        assert!(run(&mut all, &Stop::new()).unwrap());
+        let mut short = 0;
+        for k in 0..=64 {
+            match run(&mut Budget::new(all.used() * k / 64), &Stop::new()) {
+                Ok(found) => assert!(found, "{k}"),
+                Err(cause) => {
+                    assert!(matches!(cause, FitCause::Exhausted(_)), "{k}: {cause:?}");
+                    short += 1;
+                }
+            }
+        }
+        assert!(short > 32, "{short}");
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(
+            run(&mut Budget::unlimited(), &stop),
+            Err(FitCause::Stopped)
+        ));
+    }
+
+    /// Each use of a spline in a loop of two thousand is written without a look at the others: a
+    /// scan of a loop is charged by its uses, and past the first use, whose fit is kept, all of
+    /// them together take less than two scans.
+    #[test]
+    fn a_spline_in_a_long_loop_does_not_read_its_neighbours() {
+        let (curve, surface) = (arc(), Surface::Sphere(ball()));
+        let mut d = Draft::new();
+        let ends = [0.0, 1.0].map(|t| {
+            let p = Point3::from(at(FROM + t));
+            d.add_vertex(VertexRecord::new(p)).unwrap()
+        });
+        let shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let edge = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+        let uses: Vec<_> = (0..2_000)
+            .map(|i| {
+                (
+                    edge,
+                    if i % 2 == 0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                )
+            })
+            .collect();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut mode = Mode::Fit(fitter(&mut budget, &stop));
+        let res = Resolution::new(Length::from_mm(ZONE)).unwrap();
+        let mut first = 0;
+        for (i, &one) in uses.iter().enumerate() {
+            let got: Result<_, PcurveWriteError> = d.item(&surface, one, &uses, res, &mut mode);
+            assert!(got.is_ok());
+            let Mode::Fit(f) = &mode else { panic!() };
+            assert!(f.done.contains_key(&edge), "the spline was fitted");
+            if i == 0 {
+                first = f.budget.used();
+            }
+        }
+        assert!(first > 0);
+        assert!(
+            budget.used() - first < 2 * uses.len() as u64,
+            "{}",
+            budget.used()
+        );
+    }
+
+    #[test]
+    fn face_record_given_where_filters_edges_and_skips_point_uses() {
+        use crate::{EdgeId, EdgeUse, FaceRecord, Given, LoopRecord, ShellId, UseGeom};
+        use scx_curve::{Curve2, Line2};
+        use scx_num::cert::Recorded;
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_surface::Plane;
+
+        let e0 = EdgeId::from_raw(0);
+        let e1 = EdgeId::from_raw(1);
+        let e2 = EdgeId::from_raw(2);
+        let c0 = Curve2::Line(Line2::new(Point2::ORIGIN, Vec2::X).unwrap());
+        let c1 = Curve2::Line(Line2::new(Point2::new(1.0, 0.0), Vec2::Y).unwrap());
+        let iv0 = Extent1d::new(0.0, 1.0).unwrap();
+        let iv1 = Extent1d::new(0.0, 2.0).unwrap();
+        let rec0 = Arc::new(Recorded::measured(Length::from_mm(1e-9)).unwrap());
+        let face = FaceRecord {
+            surface: Surface::Plane(Plane::new(Frame::WORLD)),
+            sides: [ShellId::from_raw(0); 2],
+            loops: vec![
+                LoopRecord {
+                    uses: vec![
+                        EdgeUse {
+                            edge: e0,
+                            sense: Sense::Forward,
+                            geom: UseGeom::Pcurve {
+                                curve: c0.clone(),
+                                interval: iv0,
+                            },
+                            bound: Some(Arc::clone(&rec0)),
+                        },
+                        EdgeUse {
+                            edge: e1,
+                            sense: Sense::Reversed,
+                            geom: UseGeom::Pcurve {
+                                curve: c1.clone(),
+                                interval: iv1,
+                            },
+                            bound: None,
+                        },
+                    ],
+                },
+                LoopRecord {
+                    uses: vec![EdgeUse {
+                        edge: e2,
+                        sense: Sense::Forward,
+                        geom: UseGeom::Point(Point2::ORIGIN),
+                        bound: None,
+                    }],
+                },
+            ],
+            made_over: None,
+            cells: crate::cells::FaceCells::default(),
+        };
+
+        let all = face.given_where(|_| true);
+        assert_eq!(all.len(), 2);
+        assert_eq!(
+            all[0],
+            Given {
+                edge: e0,
+                sense: Sense::Forward,
+                pcurve: c0.clone(),
+                interval: iv0,
+                bound: Some(rec0),
+            }
+        );
+        assert_eq!(
+            all[1],
+            Given {
+                edge: e1,
+                sense: Sense::Reversed,
+                pcurve: c1,
+                interval: iv1,
+                bound: None,
+            }
+        );
+
+        let only_e0 = face.given_where(|e| e != e1);
+        assert_eq!(only_e0.len(), 1);
+        assert_eq!(only_e0[0].edge, e0);
     }
 }

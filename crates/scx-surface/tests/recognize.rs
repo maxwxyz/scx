@@ -777,6 +777,52 @@ fn polynomial_approximations() {
     }
 }
 
+/// A low wall swept along a straight line is its cylinder, though it lies within the accuracy of a
+/// ball too (row PF11638); a strip as low, cut from a ball of the same radius, is that ball.
+#[test]
+fn a_low_straight_wall_is_no_ball_and_a_low_strip_of_a_ball_is() {
+    let r = 2.0;
+    let d = arc(0.3);
+    for low in [0.05, 0.1, 0.2, 0.3] {
+        let wall = d
+            .iter()
+            .flat_map(|&(x, y)| [[r * x, r * y, 0.0], [r * x, r * y, low]])
+            .collect();
+        // the same wall as a cubic both ways: its rulings are straight, their degree is not one
+        let raised = d
+            .iter()
+            .flat_map(|&(x, y)| [0.0, 1.0, 2.0, 3.0].map(|k| [r * x, r * y, low * k / 3.0]))
+            .collect();
+        // the meridian from one height to the other, as a cubic
+        let half = fmath::asin(0.5 * low / r);
+        let k = 4.0 / 3.0 * fmath::tan(0.5 * half);
+        let (c, s) = (fmath::cos(half), fmath::sin(half));
+        let m = [
+            (c, -s),
+            (c + k * s, k * c - s),
+            (c + k * s, s - k * c),
+            (c, s),
+        ];
+        let strip = d
+            .iter()
+            .flat_map(|&(x, y)| m.map(|(c, s)| [r * c * x, r * c * y, r * s]))
+            .collect();
+        for (name, (s, over), kind) in [
+            ("wall", bezier(wall, 3, 1), "Cylinder"),
+            ("raised wall", bezier(raised, 3, 3), "Cylinder"),
+            ("strip", bezier(strip, 3, 3), "Sphere"),
+        ] {
+            let r = rec(&s, &over, 0.01).unwrap_or_else(|| panic!("{name} {low}: None"));
+            assert!(
+                format!("{:?}", r.surface).starts_with(kind),
+                "{name} {low}: {:?}",
+                r.surface
+            );
+            check(&s, &over, &r, 0.01);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- rejects and errors
 
 /// A bicubic patch of no kind.
@@ -1690,6 +1736,23 @@ fn a_sphere_found_from_a_turning_form_keeps_the_forms_seam() {
             "{over:?}: seam {x:?} vs {toward:?}"
         );
     }
+}
+
+/// Row `PF5973`: a net that records its period is read over a box longer than its turn, the box of a
+/// face whose loops lie either side of its cut, as over the turn.
+#[test]
+fn a_box_past_a_nets_turn_is_read_as_the_turn() {
+    let s = Surface::Sphere(Sphere::new(tilted(), mm(4.0), Sense::Forward).unwrap());
+    let turn = ext((0.0, 1.0), (0.0, 1.0));
+    let Surface::Nurbs(n) = nurbs(s.to_nurbs(&turn).unwrap()).0 else {
+        panic!("a net")
+    };
+    let n = n.as_ref().clone().with_period(ParamAxis::U).unwrap();
+    let n = Surface::Nurbs(std::sync::Arc::new(n));
+    let past = ext((-0.030_840_203, 1.009_279_581), (0.0, 1.0));
+    let (one, whole) = (rec(&n, &past, 1e-6), rec(&n, &turn, 1e-6));
+    assert_eq!(one, whole);
+    assert!(matches!(whole.unwrap().surface, Surface::Sphere(_)));
 }
 
 /// PF3728: a sphere cap's form whose row at the pole is collapsed to one point (an

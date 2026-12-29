@@ -95,8 +95,19 @@ impl<const W: usize> BoxJet<W> {
         out
     }
 
+    /// The jet of the same function with `u` and `v` changed over.
+    pub(crate) fn swapped(self) -> Self {
+        let mut out = self;
+        for (i, row) in out.c.iter_mut().enumerate() {
+            for (j, o) in row.iter_mut().enumerate() {
+                *o = self.at(j, i);
+            }
+        }
+        out
+    }
+
     /// The coefficient `(i, j)`: zero past the array, where `i + j > ORDER` holds too.
-    fn at(&self, i: usize, j: usize) -> Ivl {
+    pub(crate) fn at(&self, i: usize, j: usize) -> Ivl {
         self.c
             .get(i)
             .and_then(|row| row.get(j))
@@ -228,7 +239,7 @@ impl<const W: usize> BoxJet<W> {
 }
 
 /// `k!` for `k` up to 18, exact.
-fn factorial(k: usize) -> f64 {
+pub(crate) fn factorial(k: usize) -> f64 {
     (1..=k).fold(1.0, |acc, i| acc * i as f64)
 }
 
@@ -345,6 +356,10 @@ impl<const W: usize> Ring for BoxJet<W> {
 
 /// [`Jet2`](scx_num::jet::Jet2)'s (module docs).
 impl<const W: usize> Ranged for BoxJet<W> {
+    fn constant_in(x: Ivl) -> Option<Self> {
+        Some(Self::constant(x))
+    }
+
     fn ends(self) -> (f64, f64) {
         self.value().ends()
     }

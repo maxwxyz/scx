@@ -49,7 +49,8 @@
 
 use std::collections::BTreeMap;
 
-use scx_bodyq::{BodyqError, PointClass, classify_point_under};
+use scx_base::union_find::Sets;
+use scx_bodyq::{BodyqError, PointClass, classify_point_under, classify_witness_under};
 use scx_brep::op::{Done, Report};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityKind, FaceSide,
@@ -190,7 +191,7 @@ impl Wires {
                 let first = kept.len();
                 let mut run: Option<Kept<'_>> = None;
                 for (&t0, &t1) in ts.iter().zip(ts.iter().skip(1)) {
-                    let mid = w.curve.point(0.5 * (t0 + t1));
+                    let mid = (Of::Stretch, w.curve.point(0.5 * (t0 + t1)));
                     let keep =
                         self.keeps(rule, i, own, mid, cx.settings.proofs, &mut budget, cx.stop)?;
                     let region = if keep {
@@ -231,13 +232,13 @@ impl Wires {
                     rule,
                     i,
                     own,
-                    rec.point,
+                    (Of::Vertex, rec.point),
                     cx.settings.proofs,
                     &mut budget,
                     cx.stop,
                 )? && let Some(r) = result_region(
                     &done.body,
-                    rec.point,
+                    (Of::Vertex, rec.point),
                     cx.settings.proofs,
                     &mut budget,
                     cx.stop,
@@ -262,7 +263,7 @@ impl Wires {
         rule: &Rule<'_>,
         i: usize,
         own: Membership,
-        p: Point3,
+        p: (Of, Point3),
         proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
@@ -384,6 +385,31 @@ fn strip(body: &Brep, doc: Document) -> Result<(Brep, Parts), BooleanError> {
     Ok((stripped, parts))
 }
 
+/// What a point asked about is: a lone vertex itself, or a witness for an open stretch of a wire.
+///
+/// A vertex of the other body can hold a lone vertex, never a stretch: only an edge, a face or a
+/// region says where the whole stretch lies (row `PF10178`: a wire in the void past a corner of
+/// wide accuracy, its middle in the corner's reach, was dropped as already in the result).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Of {
+    Vertex,
+    Stretch,
+}
+
+/// Where `p`, of what `of` says, lies against `body`.
+fn class_at(
+    body: &Brep,
+    (of, p): (Of, Point3),
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<PointClass, BodyqError> {
+    match of {
+        Of::Vertex => classify_point_under(body, p, proofs, budget, stop),
+        Of::Stretch => classify_witness_under(body, p, proofs, budget, stop),
+    }
+}
+
 /// Where a stretch of a wire, or a lone vertex, lies against another operand.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lies {
@@ -399,12 +425,12 @@ enum Lies {
 
 fn lies(
     other: &Brep,
-    p: Point3,
+    p: (Of, Point3),
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Lies, BooleanError> {
-    match classify_point_under(other, p, proofs, budget, stop) {
+    match class_at(other, p, proofs, budget, stop) {
         Ok(PointClass::In(r)) => Ok(if other.region(r).is_some_and(Region::is_solid) {
             Lies::Material
         } else {
@@ -500,7 +526,7 @@ fn cut_again(
     let places = breaks(&w.curve, turn, read, reach);
     let mut stretches = Vec::with_capacity(places.len());
     for (&t0, &t1) in places.iter().zip(places.iter().skip(1)) {
-        let mid = w.curve.point(0.5 * (t0 + t1));
+        let mid = (Of::Stretch, w.curve.point(0.5 * (t0 + t1)));
         let here = (
             lies(other, mid, cx.settings.proofs, budget, cx.stop)?,
             result_region(other, mid, cx.settings.proofs, budget, cx.stop)?,
@@ -642,16 +668,16 @@ fn breaks(curve: &Curve, interval: Extent1d, ts: Vec<f64>, reach: f64) -> Vec<f6
     out
 }
 
-/// The region of `body` a point of a kept stretch lies in; `None` where it lies on the
+/// The region of `body` a kept stretch, or a lone vertex, lies in, by its point `p`; `None` where it lies on the
 /// result's own boundary, which the result already has.
 fn result_region(
     body: &Brep,
-    p: Point3,
+    p: (Of, Point3),
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RegionId>, BooleanError> {
-    match classify_point_under(body, p, proofs, budget, stop) {
+    match class_at(body, p, proofs, budget, stop) {
         Ok(PointClass::In(r)) => Ok(Some(r)),
         Ok(PointClass::On(Entity::Face(f))) => Ok(body
             .face(f)
@@ -768,8 +794,8 @@ fn write(
             .ok_or(BooleanError::Defect(BooleanDefect::Draft))
     };
     let mut shells: BTreeMap<(RegionId, usize), ShellRecord> = BTreeMap::new();
-    // Union-find over the kept stretches, by the first stretch that reached a vertex.
-    let mut parent: BTreeMap<usize, usize> = BTreeMap::new();
+    // The kept stretches in sets, joined by the first stretch that reached a vertex.
+    let mut sets: Sets<usize> = Sets::default();
     let mut owner: BTreeMap<VertexId, usize> = BTreeMap::new();
     let mut written: Vec<(usize, RegionId, EdgeId)> = Vec::new();
     // The result's face shell each stretch attached at a kept vertex joins (PF1294).
@@ -797,7 +823,6 @@ fn write(
         draft
             .derive(id, Origin::Operand(k.operand, Entity::Edge(k.wire.edge)))
             .map_err(draft_defect)?;
-        parent.insert(i, i);
         // Stretches that meet at a vertex of the result's faces meet through its face shell.
         for v in ends {
             if result.vertex(v).is_some() {
@@ -805,8 +830,7 @@ fn write(
             }
             match owner.get(&v).copied() {
                 Some(j) => {
-                    let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-                    parent.insert(ri.max(rj), ri.min(rj));
+                    sets.join(i, j);
                 }
                 None => {
                     owner.insert(v, i);
@@ -820,7 +844,7 @@ fn write(
     let mut into: BTreeMap<usize, ShellId> = BTreeMap::new();
     let mut merged: BTreeMap<ShellId, ShellId> = BTreeMap::new();
     for (i, shell) in joins {
-        let root = find(&mut parent, i);
+        let root = sets.root(i);
         match into.get(&root).copied() {
             Some(s) => join(&mut merged, s, shell),
             None => {
@@ -830,7 +854,7 @@ fn write(
     }
     merge_shells(&mut draft, &merged)?;
     for (i, region, edge) in written {
-        let root = find(&mut parent, i);
+        let root = sets.root(i);
         if let Some(s) = into.get(&root).map(|&s| joined(&merged, s)) {
             draft
                 .shell_mut(s)
@@ -879,14 +903,4 @@ pub(crate) fn face_shell(body: &Brep, v: VertexId, region: RegionId) -> Option<S
 
 fn draft_defect<E>(_: E) -> BooleanError {
     BooleanError::Defect(BooleanDefect::Draft)
-}
-
-fn find(parent: &mut BTreeMap<usize, usize>, mut i: usize) -> usize {
-    while let Some(&p) = parent.get(&i) {
-        if p == i {
-            break;
-        }
-        i = p;
-    }
-    i
 }

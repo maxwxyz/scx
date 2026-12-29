@@ -84,6 +84,7 @@ pub(crate) fn walls(
         b.accuracy(),
         analytic::Rims::default(),
         lens,
+        analytic::Beyond::default(),
     )?;
     Ok(match met {
         Closed::Solved(met) => read(met),
@@ -645,6 +646,7 @@ mod tests {
                 .map(|&contact| IntersectionPoint {
                     point: Point3::ORIGIN,
                     contact,
+                    narrow: false,
                 })
                 .collect(),
         })

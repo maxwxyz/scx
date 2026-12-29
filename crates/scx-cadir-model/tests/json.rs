@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! The model's JSON form (PF4968): a model holding every kind of every enum comes back the same
-//! value and writes the same text again; numbers are laid out as `serde_json` lays them out (the
-//! form SolidCraft's interim writer gave); hostile text is refused naming where and why; a model
+//! The model's JSON form: a model holding every kind of every enum comes back the same
+//! value and writes the same text again; numbers are laid out as `serde_json` lays them
+//! out; hostile text is refused naming where and why; a model
 //! holding a number JSON cannot hold is refused naming where.
 
 #![allow(
@@ -326,6 +326,7 @@ fn every_kind() -> Model {
                 carrier,
             })
             .collect(),
+        sources: vec![],
         surfaces: surfaces
             .into_iter()
             .enumerate()
@@ -353,6 +354,7 @@ fn with_units(units: LengthUnit) -> Model {
         vertices: vec![],
         curves: vec![],
         surfaces: vec![],
+        sources: vec![],
     }
 }
 
@@ -500,6 +502,63 @@ fn text_with_space_and_keys_in_another_order_reads_and_unknown_keys_are_ignored(
 }
 
 #[test]
+fn a_repeated_key_names_the_byte_of_its_second_opening_quote() {
+    // Both vertices have an id. The description before them contains multibyte UTF-8.
+    let good = round_trip(&every_kind());
+    for id in ["v0", "v1"] {
+        let first = format!(r#""id":"{id}""#);
+        for second in [r#""id":"extra""#, r#""\u0069d":"extra""#] {
+            let bad = good.replacen(&first, &format!("{first},\n  {second}"), 1);
+            let offset = bad.find(second).unwrap();
+            let err = refused(&bad);
+            assert_eq!(err.cause, ReadCause::DuplicateKey("id".into()));
+            assert_eq!(err.at, format!("byte {offset}"));
+            assert_eq!(
+                err.to_string(),
+                format!("byte {offset}: the key `id` is given twice")
+            );
+        }
+    }
+
+    // The outer key does not count towards the inner object's two occurrences.
+    let nested = r#"{"π":1,"inner":{"π":2, "\u03c0":3}}"#;
+    let err = refused(nested);
+    assert_eq!(err.cause, ReadCause::DuplicateKey("π".into()));
+    let offset = nested.find(r#""\u03c0""#).unwrap();
+    assert_eq!(err.at, format!("byte {offset}"));
+}
+
+/// An object of any length has each key once: the second of two alike is named by its byte,
+/// wherever the first stands, and an object of as many keys, none alike, reads (unknown keys are
+/// ignored). A key of an object inside, or beside it, is none of its own. Three hundred thousand
+/// keys take a moment, not the hundreds of times longer that comparing each two took.
+#[test]
+fn a_repeated_key_is_found_among_any_number() {
+    let whole = write(&with_units(LengthUnit::Millimetre)).unwrap();
+    let rest = whole.trim_start().strip_prefix('{').unwrap();
+    for n in [1, 2, 30, 31, 32, 33, 34, 100, 300_000] {
+        let mut text = String::from("{");
+        for k in 0..n {
+            // an object inside with the same keys as the one around it
+            if k == n / 2 {
+                text += "\"inside\":{\"k0\":0,\"k1\":[{\"k0\":1}]},";
+            }
+            text += &format!("\"k{k}\":{k},");
+        }
+        read(&format!("{text}{rest}")).unwrap_or_else(|e| panic!("{n} keys: {e:?}"));
+        for again in [0, n / 2, n - 1] {
+            let err = refused(&format!("{text}\"k{again}\":0,{rest}"));
+            assert_eq!(
+                err.cause,
+                ReadCause::DuplicateKey(format!("k{again}")),
+                "{n}"
+            );
+            assert_eq!(err.at, format!("byte {}", text.len()), "{n} keys, k{again}");
+        }
+    }
+}
+
+#[test]
 fn hostile_text_is_refused_naming_where_and_why() {
     let good = write(&every_kind()).unwrap();
 
@@ -538,13 +597,12 @@ fn hostile_text_is_refused_naming_where_and_why() {
     assert_eq!(refused("[]").cause, ReadCause::Expected("an object"));
     assert_eq!(refused("{}").cause, ReadCause::Format(None));
     assert_eq!(
-        refused(&good.replace(FORMAT, "scx-cadir-model/2")).cause,
-        ReadCause::Format(Some("scx-cadir-model/2".into()))
+        refused(&good.replace(FORMAT, "scx-cadir-model/3")).cause,
+        ReadCause::Format(Some("scx-cadir-model/3".into()))
     );
-    assert_eq!(
-        refused(r#"{"format":"x","format":"x"}"#).cause,
-        ReadCause::DuplicateKey("format".into())
-    );
+    let root = refused(r#"{"format":"x","format":"x"}"#);
+    assert_eq!(root.cause, ReadCause::DuplicateKey("format".into()));
+    assert_eq!(root.at, "byte 14");
 
     // A required field missing, of the wrong kind, of a kind the form lacks, of the wrong length.
     let e = refused(&good.replacen("\"owner_loop\":", "\"owner\":", 1));
@@ -607,4 +665,34 @@ fn hostile_text_is_refused_naming_where_and_why() {
     assert_eq!(e.at, "bodies[0].kind");
     // Each refusal says what it is in words.
     assert_eq!(e.to_string(), "bodies[0].kind: a body kind expected");
+}
+
+/// A variant that holds nothing takes no data, in a text of either form: a number beside a unit's
+/// name is refused and not left unread.
+#[test]
+fn data_on_a_variant_that_has_none_is_refused() {
+    let mut m = every_kind();
+    m.units = LengthUnit::Millimetre;
+    let first = write(&m).unwrap();
+    let mut with = m.clone();
+    with.sources.push(scx_cadir_model::definition::Source {
+        id: "s".into(),
+        units: LengthUnit::Inch,
+        surfaces: vec![],
+        curves: vec![],
+    });
+    let second = write(&with).unwrap();
+    for text in [&first, &second] {
+        for (alone, at) in [("millimetre", "units.millimetre"), ("free", "free")] {
+            let from = format!("\"{alone}\"");
+            assert!(text.contains(&from), "{alone}");
+            for data in ["42", "{}", "[]"] {
+                let e = read(&text.replacen(&from, &format!("{{{from}:{data}}}"), 1)).unwrap_err();
+                assert_eq!(e.cause, ReadCause::Expected("no data"), "{alone} {data}");
+                assert!(e.at.ends_with(at), "{}", e.at);
+            }
+            let none = text.replacen(&from, &format!("{{{from}:null}}"), 1);
+            assert_eq!(read(&none), read(text));
+        }
+    }
 }

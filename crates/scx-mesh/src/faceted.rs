@@ -89,12 +89,12 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_make::{Defect, Made, MakeError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Claim, Method, Recorded};
 use scx_num::exact_sum::TripleProducts;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::predicates::{orient2d, orient3d};
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
@@ -710,7 +710,7 @@ fn join(t: u32, g: u32, of: &mut [u32], list: &mut Vec<u32>) {
 }
 
 /// A shell: a component of the mesh through shared sides.
-struct Shell {
+pub(crate) struct Shell {
     /// Whether it faces out (positive volume).
     out: bool,
     /// The shell it lies directly inside.
@@ -816,19 +816,32 @@ fn shells(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Shells, MeshError> {
+    let parts = components(mesh, near, budget, stop)?;
+    let list = nested(mesh, &parts, zone, budget, stop)?;
+    Ok(Shells { of: parts.of, list })
+}
+
+/// The shells `parts` of `mesh`, each facing out or in as it is nested.
+pub(crate) fn nested(
+    mesh: &TriMesh,
+    parts: &Components,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Shell>, MeshError> {
     let Components {
-        of,
         members,
         facing,
         boxes,
-    } = components(mesh, near, budget, stop)?;
-    if let Some((_, list)) = facing.iter().zip(&members).find(|(f, _)| f.is_eq()) {
+        ..
+    } = parts;
+    if let Some((_, list)) = facing.iter().zip(members).find(|(f, _)| f.is_eq()) {
         return Err(MeshError::Refused(MeshRefusal::NoVolume {
             triangle: TriangleId(list.first().copied().unwrap_or(0)),
         }));
     }
     let slack = Slack::of(mesh, zone).deep;
-    let holders = holders(mesh, &members, &boxes, slack, budget, stop)?;
+    let holders = holders(mesh, members, boxes, slack, budget, stop)?;
     let count = members.len();
     let mut list = Vec::with_capacity(count);
     for (j, held) in holders.iter().enumerate() {
@@ -849,7 +862,7 @@ fn shells(
         }
         list.push(Shell { out, parent });
     }
-    Ok(Shells { of, list })
+    Ok(list)
 }
 
 /// The shells that hold each shell. No cavity touches another shell here ([`crate::joined`] makes
@@ -902,42 +915,16 @@ pub(crate) fn box_holds(outer: &[f64; 6], inner: &[f64; 6], slack: f64) -> bool 
 /// The winding number about `q` of the triangles `list`, by a ray along `+x`; `None` when
 /// `q` lies on one of them.
 pub(crate) fn winding(mesh: &TriMesh, list: &[u32], q: Point3) -> Option<i32> {
-    let yz = |p: Point3| Point2::new(p.y, p.z);
-    let q2 = yz(q);
+    use scx_algo::geom::triangle::{Crossing, crossing_x};
     let mut w = 0;
     for &t in list {
-        let c = corners(mesh, t);
-        let [a, b, k] = c.map(yz);
-        let s = orient2d(a, b, k);
-        if s == Ordering::Equal {
-            // Seen along the ray the triangle is a segment: the perturbed ray misses it.
-            continue;
-        }
-        if side(a, b, q2) != s || side(b, k, q2) != s || side(k, a, q2) != s {
-            continue;
-        }
-        match orient3d(c[0], c[1], c[2], q) {
-            Ordering::Equal => return None,
-            o if o == s => w += if s == Ordering::Greater { 1 } else { -1 },
-            _ => {}
+        match crossing_x(q, corners(mesh, t)) {
+            Crossing::Boundary => return None,
+            Crossing::Hit(turn) => w += if turn == Ordering::Greater { 1 } else { -1 },
+            Crossing::Miss => (),
         }
     }
     Some(w)
-}
-
-/// Which side of the line `p r` the point `q` lies, with `q` moved to `q + (ε, ε²)` for an
-/// infinitesimal `ε` (simulation of simplicity): never `Equal` unless `p` and `r` coincide.
-fn side(p: Point2, r: Point2, q: Point2) -> Ordering {
-    match orient2d(p, r, q) {
-        Ordering::Equal => {
-            // d/dε of (r - p) × (q - p): -(r.y - p.y), then d/dε²: r.x - p.x.
-            match p.y.partial_cmp(&r.y) {
-                Some(Ordering::Equal) | None => r.x.partial_cmp(&p.x).unwrap_or(Ordering::Equal),
-                Some(o) => o,
-            }
-        }
-        o => o,
-    }
 }
 
 /// A face's loops by mesh vertex, the outer first.
@@ -1046,12 +1033,7 @@ fn measured(mm: f64, zone: f64) -> Option<Arc<Recorded>> {
     if mm <= zone {
         return None;
     }
-    Accuracy::new(Length::from_mm(mm)).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Measured,
-        })
-    })
+    Recorded::measured(Length::from_mm(mm)).map(Arc::new)
 }
 
 /// A use's gap from its edge, at most `mm` to the plane, recorded inside the resolution too ([`scx_brep::Use::bound`]): the volume is read closed over every gap a use
@@ -1065,21 +1047,15 @@ fn measured(mm: f64, zone: f64) -> Option<Arc<Recorded>> {
 /// axis. `pad`, the rounding of the lift back to the ends' own coordinates, only widens what is
 /// stated.
 fn certified(mm: f64, off: bool, pad: f64) -> Option<Arc<Recorded>> {
-    if !off {
-        return None;
-    }
-    let bound = Length::from_mm(mm + pad);
-    Accuracy::new(bound).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Certified(Cert {
-                claim: Claim::PcurveOnSurface,
-                bound,
-                method: Method::Interval,
-                reads: Reads::NONE,
-            }),
-        })
+    off.then(|| {
+        Recorded::certified(
+            Claim::PcurveOnSurface,
+            Method::Interval,
+            Length::from_mm(mm + pad),
+        )
     })
+    .flatten()
+    .map(Arc::new)
 }
 
 /// The largest of `p`'s coordinates.

@@ -279,9 +279,11 @@ fn a_loose_chip_in_the_bore_is_not_welded() {
 }
 
 /// The pin's `a_stopped_round_reports_each_piece_of_its_end`, by where the round ends: a unit bore
-/// 0.3 off the wall cuts the foot at `stop`.
+/// 0.3 off the wall cuts the foot at `stop`. The pin's round ends square there; here (row PF7443,
+/// Brett D161) each line of it runs on to the bore's wall, `20 - sqrt(1 - (u - x)^2)` at `u` off
+/// the wall, and one that passes beside the bore to the plane through its middle, y = 20.
 #[test]
-fn a_round_stops_square_at_a_bore_in_the_wall_or_the_shelf() {
+fn a_round_stops_on_the_wall_and_at_the_middle_of_a_bore_in_the_wall_or_the_shelf() {
     let mut wrong = Wrong::default();
     let stop = 20.0 - 0.91_f64.sqrt();
     for (x, split) in [(24.7, false), (25.3, false), (24.7, true)] {
@@ -301,6 +303,7 @@ fn a_round_stops_square_at_a_bore_in_the_wall_or_the_shelf() {
         };
         if let Some(o) = wrong.built(&what, round_at(&b, &[foot(6.0)], 1.5)) {
             for &(u, z) in ends {
+                let stop = 20.0 - (1.0 - (u - x) * (u - x)).max(0.0).sqrt();
                 wrong.hold(
                     &what,
                     &o,
@@ -434,7 +437,10 @@ fn rounds_that_meet_state_their_gap_wherever_the_part_stands() {
     use scx_num::math::Affine;
     use scx_num::vector3d::Vec3;
     let mut wrong = Wrong::default();
-    let b = bored_step(false, &[20.0]);
+    // a chip in the bore, on the foot's line: across an empty bore the two are one round, which
+    // has no such section (row PF8894)
+    let chip = block([25.0, 19.5, 12.0], [0.1, 1.0, 0.1]);
+    let b = union(&bored_step(false, &[20.0]), &chip);
     let mut seen = 0;
     for r in [1.36, 1.5] {
         let Some(o) = wrong.built(&format!("r {r}"), round_at(&b, &[6.0, 34.0].map(foot), r))

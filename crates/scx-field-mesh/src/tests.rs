@@ -94,6 +94,54 @@ fn box_closes_with_sparse_octree() -> Result<(), MeshError> {
 }
 
 #[test]
+fn a_leaf_with_two_shell_crossings_on_one_edge_stays_unresolved() -> Result<(), MeshError> {
+    use scx_num::interval::Ivl;
+    const BALL: Sphere = Sphere {
+        center: [0.; 3],
+        radius: 10.,
+    };
+    struct Shell(f64);
+    impl Field for Shell {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            Ok(self.0 * (BALL.sample(p)?.abs() - 0.05))
+        }
+        fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
+            let r = BALL.bounds(b)?;
+            let v = Ivl::new(r.lo, r.hi);
+            let range = Ivl::new(v.mig(), v.mag())
+                .sub_ulp(Ivl::from(0.05))
+                .mul_ulp(Ivl::from(self.0));
+            Ok(Interval {
+                lo: range.lo,
+                hi: range.hi,
+            })
+        }
+    }
+    let cell = Aabb {
+        min: [9.9, 0., 0.],
+        max: [10.1, 0.2, 0.2],
+    };
+    let one_leaf = Settings {
+        tolerance: 0.4,
+        max_cells: 1,
+    };
+    for field in [Shell(1.), Shell(2.)] {
+        // All eight corners are outside, but the positive X edge crosses
+        // both sheets. Refining bounds alone cannot clear this leaf.
+        for i in 0..8 {
+            assert!(field.sample(corner(i, cell)).map_err(MeshError::Field)? > 0.);
+        }
+        assert!(field.sample([10., 0., 0.]).map_err(MeshError::Field)? < 0.);
+        for extra in [0, 256] {
+            let m = mesh_refined(&field, cell, one_leaf, extra)?;
+            assert_eq!(m.unresolved, [cell]);
+            assert!(!m.is_closed_preview());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn thin_shell_and_budget() -> Result<(), MeshError> {
     struct Shell;
     impl Field for Shell {
@@ -144,6 +192,46 @@ fn bow_tie_and_damaged_previews_are_rejected() {
     assert!(!m.is_closed_preview());
     m.triangles.push([0, 1, u32::MAX]);
     assert!(!m.is_closed_preview());
+}
+
+#[test]
+fn closure_preserves_mixed_scales_but_rejects_overflowing_edges() {
+    // The shortest and longest edges have a finite cross product, but
+    // dividing both by the longest edge would erase the shortest.
+    let mut m = Mesh {
+        vertices: vec![[0.; 3], [1e200, 0., 0.], [0., 1e-200, 0.], [0., 0., 1.]],
+        triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        ..Mesh::default()
+    };
+    assert!(m.is_closed_preview());
+    m.vertices[0][0] = -f64::MAX;
+    m.vertices[1][0] = f64::MAX;
+    assert!(!m.is_closed_preview());
+}
+
+// One tilted face and three along the axes.
+#[test]
+fn closure_reads_a_face_the_same_at_every_size() {
+    let least = f64::from_bits(1);
+    for s in [
+        1.,
+        least,
+        3. * least,
+        f64::MIN_POSITIVE,
+        1e-200,
+        1e200,
+        1e307,
+    ] {
+        let mut m = Mesh {
+            vertices: vec![[0.; 3], [s, 0., 0.], [0., s, 0.], [0., 0., s]],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            ..Mesh::default()
+        };
+        assert!(m.is_closed_preview(), "{s:e}");
+        // Now one face is three points on a line.
+        m.vertices[2] = [2. * s, 0., 0.];
+        assert!(!m.is_closed_preview(), "{s:e}");
+    }
 }
 
 #[test]

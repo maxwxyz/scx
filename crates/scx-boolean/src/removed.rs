@@ -28,10 +28,10 @@ use scx_ssi::general::SharedRegion;
 use scx_surface::Surface;
 
 use crate::cells::{Labels, Membership, Rule, pick};
-use crate::classify::{Class, material_back};
+use crate::classify::{Class, Classes, Contrary, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
-use crate::footprint::{Shared, film_volume};
+use crate::footprint::{Amount, Shared, film_volume};
 use crate::geom::{Operands, Side, surface_foot};
 use crate::guard::{Seat, feet_rounding, slab};
 
@@ -42,8 +42,8 @@ pub(crate) struct Film {
     pub(crate) faces: [FaceId; 2],
     /// How the result leaves it out.
     pub(crate) how: Removal,
-    /// An upper bound on the volume it holds ([`crate::footprint::film_volume`]).
-    pub(crate) volume: f64,
+    /// The volume it holds ([`crate::footprint::film_volume`]).
+    pub(crate) volume: Amount,
     /// An upper bound on its area, in mm²: of the pair's shared region on `a`'s surface.
     pub(crate) area: f64,
     /// Where `a`'s face is planar and the film is left out this way on one side of the
@@ -64,8 +64,8 @@ pub(crate) struct Film {
 pub(crate) struct Dent {
     /// `a`'s face, then `b`'s.
     pub(crate) faces: [FaceId; 2],
-    /// An upper bound on the volume of its lumps ([`crate::footprint::film_volume`]).
-    pub(crate) volume: f64,
+    /// The volume of its lumps ([`crate::footprint::film_volume`]).
+    pub(crate) volume: Amount,
     /// An upper bound on the pair's area, in mm².
     pub(crate) area: f64,
     /// For `b`'s surface at or past `a`'s along `a`'s normal (`s >= 0`), then behind it: the
@@ -298,6 +298,8 @@ fn lone_asks<'f>(lone: &[Lone], paired: &[[FaceId; 2]]) -> Vec<Ask<'f>> {
             ask.area = Area::Bound(Shared {
                 area: a.area.max(b.area),
                 corners: Vec::new(),
+                // Each side's area is of its own face.
+                on_b: b.area > a.area,
             });
             ask
         })
@@ -386,15 +388,18 @@ fn offset(
 /// polygon whose area element cannot be enclosed, counts the whole of `a`'s face over its uv
 /// box the same way; failing that the result is infinite (no bound is claimed).
 ///
+/// perf: on a cone, a ball, a torus or a net [`CELLS`]`^2` normal enclosures for each polygon, and for
+/// each whole face counted that is no plane.
+///
 /// With it the pieces' corners, for what the walls beside it add across the
 /// film's thickness ([`film_volume`]).
 fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
     let surface = face_a.surface();
     let whole = || {
-        let b = face_a.uv_box();
+        let b = face_a.uv_cover();
         Shared {
-            area: b.map_or(f64::INFINITY, |b| area_over(surface, b)),
-            corners: Vec::new(),
+            area: b.map_or(f64::INFINITY, |b| area_over_cells(surface, b)),
+            ..Shared::default()
         }
     };
     let mut total = Shared::default();
@@ -402,11 +407,18 @@ fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
         let SharedRegion::Polygon(o) = r else {
             return whole();
         };
-        let Some(e) = Extent2d::hull(o.on_a.iter().copied()).and_then(|b| element(surface, b))
+        let Some((b, e)) =
+            Extent2d::hull(o.on_a.iter().copied()).and_then(|b| Some((b, element(surface, b)?)))
         else {
             return whole();
         };
-        total.area += e * shoelace(&o.on_a);
+        let area = e * shoelace(&o.on_a);
+        // Where the area element varies its largest over a whole turn says far too much (PF7597): the
+        // cells of the box round the polygon, where they say less.
+        total.area += match surface {
+            Surface::Plane(_) | Surface::Cylinder(_) => area,
+            _ => area.min(area_over_cells(surface, b)),
+        };
         total.corners.extend(o.on_a.iter().copied());
     }
     total.area *= 1.0 + gamma(4);
@@ -510,12 +522,117 @@ pub(crate) struct StripCopy {
     /// How the lump between the two pieces goes: left out where solid ([`Removal::Opened`]),
     /// filled where void ([`Removal::Closed`]); `None` where the standing copy bounds it as
     /// it is, so nothing goes.
-    pub(crate) how: Option<Removal>,
-    /// An upper bound on the lump's area, in mm² (the smaller piece's over its uv box,
-    /// [`area_over`]).
-    pub(crate) area: f64,
+    /// Two planes crossing inside the strip have a lump on either side of the crossing, one of
+    /// `b` over `a` and one of `a` over `b`, each with its own answer (PF9846).
+    pub(crate) how: [Option<Removal>; 2],
+    /// An upper bound on the lump's area, in mm², on `a`'s face or on `b`'s, the other 0 (the
+    /// smaller piece's over its uv box, [`area_over`]).
+    pub(crate) areas: [f64; 2],
     /// The most its sides stand apart, in mm ([`crate::classify::Classes::strip_gaps`]).
     pub(crate) gap: f64,
+}
+
+/// A strip of two places a part of which stands the other way round than its pieces are classified by
+/// ([`crate::classify::Apart::contrary`]), and what the exact solid has between the planes there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ContraryPart {
+    /// `a`'s piece, then `b`'s.
+    pieces: [FaceId; 2],
+    /// `a`'s face, then `b`'s.
+    pub(crate) faces: [FaceId; 2],
+    /// As [`StripCopy::areas`].
+    pub(crate) areas: [f64; 2],
+    /// Whether the cells past `a`'s plane, between the two and past `b`'s plane are solid.
+    solid: [bool; 3],
+    /// Whether `a`'s plane is the farther out of the materials there.
+    a_out: bool,
+}
+
+impl ContraryPart {
+    /// The piece named for the lump the result loses there and how it goes, `kept` whether a piece is in
+    /// the result; `None` where the result is right.
+    ///
+    /// The result has there what lies past the plane of the piece it does not have: with one piece
+    /// kept, the cell past the other's plane; with none, the cells either side, which are of one kind.
+    /// Two kept are one place ([`crate::build::kept_apart`]).
+    pub(crate) fn lost(&self, kept: impl Fn(FaceId) -> bool) -> Option<(FaceId, Removal)> {
+        let [past_a, between, past_b] = self.solid;
+        let [pa, pb] = self.pieces;
+        let (has, goes) = match self.pieces.map(kept) {
+            [true, false] => (past_b, pb),
+            [false, true] => (past_a, pa),
+            [false, false] if past_a == past_b => (past_a, if self.a_out { pa } else { pb }),
+            _ => return None,
+        };
+        match (has, between) {
+            (false, true) => Some((goes, Removal::Opened)),
+            (true, false) => Some((goes, Removal::Closed)),
+            _ => None,
+        }
+    }
+}
+
+/// The [`ContraryPart`] of each strip of two places that has one, read before the selection removes a
+/// piece.
+///
+/// # Errors
+///
+/// A defect where a face or a piece is missing; those of the labels.
+pub(crate) fn contrary_parts(
+    ops: Operands<'_>,
+    draft: &scx_brep::Draft,
+    cls: &Classes,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<ContraryPart>, BooleanError> {
+    let defect = || BooleanError::Defect(BooleanDefect::Build);
+    let mut out = Vec::new();
+    for apart in &cls.apart {
+        crate::classify::step(budget, stop)?;
+        let Some(Contrary { gap, a_out }) = apart.contrary else {
+            continue;
+        };
+        let pieces = apart.pieces;
+        // made one place by `kept_apart`, which says so of each that has such a part: the list of
+        // strips itself is long, and is not walked for every pair
+        if cls.crossed.contains(&pieces) {
+            continue;
+        }
+        let [Some(&(Side::A, fa)), Some(&(Side::B, fb))] = pieces.map(|p| cls.owner.get(&p)) else {
+            return Err(defect());
+        };
+        let [Some(piece_a), Some(piece_b)] = pieces.map(|p| draft.face(p)) else {
+            return Err(defect());
+        };
+        let backs = [material_back(ops.a, fa)?, material_back(ops.b, fb)?];
+        // `b`'s plane along `a`'s normal, which runs out of the materials where they are behind it
+        let s = if a_out == backs[0] { -gap } else { gap };
+        let cells = labels.face_cells(ops.a, fa)?;
+        let [below, between, above] =
+            slab(labels, cells, backs[1], s, backs[0] == backs[1]).map(|m| (rule.solid)(m));
+        out.push(ContraryPart {
+            pieces,
+            faces: [fa, fb],
+            areas: smaller_area([piece_a, piece_b]),
+            solid: if s > 0.0 {
+                [below, between, above]
+            } else {
+                [above, between, below]
+            },
+            a_out,
+        });
+    }
+    Ok(out)
+}
+
+/// The area of the smaller of a strip's two pieces, over its uv box, on `a`'s face or on `b`'s.
+fn smaller_area(pieces: [crate::film::Piece<'_>; 2]) -> [f64; 2] {
+    crate::footprint::smaller(pieces.map(|f| {
+        f.uv_cover()
+            .map_or(f64::INFINITY, |b| area_over(f.surface(), b))
+    }))
 }
 
 /// The copy of each strip of `strips` that stands for it under `rule`, where the cells either
@@ -538,8 +655,10 @@ pub(crate) struct StripCopy {
 ///
 /// Read at one point inside `a`'s piece (its draft face's inner point): the strip lies on one
 /// side of the crossing that bounds it, so `b`'s surface stands on one side of `a`'s across
-/// the piece. An offset there within the feet's rounding is one place: `a`'s copy stands and
-/// nothing is left out.
+/// the piece. Two planes may cross inside the strip instead (two blocks hinged at an edge,
+/// #640): their corners told ([`Classes::crossed`]), and both sides are read. An
+/// offset there within the feet's rounding, where they do not, is one place: `a`'s copy stands
+/// and nothing is left out.
 ///
 /// Its work is nothing where no strip bounds a solid; else one foot on `b`'s face per strip
 /// and a reading of the cells of the two faces' other pieces.
@@ -551,12 +670,14 @@ pub(crate) struct StripCopy {
 pub(crate) fn strip_copies(
     ops: Operands<'_>,
     draft: &scx_brep::Draft,
-    (strips, gaps): (
-        &[[FaceId; 2]],
-        &std::collections::BTreeMap<[FaceId; 2], f64>,
-    ),
-    owner: &std::collections::BTreeMap<FaceId, (Side, FaceId)>,
-    class: &std::collections::BTreeMap<FaceId, Class>,
+    Classes {
+        strips,
+        strip_gaps: gaps,
+        crossed,
+        owner,
+        class,
+        ..
+    }: &Classes,
     pieces: &std::collections::BTreeMap<(Side, FaceId), Vec<FaceId>>,
     rule: &Rule<'_>,
     labels: Labels<'_>,
@@ -585,12 +706,16 @@ pub(crate) fn strip_copies(
         let Some((s, toward)) = offset(face_a, face_b, Some(uv), p, budget, stop)? else {
             continue;
         };
-        if s.abs() <= feet_rounding([face_a, face_b], p) {
+        let crosses = crossed.contains(&[pa, pb]);
+        if !crosses && s.abs() <= feet_rounding([face_a, face_b], p) {
             continue;
         }
+        let gap = *gaps.get(&[pa, pb]).ok_or_else(defect)?;
+        // The point may lie on the crossing itself: either side of it is as good.
+        let s = if crosses { gap } else { s };
         let cells = labels.face_cells(ops.a, fa)?;
         let b_back = material_back(ops.b, fb)?;
-        let [below, between, above] = slab(labels, cells, b_back, s, toward);
+        let [below, _, above] = slab(labels, cells, b_back, s, toward);
         let solid = |m| (rule.solid)(m);
         if solid(below) == solid(above) {
             continue;
@@ -624,27 +749,29 @@ pub(crate) fn strip_copies(
         // beside the standing copy, away from the lump, is of the lump's kind where the
         // standing copy is not the lump's true bound: the lump goes, left out where solid,
         // filled where void.
-        let beside = if a_stands == (s > 0.0) { below } else { above };
-        let how = match (solid(beside) == solid(between), solid(between)) {
-            (false, _) => None,
-            (true, true) => Some(Removal::Opened),
-            (true, false) => Some(Removal::Closed),
+        let lump = |s: f64| {
+            let [below, between, above] = slab(labels, cells, b_back, s, toward);
+            let beside = if a_stands == (s > 0.0) { below } else { above };
+            match (solid(beside) == solid(between), solid(between)) {
+                (false, _) => None,
+                (true, true) => Some(Removal::Opened),
+                (true, false) => Some(Removal::Closed),
+            }
         };
-        let area = [piece_a, piece_b]
-            .into_iter()
-            .map(|f| {
-                f.uv_box()
-                    .map_or(f64::INFINITY, |b| area_over(f.surface(), b))
-            })
-            .fold(f64::INFINITY, f64::min);
+        let how = if crosses {
+            [lump(s), lump(-s)]
+        } else {
+            [lump(s), None]
+        };
+        let areas = smaller_area([piece_a, piece_b]);
         out.push(StripCopy {
             pieces: [pa, pb],
             faces: [fa, fb],
             b_stands: !a_stands,
             with: toward,
             how,
-            area,
-            gap: *gaps.get(&[pa, pb]).ok_or_else(defect)?,
+            areas,
+            gap,
         });
     }
     Ok(out)

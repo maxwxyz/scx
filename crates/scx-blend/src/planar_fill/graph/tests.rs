@@ -61,6 +61,7 @@ fn fill(sides: &[FillSide]) -> Result<super::GraphFill, FillError> {
     graph_fill(
         sides,
         1.0e-9,
+        None,
         &mut Work {
             budget: &mut budget,
             stop: &stop,
@@ -90,7 +91,8 @@ fn off(a: Vec3, b: Vec3) -> f64 {
 fn meets_its_sides(sides: &[FillSide], f: &super::GraphFill, radii: [f64; 3], setbacks: [f64; 3]) {
     let n = sides.len();
     assert_eq!(f.nets.len(), 2 * n);
-    assert!((3..=9).contains(&f.degree), "{}", f.degree);
+    // one degree at every size, so the fill moves evenly with the setback (row PF8801)
+    assert_eq!(f.degree, super::DEGREE);
     for (m, net) in f.nets.iter().take(n).enumerate() {
         let (b, c) = ((m + 1) % 3, (m + 2) % 3);
         let centre = Point3::ORIGIN + unit(m) * setbacks[m] + (unit(b) + unit(c)) * radii[m];
@@ -204,4 +206,34 @@ fn faces_without_a_common_point_are_refused() {
         "{f:?}"
     );
     assert!(fill(&sides[..2]).is_err());
+}
+
+/// A box corner of rounds `r` along x and y whose edge along z stays sharp up to `s[2]` from the
+/// corner (row `PF8521`): a round of radius 0. The fill bends one way (certified as it is
+/// built), ends in the edge's point, exactly and with its first row on the edge, and leaves the
+/// face planes nowhere but there and along its springs.
+#[test]
+fn a_sharp_edge_between_two_rounds_is_a_round_of_radius_0() {
+    for (r, s) in [
+        ([1.0, 1.0], [1.5, 1.5, 1.5]),
+        ([1.0, 1.0], [2.0, 2.0, 1.5]),
+        ([1.0, 1.25], [1.5, 1.875, 1.875]),
+        ([1.0, 1.5], [2.0, 3.0, 3.0]),
+    ] {
+        let mut sides = corner([r[0], r[1], 0.0], s, 1.0);
+        sides[2].section = vec![[0.0, 0.0, s[2], 1.0]];
+        let f = fill(&sides).unwrap();
+        let end = &f.nets[2];
+        for j in 0..=end.q {
+            assert_eq!(end.pts[j], [0.0, 0.0, s[2], 1.0], "{r:?}");
+            let [x, y, z, _] = end.pts[end.q + 1 + j];
+            assert!(x == 0.0 && y == 0.0 && z < s[2], "{r:?}");
+        }
+        for net in &f.nets {
+            for (i, j) in (1..8).flat_map(|i| (1..8).map(move |j| (i, j))) {
+                let p = point(net, f64::from(i) / 8.0, f64::from(j) / 8.0);
+                assert!(p.x > 0.0 && p.y > 0.0 && p.z > 0.0, "{r:?}: {p:?}");
+            }
+        }
+    }
 }

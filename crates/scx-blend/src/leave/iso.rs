@@ -26,6 +26,7 @@ use scx_curve::{AngleAxis, Curve2};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::interval::Ivl;
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::Candidate;
@@ -66,7 +67,24 @@ fn iso_read(
     c: &Candidate<'_>,
     read: fn(&Curve2) -> Option<(usize, f64)>,
 ) -> Option<(usize, f64)> {
-    edge_iso_read(body, face, support, c.edge, read)
+    edge_iso_read(body, face, support, c.edge, read).or_else(|| {
+        // row PF9615: on the face's closed net unrolled the same line, where it is one round the
+        // net: every copy has the face's own parameters across the direction it was unrolled in
+        let round = unrolled_of(body, face, support.0)?;
+        pcurve_iso(body, face, c, read).filter(|&(axis, _)| axis != round)
+    })
+}
+
+/// The axis (0 for u, 1 for v) along which `support` is `face`'s closed net unrolled
+/// ([`crate::unroll::unrolled`]); `None` where it is not.
+// perf: the net unrolled again, only for an edge no other reading has a line for
+fn unrolled_of(body: &Brep, face: FaceId, support: &Surface) -> Option<usize> {
+    let (Surface::Nurbs(net), Surface::Nurbs(own)) = (support, body.face(face)?.surface()) else {
+        return None;
+    };
+    let (axis, length) = crate::unroll::closed_axis(own)?;
+    let copies = crate::unroll::unrolled(own, axis, length)?;
+    (copies == **net).then_some(usize::from(axis == ParamAxis::V))
 }
 
 /// The iso line `(axis, value)` that `edge`'s pcurve on `face` is, where the support
@@ -80,6 +98,12 @@ pub(crate) fn edge_iso(
     edge: EdgeId,
 ) -> Option<(usize, f64)> {
     edge_iso_read(body, face, (support, false), edge, iso_of)
+}
+
+/// [`edge_iso`] in the face's own parameters, where the pcurve may also be a still angle line
+/// ([`iso_or_still_of`]): the cut of a turned net is one (row `PF8771`).
+pub(crate) fn edge_iso_or_still(body: &Brep, face: FaceId, edge: EdgeId) -> Option<(usize, f64)> {
+    edge_pcurve_iso(body, face, edge, iso_or_still_of)
 }
 
 /// [`edge_iso`], where `continued` says whether a procedural support is the face's sweep

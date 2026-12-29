@@ -169,30 +169,6 @@ fn plain_refused(b: &Brep, picks: &[FaceId], by: f64, proofs: Proofs) {
     );
 }
 
-/// Neither command builds it. The plain move names the end it would pass; Offset Face names that,
-/// the band that closes first, or the room there is where it is asked for more.
-fn refused(b: &Brep, picks: &[FaceId], by: f64) {
-    let asks: Vec<_> = picks.iter().map(|&f| (f, mm(by))).collect();
-    for proofs in [Proofs::Prove, Proofs::Sample] {
-        plain_refused(b, picks, by, proofs);
-        let offset = run(proofs, |cx| {
-            offset_faces(b, &asks, Join::Extend, cx).map(|m| m.body)
-        });
-        assert!(
-            matches!(
-                &offset,
-                Err(OffsetError::FaceCloses { .. }
-                    | OffsetError::NoRoom { .. }
-                    | OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
-                        MoveRefusal::PassesEnd { .. }
-                    ))))
-            ),
-            "{by}: {:?}",
-            offset.map(|b| b.faces().count())
-        );
-    }
-}
-
 /// The area two circles of radii `a` and `b` share, their middles `d` apart.
 fn lens(a: f64, b: f64, d: f64) -> f64 {
     let k = (d * d + a * a - b * b) / (2. * d);
@@ -200,21 +176,22 @@ fn lens(a: f64, b: f64, d: f64) -> f64 {
     part(a, k) + part(b, d - k)
 }
 
-/// The hole breaks into the cavity's side, and part of its floor lies in the wall.
+/// The hole breaks into the cavity's side, and part of its floor lies in the wall: a notch there, which
+/// goes along with the top (row PF8500).
 #[test]
-fn a_hollow_parts_top_moved_past_a_holes_floor_is_refused() {
+fn a_hollow_parts_top_takes_the_floor_of_a_hole_in_its_wall_along() {
     let b = less(&hollow(), &[rod([17., 0., 40.], 2.4, 25.)]);
     let top = [level(&b, 60.)];
     let floor = PI * 2.4 * 2.4 - lens(17.6, 2.4, 17.);
     let cup = |h: f64| PI * (400. * h - 17.6 * 17.6 * (h - 2.4));
     builds(&b, &top, -10., cup(50.) - 10. * floor);
     builds(&b, &top, -19.5, cup(40.5) - 0.5 * floor);
-    refused(&b, &top, -20.5);
-    refused(&b, &top, -30.);
+    cuts_its_footprint(&b, &top, -20.5, cup(39.5));
+    cuts_its_footprint(&b, &top, -30., cup(30.));
 }
 
-/// The plain move of a solid part, once it passes a bore too: Offset Face names the band that
-/// closes before it asks what the face sweeps.
+/// A solid part's top past a hole's floor and a bore across the way, or past a shoulder in a hole and a
+/// ball's void: nothing is left of what it passed (row PF8500).
 #[test]
 fn a_solid_parts_top_moved_past_a_holes_floor_and_a_bore_leaves_no_step() {
     let along = at([10., -30., 50.], Vec3::Y, Vec3::X);
@@ -235,17 +212,16 @@ fn a_solid_parts_top_moved_past_a_holes_floor_and_a_bore_leaves_no_step() {
     let on = [level(&ledge, 60.)];
     builds(&ledge, &on, -9., PI * (400. * 51. - 4. * 30. - 16.));
     for by in [-20.5, -30.] {
-        refused(&blind, &top, by);
+        cuts_its_footprint(&blind, &top, by, PI * 400. * (60. + by));
     }
-    for by in [-15., -45.] {
-        refused(&ledge, &on, by);
-    }
+    cuts_its_footprint(&ledge, &on, -15., PI * (400. * 45. - 4. * 25.));
+    cuts_its_footprint(&ledge, &on, -45., PI * 400. * 15.);
 }
 
-/// Past the floor of a square hole the sweep opens a void round the post under it: the sides of the
-/// step go on into the post's own, one face with them.
+/// Past the floor of a square hole the sweep opens a void round the post under it. The floor goes along, so
+/// the post ends level with the face, inside the void.
 #[test]
-fn a_step_that_joins_the_walls_of_a_void_is_refused() {
+fn a_floor_over_a_ring_shaped_void_goes_along() {
     let ring = less(
         &block([-6., -6., 20.], [12., 12., 15.]),
         &[block([-2., -2., 10.], [4., 4., 40.])],
@@ -253,7 +229,7 @@ fn a_step_that_joins_the_walls_of_a_void_is_refused() {
     let b = less(&whole(), &[block([-2., -2., 40.], [4., 4., 30.]), ring]);
     let top = level(&b, 60.);
     builds(&b, &[top], -10., PI * 400. * 50. - 16. * 10. - 128. * 15.);
-    refused(&b, &[top], -30.);
+    cuts_its_footprint(&b, &[top], -30., PI * 400. * 30. - 128. * 10.);
 }
 
 /// What a gap is right for: a boss the face is moved down along, a pin standing in a hole whose
@@ -372,8 +348,8 @@ fn a_top_moved_past_a_shelf_cuts_its_own_footprint() {
 
 /// A knob on the part's side stands whole on a wall that goes on past it, so the plain move past
 /// part of it builds, with the void on the way gone. A pad that comes up the same wall from the
-/// part's foot ends the wall there: passed, it is refused still, with the knob beside it. So is a
-/// knob at the wall's own edge, whose foot is part of the wall's outline.
+/// part's foot ends the wall there: passed, it stands whole too, and the move says so (ruling D129).
+/// So does a knob at the wall's own edge, whose foot is part of the wall's outline.
 #[test]
 fn a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole() {
     let stock = less(
@@ -394,21 +370,18 @@ fn a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole() {
             clean_volume(&made.body, cx)
         });
         assert!((got - (1600. * 41. + 216.)).abs() < 1e-6, "{got}");
-        for b in [&pad, &corner] {
-            let top = [level(b, 60.)];
-            let moved = run(proofs, |cx| {
+        for (b, stands) in [(&pad, 216. + 60. * 42.), (&corner, 216.)] {
+            let (got, said) = run(proofs, |cx| {
                 let to = Motion::Translate(Vec3::Z * -19.);
-                move_faces(b, &top, to, cx).map(|m| m.body)
+                let made = move_faces(b, &[level(b, 60.)], to, cx).unwrap();
+                let left = |w: &scx_brep::op::Warning| {
+                    matches!(w.kind, scx_brep::op::WarningKind::LeftStanding { .. })
+                };
+                let said = made.report.warnings.iter().any(left);
+                (clean_volume(&made.body, cx), said)
             });
-            assert!(
-                matches!(
-                    &moved,
-                    Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { faces })))
-                        if faces == &top
-                ),
-                "{:?}",
-                moved.map(|b| b.faces().count())
-            );
+            assert!((got - (1600. * 41. + stands)).abs() < 1e-6, "{got}");
+            assert!(said, "what stands is not said");
         }
     }
 }

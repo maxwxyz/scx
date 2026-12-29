@@ -260,7 +260,7 @@ fn wrapped(d: &LocalDefect) -> Option<ErrorKind> {
     Some(match d {
         LocalDefect::Make(e) => e.kind(),
         LocalDefect::Curve(e) => e.kind(),
-        LocalDefect::Surface(e) => e.kind(),
+        LocalDefect::Surface(e) | LocalDefect::Extension { cause: e, .. } => e.kind(),
         LocalDefect::Tangency(e) | LocalDefect::Corner(e) => e.kind(),
         LocalDefect::NetEdit(e) => e.kind(),
         LocalDefect::Field(e) => e.kind(),
@@ -409,7 +409,7 @@ fn past(
     let mark = cx.scratch.owed_mark();
     // Metered apart, so the redraft is given what the removal left.
     let removed = cx.metered(budget, |cx| {
-        scx_local::delete_faces(body, feature, cx).map_err(OffsetError::Local)
+        scx_local::delete_picks_alone(body, feature, cx).map_err(OffsetError::Local)
     });
     let tried = match within(budget, removed) {
         // It came off when it left fewer faces and every drafted face.

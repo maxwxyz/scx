@@ -826,13 +826,17 @@ pub(crate) fn first(
     }
     let inner = BlendOptions {
         edge_turns: rules,
+        edge_extensions: opts.extensions_on(body, &at, of.iter().copied().filter(|(p, e)| p != e)),
         ..opts.clone()
     };
+    // the rounds cut here and the chain's are one blend's (row `PF9234`)
+    let earlier = crate::plan::Earlier::of(opts, &cylinders, &[]);
     let Blended {
         done,
         mut made,
-        fills,
-    } = blend_past_touching(&at, &asked, &inner, cx).map_err(|e| {
+        corners,
+        ends: _,
+    } = blend_past_touching(&at, &asked, &inner, earlier, cx).map_err(|e| {
         // the chain's ball stands still on a cylinder cut here: the two faces touch there
         // still, as where the cut itself is refused, and the body with that cylinder is not
         // the caller's (row `PF8174`)
@@ -875,12 +879,13 @@ pub(crate) fn first(
             });
         }
     }
+    let corners = crate::made_corner::traced(corners, &changes);
     let changes = changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, work);
     Ok(Some(Blended::new(
         Done::new(done.body, changes, report),
         made,
-        fills,
+        corners,
     )))
 }
 

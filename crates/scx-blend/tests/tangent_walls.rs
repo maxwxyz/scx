@@ -34,9 +34,9 @@
 //! (That sum leaves out the narrowing by the tangent vertices, where a foot would pass the
 //! touch: [`HELD`] is the integral with it.)
 //!
-//! Two equal chamfers there run into each other along a wall and are refused by that name (row
-//! `PF7293`). `tangent_cylinder_walls_chamfer_holds_its_setback` asserts what they are to add
-//! and is ignored until that corner is built; one branch's chamfer alone is held to its share.
+//! Two equal chamfers there run into each other along a wall and meet in an edge on its ruling
+//! (rows `PF7293`, `PF8082`): `tangent_cylinder_walls_chamfer_holds_its_setback` holds what the two
+//! add, one branch's chamfer alone is held to its share.
 //!
 //! Counts: scx carries one blend face along each whole branch, across B's seam vertex at
 //! (1, 0, 1), so 7 faces, 14 edges and 5 vertices where the pin has one face per edge (8, 13,
@@ -54,6 +54,11 @@
 //! vanishing at one vertex). The reproducer is each of [`ROUNDS`] under Prove; the pair is the
 //! round of the branch through (1, 0, 1), at lean 90, and that of the branch through
 //! (-1, 0, 1), and the point left is by the tangent vertex (0, 1, 0).
+//!
+//! One chamfer leaves another pair instead (row `PF8082`): 0.1 at lean 60 under Prove, the chamfer
+//! narrowing into (0, 1, 0) and B's wall, which it is on. The wall ends 0.115 up its ruling from
+//! that vertex, where the second chamfer takes over the edge, and the point left lies between, off
+//! the wall: the two surfaces are tangent on along the ruling past the wall's end.
 
 #![allow(
     clippy::unwrap_used,
@@ -63,7 +68,7 @@
 )]
 
 use crate::sc::b3::{chamfer_ask, cylinder, round_ask, sides_ask, vol};
-use scx_blend::{BlendAsk, BlendOptions, InsertError, SetbackWhy};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -75,6 +80,7 @@ use scx_num::fmath;
 use scx_num::vector3d::Point3;
 use scx_ssi::SsiError;
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 /// The union of A and B at `lean` degrees, B of A's radius (the case's `rb = RA`).
 fn joint(lean: f64) -> Brep {
@@ -140,10 +146,19 @@ struct Blended {
 }
 
 /// `ask` on the joint at `lean` under `proofs`: built, a solid with no finding under the Full
-/// check, nothing undecided under Sample and under Prove at most the two blends' one touch at
-/// a tangent vertex (row PF6379, module docs), of scx's counts; its volume, more than the
-/// joint's, and allowance (module docs).
-fn blended(lean: f64, ask: &BlendAsk, proofs: Proofs, what: &str) -> Blended {
+/// check, nothing undecided under Sample and under Prove at most one touch at a tangent vertex:
+/// the two blends' (row PF6379, module docs), or, for a chamfer at lean 60 alone, that of a chamfer
+/// narrowing into the vertex and the wall it is on, which ends short of the vertex (0.1: row
+/// PF8082, module docs; 0.05: row PF9527, a proof lost by row PF9401, which made the far branch's
+/// whole piece one face).
+/// Of scx's counts; its volume, more than the joint's, and allowance (module docs).
+fn blended(
+    lean: f64,
+    ask: &BlendAsk,
+    proofs: Proofs,
+    want: (usize, usize, usize),
+    what: &str,
+) -> Blended {
     let body = joint(lean);
     let out = with_proofs(proofs, |cx| {
         scx_blend::blend_with(
@@ -159,16 +174,46 @@ fn blended(lean: f64, ask: &BlendAsk, proofs: Proofs, what: &str) -> Blended {
     let found = with_proofs(proofs, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
     assert!(found.list.is_empty(), "{what}: {found:?}");
     let made = |f: FaceId| body.face(f).is_none();
-    let at_vertex = |at: Point3, size: f64| {
-        [1.0, -1.0]
-            .iter()
-            .any(|&y| at.distance(Point3::new(0.0, y, 0.0)) <= size)
+    let tangent = [1.0, -1.0].map(|y| Point3::new(0.0, y, 0.0));
+    let at_vertex = |at: Point3, size: f64| tangent.iter().any(|&v| at.distance(v) <= size);
+    let narrowed = lean == 60.0
+        && ask.section == Section::Chord
+        && matches!(ask.size, Size::Chamfer(Chamfer::Equal(d)) if d.mm() == 0.1 || d.mm() == 0.05);
+    // `f` has the tangent vertex `at` is by for a vertex
+    let comes_to = |f: FaceId, at: Point3, size: f64| {
+        let face = out.face(f).unwrap();
+        face.uses()
+            .flat_map(|u| [u.edge().start().point(), u.edge().end().point()])
+            .any(|p| {
+                let near = |v: &&Point3| p.distance(**v) <= out.resolution().zone().mm();
+                tangent
+                    .iter()
+                    .find(near)
+                    .is_some_and(|&v| at.distance(v) <= size)
+            })
+    };
+    let share_an_edge = |f: FaceId, g: FaceId| {
+        out.edges()
+            .any(|e| [f, g].iter().all(|&x| e.fins().any(|fin| fin.face == x)))
+    };
+    let chamfer_and_wall = |a: FaceId, b: FaceId, at: Point3, size: f64| {
+        let [new, old] = if made(a) { [a, b] } else { [b, a] };
+        let wall = matches!(out.face(old).unwrap().surface(), Surface::Cylinder(_));
+        narrowed
+            && made(new)
+            && !made(old)
+            && wall
+            && comes_to(new, at, size)
+            && !comes_to(old, at, size)
+            && share_an_edge(new, old)
     };
     assert!(found.undecided.len() <= 1, "{what}: {:?}", found.undecided);
     for u in &found.undecided {
         let touch = proofs == Proofs::Prove
             && matches!(u, Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { at, size } }
-                if a != b && made(*a) && made(*b) && at_vertex(*at, size.mm()));
+                if a != b
+                    && at_vertex(*at, size.mm())
+                    && (made(*a) && made(*b) || chamfer_and_wall(*a, *b, *at, size.mm())));
         assert!(touch, "{what}: {u:?}");
     }
     assert_eq!(found.class, Class::Solid, "{what}");
@@ -177,7 +222,7 @@ fn blended(lean: f64, ask: &BlendAsk, proofs: Proofs, what: &str) -> Blended {
         out.edges().count(),
         out.vertices().count(),
     );
-    assert_eq!(counts, (7, 14, 5), "{what}");
+    assert_eq!(counts, want, "{what}");
     let accuracy = RelAccuracy::new(1e-12).unwrap();
     let blend_area: f64 = out
         .faces()
@@ -213,7 +258,7 @@ fn tangent_cylinder_walls_round_to_the_tangent_points() {
         let ask = round_ask(joint_edges(&joint(lean)), r);
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let what = format!("lean {lean} round {r} {proofs:?}");
-            let b = blended(lean, &ask, proofs, &what);
+            let b = blended(lean, &ask, proofs, (7, 14, 5), &what);
             assert!(
                 (b.volume - pin).abs() <= b.allowance,
                 "{what}: {} against the pin's {pin} (allowance {})",
@@ -224,40 +269,48 @@ fn tangent_cylinder_walls_round_to_the_tangent_points() {
     }
 }
 
+/// What two equal chamfers of 0.1 add at each lean and its supplement: the integral of [`HELD`]
+/// over both branches, no kernel's volume. At lean 30 the far branch would reach `x = cot 15`, 3.73,
+/// past A's end at 3: there it is integrated by slices `y = const`, each kept to `x <= 3` (the
+/// same slices uncut give the other four, and 0.031382 for the branch run on, to 4e-7).
+const MEET: [(f64, f64); 5] = [
+    (30.0, 0.022_788_21),
+    (45.0, 0.027_250_483),
+    (60.0, 0.026_348_316),
+    (75.0, 0.026_301_375),
+    (90.0, 0.026_350_163),
+];
+
 /// Row `PF7293`: two equal chamfers of the joint's two branches run into each other along B's and
-/// A's rulings through each tangent vertex, where they would meet in an edge, a corner that is
-/// not built: refused by that name, before any trace, at every lean, however the joint was cut.
-/// Each was built up to 65 percent short before (row `PF1992`: one ball radius over the varying
-/// wedge; at 0.1 and lean 90 it added 0.013333 where the held distance adds 0.026350).
+/// A's rulings through each tangent vertex and meet in an edge there, at every lean and however
+/// the joint was cut. Each was built up to 65 percent short before (row `PF1992`: one ball radius
+/// over the varying wedge; at 0.1 and lean 90 it added 0.013333 where the held distance adds
+/// 0.026350), then refused.
 #[test]
-fn two_equal_chamfers_into_a_tangent_end_are_refused_as_meeting_along_a_wall() {
-    for lean in [30.0, 45.0, 60.0, 75.0, 90.0, 105.0, 120.0, 135.0, 150.0] {
+fn two_equal_chamfers_into_a_tangent_end_meet_along_a_wall() {
+    let mut failed = Vec::new();
+    for (lean, want) in MEET.iter().flat_map(|&(l, w)| [(l, w), (180.0 - l, w)]) {
         for cut in [Proofs::Sample, Proofs::Prove] {
             let body = joint_cut(lean, cut);
             let ask = chamfer_ask(joint_edges(&body), 0.1);
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let what = format!("lean {lean} cut {cut:?} {proofs:?}");
-                let got = with_proofs(proofs, |cx| {
+                match with_proofs(proofs, |cx| {
                     scx_blend::blend(&body, core::slice::from_ref(&ask), cx)
-                });
-                let Err(InsertError::ViaSetback {
-                    vertex,
-                    why: SetbackWhy::ChamfersMeetAlong { face },
-                    ..
-                }) = got
-                else {
-                    panic!("{what}: {got:?}");
-                };
-                let at = body.vertex(vertex).unwrap().point();
-                assert!(
-                    at.distance(Point3::new(0.0, at.y.signum(), 0.0)) <= 1e-9,
-                    "{what}: {at:?}"
-                );
-                let wall = body.face(face).unwrap().surface();
-                assert!(matches!(wall, Surface::Cylinder(_)), "{what}: {wall:?}");
+                }) {
+                    Ok(b) => {
+                        let added = vol(&b.done.body) - vol(&body);
+                        // the chamfers' faces, under 0.2 wide and 10 long, off by the zone
+                        if (added - want).abs() > 2e-5 {
+                            failed.push(format!("{what}: adds {added}, not {want}"));
+                        }
+                    }
+                    Err(e) => failed.push(format!("{what}: {e:?}")),
+                }
             }
         }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// One branch chamfered alone has no other chamfer to run into: it is not refused by that name
@@ -309,6 +362,55 @@ fn one_chamfer_alone_into_a_tangent_end_builds() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Row `PF7394`: one of a branch's two edges asked alone runs on over B's seam to the branch's other
+/// tangent end, and is cut where it starts to narrow at both. The end of the rest was not read
+/// where the trace of it alone ran on along the ellipse to the first tangent point: the chamfer's
+/// face kept the corner of its rails (two `Kink`s), or a rail over it met a wall's seam undecided.
+/// At lean 120, 0.05, both edges asked kept it too.
+///
+/// What each adds is [`HELD`]'s integral on the branch `x > 0` at these sizes, no kernel's volume.
+#[test]
+fn one_edge_of_a_branch_is_chamfered_to_both_tangent_ends() {
+    let mut failed = Vec::new();
+    for (lean, d, want) in [
+        (45.0, 0.05, 0.005_072_299),
+        (45.0, 0.2, 0.075_285_364),
+        (120.0, 0.05, 0.002_401_865),
+    ] {
+        let body = joint(lean);
+        let [near, _] = branches(&body);
+        assert_eq!(near.len(), 2, "lean {lean}: B's seam cuts the branch");
+        // the branch's two edges mirror each other in y
+        for edges in [vec![near[0]], near.clone()] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("lean {lean} d {d} {edges:?} {proofs:?}");
+                let ask = chamfer_ask(edges.clone(), d);
+                let got = with_proofs(proofs, |cx| {
+                    scx_blend::blend(&body, core::slice::from_ref(&ask), cx)
+                });
+                let out = match got {
+                    Ok(b) => b.done.body,
+                    Err(e) => {
+                        failed.push(format!("{what}: {e:?}"));
+                        continue;
+                    }
+                };
+                let check =
+                    with_proofs(proofs, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+                if check.class != Class::Solid || !check.list.is_empty() {
+                    failed.push(format!("{what}: {:?} {:?}", check.class, check.list));
+                }
+                // the chamfer's face, under 2 d wide and 5 long, off by the zone
+                let added = vol(&out) - vol(&body);
+                if (added - want).abs() > 5.0 * 2.0 * d * 1e-5 {
+                    failed.push(format!("{what}: adds {added}, held {want}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// The point at the middle of `e`'s interval.
 fn middle(b: &Brep, e: EdgeId) -> Point3 {
     match b.edge(e).unwrap().shape() {
@@ -329,7 +431,6 @@ fn branches(b: &Brep) -> [Vec<EdgeId>; 2] {
 /// and the two add what the branches do ([`HELD`]): they meet in an edge along the
 /// walls' rulings through each tangent vertex.
 #[test]
-#[ignore = "PF7293: the corner where two equal chamfers meet along a wall is not built"]
 fn tangent_cylinder_walls_chamfer_holds_its_setback() {
     for (lean, d, held) in HELD {
         let body = joint(lean);
@@ -337,7 +438,16 @@ fn tangent_cylinder_walls_chamfer_holds_its_setback() {
         let ask = chamfer_ask(joint_edges(&body), d);
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let what = format!("lean {lean} chamfer {d} {proofs:?}");
-            let b = blended(lean, &ask, proofs, &what);
+            // each branch's chamfer in three: whole between, narrowing into either touch. At lean 90
+            // the two of a touch are alike and their shared edge ends both narrowings. The whole piece
+            // is one face at every size: at lean 60, 0.05, where its cuts lie within two degrees of
+            // the touches, the far branch's was in two, parted at B's seam vertex (row PF9401)
+            let counts = if lean == 90.0 {
+                (11, 24, 11)
+            } else {
+                (11, 26, 13)
+            };
+            let b = blended(lean, &ask, proofs, counts, &what);
             assert!(
                 (b.volume - want).abs() <= b.allowance,
                 "{what}: {} against the held setback's {want} (allowance {})",
@@ -351,8 +461,7 @@ fn tangent_cylinder_walls_chamfer_holds_its_setback() {
 /// The joint's crease closes at both tangent vertices, where the proof that a held chamfer's
 /// wedge does not turn over along its edge (row `PF6216`) has no sign to read: whatever the lean,
 /// however the joint was cut and whichever side's distance is the longer, none is refused as
-/// leaving its wedge. Two equal ones are refused as running into each other (row `PF7293`); a
-/// chamfer that builds adds to the joint.
+/// leaving its wedge. Two equal ones build (row `PF7293`); a chamfer that builds adds to the joint.
 #[test]
 fn a_chamfer_into_closing_tangent_ends_is_not_refused_as_leaving_its_wedge() {
     let mut refused = Vec::new();
@@ -371,10 +480,6 @@ fn a_chamfer_into_closing_tangent_ends_is_not_refused_as_leaving_its_wedge() {
                     });
                     match got {
                         Ok(b) => assert!(vol(&b.done.body) > vol(&body), "{what}"),
-                        Err(InsertError::ViaSetback {
-                            why: SetbackWhy::ChamfersMeetAlong { .. },
-                            ..
-                        }) if d1 == d2 => {}
                         Err(e) if d1 == d2 || format!("{e:?}").contains("LeavesWedge") => {
                             refused.push(format!("{what}: {e:?}"));
                         }
@@ -390,4 +495,31 @@ fn a_chamfer_into_closing_tangent_ends_is_not_refused_as_leaving_its_wedge() {
         refused.len(),
         refused.join("\n")
     );
+}
+
+/// Row `PF9016`: where a held chamfer starts to narrow into a tangent end is read off its edge
+/// traced alone, and that trace stops at the edge's own ends. Run on past them, at lean 150, held
+/// 0.1 along B's wall and 0.05 along A's, two traces went over the next edge up to its tangent
+/// vertex by 21135 and 25048 spans, and the blend took over 262144 units of work; it takes under
+/// 16384. What the chamfer adds is each section's area moved along the edge, narrowed by the
+/// vertices and cut off at A's cap, which the sharp branch runs out through, integrated without a
+/// kernel (it gives [`HELD`] at leans 90 and 60; the distances the other way round add 0.0115313).
+#[test]
+fn where_a_chamfer_starts_to_narrow_is_read_without_tracing_past_its_edge() {
+    let body = joint_cut(150.0, Proofs::Sample);
+    let edges = joint_edges(&body);
+    let along = body.edge(edges[0]).unwrap().fins().next().unwrap().face;
+    let ask = sides_ask(edges, 0.1, 0.05, along);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs).with_budget(65_536);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = scx_blend::blend(&body, core::slice::from_ref(&ask), &mut cx)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e}"))
+            .done
+            .body;
+        let added = vol(&out) - vol(&body);
+        assert!((added - 0.011_560_5).abs() < 1e-5, "{proofs:?}: {added}");
+    }
 }

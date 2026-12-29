@@ -11,7 +11,8 @@
 //! **The normal.** The face's natural normal at the pcurve's point is `S_u x S_v`; the face's
 //! orientation across the edge turns it as it turns an analytic face's field. Nothing is
 //! sampled: at a parameter the pcurve's point is enclosed and the net's partials over that
-//! box ([`NurbsSurface::partials_over_continued`](scx_nurbs_surface::NurbsSurface::partials_over_continued)); over a piece both are Taylor models.
+//! box ([`NurbsSurface::partials_over_lifted`](scx_nurbs_surface::NurbsSurface::partials_over_lifted));
+//! over a piece both are Taylor models.
 //!
 //! **Over a piece.** The pcurve over the piece is a Taylor model in the piece's variable
 //! ([`Span`]), as the edge's curve is. Where its `(u, v)` box meets no interior knot line
@@ -57,6 +58,8 @@
 //! say nothing of it. A piece that keeps within a few units in the last place of one
 //! coordinate is a run whose control points were rounded: its box holds both sides of a line there.
 
+use core::convert::Infallible;
+
 use scx_curve::Curve2;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
@@ -65,11 +68,28 @@ use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{CopySpan, ParamAxis};
 
-use crate::along::{Ask, N, Num, Span, Tm};
+use crate::along::{Ask, N, Num, Pay, Span, Tm};
+use crate::error::BodyqError;
 use crate::form::Form;
 use crate::section_rates;
+
+/// The most knots or pieces of a pcurve worked between two asks of the caller ([`stretches`]).
+const BLOCK: usize = 256;
+
+/// Calls `visit` with each of `list`, `pay` asked before each block of at most [`BLOCK`] of them.
+pub(crate) fn blocks<T: Copy, E>(
+    list: &[T],
+    pay: &mut (impl FnMut(usize) -> Result<(), E> + ?Sized),
+    mut visit: impl FnMut(T),
+) -> Result<(), E> {
+    for block in list.chunks(BLOCK) {
+        pay(block.len())?;
+        block.iter().copied().for_each(&mut visit);
+    }
+    Ok(())
+}
 
 /// The total order of the partials a piece's model reads for the point alone: its Taylor
 /// polynomial to order `N - 1` at the middle and its order-`N` remainder over the box.
@@ -175,6 +195,23 @@ impl<'a> NetUse<'a> {
         sense: Sense,
         sign: f64,
     ) -> Self {
+        match Self::paid(net, pcurve, interval, sense, sign, &mut |_| {
+            Ok::<(), Infallible>(())
+        }) {
+            Ok(x) => x,
+            Err(e) => match e {},
+        }
+    }
+
+    /// [`NetUse::new`], `pay` asked for each block of the pcurve's pieces before it is worked.
+    pub(crate) fn paid<E>(
+        net: Form<'a>,
+        pcurve: &'a Curve2,
+        interval: Extent1d,
+        sense: Sense,
+        sign: f64,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
         let j = pcurve.jet_over::<f64, 1>(interval.mid(), Approach::Above);
         let [d] = j.d;
         let s = sense.sign();
@@ -186,13 +223,13 @@ impl<'a> NetUse<'a> {
                 Approach::Above
             }
         };
-        Self {
+        Ok(Self {
             net,
             pcurve,
             sign,
             side: [pick(-s * d.y), pick(s * d.x)],
-            stretches: stretches(pcurve, interval, s),
-        }
+            stretches: stretches(pcurve, interval, s, pay)?,
+        })
     }
 
     /// What is proved of the pcurve over `[lo, hi]` within one polynomial piece of it, or at
@@ -275,7 +312,7 @@ impl<'a> NetUse<'a> {
     /// The piece of the net across `axis` holding `r`, which no line crosses, a single
     /// coordinate on a line read on `side` of it: `None` where it lies on one and the side is
     /// not proved.
-    fn holding(&self, axis: ParamAxis, r: Ivl, side: Option<Approach>) -> Option<usize> {
+    fn holding(&self, axis: ParamAxis, r: Ivl, side: Option<Approach>) -> Option<CopySpan> {
         if side.is_none() && r.lo == r.hi && self.on_line(axis, r.lo) {
             return None;
         }
@@ -295,6 +332,14 @@ impl<'a> NetUse<'a> {
         }
     }
 
+    /// The pcurve's knots as stored.
+    pub(crate) fn stored_knots(&self) -> &[f64] {
+        match self.pcurve {
+            Curve2::Nurbs(n) => n.knots(),
+            _ => &[],
+        }
+    }
+
     /// The parameters where the pcurve crosses an interior knot line of the net, found on
     /// each of `pieces` (each within one polynomial piece of the pcurve) whose ends' values
     /// of the crossing coordinate lie strictly either side of the line: the two adjacent
@@ -306,16 +351,33 @@ impl<'a> NetUse<'a> {
     /// to their rounding. A crossing the ends do not show (the pcurve turning back within a
     /// piece) is left to the halving, as is a coordinate the pcurve holds exactly. Bisection
     /// on the floats decides only where to cut: every part is still enclosed.
-    pub(crate) fn crossings(&self, pieces: &[(f64, f64)]) -> Vec<f64> {
+    ///
+    /// The lines are read one by one as they are walked ([`Form::steps`]), `pay` asked for each of a
+    /// screw's stored stations before it ([`each_line`]). With `walks` it is asked for each piece
+    /// too, before the pcurve is read at its ends, as a pcurve of many pieces may meet no line at
+    /// all; and for each line of a net before it is bisected, and at every [`BLOCK`] knots walked
+    /// without one, on whichever copy of the net.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s.
+    pub(crate) fn crossings(
+        &self,
+        pieces: &[(f64, f64)],
+        walks: bool,
+        pay: Pay<'_>,
+    ) -> Result<Vec<f64>, BodyqError> {
         let coords = |t: f64| {
             let p = self.pcurve.jet_over::<f64, 1>(t, Approach::Above).point;
             [p.x, p.y]
         };
         let mut out = Vec::new();
         for (k, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
-            let lines = self.net.lines(axis);
             let coord = |t: f64| coords(t).get(k).copied().unwrap_or(f64::NAN);
             for &(lo, hi) in pieces {
+                if walks {
+                    pay(1)?;
+                }
                 if self.stretch(lo, hi).is_none_or(|s| s.along(k)) {
                     continue;
                 }
@@ -324,11 +386,11 @@ impl<'a> NetUse<'a> {
                     continue;
                 }
                 let (min, max) = if a < b { (a, b) } else { (b, a) };
-                let first = lines.partition_point(|&x| x <= min);
-                for &line in lines.get(first..).unwrap_or(&[]) {
-                    if line >= max {
-                        break;
-                    }
+                let asks = Asks {
+                    lines: walks || self.net.stored(axis),
+                    knots: walks,
+                };
+                each_line(self.net.steps(axis, min, max), asks, pay, |line| {
                     let below = a < line;
                     let (mut l, mut h) = (lo, hi);
                     loop {
@@ -344,15 +406,16 @@ impl<'a> NetUse<'a> {
                     }
                     out.push(l);
                     out.push(h);
-                }
+                })?;
             }
         }
-        out
+        Ok(out)
     }
 
     /// The net's point and partials at the pcurve's point at `t`, and the pcurve's
-    /// derivative there, enclosed (second partials too); `None` where they cannot be had.
-    pub(crate) fn read_at(&self, t: f64) -> Option<Reading<Ivl>> {
+    /// derivative there, enclosed (the second partials too for [`Ask::Bend`]); `None` where they
+    /// cannot be had.
+    pub(crate) fn read_at(&self, t: f64, ask: Ask) -> Option<Reading<Ivl>> {
         let j = self
             .pcurve
             .jet_over::<Ivl, 1>(Ivl::from(t), self.approach(t));
@@ -364,12 +427,23 @@ impl<'a> NetUse<'a> {
         // a coordinate held exactly does not move
         let du = if iu.is_some() { Ivl::from(0.0) } else { d.x };
         let dv = if iv.is_some() { Ivl::from(0.0) } else { d.y };
-        let jet = self.over_box::<2>(&on, [on.meet(0, u), on.meet(1, v)])?;
-        let at = |a: usize, b: usize| jet.get(a, b).map(v3);
+        let uv = [on.meet(0, u), on.meet(1, v)];
+        let (low, second) = if ask == Ask::Bend {
+            let jet = self.over_box::<2>(&on, uv)?;
+            let at = |a: usize, b: usize| jet.get(a, b).map(v3);
+            let second = [at(2, 0)?, at(1, 1)?, at(0, 2)?];
+            ([at(0, 0)?, at(1, 0)?, at(0, 1)?], Some(second))
+        } else {
+            // perf: a normal's reading beside a screw costs a fifth less without them (PF11524)
+            let jet = self.over_box::<1>(&on, uv)?;
+            let at = |a: usize, b: usize| jet.get(a, b).map(v3);
+            ([at(0, 0)?, at(1, 0)?, at(0, 1)?], None)
+        };
+        let [point, su, sv] = low;
         Some(Reading {
-            point: at(0, 0)?,
-            first: Some([at(1, 0)?, at(0, 1)?]),
-            second: Some([at(2, 0)?, at(1, 1)?, at(0, 2)?]),
+            point,
+            first: Some([su, sv]),
+            second,
             d: [du, dv],
         })
     }
@@ -394,49 +468,18 @@ impl<'a> NetUse<'a> {
             // along a line of the other axis: the pieces on the face's side of it alone
             [true, false] if on_a_line(ParamAxis::V, v) => {
                 let j = self.holding(ParamAxis::V, v, sv)?;
-                self.over_parts(ParamAxis::U, u, |i, u| {
+                self.net.hull_of(ParamAxis::U, u, |i, u| {
                     self.net.over_piece::<K>([i, j], [u, v])
                 })
             }
             [false, true] if on_a_line(ParamAxis::U, u) => {
                 let i = self.holding(ParamAxis::U, u, su)?;
-                self.over_parts(ParamAxis::V, v, |j, v| {
+                self.net.hull_of(ParamAxis::V, v, |j, v| {
                     self.net.over_piece::<K>([i, j], [u, v])
                 })
             }
             _ => self.net.over_pieces::<K>(uv),
         }
-    }
-
-    /// The hull of what `read` gives on each piece across `axis` that `r` meets, over the part
-    /// of `r` in it.
-    fn over_parts<const K: usize>(
-        &self,
-        axis: ParamAxis,
-        r: Ivl,
-        read: impl Fn(usize, Ivl) -> Option<SurfaceJet<[Ivl; 3], K>>,
-    ) -> Option<SurfaceJet<[Ivl; 3], K>> {
-        let first = self.net.span(axis, r.lo, Approach::Above)?;
-        let last = self.net.span(axis, r.hi, Approach::Below)?;
-        let mut out: Option<SurfaceJet<[Ivl; 3], K>> = None;
-        for i in first..=last {
-            let (lo, hi) = self.net.between(axis, i);
-            // a repeated knot's span is no piece
-            if lo >= hi {
-                continue;
-            }
-            let jet = read(i, Ivl::new(r.lo.max(lo), r.hi.min(hi)))?;
-            out = Some(match out {
-                None => jet,
-                Some(held) => SurfaceJet::from_fn(|a, b| {
-                    let whole = [Ivl::whole(); 3];
-                    let [x0, y0, z0] = held.get(a, b).unwrap_or(whole);
-                    let [x1, y1, z1] = jet.get(a, b).unwrap_or(whole);
-                    [x0.hull(x1), y0.hull(y1), z0.hull(z1)]
-                }),
-            });
-        }
-        out
     }
 
     /// The net's point and partials along the piece `[lo, hi]` and the pcurve's derivative,
@@ -512,7 +555,7 @@ impl<'a> NetUse<'a> {
         };
         // each part past the cell on its own cell's polynomial along the piece (the net
         // wherever the pcurve lies in that part), where each lies in one cell
-        let parts: Vec<[usize; 2]> = if split {
+        let parts: Vec<[CopySpan; 2]> = if split {
             if past.is_empty() {
                 return None;
             }
@@ -544,7 +587,7 @@ impl<'a> NetUse<'a> {
     fn on_cell(
         &self,
         on: &Stretch,
-        cell: [usize; 2],
+        cell: [CopySpan; 2],
         u: Tm,
         v: Tm,
         uv: [Ivl; 2],
@@ -667,8 +710,8 @@ impl<'a> NetUse<'a> {
     /// strictly inside either range (the end spans continue past the domain); a single
     /// coordinate on a knot line takes the side of it the use is on ([`NetUse::side_at`]).
     /// `None` where the box meets one, or where that side is not proved.
-    fn cell(&self, on: &Stretch, uv: [Ivl; 2]) -> Option<[usize; 2]> {
-        let span = |axis: ParamAxis, r: Ivl, side: Option<Approach>| -> Option<usize> {
+    fn cell(&self, on: &Stretch, uv: [Ivl; 2]) -> Option<[CopySpan; 2]> {
+        let span = |axis: ParamAxis, r: Ivl, side: Option<Approach>| -> Option<CopySpan> {
             if self.net.crossed(axis, r) {
                 return None;
             }
@@ -693,7 +736,7 @@ impl<'a> NetUse<'a> {
         &self,
         on: &Stretch,
         uv: [Ivl; 2],
-    ) -> Option<([usize; 2], Vec<([Ivl; 2], [Option<Approach>; 2])>)> {
+    ) -> Option<([CopySpan; 2], Vec<([Ivl; 2], [Option<Approach>; 2])>)> {
         // the span of the range's middle, and its ends where they are interior knot lines
         let bounds = |axis: ParamAxis, r: Ivl, side: Option<Approach>| {
             let span = if self.net.crossed(axis, r) {
@@ -740,7 +783,7 @@ impl<'a> NetUse<'a> {
         on: &Stretch,
         part: [Ivl; 2],
         beyond: [Option<Approach>; 2],
-    ) -> Option<[usize; 2]> {
+    ) -> Option<[CopySpan; 2]> {
         let span = |axis: ParamAxis, r: Ivl, side: Option<Approach>, past: Option<Approach>| {
             if self.net.crossed(axis, r) {
                 return None;
@@ -768,7 +811,7 @@ impl<'a> NetUse<'a> {
     fn off_cell(
         &self,
         on: &Stretch,
-        cell: [usize; 2],
+        cell: [CopySpan; 2],
         past: &[[Ivl; 2]],
     ) -> Option<SurfaceJet<[f64; 3], 2>> {
         let mut pairs = Vec::with_capacity(past.len());
@@ -803,7 +846,7 @@ impl<'a> NetUse<'a> {
     fn along_cell<const K: usize>(
         &self,
         [iu, iv]: [Option<f64>; 2],
-        cell: [usize; 2],
+        cell: [CopySpan; 2],
         u: Tm,
         v: Tm,
         uv: [Ivl; 2],
@@ -856,44 +899,60 @@ impl<'a> NetUse<'a> {
 /// turn back on itself, so its two ends say it wherever they are proved apart. A rounded piece
 /// beside the run is no part of it, however few units off the line it lies: it may come up to the
 /// line against the way the run goes along it. It has no side itself, and is read on both.
-fn stretches(pcurve: &Curve2, interval: Extent1d, s: f64) -> Vec<Stretch> {
+///
+/// `pay` is asked before each block of at most [`BLOCK`] knots or pieces, and for every piece's own
+/// control points: an edge's trim may have as many as it likes.
+fn stretches<E>(
+    pcurve: &Curve2,
+    interval: Extent1d,
+    s: f64,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<Stretch>, E> {
     let mut cuts = vec![interval.min()];
+    let mut each = 1;
     if let Curve2::Nurbs(n) = pcurve {
+        each = n.degree() + 1;
         let d = n.knot_vector().domain();
-        for &k in n.knots() {
+        blocks(n.knots(), pay, |k| {
             let inside = k > d.min() && k < d.max() && k < interval.max();
             if inside && cuts.last().is_some_and(|&l| k > l) {
                 cuts.push(k);
             }
-        }
+        })?;
     }
     let ends = cuts.iter().skip(1).copied().chain([interval.max()]);
-    let mut out: Vec<Stretch> = (cuts.iter().zip(ends))
-        .map(|(&lo, hi)| Stretch {
+    let mut out = Vec::with_capacity(cuts.len());
+    for (&lo, hi) in cuts.iter().zip(ends) {
+        pay(each)?;
+        out.push(Stretch {
             lo,
             hi,
             iso: pcurve.held_at(lo, Approach::Above),
             reach: reach(pcurve, lo, hi),
             side: [None, None],
-        })
-        .collect();
+        });
+    }
     let point = |t: f64, side: Approach| {
         let p = pcurve.jet_over::<Ivl, 1>(Ivl::from(t), side).point;
         [p.x, p.y]
     };
     // the left normal of (s du, s dv) is (-s dv, s du)
     for (k, other, turn) in [(0, 1, -s), (1, 0, s)] {
-        // `None` on both sides is a row of pieces that hold no coordinate: no run
-        for run in out.chunk_by_mut(|a, b| a.iso.get(k) == b.iso.get(k)) {
-            let (Some(first), Some(last)) = (run.first(), run.last()) else {
-                continue;
-            };
+        let mut from = 0;
+        while let Some(first) = out.get(from).copied() {
+            let (start, mut last) = (from, first);
+            while let Some(next) = (out.get(from)).filter(|p| p.iso.get(k) == first.iso.get(k)) {
+                last = *next;
+                pay(1)?;
+                from += 1;
+            }
+            // a row of pieces that hold no coordinate is no run
             if first.iso.get(k).is_none_or(Option::is_none) {
                 continue;
             }
-            let from = point(first.lo, Approach::Above).get(other).copied();
-            let to = point(last.hi, Approach::Below).get(other).copied();
-            let way = from.zip(to).and_then(|(a, b)| {
+            let begins = point(first.lo, Approach::Above).get(other).copied();
+            let ends = point(last.hi, Approach::Below).get(other).copied();
+            let way = begins.zip(ends).and_then(|(a, b)| {
                 if a.hi < b.lo {
                     Some(1.0)
                 } else if b.hi < a.lo {
@@ -909,14 +968,18 @@ fn stretches(pcurve: &Curve2, interval: Extent1d, s: f64) -> Vec<Stretch> {
                     Approach::Above
                 }
             });
-            for piece in run {
-                if let Some(to) = piece.side.get_mut(k) {
-                    *to = side;
+            let run = out.get_mut(start..from).unwrap_or_default();
+            for block in run.chunks_mut(BLOCK) {
+                pay(block.len())?;
+                for piece in block {
+                    if let Some(to) = piece.side.get_mut(k) {
+                        *to = side;
+                    }
                 }
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Bounds proved on `pcurve`'s coordinates over `[lo, hi]`, within one polynomial piece of it,
@@ -995,3 +1058,179 @@ fn v3(p: [Ivl; 3]) -> Vec3<Ivl> {
 #[cfg(test)]
 #[path = "net_use_tests.rs"]
 mod tests;
+
+/// What [`each_line`] asks its caller for.
+#[derive(Clone, Copy)]
+struct Asks {
+    /// A unit before each line.
+    lines: bool,
+    /// A unit at every [`BLOCK`] steps in a row that are no line.
+    knots: bool,
+}
+
+/// Calls `cut` with each line of `steps` ([`Form::steps`]), increasing, once however often it is
+/// there. The walk is paid for as it goes, as `asks` says: `pay` is asked before each cut, and no
+/// more than a [`BLOCK`] of steps after it was last asked.
+fn each_line(
+    steps: impl IntoIterator<Item = Option<f64>>,
+    asks: Asks,
+    pay: Pay<'_>,
+    mut cut: impl FnMut(f64),
+) -> Result<(), BodyqError> {
+    let mut last = f64::NEG_INFINITY;
+    let mut passed = 0;
+    for step in steps {
+        let Some(line) = step else {
+            passed += 1;
+            if asks.knots && passed == BLOCK {
+                pay(1)?;
+                passed = 0;
+            }
+            continue;
+        };
+        passed = 0;
+        if asks.lines {
+            pay(1)?;
+        }
+        if line > last {
+            last = line;
+            cut(line);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod each_line_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::fmath;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::*;
+    use crate::along::metered;
+
+    /// A screw's long list is paid for and the stop looked at line by line: a stop set in the middle
+    /// ends it there, and so does a grant that is short; a repeated line is cut at once and paid for
+    /// each time.
+    #[test]
+    fn a_long_list_is_left_where_it_is_stopped() {
+        let lines = || (0..5000_u32).map(|k| f64::from(k / 2));
+        let walk = |stored: bool, limit: u64, at: Option<usize>| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut cuts = Vec::new();
+            let watched = lines().enumerate().inspect(|(i, _)| {
+                if Some(*i) == at {
+                    stop.set();
+                }
+            });
+            let listed = watched.map(|(_, line)| Some(line));
+            let asks = Asks {
+                lines: stored,
+                knots: false,
+            };
+            let made = each_line(listed, asks, &mut metered(&mut budget, &stop), |l| {
+                cuts.push(l);
+            });
+            (made.is_ok(), cuts.len(), budget.used())
+        };
+        assert_eq!(walk(true, 5000, None), (true, 2500, 5000));
+        assert_eq!(walk(true, 5000, Some(1000)), (false, 500, 1000));
+        assert_eq!(walk(true, 100, None), (false, 50, 101));
+        assert_eq!(walk(false, 0, None), (true, 2500, 0));
+    }
+
+    /// A surface that closes round `u` in [0, 1] in `spans` flat strips: a repeating net.
+    pub(crate) fn closed(spans: usize) -> NurbsSurface<3> {
+        let at = |i: usize| i as f64 / spans as f64;
+        let knots = [0.0].into_iter().chain((0..=spans).map(at)).chain([1.0]);
+        let round = KnotVector::new(1, knots.collect()).unwrap();
+        let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = (0..=spans)
+            .flat_map(|i| {
+                let turn = std::f64::consts::TAU * at(i % spans);
+                let (x, y) = (fmath::cos(turn), fmath::sin(turn));
+                [[x, y, 0.0], [x, y, 1.0]]
+            })
+            .collect();
+        NurbsSurface::new(round, up, Net::new(spans + 1, 2, points).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap()
+    }
+
+    /// The lines cut, the steps walked and the units used where `form`'s lines across `u` between
+    /// the two ends are walked on a grant, the stop set as step `at` is taken.
+    fn counted(
+        form: &Form<'_>,
+        [from, to]: [f64; 2],
+        grant: u64,
+        at: Option<usize>,
+    ) -> (bool, usize, usize, u64) {
+        let (mut budget, stop) = (Budget::new(grant), Stop::new());
+        let (mut cuts, mut walked) = (0, 0);
+        let steps = form.steps(ParamAxis::U, from, to).inspect(|_| {
+            walked += 1;
+            if Some(walked) == at {
+                stop.set();
+            }
+        });
+        let asks = Asks {
+            lines: true,
+            knots: true,
+        };
+        let made = each_line(steps, asks, &mut metered(&mut budget, &stop), |_| cuts += 1);
+        (made.is_ok(), cuts, walked, budget.used())
+    }
+
+    /// Row `PF11524`: a line over a thousand copies of a net of a thousand spans crosses a million
+    /// knots. Each is paid for before it is cut at, on every copy, so a short grant and a late stop
+    /// both end the walk where they come, and the knots of a copy that are no line of the range are
+    /// paid for in blocks.
+    #[test]
+    fn a_net_s_lines_on_every_copy_are_paid_for_as_they_are_walked() {
+        let net = closed(1000);
+        let form = Form::Net(&net);
+        let long = [0.25, 1024.25];
+        // the own copy's first knot and the 250 to the range's start are no line of it
+        let before = 251;
+        assert_eq!(
+            counted(&form, long, 5000, None),
+            (false, 5000, before + 5001 + 5, 5001)
+        );
+        let (made, cuts, walked, used) = counted(&form, long, u64::MAX, Some(700_000));
+        assert!(!made && walked == 700_000, "{made} {walked}");
+        assert_eq!(cuts as u64, used);
+        assert!((699_000..700_000).contains(&cuts), "{cuts}");
+        // within one span: every knot walked, none a line
+        let none = [0.25 + 1e-4, 0.25 + 2e-4];
+        assert_eq!(counted(&form, none, 100, None), (true, 0, 1001, 3));
+        assert_eq!(counted(&form, none, 1, None), (false, 0, 2 * BLOCK, 2));
+        assert_eq!(
+            counted(&form, none, 100, Some(BLOCK + 1)),
+            (false, 0, 2 * BLOCK, 1)
+        );
+    }
+
+    /// Row `PF11524`: a range over many copies of a repeating net is read on its own copy's pieces,
+    /// each once, not on every copy's.
+    #[test]
+    fn a_range_over_many_copies_has_the_pieces_of_one() {
+        let net = closed(8);
+        let form = Form::Net(&net);
+        for far in [1.0, 5000.0, 1e12] {
+            let parts = form.parts(ParamAxis::U, Ivl::new(0.3, 0.3 + far)).unwrap();
+            let ends: Vec<_> = parts.iter().map(|(on, r)| (on.turns, r.lo, r.hi)).collect();
+            let own: Vec<_> = (0..8_u32)
+                .map(|i| (0.0, f64::from(i) / 8.0, f64::from(i + 1) / 8.0))
+                .collect();
+            assert_eq!(ends, own, "{far}");
+        }
+        // less than a period, over the cut: the pieces of the two copies it is on
+        let parts = form.parts(ParamAxis::U, Ivl::new(0.8, 1.2)).unwrap();
+        let turns: Vec<_> = parts.iter().map(|(on, _)| on.turns).collect();
+        assert_eq!(turns, [0.0, 0.0, 1.0, 1.0]);
+    }
+}

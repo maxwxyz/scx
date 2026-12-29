@@ -586,25 +586,12 @@ impl UnionFind {
         Self((0..n).collect())
     }
 
-    fn find(&mut self, mut i: usize) -> usize {
-        while let Some(&p) = self.0.get(i) {
-            if p == i {
-                break;
-            }
-            let grand = self.0.get(p).copied().unwrap_or(p);
-            if let Some(x) = self.0.get_mut(i) {
-                *x = grand;
-            }
-            i = p;
-        }
-        i
+    fn find(&mut self, i: usize) -> usize {
+        scx_base::union_find::root(&mut self.0, i)
     }
 
     fn union(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.find(a), self.find(b));
-        if let Some(x) = self.0.get_mut(a.max(b)) {
-            *x = a.min(b);
-        }
+        scx_base::union_find::join(&mut self.0, a, b);
     }
 }
 
@@ -655,6 +642,20 @@ fn same<I: Id, T>(table: &Table<I, T>) -> Vec<Option<u32>> {
 fn put<I: Id>(map: &mut [Option<u32>], old: I, new: I) {
     if let Some(slot) = map.get_mut(old.slot()) {
         *slot = u32::try_from(new.slot()).ok();
+    }
+}
+
+impl Draft {
+    /// Adds every entity of `b`, its outside's shells bounding the draft's outside, and says where
+    /// each went: a part made on its own put into an edit. What `b` left out or notes is not
+    /// carried ([`Draft::carry`]). The caller vouches that `b` lies apart from what the draft
+    /// holds.
+    ///
+    /// # Errors
+    ///
+    /// [`TableFull`] when an id table runs out.
+    pub fn append(&mut self, b: &Brep) -> Result<IdMap, TableFull> {
+        append(self, b)
     }
 }
 

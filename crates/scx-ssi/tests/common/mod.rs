@@ -15,11 +15,11 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_base::hash::Rng;
 use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::hash::Rng;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -68,6 +68,7 @@ pub fn tframe(f: &Frame, sense: Sense) -> ta::Frame {
 }
 
 /// The surface, its testkit form and its extent in STEP's `u` and `v`.
+#[derive(Clone)]
 pub struct Side {
     pub surface: Surface,
     pub kind: SurfaceKind,

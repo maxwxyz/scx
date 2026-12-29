@@ -25,6 +25,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{block, cylinder};
@@ -383,6 +384,133 @@ fn a_closed_spline_round_a_wall_parts_it_across_its_seam() {
         scx_check::contract(&r.done.body, &mut cx, scx_check::Contacts::Refused)
             .unwrap_or_else(|e| panic!("{start}: contract {e:?}"));
     }
+}
+
+/// A closed spline 2e-5 under a wall's rim parts a band that tall from it, the wall as it
+/// stands and turned (row PF7665, a chamfer that leaves such a wall): twice the zone apart all
+/// round, the two are told apart in the wall's own axes; in the turned body's, by boxes no
+/// longer than the gap, they were not (`Undecided`). Bands of area `2 pi h` and the rest.
+#[test]
+fn a_spline_beside_a_rim_parts_a_low_band_however_the_wall_is_turned() {
+    let doc = Document::default();
+    let h = 2e-5;
+    let ring = Circle::new(
+        frame([0.0, 0.0, 1.0 - h]),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let turn = Affine::rotation(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 2.0, 3.0),
+        37_f64.to_radians(),
+    )
+    .unwrap();
+    for by in [Affine::IDENTITY, turn] {
+        let mut draft = can().0.edit();
+        draft.transform(&by, &doc).unwrap();
+        let can = draft.finish(&doc).unwrap().0;
+        let wall = can
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let (Curve::Circle(at), _) = Curve::Circle(ring).transformed(&by).unwrap() else {
+            panic!("a circle turned is a circle");
+        };
+        let r = run(&can, wall, &[spline_loop(at)]).unwrap_or_else(|e| panic!("{by:?}: {e:?}"));
+        assert_areas(&r, &[TAU * h, TAU * (1.0 - h)]);
+        assert!((volume(&r.done.body) - PI).abs() <= 1e-9, "{by:?}");
+    }
+}
+
+/// A spline that comes to an edge of its face at a slope of 0.03 and stops 6e-7 short of it cuts
+/// the face there: its end is on the edge, though the curve run on would meet the edge 2e-5
+/// further along, more than the zone (row PF7665; refused `Dangles` before). The triangle under
+/// the edge is `0.5 (0.015 + 6e-7) / 2`; one that stops 1e-3 short hangs still. So does one that
+/// stops 9.8e-6 short and 4e-6 over the face: its image on the face is within the coincidence of
+/// the edge, but the curve itself ends 1.06e-5 from it (t2 1276K). Each written either way.
+#[test]
+fn a_spline_that_stops_a_hair_short_of_an_edge_ends_on_it() {
+    let (cube, top) = cube();
+    let to = |short: f64, over: f64, back: bool| {
+        let mut ends = [
+            Point3::new(0.0, 0.985, 1.0),
+            Point3::new(0.5, 1.0 - short, 1.0 + over),
+        ];
+        if back {
+            ends.reverse();
+        }
+        let l = Line::through(ends[0], ends[1]).unwrap();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        Cut::over(
+            Curve::Nurbs(Arc::new(Curve::Line(l).nurbs_over(over).unwrap())),
+            over,
+        )
+    };
+    for back in [false, true] {
+        let r = run(&cube, top, &[to(6e-7, 0.0, back)]).unwrap();
+        let under = 0.25 * (0.015 + 6e-7);
+        let got = areas(&r);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!((got[0] - under).abs() <= 1e-6, "{got:?} {under}");
+        assert!((got[1] - (1.0 - under)).abs() <= 1e-6, "{got:?}");
+        assert!((volume(&r.done.body) - 1.0).abs() <= 1e-6);
+        for (short, over) in [(1e-3, 0.0), (9.8e-6, 4e-6)] {
+            let got = run(&cube, top, &[to(short, over, back)]).map(|r| areas(&r));
+            assert!(
+                matches!(
+                    got,
+                    Err(BooleanError::Refused(BooleanRefusal::Cut(
+                        CutRefusal::Dangles(0)
+                    )))
+                ),
+                "{short} {over} {back}: {got:?}"
+            );
+        }
+    }
+}
+
+/// A closed spline round the wall of a mirrored cylinder, just each side of the coincidence
+/// (1e-5) under its rim: 1.1e-5 under, it parts a band that tall from the wall; 0.9e-5 under, it
+/// is on the rim all round, which is no cut.
+#[test]
+fn a_spline_beside_a_mirrored_walls_rim_parts_it_past_the_coincidence_only() {
+    let doc = Document::default();
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+    let mut draft = can().0.edit();
+    draft.transform(&mirror, &doc).unwrap();
+    let can = draft.finish(&doc).unwrap().0;
+    let wall = can
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let under = |h: f64| {
+        let ring = Circle::new(
+            frame([0.0, 0.0, 1.0 - h]),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let (Curve::Circle(at), _) = Curve::Circle(ring).transformed(&mirror).unwrap() else {
+            panic!("a circle mirrored is a circle");
+        };
+        run(&can, wall, &[spline_loop(at)])
+    };
+    let r = under(1.1e-5).unwrap();
+    assert_areas(&r, &[TAU * 1.1e-5, TAU * (1.0 - 1.1e-5)]);
+    assert!((volume(&r.done.body) - PI).abs() <= 1e-9);
+    let got = under(0.9e-5).map(|r| areas(&r));
+    assert!(
+        matches!(
+            got,
+            Err(BooleanError::Unsupported(BooleanUnsupported::Cut(
+                CutUnsupported::Undecided(0)
+            )))
+        ),
+        "{got:?}"
+    );
 }
 
 /// An arc on the wall of radius 1 and height 1, up from the bottom rim and back to it, about
@@ -963,6 +1091,51 @@ fn a_spline_lying_on_a_plane_face_cuts_it_in_two() {
     assert!((volume(&r.done.body) - 1.0).abs() <= 1e-9);
 }
 
+/// Row PF8635: an arc on a cap from one vertex of its rim to another, tangent to the rim at
+/// both and bending off it into the cap, as a base cuts the round of a wall's top edge that runs
+/// past it. The arc and each piece of the rim share both ends and leave them along one line: the
+/// piece round the back the opposite way, the one beside it the same way, told apart by their
+/// bends alone. Truth: the lune between them is the rim's segment less the cubic's, whose areas
+/// over their chord are `a - sin a cos a` and an integral of the cubic, with `a` half its angle.
+#[test]
+fn an_arc_tangent_to_a_rim_at_both_ends_cuts_a_lune_from_its_cap() {
+    let (can, top) = can();
+    let wall = can
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let a = 0.6_f64;
+    let (sin, cos) = (fmath::sin(a), fmath::cos(a));
+    // `middle` 0 leaves the wall's seam between the ends, a vertex of the rim there
+    for (middle, back) in [(2.0, 0.7), (0.0, 0.7), (2.0, 0.95)] {
+        let rim = |t: f64, z: f64| [fmath::cos(middle + t), fmath::sin(middle + t), z];
+        let up = |t: f64| {
+            let [p, q] = [rim(t, 0.0), rim(t, 1.0)].map(|[x, y, z]| Point3::new(x, y, z));
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            Cut::over(Curve::Line(Line::through(p, q).unwrap()), over)
+        };
+        let split = run(&can, wall, &[up(-a), up(a)]).unwrap().done.body;
+        // the cubic nearest the rim has handles 4/3 tan(a/2): shorter ones bend off it inside
+        let h = back * 4.0 / 3.0 * fmath::tan(0.5 * a);
+        let handle = |t: f64, way: f64| {
+            let p = rim(t, 1.0);
+            [p[0] - way * h * p[1], p[1] + way * h * p[0], 1.0]
+        };
+        let points = vec![rim(-a, 1.0), handle(-a, 1.0), handle(a, -1.0), rim(a, 1.0)];
+        let kv =
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let cut = Cut::whole(Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(kv, points, None).unwrap(),
+        )));
+        let r = run(&split, top, &[cut]).unwrap();
+        let cubic = 9.0 * h * sin * (h * cos / 10.0 + 4.0 * (sin - h * cos) / 30.0);
+        let lune = a - sin * cos - cubic;
+        assert_areas(&r, &[lune, PI - lune]);
+        assert!((volume(&r.done.body) - PI).abs() <= 1e-9);
+    }
+}
+
 /// PF8341: a line along a net wall, inside it by the zone itself. A net's points are read more
 /// coarsely than the pcurve's fit asks, so whether the line is on the face is undecided, and the
 /// imprint says that, not that the line is off the face. A thousandth past the zone it is off the
@@ -1003,4 +1176,330 @@ fn a_line_the_zone_off_a_net_wall_is_undecided_not_off_the_face() {
     let on = cut(0.5 * zone).unwrap();
     // opposite the seam: half the wall either side
     assert_areas(&on, &[PI * r * h, PI * r * h]);
+}
+
+/// A curve that cuts nothing of the face is refused after it was read against the boundary: that
+/// work is noted, on a plane's route (a line inside a hole) and on the uv route (the same line as a
+/// spline), so a caller that drops the curve and asks again can charge it.
+#[test]
+fn the_work_of_a_refused_imprint_is_noted() {
+    let doc = Document::default();
+    let (body, top) = cube();
+    let holed = run(&body, top, &[circle([0.5, 0.5, 1.0], 0.3)]).unwrap();
+    // the ring round the disc
+    let ring = holed
+        .regions
+        .iter()
+        .map(|r| r.face)
+        .find(|f| holed.done.body.face(*f).unwrap().loops().len() == 2)
+        .unwrap();
+    let ends = [[0.4, 0.5, 1.0], [0.6, 0.5, 1.0]].map(|p| Point3::new(p[0], p[1], p[2]));
+    let straight = Curve::Line(Line::through(ends[0], ends[1]).unwrap());
+    let long = Extent1d::new(0.0, 1.0).unwrap();
+    let spline = Curve::Nurbs(Arc::new(straight.nurbs_over(long).unwrap()));
+    for (name, curve) in [("line", straight), ("spline", spline)] {
+        let cut = Cut::over(curve, long);
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let refused = imprint_curves(&holed.done.body, ring, &[cut], &mut cx).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Misses(0)))
+            ),
+            "{name}: {refused}"
+        );
+        assert!(cx.scratch.unreported() > 0, "{name}");
+        assert_eq!(cx.scratch.charged(), 0, "{name}");
+    }
+}
+
+/// Two pieces of one curve may share an end a rounding over each other: they are one curve, in all as
+/// long as the resolution. Past it they overlap, however many of a curve's quarters the stretch lies
+/// in: the circle's is centred on the end of one, less than the resolution on either side.
+#[test]
+fn two_pieces_of_a_curve_share_at_most_the_resolution() {
+    let (body, top) = cube();
+    let zone = body.resolution().zone().mm();
+    let drawn = |shared: f64| {
+        let l = Line::through(Point3::new(0.3, 0.0, 1.0), Point3::new(0.3, 1.0, 1.0)).unwrap();
+        let over = |a: f64, b: f64| Cut::over(Curve::Line(l), Extent1d::new(a, b).unwrap());
+        run(&body, top, &[over(-1.0, 0.5), over(0.5 - shared, 2.0)])
+    };
+    let r = 0.2;
+    let c = Circle::new(frame([0.5, 0.5, 1.0]), Length::from_mm(r), Sense::Forward).unwrap();
+    let round = |shared: f64| {
+        let over = |a: f64, b: f64| Cut::over(Curve::Circle(c), Extent1d::new(a, b).unwrap());
+        let half = 0.5 * shared / r;
+        run(
+            &body,
+            top,
+            &[over(0.0, 0.5 * PI + half), over(0.5 * PI - half, TAU)],
+        )
+    };
+    let hole = PI * r * r;
+    for k in [0.0, 0.9] {
+        assert_areas(&drawn(k * zone).unwrap(), &[0.3, 0.7]);
+        assert_areas(&round(k * zone).unwrap(), &[hole, 1.0 - hole]);
+    }
+    let overlap = BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Overlap([0, 1])));
+    for k in [1.1, 1.8] {
+        assert_eq!(drawn(k * zone).err().unwrap(), overlap, "{k}");
+        assert_eq!(round(k * zone).err().unwrap(), overlap, "{k}");
+    }
+}
+
+/// The same on circles down to twice the resolution, in either order: a stretch shared by the two arcs at
+/// one end is as long as it is, though they join within the resolution at the other. At the limit and
+/// under it they close the circle; past it they are drawn twice; a gap wider than it leaves an end that
+/// meets nothing. So does a line of two pieces, square to the block or not.
+#[test]
+fn two_arcs_of_a_tiny_circle_share_at_most_the_resolution() {
+    let (body, top) = cube();
+    let zone = body.resolution().zone().mm();
+    let refused = |c| BooleanError::Refused(BooleanRefusal::Cut(c));
+    for size in [2.0, 10.0, 100.0] {
+        let r = size * zone;
+        let c = Circle::new(frame([0.5, 0.5, 1.0]), Length::from_mm(r), Sense::Forward).unwrap();
+        let over = |a: f64, b: f64| Cut::over(Curve::Circle(c), Extent1d::new(a, b).unwrap());
+        // `k` of the resolution shared about the angle a half pi, a gap under 0
+        let arcs = |k: f64, swap: bool| {
+            let half = 0.5 * k * zone / r;
+            let mut cuts = [over(0.0, 0.5 * PI + half), over(0.5 * PI - half, TAU)];
+            if swap {
+                cuts.reverse();
+            }
+            run(&body, top, &cuts)
+        };
+        for swap in [false, true] {
+            for k in [-0.9, 0.0, 0.9, 0.999] {
+                let made = arcs(k, swap).unwrap();
+                assert_eq!(made.regions.len(), 2, "{size} {k}");
+            }
+            for k in [1.001, 1.00125, 1.1, 1.8, 5.0] {
+                assert_eq!(
+                    arcs(k, swap).err(),
+                    Some(refused(CutRefusal::Overlap([0, 1]))),
+                    "{size} {k}"
+                );
+            }
+            assert!(
+                matches!(
+                    arcs(-1.9, swap),
+                    Err(BooleanError::Refused(BooleanRefusal::Cut(
+                        CutRefusal::Dangles(_)
+                    )))
+                ),
+                "{size}"
+            );
+        }
+        // half the overlap at either end of the two: what they share is the sum
+        let both = |k: f64| {
+            let half = 0.25 * k * zone / r;
+            run(
+                &body,
+                top,
+                &[over(-half, PI + half), over(PI - half, TAU + half)],
+            )
+        };
+        assert_eq!(both(0.9).unwrap().regions.len(), 2);
+        assert_eq!(both(1.1).err(), Some(refused(CutRefusal::Overlap([0, 1]))));
+    }
+    // drawn the other way round, both or one: the circle seen from below, and the reversed one
+    let (at, u) = (Point3::new(0.5, 0.5, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    for size in [2.0, 10.0, 100.0] {
+        let r = size * zone;
+        let arc = |z: Vec3, sense: Sense, r: f64, a: f64, b: f64| {
+            let c = Circle::new(Frame::new(at, z, u).unwrap(), Length::from_mm(r), sense).unwrap();
+            Cut::over(Curve::Circle(c), Extent1d::new(a, b).unwrap())
+        };
+        for (k, builds) in [(-0.9, true), (0.9, true), (1.1, false), (1.8, false)] {
+            let half = 0.5 * k * zone / r;
+            let (first, rest) = ([0.0, 0.5 * PI + half], [0.5 * PI - half, TAU]);
+            for (what, cuts) in [
+                (
+                    "from below",
+                    [first, rest].map(|[a, b]| arc(-up, Sense::Forward, r, a, b)),
+                ),
+                (
+                    "reversed",
+                    [first, rest].map(|[a, b]| arc(up, Sense::Reversed, r, a, b)),
+                ),
+                (
+                    "one from below",
+                    [
+                        arc(up, Sense::Forward, r, first[0], first[1]),
+                        arc(-up, Sense::Forward, r, 0.0, 1.5 * PI + half),
+                    ],
+                ),
+            ] {
+                let made = run(&body, top, &cuts);
+                if builds {
+                    assert_eq!(made.unwrap().regions.len(), 2, "{what} {size} {k}");
+                } else {
+                    let want = Some(refused(CutRefusal::Overlap([0, 1])));
+                    assert_eq!(made.err(), want, "{what} {size} {k}");
+                }
+            }
+        }
+        // radii 0.6 of the resolution apart: where one ends and the other starts is not told so closely
+        let near = [
+            arc(up, Sense::Forward, r, 0.0, PI),
+            arc(up, Sense::Forward, r + 0.6 * zone, PI, TAU),
+        ];
+        let want = Some(refused(CutRefusal::Overlap([0, 1])));
+        assert_eq!(run(&body, top, &near).err(), want, "{size}");
+    }
+    // a line over the face in two, the first piece short
+    for turn in [0.0, 0.3, 1.1] {
+        let u = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+        let at = |t: f64| Point3::new(0.5, 0.5, 1.0) + u * t;
+        let piece = |a: f64, b: f64| {
+            let line = Line::through(at(a), at(b)).unwrap();
+            Cut::over(Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap())
+        };
+        let lines = |k: f64, swap: bool| {
+            let mut cuts = [piece(-1.0, 0.0), piece(-k * zone, 1.0)];
+            if swap {
+                cuts.reverse();
+            }
+            run(&body, top, &cuts)
+        };
+        for swap in [false, true] {
+            for k in [0.0, 0.9] {
+                assert_eq!(lines(k, swap).unwrap().regions.len(), 2, "{turn} {k}");
+            }
+            for k in [1.1, 1.8] {
+                assert_eq!(
+                    lines(k, swap).err(),
+                    Some(refused(CutRefusal::Overlap([0, 1]))),
+                    "{turn} {k}"
+                );
+            }
+        }
+    }
+}
+
+/// A circle of ten resolutions tilted to the face, all of it within the resolution of it, in two arcs that
+/// share `k` of the resolution at one end and leave a gap of 0.6 at the other. Which way the second arc's
+/// frame is turned in the circle's own plane, or that it is seen from below, tells nothing else: the
+/// tilted circle, seen from above, is an oval, on which the angles are not the parameters'.
+#[test]
+fn arcs_of_a_tilted_circle_share_what_they_do_on_the_circle() {
+    let (body, top) = cube();
+    let zone = body.resolution().zone().mm();
+    let r = 10.0 * zone;
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    for (tilt, ks) in [
+        (0.08, vec![(0.5, true), (0.995, true), (1.005, false)]),
+        (
+            1e-4,
+            vec![(0.5, true), (0.999_999_99, true), (1.000_000_01, false)],
+        ),
+    ] {
+        let n = Vec3::new(fmath::sin(tilt), 0.0, fmath::cos(tilt));
+        let u = Vec3::new(fmath::cos(tilt), 0.0, -fmath::sin(tilt));
+        let arc = |n: Vec3, phi: f64, a: f64, b: f64| {
+            let x = u * fmath::cos(phi) + y * fmath::sin(phi);
+            let f = Frame::new(Point3::new(0.5, 0.5, 1.0), n, x).unwrap();
+            let c = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            Cut::over(Curve::Circle(c), Extent1d::new(a, b).unwrap())
+        };
+        for (k, joins) in ks {
+            for phi in [0.0, 0.25 * PI, 0.5 * PI, 2.0] {
+                let first = || arc(n, 0.0, 0.0, 0.88 + 0.1 * k);
+                let above = arc(n, phi, 0.88 - phi, TAU - 0.06 - phi);
+                let below = arc(-n, phi, 0.06 - TAU + phi, phi - 0.88);
+                for cuts in [
+                    [first(), above.clone()],
+                    [above, first()],
+                    [first(), below.clone()],
+                    [below, first()],
+                ] {
+                    let made = run(&body, top, &cuts);
+                    let what = format!("{tilt} {k} {phi}");
+                    if joins {
+                        assert_eq!(made.map(|m| m.regions.len()).ok(), Some(2), "{what}");
+                    } else {
+                        let twice = BooleanRefusal::Cut(CutRefusal::Overlap([0, 1]));
+                        assert_eq!(made.err(), Some(BooleanError::Refused(twice)), "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Two half circles that go on as one another, bent opposite ways or the same way, and a line closing
+/// them: tangent at the join, where neither passes from one side of the other to the other. In all
+/// directions, so that the ends are rounded either way.
+#[test]
+fn arcs_of_two_circles_go_on_as_one_another() {
+    let (body, top) = cube();
+    for k in 0..12 {
+        let turn = 0.37 * f64::from(k);
+        let u = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+        let at = |t: f64| Point3::new(0.5, 0.5, 1.0) + u * t;
+        let half = |c: f64, r: f64, from: f64| {
+            let f = Frame::new(at(c), Vec3::Z, u).unwrap();
+            let c = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            Cut::over(Curve::Circle(c), Extent1d::new(from, from + PI).unwrap())
+        };
+        let line = |a: f64, b: f64| {
+            let l = Line::through(at(a), at(b)).unwrap();
+            Cut::over(Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap())
+        };
+        for (what, cuts) in [
+            // an S between -0.2 and 0.2 through the middle, over a line that crosses it there
+            (
+                "S",
+                vec![half(-0.1, 0.1, 0.0), half(0.1, 0.1, PI), line(-0.2, 0.2)],
+            ),
+            // a spiral: a half of 0.2 on into a half of 0.1
+            (
+                "spiral",
+                vec![half(0.0, 0.2, 0.0), half(-0.1, 0.1, PI), line(0.0, 0.2)],
+            ),
+        ] {
+            let made = run(&body, top, &cuts);
+            assert!(made.is_ok(), "{what} {k}: {:?}", made.err());
+        }
+    }
+}
+
+/// A square with rounded corners, its lines and quarter arcs end to end, wherever its arcs start: the
+/// pieces are smooth where they meet, and one arc runs over the angle 0.
+#[test]
+fn lines_and_arcs_drawn_end_to_end_cut_the_shape_they_close() {
+    let (body, top) = cube();
+    let (h, r) = (0.3, 0.1);
+    let k = h - r;
+    for turn in [0.0, 0.25 * PI, 0.75 * PI, 1.0] {
+        let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
+        let at =
+            |x: f64, y: f64| Point3::new(0.5 + cos * x - sin * y, 0.5 + sin * x + cos * y, 1.0);
+        let cuts: Vec<Cut> = (0..4_u32)
+            .flat_map(|i| {
+                let corner = [(k, k), (-k, k), (-k, -k), (k, -k)][i as usize];
+                let from = 0.5 * PI * f64::from(i);
+                let (s, c) = (fmath::sin(from), fmath::cos(from));
+                let side = |t: f64| at(c * h - s * t, s * h + c * t);
+                let (p, q) = (side(-k), side(k));
+                let line = Line::new(p, (q - p) * (0.5 / k)).unwrap();
+                let c = at(corner.0, corner.1);
+                let arc = Circle::new(frame([c.x, c.y, c.z]), Length::from_mm(r), Sense::Forward);
+                let start = from + turn;
+                [
+                    Cut::over(Curve::Line(line), Extent1d::new(0.0, 2.0 * k).unwrap()),
+                    Cut::over(
+                        Curve::Circle(arc.unwrap()),
+                        Extent1d::new(start, start + 0.5 * PI).unwrap(),
+                    ),
+                ]
+            })
+            .collect();
+        let inside = 4.0 * h * h - (4.0 - PI) * r * r;
+        assert_areas(&run(&body, top, &cuts).unwrap(), &[inside, 1.0 - inside]);
+    }
 }

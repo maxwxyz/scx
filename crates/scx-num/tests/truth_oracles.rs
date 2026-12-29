@@ -20,11 +20,11 @@
     clippy::type_complexity
 )]
 
+use scx_base::hash::Rng;
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::extent1d::{Extent1d, Hull1d};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::hash::Rng;
 use scx_num::math::{BIG_DOUBLE, EFF_ZERO};
 use scx_num::periodic_extent1d::PeriodicExtent1d;
 use scx_num::tol::{ScaledZero, scaled_zero};
@@ -714,12 +714,13 @@ fn pe_set_min_max_follows_the_definition() {
         let z = sz(&[p]);
         let want = if (y - x).abs() < z {
             if single {
-                pe([x, y, p], false)
+                // a point, its ends in order
+                pe([x.min(y), x.max(y), p], false)
             } else {
                 pe([0.0, p, p], true)
             }
         } else {
-            pe([x, y, p], p - (y - x).abs() < z)
+            pe([x, y, p], p - (y - x) < z)
         };
         let bad = x < 0.0 || x > p || y < 0.0 || y > p;
         let (g, w) = (pf(&e), pf(&want));

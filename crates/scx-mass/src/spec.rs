@@ -44,7 +44,9 @@ impl RelAccuracy {
 pub struct Estimate {
     /// The value.
     pub value: f64,
-    /// The estimated absolute error, at least zero.
+    /// The estimated absolute error, at least zero: of the body as it is held. What an import moved
+    /// a face by to hold it (`scx_step`'s `Recognition::deviation`) is on the import's record, and no
+    /// part of this.
     pub error: f64,
     /// Of an area, [`Mass::area_edges`]: an estimate, not a bound, and no part of `error`, of
     /// what the stored edges' standing off the surfaces moves it by. Zero for a volume or a
@@ -52,11 +54,15 @@ pub struct Estimate {
     pub edges: f64,
     /// As [`Mass::gaps_proved`]; true for a length.
     pub gaps_proved: bool,
+    /// As [`Mass::rounding_estimated`]; false for an area or a length.
+    pub rounding_estimated: bool,
     /// As [`Mass::area_owed`]; `None` for a volume or a length.
     pub area_owed: Option<Owed>,
     /// [`Owed::ScxRetry`] where scx's own integration retry made part of the value (PF1222:
     /// a face's or edge's first attempt gave up and it was integrated again on looser terms);
-    /// `None` otherwise. A caller holding an operation's scratch owes it on the result.
+    /// before it [`Owed::MissedRun`], where the stated error holds a trim's turn the integration
+    /// did not find by an estimate (PF8596); `None` otherwise. A caller holding an operation's
+    /// scratch owes it on the result.
     pub owed: Option<Owed>,
 }
 
@@ -86,7 +92,8 @@ pub struct MassSpec {
     /// The density, uniform: finite and above zero, 1 unless given.
     pub density: f64,
     /// Where the moments are taken about; the body box's middle, rounded to a grid, when
-    /// `None`.
+    /// `None`. A point outside the box costs accuracy ([`mass`](crate::mass)) and some work, which
+    /// is charged.
     pub about: Option<Point3>,
 }
 
@@ -151,10 +158,22 @@ pub struct Mass {
     /// Whether every gap between a face's trims and its edges that [`Mass::error`] allows for is
     /// proved no wider than it is taken for. False where one rests on a record nobody proved (a body
     /// made under [`Proofs::Sample`](scx_num::cert::Proofs::Sample), an imported file's stated
-    /// accuracy) and measuring had no cause to prove it, or on one that a sample contradicts and no
+    /// accuracy) and that a short search did not prove (row PF8739; on an analytic surface only, and a volume alone,
+    /// [`volume`](crate::volume), does not search), or on one that a sample contradicts and no
     /// search bounded: the error then counts the widest gap recorded or seen, and is no bound for
     /// one wider in between. True for a body with no recorded gap.
     pub gaps_proved: bool,
+    /// Whether [`Mass::error`] is no bound of the volume and its moments, for a reason of its own
+    /// beside `gaps_proved` and `owed` (row PF10375). Two faces that meet along an edge are each
+    /// stored to the rounding of their coordinates and may stand off each other by that. What
+    /// passes there is about the rounding times the edges' length times the farthest a point of
+    /// the body lies from [`Mass::about`]. The error leaves the body's own size out of that
+    /// distance; no body measured missed by it (88 `PF10174`), which is no proof. For a point
+    /// outside the body's box it holds the rest, by an estimate: the edges are read at samples.
+    /// True for a body with a face on its volume that has an edge; false for one with none, and
+    /// for a mesh. Where a decision needs the volume contained, take
+    /// [`enclose_volume`](crate::enclose_volume) or [`volume_sign`](crate::volume_sign).
+    pub rounding_estimated: bool,
     /// [`Owed::StripArea`] where the area's error (and `area_first`'s) is an estimate and no bound though
     /// every gap may be proved: a face is closed onto an edge that stands off its trim, and its
     /// surface is not proved to turn little enough in the gap. One that folds back over in it has
@@ -177,21 +196,40 @@ pub struct Mass {
     /// `Removed::bound` over `Brep::removed` (12-10 sub-resolution ruling (d), PF2791).
     /// Zero for a body nothing was left out of; a flat a round took whole
     /// (`Removal::Rounded`) adds nothing, its result being exact. It is separate from [`Mass::error`], the
-    /// integration's own error: the exact volume lies within `error.volume + removed` of
-    /// `volume`. It bounds the volume only; the moments are not widened.
+    /// integration's own error: as far as that holds the exact volume lies within
+    /// `error.volume + removed` of `volume`, and that is no proof while
+    /// [`Mass::rounding_estimated`] is set or [`Mass::gaps_proved`] is not. It is of the volume
+    /// only; the moments are not widened.
     /// Where [`Mass::removed_owed`] names a debt it is the sum of the figures there are, no
     /// bound on the volume.
     pub removed: f64,
-    /// [`Owed::LensBound`] where an operation left out a lens no proved bound reads, or an edit
-    /// moved a part of what stands at one that has a bound (PF6251, PF6834);
-    /// [`Owed::FilmReadApart`] where it may have left out a film between two NURBS faces read in
-    /// contact at points only (PF8353). The first the body notes: it is no part of [`Mass::removed`], so `volume` has no proved distance from the
-    /// exact body's. The body keeps the note through edits and when saved and reloaded
-    /// (`Brep::noted`).
+    /// Why [`Mass::removed`] is no bound of what was left out; `None` where it is one (of what was
+    /// left out alone: [`Mass::error`] has its own reservations). First a volume that is no part of it, the first the body
+    /// notes (`Brep::noted`): [`Owed::LensBound`] where an operation left out a lens no proved
+    /// bound reads, or an edit moved a part of what stands at one that has a bound (PF6251,
+    /// PF6834); [`Owed::FilmReadApart`] where it may have left out a film between two NURBS faces
+    /// read in contact at points only (PF8353). With neither, the debt of the first record whose
+    /// figure is an estimate (`Removed::owed`, PF7597): [`Owed::FilmLocal`],
+    /// [`Owed::RimStripWidth`], [`Owed::LegacyRemoved`]. The body keeps all of them through edits
+    /// and when saved and reloaded.
     pub removed_owed: Option<Owed>,
     /// As [`Estimate::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
-    /// retry (PF1222).
+    /// retry (PF1222), [`Owed::MissedRun`] before it; else [`Owed::LegacyPole`] where a face is an
+    /// offset of a pole read by estimate (PF7215): the figures and their errors are of the surface so
+    /// defined.
     pub owed: Option<Owed>,
+}
+
+/// One face's area and that area's first moment ([`face_area_moment`](crate::face_area_moment)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AreaMoment {
+    /// The area.
+    pub area: Estimate,
+    /// `∫ p dA` over the face, less the reference times the area.
+    pub first: Vec3,
+    /// The error estimate of `first`, per component. What [`Estimate::area_owed`] and
+    /// [`Estimate::gaps_proved`] say of the area's holds for it too.
+    pub first_error: Vec3,
 }
 
 /// The error estimates of a [`Mass`], field for field.

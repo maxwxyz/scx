@@ -1837,6 +1837,7 @@ fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Re
                 how,
                 area,
                 bound: turn * area * v.x,
+                owed: None,
             };
             // PF4409, PF4453: the cut keeps the near side as a loop counterclockwise, from `a`
             // through `p` and `q` to `b` where the profile runs that way, else from `b`
@@ -1858,6 +1859,7 @@ fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Re
                     how: Removal::Collapsed,
                     area,
                     bound: turn * area * u.x.abs(),
+                    owed: None,
                 }
             });
             (p, q, removed, sliver)
@@ -2009,6 +2011,7 @@ fn dropped(mapped: &Region, turn: f64, zone: f64) -> Result<Removed, MakeError> 
         how: Removal::Collapsed,
         area,
         bound,
+        owed: None,
     })
 }
 
@@ -2094,6 +2097,7 @@ impl Fin {
                 how: Removal::Opened,
                 area: e * h,
                 bound: 0.5 * turn * reach * reach * h,
+                owed: None,
             }));
         }
         // within the rounding of that line, or past it, it is read by the slab as before
@@ -2113,6 +2117,7 @@ impl Fin {
                 how: Removal::Closed,
                 area,
                 bound: area * gap,
+                owed: None,
             }));
         }
         Ok(Self::Stands)
@@ -2222,21 +2227,11 @@ pub(super) fn side_joins(
 /// [`Wall::Split`] for two, [`Wall::Pieces`] past two; on the axis where none has a face but
 /// one lies on it; [`Wall::Buried`] where none has a face.
 fn joined(ws: &[Wall]) -> Wall {
-    let mut faces: Vec<FaceId> = Vec::new();
-    for w in ws {
-        for f in w.faces() {
-            if !faces.contains(&f) {
-                faces.push(f);
-            }
-        }
+    let faces: Vec<FaceId> = ws.iter().flat_map(Wall::faces).collect();
+    if faces.is_empty() && ws.contains(&Wall::OnAxis) {
+        return Wall::OnAxis;
     }
-    match faces[..] {
-        [] if ws.contains(&Wall::OnAxis) => Wall::OnAxis,
-        [] => Wall::Buried,
-        [f] => Wall::Face(f),
-        [before, after] => Wall::Split { before, after },
-        _ => Wall::Pieces(faces),
-    }
+    super::cornered::wall_of(faces)
 }
 
 /// The walls a bend's sides name, merged ([`joined`]): a segment's faces on the sides that

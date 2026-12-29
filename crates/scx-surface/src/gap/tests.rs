@@ -411,6 +411,109 @@ fn a_short_arc_of_a_huge_circle_along_a_thin_cylinder_is_its_sagitta() {
     }
 }
 
+/// The series of a conic, in space and in a plane's parameters, hold the points its own formula
+/// gives all round, either way round, for semi-axes from a micrometre to 1e10 mm and centres far
+/// off; and the constant term is the stored centre, however long the axes (row PF10536).
+#[test]
+fn a_conics_series_holds_the_conic_and_its_centre_exactly() {
+    use scx_curve::{Circle2, Curve2, Ellipse2};
+    use scx_num::frame::Frame2;
+    use scx_num::vector2d::{Point2, Vec2};
+
+    let far = Frame::new(
+        Point3::new(1e6, -1e6, 0.3),
+        Vec3::new(0.3, -0.2, 0.9),
+        Vec3::new(1.0, 0.1, 0.0),
+    )
+    .unwrap();
+    let flat = Frame2::new(Point2::new(-7.0, 1e6), Vec2::new(0.6, 0.7)).unwrap();
+    let meets = |a: Ivl, b: Ivl| a.lo <= b.hi && b.lo <= a.hi;
+    for i in -3..=10 {
+        let (a, b) = (fmath::powi(10.0, i), 0.37 * fmath::powi(10.0, 7 - i));
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let space = [
+                Curve::Circle(Circle::new(far, mm(a), sense).unwrap()),
+                Curve::Ellipse(Ellipse::new(far, mm(a), mm(b), sense).unwrap()),
+            ];
+            let plane = [
+                Curve2::Circle(Circle2::new(flat, mm(a), sense).unwrap()),
+                Curve2::Ellipse(Ellipse2::new(flat, mm(a), mm(b), sense).unwrap()),
+            ];
+            for (c, p) in space.iter().zip(&plane) {
+                let [k, x, y] = conic_parts(c).unwrap();
+                let o = far.origin();
+                assert_eq!(k, [o.x, o.y, o.z].map(Ivl::from));
+                let uv = planar_conic(p).unwrap();
+                for j in 0..24 {
+                    let t = Ivl::from(TAU * f64::from(j) / 24.0);
+                    let at = ivl3(c.point_over(t));
+                    for n in 0..3 {
+                        let on = Series::trig(k[n], x[n], y[n]).jet(t).f;
+                        assert!(meets(on, at[n]), "{c:?} at {t:?}: {on:?}, {at:?}");
+                    }
+                    let q = p.point_over(t);
+                    let on = [uv[0].jet(t).f, uv[1].jet(t).f];
+                    assert!(meets(on[0], q.x) && meets(on[1], q.y), "{p:?} at {t:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A short arc of a circle from 10 m to 10 km, along a cylinder, a sphere and a torus of 1000 mm,
+/// touching at its middle and bowing out by a third of the allowance: within it, and moved off by
+/// twice the allowance past it, at every end of the circle's axes and either way round. Its series
+/// keeps more than half its digits up to some 1e6 mm and still reads 1000 mm no finer than 7e-6, so
+/// the jet must be asked by what the aim needs (row PF10536).
+#[test]
+fn a_short_arc_of_a_large_circle_along_a_wide_wall_is_decided() {
+    let f = tilted();
+    let r = 1000.0;
+    let walls = [
+        cylinder(f, r),
+        Surface::Sphere(Sphere::new(f, mm(r), Sense::Forward).unwrap()),
+        Surface::Torus(Torus::new(f, mm(0.8 * r), mm(0.2 * r), Sense::Forward).unwrap()),
+    ];
+    let allowance = 1e-6;
+    let (n, t) = (f.x().as_vec(), f.z().as_vec());
+    for i in 0..=12 {
+        let big = 1e4 * fmath::powf(10.0, 0.25 * f64::from(i));
+        for off in [0.0, 2.0 * allowance, -2.0 * allowance] {
+            for quarter in 0..4 {
+                // The point of the circle at `quarter` of a turn is the touch, its tangent `t`.
+                let (x, y) = match quarter {
+                    0 => (-n, t),
+                    1 => (-t, -n),
+                    2 => (n, -t),
+                    _ => (t, n),
+                };
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    let o = at(&f, r + big + off, 0.0, 0.0);
+                    let c = Circle::new(frame_at(o, x.cross(y) * sense.sign(), x), mm(big), sense);
+                    let c = Curve::Circle(c.unwrap());
+                    // The gap to the wall grows as `s^2 (1/big + 1/tight) / 2`, `tight` the
+                    // smallest radius of the walls along `t`.
+                    let arc = (0.6 * allowance / (1.0 / big + 1.0 / (0.2 * r))).sqrt() / big;
+                    let mid = FRAC_PI_2 * f64::from(quarter);
+                    for wall in &walls {
+                        let mut budget = Budget::new(2000);
+                        let b = curve_surface_gap(
+                            &c,
+                            &over(mid - arc, mid + arc),
+                            wall,
+                            Aim::near(allowance),
+                            &mut budget,
+                            &Stop::new(),
+                        );
+                        let past = b.map(|b| b.exceeds(allowance));
+                        assert_eq!(past, Ok(Some(off != 0.0)), "{wall:?}, {c:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_torus_from_its_equators() {
     let f = tilted();
@@ -2482,6 +2585,107 @@ fn two_lines_a_zone_apart_are_decided_in_closed_form() {
     let (g, _) = decide(1.0, over(0.0, 5.00003));
     let far = a.point(5.00003) - b.point(5.0);
     holds(g, far.length());
+}
+
+/// PF10289: two circles on one axis, 2e-5 apart, about an axis 2.3e5 mm from the origin and at it,
+/// are read in closed form at one unit, a part of one against the whole other too; a centre off the
+/// axis and a height over the plane count.
+#[test]
+fn two_circles_on_one_axis_are_read_in_closed_form() {
+    let near = tilted();
+    let far = frame_at(Point3::new(1e5, -2e5, 5e4), *near.z(), *near.x());
+    for f in [near, far] {
+        for r in [0.3, 30.0, 30_000.0] {
+            let whole = circle(&f, (0.0, 0.0, 0.0), r);
+            for (centre, inner, truth) in [
+                ((0.0, 0.0, 0.0), r - 2e-5, 2e-5),
+                ((0.0, 0.0, 3e-5), r - 4e-5, 5e-5),
+                ((1e-5, 0.0, 0.0), r - 2e-5, 3e-5),
+            ] {
+                let mut budget = Budget::new(1);
+                let g = curve_curve_gap(
+                    &circle(&f, centre, inner),
+                    &over(0.0, 4.0),
+                    &whole,
+                    &over(0.5, 0.5 + TAU),
+                    Aim::Decide {
+                        allowance: 1.0,
+                        width: 1e-8,
+                    },
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(budget.used(), 1, "{f:?} {r}");
+                let off = 1e-10;
+                assert!(
+                    g.lower() <= truth + off && g.upper() >= truth - off,
+                    "{g:?} {truth}"
+                );
+                if centre.0 == 0.0 {
+                    assert!(g.width() < 1e-9, "{g:?}");
+                }
+            }
+        }
+    }
+}
+
+/// PF10289, review 1357P: circles of 10 and `10 - d`, the centres `d` apart, are nowhere more than
+/// `2 d` from each other and touch: no distance is proved, either way round. On one axis they are
+/// `d` apart all round, and `sqrt 2 d` with one `d` higher.
+#[test]
+fn circles_that_touch_are_proved_no_distance_apart() {
+    let d = f64::from(1u32 << 17).recip();
+    for f in [tilted(), frame_at(Point3::ORIGIN, Vec3::Z, Vec3::X)] {
+        let whole = circle(&f, (0.0, 0.0, 0.0), 10.0);
+        for (centre, clear) in [
+            ((d, 0.0, 0.0), 0.0),
+            ((0.0, 0.0, 0.0), d),
+            ((0.0, 0.0, d), d * 2.0_f64.sqrt()),
+        ] {
+            let other = circle(&f, centre, 10.0 - d);
+            for (a, b) in [(&whole, &other), (&other, &whole)] {
+                let got = circles_clear(a, b).unwrap();
+                assert!(
+                    got <= clear + 1e-14 && got >= clear - 1e-12,
+                    "{centre:?}: {got}"
+                );
+            }
+        }
+    }
+}
+
+/// Row PF11386: how far a circle reaches past another in its plane, against 720 of its points: one
+/// inside the other, crossing it in a lens, round it, and beside it.
+#[test]
+fn a_circle_s_reach_past_another_is_bounded_and_met() {
+    for f in [tilted(), frame_at(Point3::ORIGIN, Vec3::Z, Vec3::X)] {
+        let b = circle(&f, (0.0, 0.0, 0.0), 10.0);
+        for (off, r) in [
+            (0.0, 9.0),
+            (0.3, 9.70003),
+            (0.0, 10.5),
+            (2.0, 13.0),
+            (25.0, 4.0),
+        ] {
+            let a = circle(&f, (off, 0.0, 0.0), r);
+            let (lo, hi) = circle_beyond(&a, &b).unwrap();
+            let centre = at(&f, 0.0, 0.0, 0.0);
+            let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+            for k in 0..720 {
+                let past = (a.point(f64::from(k) * TAU / 720.0) - centre).length() - 10.0;
+                (least, most) = (least.min(past), most.max(past));
+            }
+            assert!(
+                lo <= least + 1e-13 && lo > least - 1e-11,
+                "{off} {r}: {lo} {least}"
+            );
+            assert!(
+                hi >= most - 1e-13 && hi < most + 1e-11,
+                "{off} {r}: {hi} {most}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -5871,4 +6075,512 @@ fn a_spans_hull_holds_a_curve_whose_numerators_underflow() {
     assert_eq!(below(f64::from_bits(1)), 0.0);
     let plain = below(0.7);
     assert!(plain > 0.249_999 && plain <= 0.25, "{plain}");
+}
+
+#[test]
+fn matching_cubics_on_a_cylinder_enclose_the_gap_across_a_chart_break() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let tol = 1e-5;
+    for frame in [
+        tilted(),
+        frame_at(Point3::new(630000., -220500., 693000.), Vec3::Z, Vec3::X),
+    ] {
+        let s = cylinder(frame, 4.);
+        for mid in [-TAU * 4., 0., 0.5, FRAC_PI_2 * 4.] {
+            let k = KnotVector::new(3, vec![0., 0., 0., 0., 0.5, 1., 1., 1., 1.]).unwrap();
+            let uv: Vec<_> = [-2., -1., 0., 1., 2.]
+                .map(|u| [mid + u * 0.0005, u * 0.3])
+                .into();
+            let mut xyz: Vec<_> = uv
+                .iter()
+                .map(|&[u, v]| s.point(Point2::new(u, v)).to_array())
+                .collect();
+            let pc = Curve2::Nurbs(Arc::new(NurbsCurve::new(k.clone(), uv, None).unwrap()));
+            let edge =
+                |points| Curve::Nurbs(Arc::new(NurbsCurve::new(k.clone(), points, None).unwrap()));
+            let c = edge(xyz.clone());
+            for (lo, hi, work) in [(0., 1., 2), (0.1, 0.4, 1), (0.35, 0.75, 2)] {
+                let mut budget = Budget::new(work);
+                let b = pcurve_edge_gap(
+                    &s,
+                    &pc,
+                    &c,
+                    &over(lo, hi),
+                    Aim::near(tol),
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(budget.used(), work);
+                assert_eq!(b.exceeds(tol), Some(false));
+                for i in 0..=128 {
+                    let t = lo + (hi - lo) * f64::from(i) / 128.;
+                    assert!((s.point(pc.point(t)) - c.point(t)).length() <= b.upper());
+                }
+            }
+            // Matching ends do not imply a matching interior.
+            xyz[2][0] += 0.001;
+            let bad = edge(xyz);
+            assert!(cubic::gap(&s, &pc, &bad, (0., 1.), tol, &Stop::new()).is_none());
+            let b = pcurve_edge_gap(
+                &s,
+                &pc,
+                &bad,
+                &over(0., 1.),
+                Aim::near(tol),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(b.exceeds(tol), Some(true));
+            let stop = Stop::new();
+            stop.set();
+            assert!(cubic::gap(&s, &pc, &c, (0., 1.), tol, &stop).is_none());
+        }
+    }
+}
+
+#[test]
+fn a_long_cubic_starting_at_a_cylinder_break_keeps_its_span_budget() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let s = cylinder(tilted(), 10.);
+    let uv = [0., 0.12, 0.24, 0.36].map(|u| [u, u]);
+    // Interpolate at thirds. The first point lies at a chart break,
+    // so evaluating both continuations over the full span is loose.
+    let [a, b, c, d] = uv.map(|[u, v]| s.point(Point2::new(u, v)));
+    let p = a + ((b - a) * 18. - (c - a) * 9. + (d - a) * 2.) / 6.;
+    let q = d + ((c - d) * 18. - (b - d) * 9. + (a - d) * 2.) / 6.;
+    let k = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+    let pc = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(k.clone(), uv.into(), None).unwrap(),
+    ));
+    let xyz = [a, p, q, d].map(Point3::to_array);
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(k, xyz.into(), None).unwrap()));
+    let tol = 1e-5;
+    let b = pcurve_edge_gap(
+        &s,
+        &pc,
+        &curve,
+        &over(0., 1.),
+        Aim::near(tol),
+        &mut Budget::new(1),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(b.exceeds(tol), Some(false));
+    // A set stop ends the call: the pass gives nothing, and the search says it was stopped.
+    let stop = Stop::new();
+    stop.set();
+    let stopped = pcurve_edge_gap(
+        &s,
+        &pc,
+        &curve,
+        &over(0., 1.),
+        Aim::near(tol),
+        &mut Budget::unlimited(),
+        &stop,
+    );
+    assert!(
+        matches!(
+            stopped,
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            })
+        ),
+        "{stopped:?}"
+    );
+}
+
+/// Row PF8448: a circle about the axis of a ring, a ball or a cone is read in closed form as one
+/// about a cylinder's is. A rim the resolution off each is told from the coincidence of two copies at
+/// its size, `gamma(32)` of it past the zone, which the search's enclosure on the ring, `1.6e-13`
+/// wide, did not tell.
+#[test]
+fn a_rim_the_resolution_off_a_surface_about_its_axis_is_told_from_the_coincidence() {
+    let f = Frame::WORLD;
+    let g = 1e-5;
+    let slope = 0.8;
+    let lean = fmath::hypot(1.0, slope);
+    let cone = Cone::new(f, mm(10.0 - g * lean), fmath::atan(slope), Sense::Forward).unwrap();
+    for (what, z, r, s) in [
+        ("ring", 0.0, 10.0, torus(f, 8.0, 2.0 - g)),
+        ("ring, inside", 0.0, 6.0, torus(f, 8.0, 2.0 - g)),
+        ("ball", 0.0, 10.0, sphere(f, 10.0 - g)),
+        ("ball, up", 6.0, 8.0, sphere(f, 10.0 - g)),
+        ("cone", 0.0, 10.0, Surface::Cone(cone)),
+    ] {
+        let rim = circle(&f, (0.0, 0.0, z), r);
+        let allowance = g + scx_num::tol::rounding_of_copies(20.0).mm();
+        let aim = Aim::Against(allowance);
+        let b = curve_surface_gap(
+            &rim,
+            &over(0.0, TAU),
+            &s,
+            aim,
+            &mut Budget::new(1000),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert!(
+            b.upper() <= allowance && b.lower() > g - 1e-13,
+            "{what}: {b:?}"
+        );
+    }
+}
+
+/// The same off the axis by up to an eighth of the radius, in a tilted frame: the gap is the larger
+/// of those at the circle's nearest and farthest from the axis, and off a ring's side that at the
+/// ring's own radius where the circle passes it. Over an arc its ends count.
+#[test]
+fn a_circle_about_an_axis_off_centre_is_read_in_closed_form() {
+    let f = tilted();
+    let (r, e, slope) = (8.0, 0.5, 0.25);
+    let ball = |rho: f64| fmath::hypot(rho, 1.9) - 8.2;
+    let ring = |rho: f64| fmath::hypot(rho - 8.0, 1.9) - 2.0;
+    let wall = |rho: f64| (rho - 8.1 - slope * 1.9) / fmath::hypot(1.0, slope);
+    let cone = Cone::new(f, mm(8.1), fmath::atan(slope), Sense::Forward).unwrap();
+    let c = circle(&f, (e, 0.0, 1.9), r);
+    let (near, far) = (r - e, r + e);
+    let most = |at: &dyn Fn(f64) -> f64, rhos: &[f64]| {
+        rhos.iter().map(|&x| at(x).abs()).fold(0.0, f64::max)
+    };
+    // four times the width asked of a circle of 2: the rounding grows with the size
+    let w = 4e-13;
+    let whole = over(0.0, TAU);
+    let (s_ball, s_ring) = (sphere(f, 8.2), torus(f, 8.0, 2.0));
+    let s_cone = Surface::Cone(cone);
+    holds_within(gap(&c, whole, &s_ball), most(&ball, &[near, far]), w);
+    holds_within(gap(&c, whole, &s_ring), most(&ring, &[near, far, 8.0]), w);
+    holds_within(gap(&c, whole, &s_cone), most(&wall, &[near, far]), w);
+    // from a quarter to a third of the way round, past neither extreme nor the ring's radius
+    let (t0, t1) = (FRAC_PI_2 + 0.2, FRAC_PI_2 + 0.7);
+    let rho = |t: f64| fmath::hypot(e + r * fmath::cos(t), r * fmath::sin(t));
+    let arc = over(t0, t1);
+    let ends = [rho(t0), rho(t1)];
+    holds_within(gap(&c, arc, &s_ball), most(&ball, &ends), w);
+    holds_within(gap(&c, arc, &s_ring), most(&ring, &ends), w);
+    holds_within(gap(&c, arc, &s_cone), most(&wall, &ends), w);
+}
+
+/// On the tangent line (7,y,1/8) the distance from the torus increases
+/// with y. All poles, and their offsets by the frame origin, are dyadic.
+#[test]
+fn a_polynomial_trim_keeps_its_torus_gap_far_from_the_origin() {
+    use scx_nurbs::KnotVector;
+    let y = 1. / 32.;
+    let radial = (49_f64 + y * y).sqrt() - 7.;
+    let expected = (radial * radial + 0.125 * 0.125).sqrt() - 0.125;
+    let width = 1e-8;
+    for off in [0., 1_048_576., -1_048_576.] {
+        let origin = Point3::new(off, -off, off);
+        let torus = Surface::Torus(
+            Torus::new(
+                frame_at(origin, Vec3::Z, Vec3::X),
+                mm(7.),
+                mm(0.125),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let k = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let poles = [0., y / 4., y / 2., y].map(|t| [off + 7., t - off, off + 0.125]);
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(k, poles.to_vec(), None).unwrap()));
+        let gap = curve_surface_gap(
+            &c,
+            &over(0., 1.),
+            &torus,
+            Aim::Width(width),
+            &mut Budget::new(4096),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(
+            gap.lower() <= expected && gap.upper() >= expected && gap.width() <= width,
+            "{gap:?}"
+        );
+    }
+}
+
+/// The gap of `poles` (degree 3, `knots`) over `range` from a torus of radii 7 and 1/8 about `z`
+/// at `origin`, within 1e-8 and `units` of budget.
+fn trim_gap_from_ring(
+    origin: Point3,
+    (knots, poles): (Vec<f64>, Vec<[f64; 3]>),
+    range: Extent1d,
+    units: u64,
+) -> Result<Bracket, GapError> {
+    let frame = frame_at(origin, Vec3::Z, Vec3::X);
+    let torus = Torus::new(frame, mm(7.), mm(0.125), Sense::Forward).unwrap();
+    let k = scx_nurbs::KnotVector::new(3, knots).unwrap();
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(k, poles, None).unwrap()));
+    curve_surface_gap(
+        &c,
+        &range,
+        &Surface::Torus(torus),
+        Aim::Width(1e-8),
+        &mut Budget::new(units),
+        &Stop::new(),
+    )
+}
+
+/// The gap at the far end of the tangent line `(7, y, 1/8)`, which grows with `y`.
+fn tangent_line_gap(y: f64) -> f64 {
+    let radial = (49_f64 + y * y).sqrt() - 7.;
+    (radial * radial + 0.125 * 0.125).sqrt() - 0.125
+}
+
+/// Far along `x` and `y` alone, `z` at 0.001, from which 0.001 + 1/8 is no exact difference: each
+/// axis is moved by itself. The knots are not clamped.
+#[test]
+fn a_polynomial_trim_far_along_two_axes_keeps_its_torus_gap() {
+    let y = 1. / 32.;
+    let (off, z) = (1_048_576., 0.001);
+    let up: f64 = z + 0.125;
+    assert!(exact_sub(up, z).is_none());
+    let poles = [-1., 0., 1., 2.].map(|i| [off + 7., off + i * y, up]);
+    let knots = (-3..=4).map(f64::from).collect();
+    let origin = Point3::new(off, off, z);
+    let gap = trim_gap_from_ring(origin, (knots, poles.to_vec()), over(0., 1.), 4096).unwrap();
+    let expected = tangent_line_gap(y);
+    let slack = 1e-15;
+    assert!(
+        gap.lower() <= expected + slack && gap.upper() >= expected - slack && gap.width() <= 1e-8,
+        "{gap:?}"
+    );
+}
+
+/// The first span of a line of 6,000 poles: the search needs a few points of its budget, and the
+/// move home none, however long the spline.
+#[test]
+fn a_short_range_of_a_long_spline_keeps_its_budget() {
+    let n = 6000_u32;
+    let step = 1. / 32.;
+    let knots = (-3..=i32::try_from(n).unwrap()).map(f64::from).collect();
+    let origin = Point3::new(16., -8., 4.);
+    let at = |i: u32| [23., -8. + (f64::from(i) - 1.) * step, 4.125];
+    let poles = (0..n).map(at).collect();
+    let gap = trim_gap_from_ring(origin, (knots, poles), over(0., 1.), 4096).unwrap();
+    let expected = tangent_line_gap(step);
+    assert!(
+        gap.lower() <= expected && gap.upper() >= expected,
+        "{gap:?}"
+    );
+}
+
+/// An axis moves only where each difference is exact: a subnormal origin, one whose difference
+/// overflows, and a zero of either sign.
+#[test]
+fn an_axis_of_a_trim_moves_home_only_where_it_is_exact() {
+    let tiny = 5e-324;
+    let k = scx_nurbs::KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+    let moved = |p: [f64; 3], q: [f64; 3], o: Point3| {
+        let c = NurbsCurve::new(k.clone(), vec![p, q], None).unwrap();
+        let home = relative_trim(&Curve::Nurbs(Arc::new(c)), o, &Stop::new());
+        home.unwrap().map(|(c, o)| {
+            let Curve::Nurbs(c) = c else { panic!("{c:?}") };
+            (c.points().to_vec(), o)
+        })
+    };
+    let origin = Point3::new(tiny, -f64::MAX, 3.);
+    let (poles, o) = moved([3. * tiny, f64::MAX, 4.], [0., 0., 5.], origin).unwrap();
+    assert_eq!(poles, [[2. * tiny, f64::MAX, 1.], [-tiny, 0., 2.]]);
+    assert_eq!(o, Point3::new(0., -f64::MAX, 0.));
+    let none = moved([1.; 3], [2.; 3], Point3::new(tiny, f64::MAX, -0.));
+    assert!(none.is_none(), "{none:?}");
+    // a stop is passed on before the poles are copied, and not asked where nothing moves
+    let line = NurbsCurve::new(k, vec![[1.; 3], [2.; 3]], None).unwrap();
+    let line = Curve::Nurbs(Arc::new(line));
+    let stop = Stop::new();
+    stop.set();
+    assert!(relative_trim(&line, Point3::new(1., 0., 0.), &stop).is_err());
+    assert!(
+        relative_trim(&line, Point3::ORIGIN, &stop)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// What [`Rereads`] answers for a point read finer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Finer {
+    Narrow,
+    Rounding,
+    TooDear,
+}
+
+/// Every point straddles an allowance of 1, 0.3 wide, until it is read finer (0.02 wide, one
+/// unit); every piece is bounded by `bound` however it is cut, so nothing closes. A cut costs
+/// `cut` units, charged one by one as a search inside it does (row PF10652).
+struct Rereads<'a> {
+    bound: f64,
+    cut: u64,
+    finer: Finer,
+    /// The stop, set by the caller while a point is read finer, or in a cut.
+    stop: &'a Stop,
+    set_in: Option<&'static str>,
+}
+
+impl Rereads<'_> {
+    fn turn(&self, at: &'static str) {
+        if self.set_in == Some(at) {
+            self.stop.set();
+        }
+    }
+}
+
+const COARSE: Bracket = Bracket {
+    lower: 0.9,
+    upper: 1.2,
+};
+
+impl Field for Rereads<'_> {
+    type Mark = ();
+    fn at(&self, _: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        Ok((COARSE, ()))
+    }
+    fn between(
+        &self,
+        _: f64,
+        _: (f64, ()),
+        _: (f64, ()),
+        budget: &mut Budget,
+        _: &Stop,
+    ) -> Result<(Bracket, ()), Short> {
+        self.turn("cut");
+        for _ in 0..self.cut {
+            budget.charge(1).map_err(Short::Exhausted)?;
+        }
+        Ok((COARSE, ()))
+    }
+    fn over(&self, _: (f64, ()), _: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(self.bound)
+    }
+    fn open(&self, b: Bracket) -> bool {
+        b.width() > 0.025 && b.exceeds(1.0).is_none()
+    }
+    fn refined(
+        &self,
+        _: f64,
+        (): (),
+        budget: &mut Budget,
+        _: &Stop,
+    ) -> Result<Option<Bracket>, Short> {
+        self.turn("reread");
+        budget.charge(1).map_err(Short::Exhausted)?;
+        match self.finer {
+            Finer::Narrow => Ok(Some(Bracket {
+                lower: 0.99,
+                upper: 1.01,
+            })),
+            Finer::Rounding => Ok(None),
+            Finer::TooDear => loop {
+                budget.charge(1).map_err(Short::Exhausted)?;
+            },
+        }
+    }
+}
+
+const REREAD_AIM: Aim = Aim::Decide {
+    allowance: 1.0,
+    width: 0.1,
+};
+
+/// A cut that does not fit what is left of the search's own limit ends it there, though the
+/// caller has more: 8,192 units, where the third cut would have ended at 9,000 and more.
+#[test]
+fn a_dear_cut_before_the_cutoff_does_not_pass_it() {
+    let stop = Stop::new();
+    let field = Rereads {
+        bound: 1.15,
+        cut: 3_000,
+        finer: Finer::Narrow,
+        stop: &stop,
+        set_in: None,
+    };
+    for (grant, used, private) in [
+        (1_000_000, 8_192, true),
+        (8_193, 8_192, true),
+        (8_191, 8_192, false),
+        (5_000, 5_001, false),
+    ] {
+        let mut budget = Budget::new(grant);
+        let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+        let Err(GapError::Undecided { reached, why }) = got else {
+            panic!("{grant}: {got:?}");
+        };
+        // the caller is told its own limit ran out only where it did
+        let ran_out = Short::Exhausted(Budget::new(grant).charge(grant + 1).unwrap_err());
+        assert_eq!(why, if private { Short::Precision } else { ran_out });
+        assert_eq!((reached.lower, reached.upper), (0.99, 1.15), "{grant}");
+        assert_eq!(budget.used(), used, "{grant}");
+    }
+}
+
+/// A bracket that meets the aim is the answer when the look for a better one runs out, and
+/// the unit that did not fit is not charged, at every grant from the least that reaches it.
+#[test]
+fn an_answer_kept_while_more_is_looked_for_uses_no_more_than_was_granted() {
+    let stop = Stop::new();
+    let field = Rereads {
+        bound: 1.05,
+        cut: 9_000,
+        finer: Finer::Narrow,
+        stop: &stop,
+        set_in: None,
+    };
+    // two points, and each read finer
+    for grant in [4, 5, 4_000, 8_191, 8_192, 8_193, 1_000_000] {
+        let mut budget = Budget::new(grant);
+        let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+        let b = got.unwrap_or_else(|e| panic!("{grant}: {e:?}")).0;
+        assert_eq!((b.lower, b.upper), (0.99, 1.05), "{grant}");
+        assert_eq!(budget.used(), grant.min(8_192));
+    }
+    let mut budget = Budget::new(3);
+    let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+    let Err(GapError::Undecided { why, .. }) = got else {
+        panic!("{got:?}");
+    };
+    assert!(
+        matches!(why, Short::Exhausted(e) if e.limit == 3),
+        "{why:?}"
+    );
+    assert_eq!(budget.used(), 4);
+}
+
+/// A stop set while a point is read finer, whatever that reading answers, or in the cut that
+/// then runs out with an answer kept, is a stop.
+#[test]
+fn a_stop_during_a_finer_reading_is_never_an_answer() {
+    for (finer, set_in) in [
+        (Finer::Narrow, "reread"),
+        (Finer::Rounding, "reread"),
+        (Finer::TooDear, "reread"),
+        (Finer::Narrow, "cut"),
+    ] {
+        for grant in [5, 100, 1_000_000] {
+            let stop = Stop::new();
+            let field = Rereads {
+                bound: 1.05,
+                cut: 9_000,
+                finer,
+                stop: &stop,
+                set_in: Some(set_in),
+            };
+            let mut budget = Budget::new(grant);
+            let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+            assert!(
+                matches!(
+                    got,
+                    Err(GapError::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    })
+                ),
+                "{finer:?} {set_in} {grant}: {got:?}"
+            );
+        }
+    }
 }

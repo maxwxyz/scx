@@ -45,6 +45,8 @@ owed_kinds! {
     BoundaryCurve = 106, "boundary_curve", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
     CoincidentPatches = 105, "coincident_patches", "solidcore::surface::surface::p8::Surface::base_coincidence_check", pending;
     MorphFit = 48, "morph_fit", "solidcore::deform::brep::deform_brep", pending;
+    FilmLocal = 49, "film_local", "none", pending;
+    LegacyRemoved = 102, "legacy_removed", "none", pending;
     FootNet = 50, "foot_net", "solidcore::blend::foot_blend::FootBlend::prove_feet", pending;
     ColumnRise = 51, "column_rise", "solidcore::query::face_rise::spline_face_rise", pending;
     CrestMarch = 52, "crest_march", "solidcore::blend::blend_corner::end::cap_end_whose_rail_misses_side_edge", pending;
@@ -69,6 +71,7 @@ owed_kinds! {
     ShapeSamples = 115, "shape_samples", "solidcore::nurbs::crv_nurb::Curve::get_type", pending;
     ChordArrangement = 125, "chord_arrangement", "solidcore::prism::profile::flat_pieces", pending;
     SurfaceShapeSamples = 116, "surface_shape_samples", "solidcore::nurbs::srf_nurb::Surface::surface_type", pending;
+    BendRolled = 131, "bend_rolled", "none", decision;
     SizeSamples = 132, "size_samples", "solidcore::nurbs::nurbs_srf::compute_surf_constants", pending;
     MeetingOverlapSampled = 133, "meeting_overlap_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", pending;
     NetSpanFloor = 134, "net_span_floor", "solidcore::blend::fillet_section::certificate::gn_certify_span_reusing", pending;
@@ -188,9 +191,11 @@ owed_kinds! {
     SeededNearest = 64, "seeded_nearest", "none", decision;
     CrossPairSeeded = 252, "cross_pair_seeded", "solidcore::curve::curve::p8::Curve::global_curve_intersect", decision;
     GateLiftSampled = 65, "gate_lift_sampled", "solidcore::topology::edgeuse::p3::sampled_trim_gap", decision;
+    MovedRoundBeside = 55, "moved_round_beside", "none", decision;
     OwnEdgeCross = 66, "own_edge_cross", "none", decision;
     ChamferAlong = 67, "chamfer_along", "none", pending;
     KeptSpan = 240, "kept_span", "none", pending;
+    StationAxis = 72, "station_axis", "crates/kernel-solidcore/src/loft_rails.rs::unfolded", pending;
     TraceAlongKnot = 19, "trace_along_knot", "solidcore::blend::fillet_section::station::feet_on_knots", pending;
     WallReading = 207, "wall_reading", "solidcore::query::offset_wall::read_wall", pending;
     TangentSampled = 68, "tangent_sampled", "crates/kernel-solidcore/src/smooth_edges.rs::join", pending;
@@ -212,6 +217,7 @@ owed_kinds! {
     FitPastProof = 95, "fit_past_proof", "none", pending;
     StripArea = 41, "strip_area", "none", pending;
     HeightSlices = 84, "height_slices", "none", pending;
+    ContactHeightSampled = 96, "contact_height_sampled", "none", pending;
     LawArcLength = 71, "law_arc_length", "solidcore::blend::fillet_law::arc_length::ArcLengthMap::for_edge", pending;
     RoundedPole = 88, "rounded_pole", "none", pending;
     RunsBack = 89, "runs_back", "none", pending;
@@ -224,10 +230,26 @@ owed_kinds! {
     CornerPass = 24, "corner_pass", "solidcore_ssi::patches::trace2d::Emit::point_at", pending;
     NetOverTolerance = 93, "net_over_tolerance", "solidcore::blend::fillet_section::section::GnSectionFsg::certify", pending;
     BlendFaceFold = 43, "blend_face_fold", "none", pending;
+    FoldPast = 114, "fold_past", "none", pending;
     StartUnheld = 94, "start_unheld", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
     PartEnd = 80, "part_end", "solidcore::blend::round_into_wall::encloses", decision;
     RimBetween = 35, "rim_between", "none", pending;
     EndBallGrown = 39, "end_ball_grown", "none", pending;
     RimCornerLeave = 124, "rim_corner_leave", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
+    FigureGaps = 18, "figure_gaps", "none", pending;
     CutInSampled = 158, "cut_in_sampled", "solidcore::offset::offset_faces::convex_on_moved", pending;
+    LineBesideTouch = 53, "line_beside_touch", "none", pending;
+    NodeArmUnread = 42, "node_arm_unread", "none", pending;
+    OtherWallGap = 113, "other_wall_gap", "none", pending;
+    RimParting = 119, "rim_parting", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
+    OneTouchHeld = 234, "one_touch_held", "none", decision;
+    MissedRun = 69, "missed_run", "none", pending;
+    CrossingUndecided = 78, "crossing_undecided", "none", pending;
+    LegacyPole = 90, "legacy_pole", "solidcore::offset::construction::sheets::detect_pole", pending;
+    ShellFacing = 111, "shell_facing", "none", pending;
+    SharedCut = 123, "shared_cut", "none", pending;
+    RidgeWingNet = 122, "ridge_wing_net", "none", pending;
+    WallBeside = 127, "wall_beside", "none", pending;
+    RuledStripClear = 120, "ruled_strip_clear", "crates/kernel/src/surface_ruled.rs::crossed_face_loops", pending;
+    RimsApart = 128, "rims_apart", "none", pending;
 }

@@ -159,7 +159,12 @@ fn runs(
         if here != prev {
             let (mut a, mut b) = (at(i - 1), t);
             while b - a > ce.length() * 1e-12 {
-                let m = 0.5 * (a + b);
+                let m = a.midpoint(b);
+                // Far along the curve two neighbouring numbers are farther apart than that
+                // share of a short range: no number is between them, and they are the ends.
+                if !(a < m && m < b) {
+                    break;
+                }
                 if side(m, budget)? == prev {
                     a = m;
                 } else {
@@ -256,7 +261,7 @@ impl Tracer<'_> {
             }
             let du = (e * fu - b * fv) / det;
             let dv = (a * fv - b * fu) / det;
-            let next = clamped(self.domain, Point2::new(uv.x - du, uv.y - dv));
+            let next = self.domain.held(Point2::new(uv.x - du, uv.y - dv));
             let moved = (su * (next.x - uv.x) + sv * (next.y - uv.y)).length();
             uv = next;
             if moved.is_nan() || moved <= 1e-15 * (1.0 + p.length()) {
@@ -427,15 +432,6 @@ impl Tracer<'_> {
             _ => Vec::new(),
         }
     }
-}
-
-/// `uv` held in the domain's bounded ends.
-fn clamped(domain: &UvDomain, uv: Point2) -> Point2 {
-    let hold = |d: &ParamDomain, x: f64| match d {
-        ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
-        _ => x,
-    };
-    Point2::new(hold(&domain.u, uv.x), hold(&domain.v, uv.y))
 }
 
 /// `x` moved by whole periods of `d` to the copy nearest `near` (as is, where `d` has no

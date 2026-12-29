@@ -127,6 +127,19 @@
 //! (a `seam_at_joint` side face's rail, its mitre net recorded at 8.6e-6 of the 1e-5
 //! allowance and its round's image on the edge: certified at 3.3e-6, the band proves at 16
 //! pieces). A side already within its cap keeps its record unmeasured.
+//! Each side is measured on its own (row `PF9421`, a shelled round's rail fitted 4.95e-6 off
+//! the wall and lying on the round to 2e-13): the samples miss the wall's farthest place, so
+//! its cap is under its true gap, and it keeps its record. The edge's record, 4.85e-6, is
+//! the wall's gap and says nothing of the round, whose own bound is measured all the same: the
+//! round's side then holds the images' link, 5.02e-6, and little of its own, whatever share of
+//! its allowance the rail's fit used. Read off the record it held 9.86e-6 before any slack, and
+//! no count proved the bands. The side that keeps its record is as well bounded as the record is
+//! (`gaps::trim_bound_by`), no better. The proofs of a band resting on one measured side spend no
+//! more than the edge's share of the pair's budget, so that the pair's asks keep theirs where it
+//! does not come out; laying the edge and measuring its sides draw on the pair's budget as before.
+//! An image is measured, against the edge or the other image, on its surface unrolled at the cuts
+//! it may meet: a closed net steps there by up to the gap its period was shown to
+//! ([`unrolled`]).
 //!
 //! **Stalled sides** (row `PF3223`: a font glyph's walls at its tip, raised on cubics whose
 //! handle is collapsed on the tip). Where the band's side is a side of the face's domain
@@ -442,12 +455,13 @@
 //! generator: `Surface::along` from the definition's formula) is read here as that
 //! definition instead, whose points are the face's: no pad, and every enclosure the proof
 //! reads (speeds, partials, boxes, images) is the face's own. Its asks still read the net;
-//! the band's proof is of the face's points, which is all the asks' cut needs. Only where
-//! the two pads alone are predicted to leave no band ([`pads_leave_no_band`]): elsewhere
-//! the net's tighter enclosures prove more (a drafted wall's net within 1e-6 proves its
-//! smooth joints' bands, its definition's wider partials none, which left the pairs
-//! refused). Decided from the pads and the surfaces before anything is asked (`cross`,
-//! `pair`).
+//! the band's proof is of the face's points, which is all the asks' cut needs. Read it where
+//! the two pads alone are predicted to leave no band ([`pads_leave_no_band`]) or a straight
+//! meridian screw flank's net reaches the allowance with rim records at a shared edge
+//! (#742). Elsewhere the net's tighter enclosures prove more. A drafted wall's net
+//! within 1e-6 proves its smooth joints' bands. The wider partials of its definition
+//! proved none, which left the pairs refused. The choice is made before any ask
+//! (`cross`, `pair`).
 //!
 //! **Sharp creases** (row `PF5874`). [`pads_leave_no_band`] predicts, from the pads alone,
 //! when the individual estimate through an edge (Cramer's, each side on its own) consumes
@@ -536,23 +550,26 @@ use scx_brep::{Brep, CellSides, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, 
 use scx_curve::plane_of::{PlaneOf, plane_of};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::UvDomain;
 use scx_num::eft;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::Bound;
 use crate::gaps::{KeptLifts, Lifts, trim_bound_by};
+use unrolled::{Unrolled, may_step, over_cuts, unrolled};
 
 pub(super) mod both;
 pub(super) mod crease;
 mod tube;
+mod unrolled;
 pub(super) use tube::KeptBoxes;
 
 /// How many allowances apart, over `sin theta`, the band's far side is put from the other
@@ -1039,6 +1056,52 @@ impl Strip {
         out
     }
 
+    /// The band, a tube's boxes also moved by one period of `domain` each way to where they meet
+    /// `bx`: a face's pcurve past its seam, whose box is one turn. Every point of a copy is a
+    /// point of the tube one exact period on ([`turned_inside`]), the same point of the
+    /// surface, so what is proved of the tube holds there. A strip farther than one turn out
+    /// has no copy, nor has one with more than [`MOST_TURNED`] boxes that reach outside `bx`
+    /// (those inside it are not counted): the ordinary check has it. A
+    /// copy is cut by the boxes before it, so they stay disjoint. A side band is a side of the
+    /// face's own box and stays.
+    // perf: a few comparisons a box; a copy only where a box reaches out of `bx`.
+    pub(super) fn turned_into(self, domain: UvDomain, bx: Extent2d) -> Self {
+        let Self::Tube(mut boxes, dropped, runs) = self else {
+            return self;
+        };
+        let inside = |b: &Extent2d| {
+            b.x_min() >= bx.x_min()
+                && b.x_max() <= bx.x_max()
+                && b.y_min() >= bx.y_min()
+                && b.y_max() <= bx.y_max()
+        };
+        let mut past: Vec<Extent2d> = boxes.iter().copied().filter(|b| !inside(b)).collect();
+        if past.len() > MOST_TURNED {
+            return Self::Tube(boxes, dropped, runs);
+        }
+        let own = past.len();
+        for (axis, period) in [domain.u.period(), domain.v.period()]
+            .into_iter()
+            .enumerate()
+        {
+            let Some(period) = period else { continue };
+            let from = past.clone();
+            for turn in [Turn::Back, Turn::On] {
+                past.extend(
+                    from.iter()
+                        .filter_map(|b| turned_inside(*b, axis, period, turn)),
+                );
+                past.extend(joints(&from, axis, period, turn));
+            }
+        }
+        let copies = past.iter().skip(own).filter_map(|c| c.intersect(bx));
+        for c in copies.filter(|c| c.x_min() < c.x_max() && c.y_min() < c.y_max()) {
+            let left = super::corner::less_all(c, &boxes);
+            boxes.extend(left);
+        }
+        Self::Tube(boxes, dropped, runs)
+    }
+
     /// The band's parts of `bx`, disjoint.
     pub(super) fn within(&self, bx: Extent2d) -> Vec<Extent2d> {
         match self {
@@ -1050,6 +1113,55 @@ impl Strip {
                 .collect(),
         }
     }
+}
+
+/// The boxes `parts` of a band as they are asked, each one no wider along an axis than `least`
+/// (`allowed` over the face's largest speed along it) asked with the part it touches there, the
+/// one that grows the least (row `PF8080`). Two runs of a tube overlap by the slack of their
+/// enclosures, and the sweep that lays the tube's boxes disjoint makes a box of that overlap: a
+/// millionth of a millimetre wide on a turned slit's bevels, where the two faces' own joint runs
+/// through it and the intersector can't take a step inside. The boxes asked cover the parts, so no
+/// common point is missed; they may overlap, and what is asked twice is answered twice.
+pub(super) fn with_slivers_joined(mut parts: Vec<Extent2d>, least: [f64; 2]) -> Vec<Extent2d> {
+    let sides = |b: &Extent2d| [(b.x_min(), b.x_max()), (b.y_min(), b.y_max())];
+    let mut i = 0;
+    while let Some(&part) = parts.get(i) {
+        let near = sides(&part)
+            .into_iter()
+            .zip(least)
+            .enumerate()
+            .filter(|(_, ((lo, hi), w))| hi - lo <= *w)
+            .flat_map(|(axis, _)| {
+                parts
+                    .iter()
+                    .enumerate()
+                    .filter(move |&(j, b)| {
+                        let (mine, other) = (sides(&part), sides(b));
+                        let meet = |k: usize| {
+                            matches!((mine.get(k), other.get(k)), (Some(m), Some(o))
+                                if m.0 <= o.1 && o.0 <= m.1)
+                        };
+                        let beside = matches!((mine.get(axis), other.get(axis)), (Some(m), Some(o))
+                            if m.0 == o.1 || o.0 == m.1);
+                        j != i && beside && meet(1 - axis)
+                    })
+                    .map(|(j, b)| (j, b.union(part)))
+            })
+            .min_by(|(_, a), (_, b)| {
+                (a.x_length() * a.y_length()).total_cmp(&(b.x_length() * b.y_length()))
+            });
+        match near {
+            Some((j, joined)) => {
+                if let Some(b) = parts.get_mut(j) {
+                    *b = joined;
+                }
+                parts.remove(i);
+                // a part before this one that has just grown is no narrower, so none is missed
+            }
+            None => i += 1,
+        }
+    }
+    parts
 }
 
 impl Strip {
@@ -1077,7 +1189,7 @@ impl Strip {
     }
 }
 
-/// The most boxes [`laps`] copies: [`joints`] compares each with each. A tube has a box a piece,
+/// The most boxes [`laps`] and [`Strip::turned_into`] copy: [`joints`] compares each with each. A tube has a box a piece,
 /// [`MAX_PIECES`] of them, and more where they are cut to be disjoint.
 const MOST_TURNED: usize = 4 * MAX_PIECES;
 
@@ -1429,9 +1541,24 @@ pub(super) fn banded(
         out.trims.lay(e, [l.sides[0].acc, l.sides[1].acc]);
         let closed = l.edge.ends()[0] == l.edge.ends()[1];
         let mut finer = Finer::of(share);
-        let band = band_of(
-            body, faces, surfaces, bounds, l, allowed, kept, &mut links, &mut finer, budget, stop,
-        );
+        // One side alone measured under its cap (`fitted`, row PF9421): its band is proved on the
+        // edge's share, so that the pair's asks have theirs where it does not come out in it.
+        // perf: up to that share on a band that was not tried before (row PF9421: a tapered
+        // thread's body checked in 17.1 s for 10.5 s, a run or two each).
+        let mut alone = (l.units == Units::Share).then(|| Finer::of(share));
+        let mut prove = |l: Laid<'_>, reads: &mut _, finer: &mut Finer, budget: &mut Budget| {
+            let band = |budget: &mut Budget| {
+                band_of(
+                    reads, body, faces, surfaces, bounds, l, allowed, kept, &mut links, finer,
+                    budget, stop,
+                )
+            };
+            match &mut alone {
+                Some(own) => own.prove(budget, band),
+                None => band(budget),
+            }
+        };
+        let band = prove(l, &mut out.corner_reads, &mut finer, budget);
         out.short |= finer.short;
         if let Some(b) = band {
             out.bands.push((e, b));
@@ -1461,22 +1588,16 @@ pub(super) fn banded(
             )
         {
             let mut finer = Finer::of(share);
-            let band = band_of(
-                body,
-                faces,
-                surfaces,
-                bounds,
+            let band = prove(
                 Laid { defined, ..l },
-                allowed,
-                kept,
-                &mut links,
+                &mut out.corner_reads,
                 &mut finer,
                 budget,
-                stop,
             );
             out.short |= finer.short;
             out.bands.extend(band.map(|b| (e, b)));
         }
+        out.short |= alone.is_some_and(|own| own.short);
     }
     out
 }
@@ -1484,12 +1605,15 @@ pub(super) fn banded(
 /// The bands [`banded`] proves, and how far each laid edge's trims lie from it.
 #[derive(Default)]
 pub(super) struct Banded {
+    pub(super) corner_reads: super::corner::KeptCorners,
     /// Each banded edge's two strips.
     pub(super) bands: Vec<(EdgeId, [Strip; 2])>,
     /// Each laid edge's two trims' distances from it, the faces' in order, whether its band
     /// is proved or not: each side's accuracy, recorded or measured (module doc, "Measured
-    /// edges"), a certified bound on its pcurve's image's distance from the edge over its
-    /// whole span (row PF2541).
+    /// edges"), a bound on its pcurve's image's distance from the edge over its whole span (row
+    /// PF2541). A measured one is certified. A recorded one is what `gaps::trim_bound_by` gives,
+    /// and is as good as that: certified with the lifts searched, an estimate that the gate owes
+    /// for with the lifts sampled ([`Lifts::sampled`]).
     pub(super) trims: Trims,
     /// An edge's optional finer proof ran out of its share of the pair's budget ([`Finer`]),
     /// so a larger one may prove more. The share is a part of the pair's grant, so what limited
@@ -1583,8 +1707,22 @@ struct Laid<'a> {
     /// definitions"): its image is linked to the other's directly where that is closer
     /// (row `PF2580`, `band_of`).
     defined: bool,
+    units: Units,
     sides: [Side<'a>; 2],
 }
+
+/// What an edge's band is proved on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Units {
+    /// The pair's budget.
+    Pair,
+    /// The edge's share of it: one side alone was measured under its cap ([`fitted`], row
+    /// `PF9421`).
+    Share,
+}
+
+/// A face's use of a shared edge, its pcurve and the face's accuracy on the edge.
+type OnFace<'a> = (scx_brep::Use<'a>, &'a Curve2, f64);
 
 /// The two faces' sides along the shared edge `e` when it is a crease or a smooth joint, each
 /// face's a side of its box or a tube along its pcurve ([`band_of`] proves them); `None`
@@ -1621,9 +1759,6 @@ fn laid_along<'a>(
     let reach =
         share * APART * allowed / fmath::sin(theta.min(core::f64::consts::PI - crate::SMOOTH));
     let (t0, t1) = (interval.min(), interval.max());
-    let mut sides = Vec::with_capacity(2);
-    // Each side band's tube, kept where its side is floored (`floored` below).
-    let mut floored: Vec<Option<tube::Tube<'a>>> = Vec::with_capacity(2);
     // Whether either face has a narrow end: only then is a slanted side tubed (below).
     let narrowed = ends.iter().any(|e| !e.is_empty());
     // Whether either face is procedural, so that the pair without a band along a slow
@@ -1699,8 +1834,10 @@ fn laid_along<'a>(
     // perf: PF2931, also where the least bound is a hair under the allowance: scx-check's
     // own tests 1237.7e9 -> 1271.1e9 instructions (+2.7%), scx-offset's 14561e9 -> 14606e9
     // (+0.3%), no verdict moved (docs/research/88 "PF2931 as built").
+    let recorded = [ua, ub];
+    let mut units = Units::Pair;
     if hair_under(least_of(ua.2, ub.2), allowed)
-        && let Some([ga, gb]) = fitted(
+        && let Some(([ga, gb], one)) = fitted(
             surfaces,
             [ua.1, ub.1],
             curve,
@@ -1713,169 +1850,211 @@ fn laid_along<'a>(
     {
         ua.2 = ga;
         ub.2 = gb;
-    }
-    for (((((((found, pcurve, acc), face), surface), bx), ends), face_speeds), pad) in [ua, ub]
-        .into_iter()
-        .zip(faces)
-        .zip(surfaces)
-        .zip(boxes)
-        .zip(ends)
-        .zip(speeds)
-        .zip(pads)
-    {
-        // The edge runs along a side of the box: across it the pcurve's enclosure lies within
-        // `off` of the side (its rounding), which the pieces' slack carries.
-        let p = pcurve.enclose_over(t0, t1);
-        let across = usize::from(p.y.hi - p.y.lo < p.x.hi - p.x.lo);
-        let (e, lo, hi) = if across == 0 {
-            (p.x, bx.x_min(), bx.x_max())
-        } else {
-            (p.y, bx.y_min(), bx.y_max())
-        };
-        let gap = |c: f64| (e.hi - c).abs().max((e.lo - c).abs());
-        let (high, c, off) = if gap(lo) <= gap(hi) {
-            (false, lo, gap(lo))
-        } else {
-            (true, hi, gap(hi))
-        };
-        let [su, sv] = speeds_of(&face_speeds?)?;
-        let (speed, along_speed) = if across == 0 { (su, sv) } else { (sv, su) };
-        let width = reach / speed * (1.0 - 8.0 * f64::EPSILON);
-        // The band is cut to the widest share (G-25 P2): the proof holds at any width. At a
-        // smooth joint the faces part only at second order; at a crease a face narrower than
-        // the crease's reach (a thin wall beside it, rig 23077) is cut so too (row `PF1541`),
-        // its band still reaching hundreds of allowances from the other face.
-        let width = width.min(WIDEST * (hi - lo));
-        if !(width.is_finite() && width > 0.0 && width <= WIDEST * (hi - lo)) {
-            return None;
+        if one {
+            units = Units::Share;
         }
-        // perf: a tube turns a pair refused at once (procedural, unbanded) into one asked as
-        // nets in many boxes (1207 r0-5#3: 31 to 108 asks a pair, 5 to 55 with the tube's
-        // boxes merged; round and check 39.7e9 -> 69.8e9 -> 64.0e9 instructions; PF1603,
-        // PF1617, SD81). A crease's tube (PF1541) is laid where the pair was asked whole
-        // before: rig 16806's plane x loft creases 0.09 s -> 0.6 s a pair (whole check
-        // 202.5e9 -> 229.1e9), 23077 12.2e9 -> 15.9e9 (docs/research/88 check20 slice 1).
-        // A pcurve that is not a side of the box gets a tube along it (module doc, "Tubes"),
-        // at a crease as at a smooth joint; on a closed surface its claims are proved on the
-        // periodic cover.
-        // A side band's every bound holds its slack, the pcurve's distance from the side at
-        // the speed across, and the face's accuracy (module doc, "Images measured against
-        // each other": a side's bound is at least `e` plus its own accuracy, and `e` holds
-        // the slack): where those reach the allowance no count of pieces proves it, so the
-        // pcurve, slanted across the box's side, gets a tube (row `PF1811`), where either
-        // face has a narrow end the asks would otherwise meet, and where either face is
-        // procedural, whose pair unbanded is refused before anything is asked (row `PF2404`).
-        // Elsewhere such a pair is asked whole as before: rig 16806's shelled loft walls
-        // decide so, where tubes leave asks that run out the offset's budget.
-        // perf: a pair refused at once is asked as nets in the tube's boxes (PF2404): whole
-        // rig +0.17% instructions, rig 12034's round +41% for 8 pairs decided, round-slot
-        // r0-9 +18%, stepped_chamfers' past-its-cylinder test +17% (docs/research/88
-        // "check-undecided-6 slice 1").
-        let off_mm = (Ivl::from(off) * Ivl::from(speed)).hi;
-        let slanted = (Ivl::from(off_mm) + Ivl::from(acc)).lo >= allowed;
-        let tubed = tube::Tube {
-            face,
-            surface,
-            pcurve,
-            own: found.record(),
-            sense: if found.sense() == scx_num::frame::Sense::Forward {
-                1.0
+    }
+    let lay = |used: [OnFace<'a>; 2], pads: [f64; 2]| -> Option<([Side<'a>; 2], bool)> {
+        let mut sides = Vec::with_capacity(2);
+        // Each side band's tube, kept where its side is floored (`floored` below).
+        let mut floored: Vec<Option<tube::Tube<'a>>> = Vec::with_capacity(2);
+        for (((((((found, pcurve, acc), face), surface), bx), ends), face_speeds), pad) in used
+            .into_iter()
+            .zip(faces)
+            .zip(surfaces)
+            .zip(boxes)
+            .zip(ends)
+            .zip(speeds)
+            .zip(pads)
+        {
+            // The edge runs along a side of the box: across it the pcurve's enclosure lies within
+            // `off` of the side (its rounding), which the pieces' slack carries.
+            let p = pcurve.enclose_over(t0, t1);
+            let across = usize::from(p.y.hi - p.y.lo < p.x.hi - p.x.lo);
+            let (e, lo, hi) = if across == 0 {
+                (p.x, bx.x_min(), bx.x_max())
             } else {
-                -1.0
-            },
-            reach,
-            bx,
-            narrow: false,
-        };
-        if off > width || ((narrowed || refused_unbanded) && slanted) {
+                (p.y, bx.y_min(), bx.y_max())
+            };
+            let gap = |c: f64| (e.hi - c).abs().max((e.lo - c).abs());
+            let (high, c, off) = if gap(lo) <= gap(hi) {
+                (false, lo, gap(lo))
+            } else {
+                (true, hi, gap(hi))
+            };
+            let [su, sv] = speeds_of(&face_speeds?)?;
+            let (speed, along_speed) = if across == 0 { (su, sv) } else { (sv, su) };
+            let width = reach / speed * (1.0 - 8.0 * f64::EPSILON);
+            // The band is cut to the widest share (G-25 P2): the proof holds at any width. At a
+            // smooth joint the faces part only at second order; at a crease a face narrower than
+            // the crease's reach (a thin wall beside it, rig 23077) is cut so too (row `PF1541`),
+            // its band still reaching hundreds of allowances from the other face.
+            let width = width.min(WIDEST * (hi - lo));
+            if !(width.is_finite() && width > 0.0 && width <= WIDEST * (hi - lo)) {
+                return None;
+            }
+            // perf: a tube turns a pair refused at once (procedural, unbanded) into one asked as
+            // nets in many boxes (1207 r0-5#3: 31 to 108 asks a pair, 5 to 55 with the tube's
+            // boxes merged; round and check 39.7e9 -> 69.8e9 -> 64.0e9 instructions; PF1603,
+            // PF1617, SD81). A crease's tube (PF1541) is laid where the pair was asked whole
+            // before: rig 16806's plane x loft creases 0.09 s -> 0.6 s a pair (whole check
+            // 202.5e9 -> 229.1e9), 23077 12.2e9 -> 15.9e9 (docs/research/88 check20 slice 1).
+            // A pcurve that is not a side of the box gets a tube along it (module doc, "Tubes"),
+            // at a crease as at a smooth joint; on a closed surface its claims are proved on the
+            // periodic cover.
+            // A side band's every bound holds its slack, the pcurve's distance from the side at
+            // the speed across, and the face's accuracy (module doc, "Images measured against
+            // each other": a side's bound is at least `e` plus its own accuracy, and `e` holds
+            // the slack): where those reach the allowance no count of pieces proves it, so the
+            // pcurve, slanted across the box's side, gets a tube (row `PF1811`), where either
+            // face has a narrow end the asks would otherwise meet, and where either face is
+            // procedural, whose pair unbanded is refused before anything is asked (row `PF2404`).
+            // Elsewhere such a pair is asked whole as before: rig 16806's shelled loft walls
+            // decide so, where tubes leave asks that run out the offset's budget.
+            // perf: a pair refused at once is asked as nets in the tube's boxes (PF2404): whole
+            // rig +0.17% instructions, rig 12034's round +41% for 8 pairs decided, round-slot
+            // r0-9 +18%, stepped_chamfers' past-its-cylinder test +17% (docs/research/88
+            // "check-undecided-6 slice 1").
+            let off_mm = (Ivl::from(off) * Ivl::from(speed)).hi;
+            let slanted = (Ivl::from(off_mm) + Ivl::from(acc)).lo >= allowed;
+            let tubed = tube::Tube {
+                face,
+                surface,
+                pcurve,
+                own: found.record(),
+                sense: if found.sense() == scx_num::frame::Sense::Forward {
+                    1.0
+                } else {
+                    -1.0
+                },
+                reach,
+                bx,
+                narrow: false,
+            };
+            if off > width || ((narrowed || refused_unbanded) && slanted) {
+                sides.push(Side {
+                    acc,
+                    pad,
+                    ends: (ends, bx),
+                    kind: Kind::Tube(tubed),
+                });
+                floored.push(None);
+                continue;
+            }
+            // A side whose slack and accuracy reach the allowance on their own (`slanted`, the
+            // pcurve's certified offset from the side at the speed across): where both sides are
+            // so, every pair of pieces fails at every count (`proved`'s `floored`), so both get
+            // tubes instead (row `PF1541`, below).
+            floored.push(slanted.then_some(tube::Tube {
+                reach: off,
+                ..tubed
+            }));
+            // Past the edge's ends the band's points are no image's, and the pieces' slack would
+            // hold that shortfall at any count (a triangle's side in its box). So where the edge
+            // stops short of the side's ends by more than the allowance allows, the band is cut
+            // to the edge's stretch along the side (module doc, "Short edges").
+            let (a, a0, a1) = if across == 0 {
+                (p.y, bx.y_min(), bx.y_max())
+            } else {
+                (p.x, bx.x_min(), bx.x_max())
+            };
+            let short = (a.lo - a0).max(a1 - a.hi).max(0.0);
+            let along = ((Ivl::from(short) * Ivl::from(along_speed)).hi + acc >= allowed)
+                .then_some((a.lo, a.hi));
+            let band = Band {
+                across,
+                high,
+                side: c,
+                width,
+                along,
+            };
             sides.push(Side {
                 acc,
                 pad,
                 ends: (ends, bx),
-                kind: Kind::Tube(tubed),
+                kind: Kind::Side {
+                    surface,
+                    pcurve,
+                    band,
+                    uv: band.whole(bx)?,
+                    off: off_mm,
+                    speeds: OnceCell::new(),
+                },
             });
-            floored.push(None);
-            continue;
         }
-        // A side whose slack and accuracy reach the allowance on their own (`slanted`, the
-        // pcurve's certified offset from the side at the speed across): where both sides are
-        // so, every pair of pieces fails at every count (`proved`'s `floored`), so both get
-        // tubes instead (row `PF1541`, below).
-        floored.push(slanted.then_some(tube::Tube {
-            reach: off,
-            ..tubed
-        }));
-        // Past the edge's ends the band's points are no image's, and the pieces' slack would
-        // hold that shortfall at any count (a triangle's side in its box). So where the edge
-        // stops short of the side's ends by more than the allowance allows, the band is cut
-        // to the edge's stretch along the side (module doc, "Short edges").
-        let (a, a0, a1) = if across == 0 {
-            (p.y, bx.y_min(), bx.y_max())
-        } else {
-            (p.x, bx.x_min(), bx.x_max())
+        let [mut a, mut b] = <[Side<'_>; 2]>::try_from(sides).ok()?;
+        // Two side bands both floored (row `PF1541`, 15513's thickened loft walls, the offset
+        // nets' pcurves 0.018 mm off their boxes' sides at an allowance of 1e-5): no count of
+        // pieces proves them, and the pair asked whole ran out its budget along the joint. Each
+        // pcurve gets a tube instead, which proves its pieces with no slack (module doc,
+        // "Slanted sides and narrow ends"). Decided from the sides before any piece is cut.
+        // perf: two tubes where the pair was asked whole, and at a smooth joint finer counts up
+        // to MAX_FINER (rig 15513 942.4e9 -> 995.8e9 instructions, undecided 8 -> 4; 16806
+        // 159.2e9 -> 158.2e9; docs/research/88 "check-undecided-14 slice 1").
+        // A slanted side beside a provable side band (row `PF2564`, 11429's upright round: its
+        // pcurve on the revolved face 0.149 mm off the box's side, the plane's side clean) gets a
+        // tube as wide as its measured certified offset from the side, `off`, no chosen factor:
+        // the provable side keeps its band. Decided from the sides before any piece is cut.
+        // perf: row PF2564: a tube where the pair was asked whole.
+        // So too beside a tube (row `PF2850`, the G2 corner fill's offset against the shell's top
+        // along edge 25, a G2 joint: the top's pcurve leaves its box's side, 0.5 mm off it by the
+        // edge's end, while the fill's pcurve already has a tube): the slanted side band's every
+        // piece holds that offset as slack, past the allowance at every count (the pair not
+        // floored, `via` is none beside a tube, below), so the band was never proved and the pair
+        // was asked whole along the joint, where it was refused.
+        // perf: row PF2850: a tube where the pair was asked whole and refused.
+        let floored = match <[Option<tube::Tube<'_>>; 2]>::try_from(floored).ok()? {
+            [Some(ta), Some(tb)] => {
+                // Both floored: each keeps the crease's reach (above).
+                a.kind = Kind::Tube(tube::Tube { reach, ..ta });
+                b.kind = Kind::Tube(tube::Tube { reach, ..tb });
+                true
+            }
+            [Some(ta), None] => {
+                a.kind = Kind::Tube(ta);
+                false
+            }
+            [None, Some(tb)] => {
+                b.kind = Kind::Tube(tb);
+                false
+            }
+            [None, None] => false,
         };
-        let short = (a.lo - a0).max(a1 - a.hi).max(0.0);
-        let along = ((Ivl::from(short) * Ivl::from(along_speed)).hi + acc >= allowed)
-            .then_some((a.lo, a.hi));
-        let band = Band {
-            across,
-            high,
-            side: c,
-            width,
-            along,
-        };
-        sides.push(Side {
-            acc,
-            pad,
-            ends: (ends, bx),
-            kind: Kind::Side {
-                surface,
-                pcurve,
-                band,
-                uv: band.whole(bx)?,
-                off: off_mm,
-                speeds: OnceCell::new(),
-            },
-        });
-    }
-    let [mut a, mut b] = <[Side<'_>; 2]>::try_from(sides).ok()?;
-    // Two side bands both floored (row `PF1541`, 15513's thickened loft walls, the offset
-    // nets' pcurves 0.018 mm off their boxes' sides at an allowance of 1e-5): no count of
-    // pieces proves them, and the pair asked whole ran out its budget along the joint. Each
-    // pcurve gets a tube instead, which proves its pieces with no slack (module doc,
-    // "Slanted sides and narrow ends"). Decided from the sides before any piece is cut.
-    // perf: two tubes where the pair was asked whole, and at a smooth joint finer counts up
-    // to MAX_FINER (rig 15513 942.4e9 -> 995.8e9 instructions, undecided 8 -> 4; 16806
-    // 159.2e9 -> 158.2e9; docs/research/88 "check-undecided-14 slice 1").
-    // A slanted side beside a provable side band (row `PF2564`, 11429's upright round: its
-    // pcurve on the revolved face 0.149 mm off the box's side, the plane's side clean) gets a
-    // tube as wide as its measured certified offset from the side, `off`, no chosen factor:
-    // the provable side keeps its band. Decided from the sides before any piece is cut.
-    // perf: row PF2564: a tube where the pair was asked whole.
-    // So too beside a tube (row `PF2850`, the G2 corner fill's offset against the shell's top
-    // along edge 25, a G2 joint: the top's pcurve leaves its box's side, 0.5 mm off it by the
-    // edge's end, while the fill's pcurve already has a tube): the slanted side band's every
-    // piece holds that offset as slack, past the allowance at every count (the pair not
-    // floored, `via` is none beside a tube, below), so the band was never proved and the pair
-    // was asked whole along the joint, where it was refused.
-    // perf: row PF2850: a tube where the pair was asked whole and refused.
-    let floored = match <[Option<tube::Tube<'_>>; 2]>::try_from(floored).ok()? {
-        [Some(ta), Some(tb)] => {
-            // Both floored: each keeps the crease's reach (above).
-            a.kind = Kind::Tube(tube::Tube { reach, ..ta });
-            b.kind = Kind::Tube(tube::Tube { reach, ..tb });
-            true
-        }
-        [Some(ta), None] => {
-            a.kind = Kind::Tube(ta);
-            false
-        }
-        [None, Some(tb)] => {
-            b.kind = Kind::Tube(tb);
-            false
-        }
-        [None, None] => false,
+        Some(([a, b], floored))
     };
+    // A band that one measured side made possible goes into its face by the partial across, which
+    // counts no step at a net's cut (`unrolled` module doc): what a strip may step by is held as a
+    // net's pad is, in the side's accuracy and in the link. Where that has no bound, or takes what
+    // the measured side gave, the sides keep the accuracies they had, as if neither had been
+    // measured (row PF9421).
+    let mut used = [ua, ub];
+    let mut pads = pads;
+    let mut held = false;
+    if units == Units::Share {
+        for ((u, pad), (surface, bx)) in used
+            .iter_mut()
+            .zip(&mut pads)
+            .zip(surfaces.into_iter().zip(boxes))
+        {
+            // asked first: a pcurve on a cone may have no finite enclosure, so no reach either
+            if !may_step(surface) {
+                continue;
+            }
+            let step = strip_reach(u.1, (t0, t1), bx)
+                .and_then(|uv| over_cuts(surface, uv, || budget.charge(1).ok()));
+            let step = step.unwrap_or(f64::INFINITY);
+            held |= step != 0.0;
+            u.2 = padded(u.2, step);
+            *pad = padded(*pad, step);
+        }
+        let least = |u: [OnFace<'a>; 2]| least_of(u[0].2, u[1].2);
+        let closer = least(used) < least(recorded);
+        // with no step held the band is the one that was laid, on the edge's share
+        if held && !closer {
+            (used, pads, units) = (recorded, [pad_a, pad_b], Units::Pair);
+        }
+    }
+    let (sides, floored) = lay(used, pads)?;
     Some(Laid {
         edge,
         curve,
@@ -1885,13 +2064,47 @@ fn laid_along<'a>(
         refused_unbanded,
         floored,
         defined: false,
-        sides: [a, b],
+        units,
+        sides,
     })
+}
+
+/// A box that holds every point a band of the face box `bx` along the pcurve may read: the box's
+/// whole length along the pcurve's side, and into it no more than [`WIDEST`] of the box from the side,
+/// itself no further than that from the pcurve; for a tube [`WIDEST`] to either side of the pcurve.
+/// Every way read goes from a point of the face to one of the pcurve, so none leaves the hull of the
+/// two boxes.
+fn strip_reach(pcurve: &Curve2, (t0, t1): (f64, f64), bx: Extent2d) -> Option<Extent2d> {
+    let p = pcurve.enclose_over(t0, t1);
+    let on = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?;
+    let wide = Vec2::new(bx.x_length(), bx.y_length()) * WIDEST;
+    // as `laid_along` tells the side
+    let (into, along) = if p.y.hi - p.y.lo < p.x.hi - p.x.lo {
+        (
+            Vec2::new(0.0, wide.y),
+            Extent2d::from_bounds(bx.x_min(), on.y_min(), bx.x_max(), on.y_max())?,
+        )
+    } else {
+        (
+            Vec2::new(wide.x, 0.0),
+            Extent2d::from_bounds(on.x_min(), bx.y_min(), on.x_max(), bx.y_max())?,
+        )
+    };
+    let up = 1.0 + 8.0 * f64::EPSILON;
+    let side = on.union(along).expanded_vec(into * (2.0 * up))?;
+    let (all, held) = (side.union(on.expanded_vec(wide * up)?), bx.union(on));
+    Extent2d::from_bounds(
+        all.x_min().max(held.x_min()),
+        all.y_min().max(held.y_min()),
+        all.x_max().min(held.x_max()),
+        all.y_max().min(held.y_max()),
+    )
 }
 
 /// The bands of the sides `laid` along a shared edge, proved (module doc); `None` where no
 /// count of pieces proves them.
 fn band_of(
+    corner_reads: &mut super::corner::KeptCorners,
     body: &Brep,
     faces: [Face<'_>; 2],
     surfaces: [&Surface; 2],
@@ -1913,6 +2126,7 @@ fn band_of(
         refused_unbanded,
         floored,
         defined,
+        units: _,
         sides: [a, b],
     } = laid;
     let closed = edge.ends()[0] == edge.ends()[1];
@@ -2086,6 +2300,7 @@ fn band_of(
                         plane,
                         kept,
                         budget,
+                        stop,
                     )
                 };
                 let v = if for_ball || matches!(counts, Counts::Finer(_)) {
@@ -2264,6 +2479,7 @@ fn band_of(
                         plane,
                         kept,
                         budget,
+                        stop,
                     )
                 };
                 match prove(sides, budget)? {
@@ -2346,7 +2562,19 @@ fn band_of(
                 let mut trims = Trims::default();
                 trims.lay(edge.id(), [sides[0].acc, sides[1].acc]);
                 let ball = super::corner::local(
-                    body, faces, surfaces, bounds, v, 0.0, allowed, 0.0, want, &trims, budget, stop,
+                    corner_reads,
+                    body,
+                    faces,
+                    surfaces,
+                    bounds,
+                    v,
+                    0.0,
+                    allowed,
+                    0.0,
+                    want,
+                    &trims,
+                    budget,
+                    stop,
                 );
                 matches!(ball, super::corner::Local::Ball { r, .. } if r >= run)
             };
@@ -2507,7 +2735,7 @@ fn first_held<B>(
     mut graded: Graded,
     finer: &mut Finer,
     budget: &mut Budget,
-    held: impl Fn(&B, usize, &mut Budget) -> bool,
+    mut held: impl FnMut(&B, usize, &mut Budget) -> bool,
     most: impl Fn(usize, usize) -> u32,
     mut cut: impl FnMut(&Graded, &mut Budget) -> Option<B>,
 ) -> Option<B> {
@@ -2602,7 +2830,8 @@ fn image_gap_under(
     )
 }
 
-/// `x` grown by a procedural net's bound `pad` (module doc, "Procedural nets"), rounded up;
+/// `x` grown by a bound `pad`, a procedural net's (module doc, "Procedural nets") or a cut's
+/// ([`Unrolled::step`]), rounded up;
 /// `x` itself with no pad.
 fn padded(x: f64, pad: f64) -> f64 {
     if pad == 0.0 {
@@ -2644,14 +2873,17 @@ fn least_of(a: f64, b: f64) -> f64 {
 }
 
 /// The two images measured again where their accuracies `acc` leave no band (module doc,
-/// "Measured edges"), each under a cap from the room the band leaves; `None` where either is
-/// not proved under its cap, or there is no room.
+/// "Measured edges"), each under a cap from the room the band leaves; `None` where there is no
+/// room, or neither is proved under its cap.
 ///
 /// The images' gaps sampled at the first pieces' ends, `g`, size the caps (sizing only: a
 /// gap missed by the samples leaves a cap unproved, and the side keeps its accuracy). The
 /// band's least bound grows by at most three times a rise of both sides (one term each and
 /// the smaller once more), so each cap is its sample plus a third of what the samples leave
-/// of the allowance, and two bounds under their caps leave the least bound under it.
+/// of the allowance, and two bounds under their caps leave the least bound under it. A side
+/// not proved under its cap keeps its accuracy (row PF9421), and is measured no further: the
+/// other's bound is still its own, and leaves it the room beside the images' link ([`Images`]).
+/// With the bounds, whether one side alone was proved under its cap.
 #[allow(clippy::too_many_arguments)]
 fn fitted(
     surfaces: [&Surface; 2],
@@ -2662,7 +2894,7 @@ fn fitted(
     pads: [f64; 2],
     allowed: f64,
     budget: &mut Budget,
-) -> Option<[f64; 2]> {
+) -> Option<([f64; 2], bool)> {
     let sampled = |surface: &Surface, pcurve: &Curve2| {
         (0..=FIRST_PIECES).fold(0.0f64, |g, k| {
             let t = t0 + (t1 - t0) * (k as f64 / FIRST_PIECES as f64);
@@ -2701,8 +2933,11 @@ fn fitted(
         image_gap_under(surface, pcurve, curve, (t0, t1), cap, budget).map(|g| padded(g, pad))
     };
     let [aa, ab] = acc;
-    let out = [under(sa, pa, ga, aa, pad_a)?, under(sb, pb, gb, ab, pad_b)?];
-    (least_of(out[0], out[1]) < allowed).then_some(out)
+    match [under(sa, pa, ga, aa, pad_a), under(sb, pb, gb, ab, pad_b)] {
+        [None, None] => None,
+        [Some(a), Some(b)] => (least_of(a, b) < allowed).then_some(([a, b], false)),
+        [a, b] => Some(([a.unwrap_or(aa), b.unwrap_or(ab)], true)),
+    }
 }
 
 // Enclose the evaluation itself: translated lines can lose most of
@@ -2737,7 +2972,8 @@ fn variation(a: f64, m: f64, b: f64, slope: Vec3<Ivl>) -> Option<f64> {
 }
 
 /// The pieces' bound behind [`image_gap`] and [`image_gap_under`]: a piece is halved until
-/// `settled` holds for its measured gap and derivative term.
+/// `settled` holds for its measured gap and derivative term. The image is followed on the surface
+/// [`unrolled`] at the cuts it may meet, and the gap holds the step there.
 fn gap_by(
     surface: &Surface,
     pcurve: &Curve2,
@@ -2750,6 +2986,8 @@ fn gap_by(
     if !t0.is_finite() || !t1.is_finite() || t1 <= t0 || !cap.is_finite() {
         return None;
     }
+    let on = unrolled(surface, pcurve, (t0, t1), &mut tick)?;
+    let surface = &*on.surface;
     let up = 1.0 + 16.0 * f64::EPSILON;
     let mut worst = 0.0f64;
     let mut todo: Vec<(f64, f64)> = (0..FIRST_PIECES)
@@ -2776,6 +3014,7 @@ fn gap_by(
         let m = a.midpoint(b);
         let at_m =
             upper_norm(image_at(surface, pcurve, m)? - curve.point_over(Ivl::from(m)).to_vec())?;
+        let at_m = padded(at_m, on.step);
         let di = image_tangent(surface, pcurve, a, b)?;
         let dc = curve.enclose_jet_over(a, b).d[0];
         let term = variation(a, m, b, di - dc)?;
@@ -2947,11 +3186,14 @@ fn hair_under(least: f64, allowed: f64) -> bool {
 /// `g = S_a o p_a - S_b o p_b` (the mean value theorem), `g'` enclosed over the piece as the
 /// two image tangents' difference. A piece is halved until its derivative term is within
 /// [`ROOM_SHARE`] of the room under `cap` its middle leaves, or until it cannot be halved.
+///
+/// Each image is followed on its surface [`unrolled`] at the cuts it may meet, and the bound holds
+/// both steps there: it is of the faces' own images and of the unrolled ones.
 // perf: the two images enclosed apart do not cancel, so the derivative term shrinks with the
 // square of the piece: about 40 k pieces a rim on rig 4567's shelled vase, whose whole check
 // goes 102.0e9 -> 242.5e9 instructions (result) and 10.0e9 -> 77.2e9 (input; PF1541, check18).
 fn images_apart(
-    [sa, sb]: [&Surface; 2],
+    [on_a, on_b]: &[Unrolled<'_>; 2],
     [pa, pb]: [&Curve2; 2],
     (t0, t1): (f64, f64),
     cap: f64,
@@ -2960,6 +3202,8 @@ fn images_apart(
     if !t0.is_finite() || !t1.is_finite() || t1 <= t0 || !cap.is_finite() {
         return None;
     }
+    let (sa, sb) = (&*on_a.surface, &*on_b.surface);
+    let step = padded(on_a.step, on_b.step);
     let up = 1.0 + 16.0 * f64::EPSILON;
     let mut worst = 0.0f64;
     let mut todo: Vec<(f64, f64)> = (0..FIRST_PIECES)
@@ -2984,6 +3228,7 @@ fn images_apart(
         }
         let m = a.midpoint(b);
         let at_m = upper_norm(image_at(sa, pa, m)? - image_at(sb, pb, m)?)?;
+        let at_m = padded(at_m, step);
         if at_m >= cap {
             return None;
         }
@@ -3006,7 +3251,9 @@ fn images_apart(
 /// against each other"): side `b`'s image, which the proof's `tau` follows, and how far
 /// side `a`'s lies from it.
 struct Images<'a> {
-    surface: &'a Surface,
+    /// Side `b`'s surface, [`unrolled`] at the cuts its image may meet, so that the tangent the
+    /// proof follows carries it over them.
+    surface: Cow<'a, Surface>,
     pcurve: &'a Curve2,
     /// The certified bound on the two images' distance, in mm.
     gap: f64,
@@ -3033,7 +3280,10 @@ impl<'a> Images<'a> {
         // both pads further apart.
         let pads = Ivl::from(a.pad) + Ivl::from(b.pad);
         let cap = (Ivl::from(allowed) - Ivl::from(a.acc.min(b.acc)) - pads).lo;
-        let gap = images_apart([sa, sb], [pa, pb], (t0, t1), cap, budget)?;
+        let mut on = |s, p| unrolled(s, p, (t0, t1), || budget.charge(1).ok());
+        let on = [on(sa, pa)?, on(sb, pb)?];
+        let gap = images_apart(&on, [pa, pb], (t0, t1), cap, budget)?;
+        let [_, Unrolled { surface: sb, .. }] = on;
         let gap = if pads.hi == 0.0 {
             gap
         } else {
@@ -3071,21 +3321,30 @@ impl<'a> Images<'a> {
         budget: &mut Budget,
     ) -> Option<Self> {
         let key = (edge, [a.acc, b.acc, a.pad, b.pad].map(f64::to_bits));
-        let link = *links.entry(key).or_insert_with(|| {
-            Self::of(a, b, span, closed, allowed, budget).map(|i| (i.gap, i.seam))
+        let link = links.entry(key).or_insert_with(|| {
+            Self::of(a, b, span, closed, allowed, budget).map(|i| {
+                let over_a_cut = match i.surface {
+                    Cow::Owned(s) => Some(s),
+                    Cow::Borrowed(_) => None,
+                };
+                (i.gap, i.seam, over_a_cut)
+            })
         });
-        link.map(|(gap, seam)| Self {
-            surface: b.surface(),
+        link.as_ref().map(|(gap, seam, over_a_cut)| Self {
+            surface: over_a_cut
+                .clone()
+                .map_or(Cow::Borrowed(b.surface()), Cow::Owned),
             pcurve: b.pcurve(),
-            gap,
-            seam,
+            gap: *gap,
+            seam: *seam,
         })
     }
 }
 
 /// Each edge's image link ([`Images::kept`]) by the edge and its sides' accuracies and pads
-/// (their bits): the link's gap and seam, `None` where it was not proved.
-type KeptLinks = BTreeMap<(EdgeId, [u64; 4]), Option<(f64, f64)>>;
+/// (their bits): the link's gap, its seam and side `b`'s surface where its image may meet a cut
+/// ([`unrolled`]); `None` where it was not proved.
+type KeptLinks = BTreeMap<(EdgeId, [u64; 4]), Option<(f64, f64, Option<Surface>)>>;
 
 /// A side's tube boxes for the asks, and at each end of the edge how far its dropped run
 /// reaches, in mm, and how many pieces of the cut it holds (empty, 0 and 0 for a side band).
@@ -3127,6 +3386,7 @@ fn proved(
     plane: Option<&PlaneOf>,
     kept: &mut KeptBoxes,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<Verdict> {
     let points = cuts.points((t0, t1));
     let n = points.len() - 1;
@@ -3218,11 +3478,28 @@ fn proved(
         // of a rational arc, whose control box meets the axis), so `band_of` cannot tell
         // (row `PF1629`). Taken out to the box's end, the piece's slack would hold that
         // shortfall at any count. Decided from the enclosures before anything is asked.
-        let falls_short = |gap: f64| {
-            band.along.is_none()
-                && (Ivl::from(gap.max(0.0)) * Ivl::from(speed)).hi + s.acc >= allowed
+        let falls_short =
+            |gap: f64| (Ivl::from(gap.max(0.0)) * Ivl::from(speed)).hi + s.acc >= allowed;
+        // A short edge's band is already cut, to the enclosure of the whole pcurve: at an end
+        // where the box runs on past it, a strip is asked anyway, so where the pieces stop inside
+        // it the band ends with them, however little that is. At an end the box itself closes the
+        // bar is the one above, so no strip of a rounding's width is asked where none was.
+        let (_, bx) = &s.ends;
+        let (b0, b1) = if band.across == 0 {
+            (bx.y_min(), bx.y_max())
+        } else {
+            (bx.x_min(), bx.x_max())
         };
-        let (cut_lo, cut_hi) = (falls_short(low - a0), falls_short(a1 - high));
+        let cut_lo = if b0 < a0 {
+            low > a0
+        } else {
+            falls_short(low - a0)
+        };
+        let cut_hi = if a1 < b1 {
+            high < a1
+        } else {
+            falls_short(a1 - high)
+        };
         // At a cut end the band stops at the farthest image of a cut point, not at the
         // pieces' enclosures, which overshoot the pcurve's own end by about a piece's length
         // in interval rounding (row `PF2420`: rig r36 #9's smooth joints, the overshoot past
@@ -3281,6 +3558,7 @@ fn proved(
         }
         for (k, &(lo, hi)) in reach.iter().enumerate() {
             budget.charge(1).ok()?;
+            stop.check().ok()?;
             // The parameters known to be reached: between the pcurve's images at the ends
             // of the piece and its two neighbours.
             let (tl, th) = (cut(k.saturating_sub(1)), cut(k + 2));
@@ -3306,9 +3584,9 @@ fn proved(
                 Extent2d::from_bounds(lo, c0, hi, c1)?
             };
             let bx = surface.box_over(uv)?;
-            // The partial into the band, from its side toward its far side: the piece's
-            // parts taken once and read along the three axes (the same bits as
-            // `Surface::along` on each). Not where no pair reads it (`floored`).
+            // The partial into the band, from its side toward its far side, without a rational
+            // net's travel along the side (`Surface::partial_across`, row `PF10743`). Not
+            // where no pair reads it (`floored`).
             let across = if floored {
                 None
             } else if stalled {
@@ -3316,14 +3594,8 @@ fn proved(
                 let j = surface.swept_jet_over(uv)?;
                 Some(if band.across == 0 { j.suu } else { j.svv })
             } else {
-                let form = surface.along_form(uv)?;
-                let mut d = [Ivl::from(0.0); 3];
-                for (dk, axis) in d.iter_mut().zip(axes()) {
-                    let a = form.along(axis)?;
-                    let du = if band.across == 0 { a.du } else { a.dv };
-                    *dk = if band.high { -du } else { du };
-                }
-                Some(Vec3::new(d[0], d[1], d[2]))
+                let d = surface.partial_across(axis, uv)?;
+                Some(if band.high { -d } else { d })
             };
             let slack = (Ivl::from(over) * Ivl::from(speed) + Ivl::from(off)).hi;
             for c in [bx.min(), bx.max()] {
@@ -3388,7 +3660,7 @@ fn proved(
             // The tangent the link follows: the edge's, or side `b`'s image's where the
             // images are linked directly (module doc, "Images measured against each other").
             let tangent = |a: f64, b: f64| match via {
-                Some(v) => image_tangent(v.surface, v.pcurve, a, b),
+                Some(v) => image_tangent(&v.surface, v.pcurve, a, b),
                 None => Some(curve.enclose_jet_over(a, b).d[0]),
             };
             let (tau, seam) = match reach {
@@ -3485,9 +3757,9 @@ fn proved(
                 && unsettled(ks, &ties)
             {
                 let split = match reach {
-                    Stretch::Within(a, b) => image_tangent_split(v.surface, v.pcurve, a, b),
-                    Stretch::Across(a, b) => image_tangent_split(v.surface, v.pcurve, a, t1)
-                        .zip(image_tangent_split(v.surface, v.pcurve, t0, b))
+                    Stretch::Within(a, b) => image_tangent_split(&v.surface, v.pcurve, a, b),
+                    Stretch::Across(a, b) => image_tangent_split(&v.surface, v.pcurve, a, t1)
+                        .zip(image_tangent_split(&v.surface, v.pcurve, t0, b))
                         .map(|((x, ex, sx), (y, ey, sy))| (x.hull(y), (ex + ey) * up, sx || sy)),
                 };
                 if let Some((tau, extra, _)) = split.filter(|s| s.2) {
@@ -3961,6 +4233,8 @@ fn reach_of(ties: &[Tie]) -> Option<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
+    use scx_num::domain::ParamDomain;
+
     use super::*;
 
     fn at(t: (f64, f64), laps: [i8; 2]) -> Piece {
@@ -4063,6 +4337,102 @@ mod tests {
             }
         };
         [side(0), side(1)]
+    }
+
+    /// Bands on two dense rational walls: each strip is one unit and is paid before it is read,
+    /// so a short grant ends the proof within a strip of it, a set flag at the first strip, and
+    /// a strip that gives no partial is paid like any other.
+    #[test]
+    fn a_dense_walls_band_ends_with_its_grant_and_its_flag() {
+        use scx_num::vector2d::Vec2;
+        use scx_num::vector3d::Point3;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        const SPANS: usize = 4096;
+        const N: usize = 64;
+        // the strip `y` from `low` to `low + 1` of the plane z = 0, `x` from 0 to 1; `far` is the
+        // weight on its side away from y = 0
+        let wall = |low: f64, far: f64| -> Surface {
+            let at = |k: usize| k as f64 / SPANS as f64;
+            let mut knots = vec![0.0];
+            knots.extend((0..=SPANS).map(at));
+            knots.push(1.0);
+            let points = (0..=SPANS)
+                .flat_map(|k| [[at(k), low, 0.0], [at(k), low + 1.0, 0.0]])
+                .collect();
+            let ends = if low < 0.0 { [far, 1.0] } else { [1.0, far] };
+            let weights = (0..=SPANS).flat_map(|_| ends).collect();
+            let net = NurbsSurface::new(
+                KnotVector::new(1, knots).unwrap_or_else(|e| panic!("{e}")),
+                KnotVector::new(1, vec![low, low, low + 1.0, low + 1.0])
+                    .unwrap_or_else(|e| panic!("{e}")),
+                Net::new(SPANS + 1, 2, points).unwrap_or_else(|e| panic!("{e}")),
+                Some(Net::new(SPANS + 1, 2, weights).unwrap_or_else(|e| panic!("{e}"))),
+            );
+            std::sync::Arc::new(net.unwrap_or_else(|e| panic!("{e}"))).into()
+        };
+        let pcurve = Curve2::Line(
+            scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let edge = Curve::Line(
+            scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap_or_else(|_| unreachable!()),
+        );
+        let ask = |walls: &[Surface; 2], width: f64, limit: u64, stop: &Stop| {
+            let sides = [0, 1].map(|k| {
+                let (lo, hi) = if k == 0 { (-1.0, 0.0) } else { (0.0, 1.0) };
+                let bx = Extent2d::from_bounds(0.0, lo, 1.0, hi).unwrap_or_else(|| unreachable!());
+                let band = Band {
+                    across: 1,
+                    high: k == 0,
+                    side: 0.0,
+                    width,
+                    along: None,
+                };
+                Side {
+                    acc: 1e-7,
+                    pad: 0.0,
+                    ends: (&[], bx),
+                    kind: Kind::Side {
+                        surface: &walls[k],
+                        pcurve: &pcurve,
+                        band,
+                        uv: band.whole(bx).unwrap_or_else(|| unreachable!()),
+                        off: 0.0,
+                        speeds: OnceCell::from(Some([1.0, 1.0])),
+                    },
+                }
+            });
+            let mut budget = Budget::new(limit);
+            let found = proved(
+                &edge,
+                None,
+                (0.0, 1.0),
+                false,
+                &sides,
+                Cut::even(N),
+                1e-5,
+                true,
+                None,
+                &mut KeptBoxes::default(),
+                &mut budget,
+                stop,
+            );
+            (found.is_some(), budget.used())
+        };
+        let (run, set) = (Stop::new(), Stop::new());
+        set.set();
+        let sound = [wall(-1.0, 0.5), wall(0.0, 0.5)];
+        let (whole, used) = ask(&sound, 0.05, 1 << 40, &run);
+        assert!(whole && used > 2 * N as u64, "{used}");
+        for limit in [0, 1, N as u64 / 2, 2 * N as u64 - 1] {
+            assert_eq!(ask(&sound, 0.05, limit, &run), (false, limit + 1));
+        }
+        assert_eq!(ask(&sound, 0.05, 1 << 40, &set), (false, 1));
+        // a band out to the side whose weight is lost in the rounding of the other's
+        let lost = [wall(-1.0, 1e-20), wall(0.0, 1e-20)];
+        assert_eq!(ask(&lost, 1.0, 1 << 40, &run), (false, 1));
+        assert_eq!(ask(&lost, 1.0, 0, &run), (false, 1));
     }
 
     /// [`speeds`] from [`axis_speeds`] (one [`Surface::along_form`] read along the three
@@ -4229,6 +4599,10 @@ mod tests {
                 allowed,
                 budget,
             )
+            .map(|(out, alone)| {
+                assert!(!alone);
+                out
+            })
         };
         let fit = |edge: &Curve, budget: &mut Budget| fit_padded(edge, [0.0, 0.0], budget);
         let edge = line(off);
@@ -4253,7 +4627,7 @@ mod tests {
         assert_eq!(fit_padded(&edge, [room, room], &mut budget), None);
         // PF2931: a side already within its cap keeps its record, unmeasured; the other is
         // measured as before.
-        let [ka, kb] = fitted(
+        let ([ka, kb], _) = fitted(
             [&lower, &upper],
             [&pcurve, &pcurve],
             &edge,
@@ -4266,6 +4640,351 @@ mod tests {
         .unwrap_or_else(|| unreachable!());
         assert!((off..off + room).contains(&ka), "{ka:e}");
         assert_eq!(kb.to_bits(), 1e-12_f64.to_bits());
+    }
+
+    /// Row PF9421: the samples stand at the span's eighths, where the edge lies on the lower plane,
+    /// and it stands 4.95e-6 off it halfway between (`z` up and down in turn), so the lower side's
+    /// cap, a third of the allowance, is under its true gap. The upright plane holds the edge. The
+    /// lower side keeps its record, and the upright one is bounded under its cap all the same.
+    #[test]
+    fn a_side_past_its_cap_leaves_the_other_its_own_bound() {
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::Point3;
+        use std::sync::Arc;
+        let (allowed, off) = (1e-5, 4.95e-6);
+        let plane = |z: Vec3| {
+            Surface::Plane(scx_surface::Plane::new(
+                Frame::new(Point3::new(0.0, 0.0, 0.0), z, Vec3::X)
+                    .unwrap_or_else(|| unreachable!()),
+            ))
+        };
+        // x along the edge, and in the upright plane `Y x X = -Z` across it
+        let (flat, upright) = (plane(Vec3::Z), plane(Vec3::Y));
+        let weave: Vec<[f64; 2]> = (0..=16)
+            .map(|k| {
+                let z = if k % 2 == 0 { 0.0 } else { off };
+                [f64::from(k) / 16.0, if k % 4 == 1 { z } else { -z }]
+            })
+            .collect();
+        let inner: Vec<f64> = weave.iter().map(|p| p[0]).collect();
+        let knots = [vec![0.0], inner, vec![1.0]].concat();
+        let knots =
+            || scx_nurbs::KnotVector::new(1, knots.clone()).unwrap_or_else(|_| unreachable!());
+        let edge = weave.iter().map(|&[x, z]| [x, 0.0, z]).collect();
+        let edge = scx_nurbs::NurbsCurve::new(knots(), edge, None);
+        let edge = Curve::Nurbs(Arc::new(edge.unwrap_or_else(|_| unreachable!())));
+        let up = weave.iter().map(|&[x, z]| [x, -z]).collect();
+        let up = scx_nurbs::NurbsCurve::new(knots(), up, None);
+        let up = Curve2::Nurbs(Arc::new(up.unwrap_or_else(|_| unreachable!())));
+        let along = Curve2::Line(
+            scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let fit = |swap: bool| {
+            let (mut s, mut p, mut acc) = ([&flat, &upright], [&along, &up], [9.83e-6, 4.85e-6]);
+            if swap {
+                s.reverse();
+                p.reverse();
+                acc.reverse();
+            }
+            let budget = &mut Budget::unlimited();
+            let (mut out, alone) = fitted(s, p, &edge, (0.0, 1.0), acc, [0.0; 2], allowed, budget)?;
+            assert!(alone);
+            if swap {
+                out.reverse();
+            }
+            Some(out)
+        };
+        for swap in [false, true] {
+            let [lower, on] = fit(swap).unwrap_or_else(|| unreachable!());
+            assert_eq!(lower.to_bits(), 9.83e-6_f64.to_bits());
+            assert!(on < allowed / 3.0, "{on:e}");
+        }
+    }
+
+    /// Row PF9421: a closed net 1e6 mm out whose end rows stand `gap` apart, `[0, 4]` round and
+    /// `[0, 1]` up from there, on the edge `(0, d, H + t)`: its first end `d` off the edge where
+    /// `gap` is `d`, its last end on it.
+    fn far_ring(gap: f64) -> (Curve, Surface) {
+        use scx_num::vector3d::Point3;
+        use std::sync::Arc;
+        let (h, d) = (1e6, 4.95e-6);
+        let edge = scx_curve::Line::new(Point3::new(0.0, d, h), Vec3::Z);
+        let round = [(0.0, d - gap), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, d)];
+        let rows: Vec<[f64; 3]> = round
+            .iter()
+            .flat_map(|&(x, y)| [[x, y, h], [x, y, h + 1.0]])
+            .collect();
+        let knots =
+            |k: Vec<f64>| scx_nurbs::KnotVector::new(1, k).unwrap_or_else(|_| unreachable!());
+        let net = scx_nurbs_surface::NurbsSurface::new(
+            knots(vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]),
+            knots(vec![0.0, 0.0, 1.0, 1.0]),
+            scx_nurbs_surface::Net::new(5, 2, rows).unwrap_or_else(|_| unreachable!()),
+            None,
+        )
+        .and_then(|n| n.with_period(ParamAxis::U))
+        .unwrap_or_else(|e| unreachable!("{e:?}"));
+        (
+            Curve::Line(edge.unwrap_or_else(|_| unreachable!())),
+            Surface::Nurbs(Arc::new(net)),
+        )
+    }
+
+    /// The degree-one pcurve through `at`, evenly over `[0, 1]`.
+    fn through(at: Vec<[f64; 2]>) -> Curve2 {
+        let n = at.len() - 1;
+        let inner = (0..=n).map(|k| k as f64 / n as f64);
+        let knots = core::iter::once(0.0).chain(inner).chain([1.0]).collect();
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap_or_else(|_| unreachable!());
+        let c = scx_nurbs::NurbsCurve::new(knots, at, None);
+        Curve2::Nurbs(std::sync::Arc::new(c.unwrap_or_else(|_| unreachable!())))
+    }
+
+    /// Row PF9421: an image that meets the cut of a closed net steps by what its ends stand apart,
+    /// which no partial counts. Past the cut in its last hundredth, up to it, along it, and over it
+    /// and back between two samples, the bound holds the step; with the end rows equal, none.
+    #[test]
+    fn an_image_over_a_cut_is_no_nearer_than_its_step() {
+        let d = 4.95e-6;
+        let e = 1e-8;
+        // over, up to, along, and an excursion about 3/32
+        let mut out = vec![[4.0 - e, 0.0]];
+        for k in 1..=32 {
+            let u = if k == 3 { 4.0 + e } else { 4.0 - e };
+            out.push([u, f64::from(k) / 32.0]);
+        }
+        let ways = [
+            through(vec![[4.0 - e, 0.0], [4.0 + 0.01 * e, 1.0]]),
+            through(vec![[4.0 - e, 0.0], [4.0, 1.0]]),
+            through(vec![[4.0, 0.0], [4.0, 1.0]]),
+            through(out),
+        ];
+        let plane = Surface::Plane(scx_surface::Plane::new(
+            scx_num::frame::Frame::new(
+                scx_num::vector3d::Point3::new(0.0, d, 1e6),
+                Vec3::Y,
+                Vec3::Z,
+            )
+            .unwrap_or_else(|| unreachable!()),
+        ));
+        let up = through(vec![[0.0, 0.0], [1.0, 0.0]]);
+        for (k, way) in ways.iter().enumerate() {
+            for (gap, least, most) in [(d, d, 1.05 * d), (0.0, 0.0, 0.05 * d)] {
+                let (edge, ring) = far_ring(gap);
+                let budget = &mut Budget::unlimited();
+                let to_edge = image_gap_under(&ring, way, &edge, (0.0, 1.0), 1e-5, budget);
+                // against the plane's image, which is the edge
+                let span = (0.0, 1.0);
+                let on = |s, p| unrolled(s, p, span, || Some(())).unwrap_or_else(|| unreachable!());
+                let ab = [on(&ring, way), on(&plane, &up)];
+                let ba = [on(&plane, &up), on(&ring, way)];
+                let links = [
+                    images_apart(&ab, [way, &up], span, 1e-5, budget),
+                    images_apart(&ba, [&up, way], span, 1e-5, budget),
+                ];
+                for got in [to_edge, links[0], links[1]] {
+                    let got = got.unwrap_or_else(|| unreachable!("{k} {gap:e}"));
+                    // the rounding of a point 1e6 mm out
+                    assert!(
+                        got >= least - 1e-9 && got <= most,
+                        "way {k}, ends {gap:e} apart: {got:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Row PF9421: the other side past its cap, the ring's bound still holds its step at the cut,
+    /// in both orders; with the ring's end rows equal it is measured close, as before.
+    #[test]
+    fn a_side_past_its_cap_leaves_a_step_at_a_cut_in_the_other() {
+        use scx_num::vector3d::Point3;
+        let (d, allowed) = (4.95e-6, 1e-5);
+        let plane = Surface::Plane(scx_surface::Plane::new(
+            scx_num::frame::Frame::new(Point3::new(0.0, d, 1e6), Vec3::Y, Vec3::Z)
+                .unwrap_or_else(|| unreachable!()),
+        ));
+        let weave = through(
+            (0..=16)
+                .map(|k| [f64::from(k) / 16.0, if k % 2 == 0 { 0.0 } else { d }])
+                .collect(),
+        );
+        let over = through(vec![[4.0 - 1e-8, 0.0], [4.0 + 1e-10, 1.0]]);
+        for (gap, swap) in [(d, false), (d, true), (0.0, false), (0.0, true)] {
+            let (edge, ring) = far_ring(gap);
+            let miss = (ring.point(over.point(1.0)) - edge.point(1.0)).length();
+            let (mut s, mut p, mut acc) = ([&plane, &ring], [&weave, &over], [6e-6, 9e-6]);
+            if swap {
+                s.reverse();
+                p.reverse();
+                acc.reverse();
+            }
+            let budget = &mut Budget::unlimited();
+            let got = fitted(s, p, &edge, (0.0, 1.0), acc, [0.0; 2], allowed, budget);
+            let (mut out, alone) = got.unwrap_or_else(|| unreachable!("{gap:e} {swap}"));
+            if swap {
+                out.reverse();
+            }
+            assert!(alone);
+            assert_eq!(out[0].to_bits(), 6e-6_f64.to_bits());
+            assert!(out[1] >= miss, "{:e} under {miss:e}", out[1]);
+            if gap == 0.0 {
+                assert!(out[1] < 0.05 * d, "{:e}", out[1]);
+            } else {
+                assert!(miss > 0.99 * d, "{miss:e}");
+            }
+        }
+    }
+
+    /// Row PF9421: the ring of [`far_ring`] and a side 1e-8 before its cut, its strip going 1e-8
+    /// past it. The pcurve meets no cut, and the point moves by `d` across the strip where the two
+    /// partials account for nothing: the step is held, once for each run of the way, which takes the
+    /// whole allowance. A strip that ends short of the cut holds none, nor does one over the cut of a
+    /// net whose ends are one row. The reach a band's strip is asked over holds it.
+    #[test]
+    fn a_strip_over_a_cut_holds_its_step_though_its_pcurve_meets_none() {
+        let (d, e) = (4.95e-6, 1e-8);
+        let from = 4.0 - e;
+        let way = through(vec![[from, 0.0], [from, 1.0]]);
+        let strip = |width: f64| {
+            Extent2d::from_bounds(from, 0.0, from + width, 1.0).unwrap_or_else(|| unreachable!())
+        };
+        for (gap, width) in [(d, 2.0 * e), (d, 0.5 * e), (0.0, 2.0 * e)] {
+            let (_, ring) = far_ring(gap);
+            let on = unrolled(&ring, &way, (0.0, 1.0), || Some(()));
+            assert_eq!(on.map(|o| o.step.to_bits()), Some(0.0_f64.to_bits()));
+            let moved =
+                ring.point(Point2::new(from + width, 0.5)) - ring.point(Point2::new(from, 0.5));
+            let held = over_cuts(&ring, strip(width), || Some(())).unwrap_or(f64::INFINITY);
+            // what the partials, one a way each side of the cut, account for
+            let [speed, _] = speeds(&ring, strip(width)).unwrap_or_else(|| unreachable!());
+            assert!(moved.length() <= held + speed * width + 1e-9, "{held:e}");
+            if gap > 0.0 && width > e {
+                assert!(moved.length() > 0.9 * d, "{:e}", moved.length());
+                assert!((2.0 * d..2.1 * d).contains(&held), "{held:e}");
+            } else {
+                assert_eq!(held.to_bits(), 0.0_f64.to_bits(), "{held:e}");
+            }
+            // a face from the side on, a quarter of whose box the strip may take
+            let bx = Extent2d::from_bounds(from, 0.0, from + 8.0 * width, 1.0)
+                .unwrap_or_else(|| unreachable!());
+            let reach = strip_reach(&way, (0.0, 1.0), bx).unwrap_or_else(|| unreachable!());
+            let ends = [Point2::new(from, 0.0), Point2::new(from + width, 1.0)];
+            assert!(
+                ends.iter().all(|&p| reach.contains_point(p, 0.0)),
+                "{reach:?}"
+            );
+        }
+    }
+
+    /// Row PF9421: a ring whose end rows cross, `d` apart at both ends of the parameter across, along
+    /// either axis. Up to that end, or a rounding past it, the step is what the ends are apart by.
+    /// Past it the rows part further, to `3 d` one length on, and both the strip's step and the
+    /// image's hold it.
+    #[test]
+    fn a_cut_past_an_open_end_across_holds_what_its_rows_part_by_there() {
+        let (h, d, e) = (1e6, 4.95e-6, 1e-8);
+        let knots =
+            |k: Vec<f64>| scx_nurbs::KnotVector::new(1, k).unwrap_or_else(|_| unreachable!());
+        let round = [
+            [(0.0, 0.0); 2],
+            [(1.0, 0.0); 2],
+            [(1.0, 1.0); 2],
+            [(0.0, 1.0); 2],
+            [(0.0, -d), (0.0, d)],
+        ];
+        let rows: Vec<[f64; 3]> = round
+            .iter()
+            .flat_map(|r| [[r[0].0, r[0].1, h], [r[1].0, r[1].1, h + 1.0]])
+            .collect();
+        let points = scx_nurbs_surface::Net::new(5, 2, rows).unwrap_or_else(|_| unreachable!());
+        let net = scx_nurbs_surface::NurbsSurface::new(
+            knots(vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]),
+            knots(vec![0.0, 0.0, 1.0, 1.0]),
+            points,
+            None,
+        )
+        .unwrap_or_else(|_| unreachable!());
+        let net = net
+            .with_period(ParamAxis::U)
+            .unwrap_or_else(|_| unreachable!());
+        for swap in [false, true] {
+            let turn = |[u, v]: [f64; 2]| if swap { [v, u] } else { [u, v] };
+            let at = |p: [f64; 2]| {
+                let [x, y] = turn(p);
+                Point2::new(x, y)
+            };
+            let own = if swap { net.swapped() } else { net.clone() };
+            let ring = Surface::Nurbs(std::sync::Arc::new(own));
+            for (v, near) in [
+                (1.0, true),
+                (1.0 + 1e-15, true),
+                (0.0, true),
+                (2.0, false),
+                (-1.0, false),
+            ] {
+                let (from, to) = (4.0 - e, 4.0 + e);
+                let ([x0, y0], [x1, y1]) = (turn([from, v - 0.01 * v]), turn([to, v]));
+                let strip = Extent2d::from_bounds(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
+                    .unwrap_or_else(|| unreachable!());
+                let held = over_cuts(&ring, strip, || Some(())).unwrap_or(f64::INFINITY);
+                let moved = (ring.point(at([to, v])) - ring.point(at([from, v]))).length();
+                assert!(
+                    moved <= held + 3.0 * e,
+                    "{swap} {v}: {moved:e} over {held:e}"
+                );
+                let way = through(vec![turn([from, v]), turn([to, v])]);
+                let on = unrolled(&ring, &way, (0.0, 1.0), || Some(()))
+                    .unwrap_or_else(|| unreachable!());
+                let miss = (on.surface.point(at([to, v])) - ring.point(at([to, v]))).length();
+                assert!(
+                    miss <= on.step + 1e-9,
+                    "{swap} {v}: {miss:e} over {:e}",
+                    on.step
+                );
+                if near {
+                    assert!(
+                        miss > 0.9 * d && on.step < 1.1 * d,
+                        "{swap} {v}: {:e}",
+                        on.step
+                    );
+                    assert!(held < 2.1 * d, "{swap} {v}: {held:e}");
+                } else {
+                    assert!(on.step < 3.1 * d && held < 6.2 * d, "{swap} {v}: {held:e}");
+                    assert!(
+                        miss > 2.9 * d && moved > 2.9 * d,
+                        "{swap} {v}: {miss:e} {moved:e}"
+                    );
+                }
+            }
+        }
+        // with weights, what each side runs on by holds it
+        let weights = scx_nurbs_surface::Net::new(5, 2, [1.0, 2.0].repeat(5));
+        let heavy = scx_nurbs_surface::NurbsSurface::new(
+            net.knot_vector(ParamAxis::U).clone(),
+            net.knot_vector(ParamAxis::V).clone(),
+            net.points().clone(),
+            weights.ok(),
+        )
+        .and_then(|n| n.with_period(ParamAxis::U))
+        .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let heavy = Surface::Nurbs(std::sync::Arc::new(heavy));
+        let way = through(vec![[4.0 - e, 1.2], [4.0 + e, 1.2]]);
+        let on = unrolled(&heavy, &way, (0.0, 1.0), || Some(())).unwrap_or_else(|| unreachable!());
+        let end = way.point(1.0);
+        let miss = (on.surface.point(end) - heavy.point(end)).length();
+        assert!(
+            miss > 1.05 * d && miss <= on.step,
+            "{miss:e} over {:e}",
+            on.step
+        );
+        // the units asked first: none given, no bound
+        let ring = Surface::Nurbs(std::sync::Arc::new(net));
+        let strip =
+            Extent2d::from_bounds(4.0 - e, 0.0, 4.0 + e, 1.0).unwrap_or_else(|| unreachable!());
+        assert!(over_cuts(&ring, strip, || None).is_none());
     }
 
     /// Faces each recorded 4.13e-6 off their edge at an allowance of 1e-5 (rig 4567's shelled
@@ -4302,6 +5021,7 @@ mod tests {
                 None,
                 &mut KeptBoxes::default(),
                 budget,
+                &Stop::new(),
             )
             .unwrap_or_else(|| unreachable!())
         };
@@ -4573,9 +5293,11 @@ mod tests {
                 refused_unbanded: true,
                 floored: false,
                 defined: false,
+                units: Units::Pair,
                 sides,
             };
             let got = band_of(
+                &mut crate::cross::corner::KeptCorners::default(),
                 &body,
                 faces,
                 [&surfaces[0], &surfaces[1]],
@@ -4636,6 +5358,7 @@ mod tests {
                 None,
                 &mut KeptBoxes::default(),
                 budget,
+                &Stop::new(),
             )
             .unwrap_or_else(|| unreachable!())
         };
@@ -4677,6 +5400,7 @@ mod tests {
                 None,
                 &mut KeptBoxes::default(),
                 &mut Budget::unlimited(),
+                &Stop::new(),
             )
             .unwrap_or_else(|| unreachable!())
         };
@@ -5359,6 +6083,96 @@ mod tests {
         }
     }
 
+    /// A tube whose pcurve runs on past the seam (row PF6147) covers the strip where the one
+    /// turn asked holds it: below the turn, above it, and across either end; on an open
+    /// direction it stays. What is inside and what is left tile the box.
+    #[test]
+    fn a_tube_past_the_seam_is_read_in_the_turn_asked() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let area = |e: &Extent2d| e.x_length() * e.y_length();
+        let turn = |p: f64| ParamDomain::periodic(p, 0.0).unwrap_or_else(|| unreachable!());
+        let open = ParamDomain::Bounded(Extent1d::new(0.0, 5.0).unwrap_or_else(|| unreachable!()));
+        let (round, flat) = (UvDomain::new(turn(8.0), open), UvDomain::new(open, open));
+        let bx = b(0.0, 0.0, 8.0, 5.0);
+        for (laid, want) in [
+            (b(-2.0, 1.0, -1.0, 3.0), vec![b(6.0, 1.0, 7.0, 3.0)]),
+            (b(9.0, 1.0, 10.0, 3.0), vec![b(1.0, 1.0, 2.0, 3.0)]),
+            (
+                b(-1.0, 1.0, 2.0, 3.0),
+                vec![b(0.0, 1.0, 2.0, 3.0), b(7.0, 1.0, 8.0, 3.0)],
+            ),
+            (b(3.0, 1.0, 4.0, 3.0), vec![b(3.0, 1.0, 4.0, 3.0)]),
+        ] {
+            let tube = || Strip::Tube(vec![laid], [0.0; 2], [None; 2]);
+            let moved = tube().turned_into(round, bx);
+            let inside = moved.within(bx);
+            assert_eq!(inside, want, "{laid:?}");
+            let rest = beyond_all(core::iter::once((&moved, [].as_slice())), bx);
+            let total: f64 = inside.iter().chain(&rest).map(area).sum();
+            assert!((total - area(&bx)).abs() < 1e-12, "{laid:?}: {total}");
+            let stays = tube().turned_into(flat, bx).within(bx);
+            assert_eq!(stays, tube().within(bx), "{laid:?}");
+        }
+    }
+
+    /// Row PF6147: a copy holds only points of the tube moved by the exact period. The lower side
+    /// `-1/4 + 2^-55` one turn on is no double and rounds to 3/4, a place the tube does not
+    /// reach; so do sides on either axis, up and down. Two boxes that share such a side leave
+    /// no strip between their copies, and a tube two turns out has none.
+    #[test]
+    fn a_tube_moved_a_turn_holds_only_what_was_proved() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let turn = ParamDomain::periodic(1.0, 0.0).unwrap_or_else(|| unreachable!());
+        let round = UvDomain::new(turn, turn);
+        let bx = b(0.0, 0.0, 1.0, 1.0);
+        let copies = |own: &[Extent2d]| {
+            let tube = Strip::Tube(own.to_vec(), [0.0; 2], [None; 2]);
+            tube.turned_into(round, bx).within(bx)
+        };
+        // whether `x` less the exact period is in `lo..hi`: the sum's remainder decides a tie
+        let held = |x: f64, lo: f64, hi: f64| {
+            [-1.0, 0.0, 1.0].into_iter().any(|by| {
+                let (s, e) = eft::two_sum(x, by);
+                (s > lo || (s == lo && e >= 0.0)) && (s < hi || (s == hi && e <= 0.0))
+            })
+        };
+        let tiny = 0.125 * f64::EPSILON;
+        for shift in [tiny, -tiny, 3.0 * tiny] {
+            for (lo, hi) in [(-0.25 + shift, -0.125 + shift), (-0.125 + shift, 0.25)] {
+                for along_v in [false, true] {
+                    let own = if along_v {
+                        b(0.25, lo, 0.5, hi)
+                    } else {
+                        b(lo, 0.25, hi, 0.5)
+                    };
+                    let got = copies(&[own]);
+                    assert!(!got.is_empty(), "{own:?}");
+                    for c in got {
+                        let sides = if along_v {
+                            [c.y_min(), c.y_max()]
+                        } else {
+                            [c.x_min(), c.x_max()]
+                        };
+                        assert!(sides.iter().all(|x| held(*x, lo, hi)), "{own:?}: {c:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            copies(&[b(-0.25 + tiny, 0.25, -0.125, 0.5)]),
+            [b(0.75_f64.next_up(), 0.25, 0.875, 0.5)]
+        );
+        let shared = -0.25 + tiny;
+        let two = copies(&[b(-0.5, 0.25, shared, 0.5), b(shared, 0.25, -0.125, 0.5)]);
+        let left = super::super::corner::less_all(b(0.5, 0.25, 0.875, 0.5), &two);
+        assert!(left.is_empty(), "{left:?}");
+        assert!(copies(&[b(-1.75, 0.25, -1.5, 0.5)]).is_empty());
+    }
+
     /// Row PF7435: on a window of 1.25 turns asked over its first turn, a band past that turn's end
     /// comes back a turn over, and one within it does not; nor does any on a window of one turn.
     /// A side whose move rounds is taken inside. On a window from -0.51 turns about half of the
@@ -5504,7 +6318,8 @@ mod tests {
     /// than a piece's length (the chart's own turn over a box is narrowed to its corners).
     /// The end pieces then carry no slack past the end, so the bands are proved with nothing
     /// dropped; cut at the enclosures, the end pieces' slack kept them past the allowance at
-    /// every count.
+    /// every count. So too where the band comes cut to the whole arc's enclosure, as a short
+    /// edge's does: proved at the same count, the same stretch.
     #[test]
     fn a_band_cut_short_of_its_box_stops_at_the_edges_end_images() {
         use scx_curve::{Circle, OnChart};
@@ -5542,7 +6357,8 @@ mod tests {
         let (u0, u1) = (arcs.parameter(span.0), arcs.parameter(span.1));
         // The faces' boxes run on past both ends of the arc, by a millimetre or so.
         let (b0, b1) = (arcs.parameter(0.4), arcs.parameter(2.1));
-        let side = |k: usize| {
+        let whole = pcurve.enclose_over(span.0, span.1).x;
+        let side = |k: usize, along: Option<(f64, f64)>| {
             let (lo, hi) = if k == 0 { (-1.0, 0.0) } else { (0.0, 1.0) };
             let bx = Extent2d::from_bounds(b0, lo, b1, hi).unwrap_or_else(|| unreachable!());
             let band = Band {
@@ -5550,7 +6366,7 @@ mod tests {
                 high: k == 0,
                 side: 0.0,
                 width: 0.05,
-                along: None,
+                along,
             };
             Side {
                 acc: 0.0,
@@ -5566,40 +6382,109 @@ mod tests {
                 },
             }
         };
-        let sides = [side(0), side(1)];
         let counts = [FIRST_PIECES, 16, 32, 64, 128, 256, MAX_PIECES];
         // The end piece's enclosure overshoots the end's image by more than the allowance
         // over the speed along, at the finest count too.
         let h = (span.1 - span.0) / f64::from(u32::try_from(MAX_PIECES).unwrap_or(u32::MAX));
         let first = pcurve.enclose_over(span.0, span.0 + h);
         assert!(u0 - first.x.lo > allowed, "{} {u0}", first.x.lo);
-        let proved_at = counts.into_iter().find_map(|n| {
-            match proved(
-                &edge,
-                None,
-                span,
-                false,
-                &sides,
-                Cut::even(n),
-                allowed,
-                false,
-                None,
-                &mut KeptBoxes::default(),
-                &mut Budget::unlimited(),
-            ) {
-                Some(Verdict::Proved(tubes, stretches)) => Some((tubes, stretches)),
-                _ => None,
+        assert!(
+            whole.lo < u0 - allowed || whole.hi > u1 + allowed,
+            "{whole:?}"
+        );
+        let mut at = Vec::new();
+        for along in [None, Some((whole.lo, whole.hi))] {
+            let sides = [side(0, along), side(1, along)];
+            let proved_at = counts.into_iter().find_map(|n| {
+                match proved(
+                    &edge,
+                    None,
+                    span,
+                    false,
+                    &sides,
+                    Cut::even(n),
+                    allowed,
+                    false,
+                    None,
+                    &mut KeptBoxes::default(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                ) {
+                    Some(Verdict::Proved(tubes, stretches)) => Some((n, tubes, stretches)),
+                    _ => None,
+                }
+            });
+            assert!(proved_at.is_some(), "not proved at any count");
+            let (n, tubes, stretches) = proved_at.unwrap_or_else(|| unreachable!());
+            assert!(tubes.iter().all(|t| t.1 == [0.0; 2]), "dropped");
+            for st in stretches {
+                let (lo, hi) = st.unwrap_or_else(|| unreachable!());
+                assert!(
+                    (lo - u0).abs() < 1e-9 && (hi - u1).abs() < 1e-9,
+                    "{lo} {hi} {u0} {u1}"
+                );
             }
-        });
-        assert!(proved_at.is_some(), "not proved at any count");
-        let (tubes, stretches) = proved_at.unwrap_or_else(|| unreachable!());
-        assert!(tubes.iter().all(|t| t.1 == [0.0; 2]), "dropped");
+            at.push(n);
+        }
+        assert_eq!(at[0], at[1]);
+    }
+
+    /// A band cut to a short edge's enclosure ends with the edge where the box runs on past it,
+    /// and stays at the box's own side where the edge stops a hair inside that (row PF9284): cut
+    /// there too, a strip a hair wide would be asked where the band had covered it.
+    #[test]
+    fn a_short_edges_band_leaves_no_hair_beside_the_boxs_own_side() {
+        use scx_curve::{Circle, Line2};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::Point3;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::Z).unwrap_or_else(|| unreachable!());
+        let r = Length::from_mm(14.0);
+        let wall =
+            scx_surface::Cylinder::new(frame, r, Sense::Forward).unwrap_or_else(|_| unreachable!());
+        let surfaces = [Surface::Cylinder(wall), Surface::Cylinder(wall)];
+        let edge =
+            Curve::Circle(Circle::new(frame, r, Sense::Forward).unwrap_or_else(|_| unreachable!()));
+        let pcurve = Curve2::Line(
+            Line2::new(Point2::new(0.0, 0.0), Vec2::new(14.0, 0.0))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        // The arc from 7 to 28 along the rim; the enclosure a hair wider at both ends, the box a
+        // millimetre longer at the low end and closed by the enclosure at the high one.
+        let hair = 1e-9;
+        let (span, along) = ((0.5, 2.0), (7.0 - hair, 28.0 + hair));
+        let mut sides = rim_sides(&surfaces, &pcurve, 0.0);
+        for s in &mut sides {
+            let bx = Extent2d::from_bounds(6.0, s.ends.1.y_min(), along.1, s.ends.1.y_max())
+                .unwrap_or_else(|| unreachable!());
+            s.ends.1 = bx;
+            if let Kind::Side { band, uv, .. } = &mut s.kind {
+                band.along = Some(along);
+                *uv = band.whole(bx).unwrap_or_else(|| unreachable!());
+            }
+        }
+        let found = proved(
+            &edge,
+            None,
+            span,
+            false,
+            &sides,
+            Cut::even(64),
+            1e-5,
+            true,
+            None,
+            &mut KeptBoxes::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let Some(Verdict::Proved(_, stretches)) = found else {
+            panic!("not proved");
+        };
         for st in stretches {
             let (lo, hi) = st.unwrap_or_else(|| unreachable!());
-            assert!(
-                (lo - u0).abs() < 1e-9 && (hi - u1).abs() < 1e-9,
-                "{lo} {hi} {u0} {u1}"
-            );
+            assert!((lo - 7.0).abs() < 1e-3 * hair, "{lo}");
+            assert_eq!(hi.to_bits(), along.1.to_bits(), "{hi}");
         }
     }
 
@@ -5802,6 +6687,7 @@ mod tests {
                     None,
                     &mut KeptBoxes::default(),
                     budget,
+                    &Stop::new(),
                 )
                 .unwrap_or_else(|| unreachable!())
             };
@@ -5818,6 +6704,38 @@ mod tests {
                 "{theta} {:e}",
                 via.gap
             );
+        }
+    }
+
+    /// Row `PF8080`: a box narrower than asked is joined to the neighbour it touches that grows
+    /// the least, along either axis; the boxes still cover every part, and a narrow box that
+    /// touches none, or boxes wide enough, stay as they are.
+    #[test]
+    fn a_sliver_between_two_boxes_is_asked_with_one_of_them() {
+        let bx = |x0: f64, y0: f64, x1: f64, y1: f64, turned: bool| {
+            if turned {
+                Extent2d::from_bounds(y0, x0, y1, x1)
+            } else {
+                Extent2d::from_bounds(x0, y0, x1, y1)
+            }
+            .unwrap_or_else(|| unreachable!())
+        };
+        for turned in [false, true] {
+            let parts = vec![
+                bx(0.0, 0.0, 1.0, 0.5, turned),
+                bx(1.0, 0.0, 1.000_001, 0.9, turned),
+                bx(1.000_001, 0.4, 2.0, 0.9, turned),
+            ];
+            let least = if turned { [0.0, 1e-5] } else { [1e-5, 0.0] };
+            let joined = with_slivers_joined(parts.clone(), least);
+            assert_eq!(joined.len(), 2, "{joined:?}");
+            for p in &parts {
+                assert!(joined.iter().any(|j| j.union(*p) == *j), "{p:?} {joined:?}");
+            }
+            assert!(joined.contains(&parts[0]) || joined.contains(&parts[2]));
+            assert_eq!(with_slivers_joined(parts.clone(), [1e-7; 2]), parts);
+            let alone = vec![parts[0], bx(1.5, 0.0, 1.500_001, 0.9, turned)];
+            assert_eq!(with_slivers_joined(alone.clone(), least), alone);
         }
     }
 }

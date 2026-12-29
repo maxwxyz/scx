@@ -31,14 +31,13 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, FeetNear, Size as DefSize, Station, Support};
+use scx_surface::blend::{Blend, FeetNear, Station, Support};
 
 use super::neighbour::{led_across, side_across, smooth_neighbours, smooth_seams};
-use super::{Run, TraceEnd, Tracer, placeholder};
+use super::{AfterExit, Run, TraceEnd, Tracer, placeholder};
 use crate::TraceError;
 use crate::chain::{accuracy, curve_of};
 
@@ -80,6 +79,8 @@ pub(crate) struct Piece {
     pub(crate) blend: Blend,
     pub(crate) faces: [FaceId; 2],
     pub(crate) over: [f64; 2],
+    /// Whether it rolls on the run's own supports, which the run's joints are read on.
+    pub(crate) own: bool,
 }
 
 /// The most false-position steps of a seam section's solve.
@@ -108,10 +109,9 @@ pub(crate) fn reach(body: &Brep, run: &Run) -> Result<[f64; 2], TraceError> {
     if run.blend().supports().iter().all(|s| s.leads().is_empty()) {
         return Ok(out);
     }
-    let (_, over) = curve_of(body, run.sole())?;
-    let Some(ends) = body.edge(run.sole()).map(scx_brep::Edge::ends) else {
-        return Ok(out);
-    };
+    let along = run.along(body)?;
+    let (_, over) = along.curve(body)?;
+    let ends = along.ends(body)?;
     for (i, (end, slot)) in ends.into_iter().zip(out.iter_mut()).enumerate() {
         let at = run.ends().map(|e| pick(e, i == 0));
         let joined = at
@@ -139,12 +139,11 @@ pub(crate) fn reach(body: &Brep, run: &Run) -> Result<[f64; 2], TraceError> {
 /// Whether at `end` of `run` a rail leaves a face that is not its edge's own: the smooth
 /// neighbour the run lay on there, from which it rolls back.
 fn left_neighbour(body: &Brep, run: &Run, end: usize) -> bool {
-    body.edge(run.sole()).is_some_and(|edge| {
-        run.faces().iter().zip(run.ends()).any(|(f, ends)| {
-            matches!(pick(ends, end == 0), TraceEnd::Boundary { .. })
-                && edge.fins().all(|fin| fin.face != *f)
+    let own: Vec<FaceId> = run.pieces().faces(body).collect();
+    !own.is_empty()
+        && run.faces().iter().zip(run.ends()).any(|(f, ends)| {
+            matches!(pick(ends, end == 0), TraceEnd::Boundary { .. }) && !own.contains(f)
         })
-    })
 }
 
 /// The sections of `run` at the parameters `ts` (ascending, within [`span`]), each solved
@@ -250,6 +249,7 @@ pub(crate) fn pieces(
             blend: s.blend.clone(),
             faces: s.faces,
             over: [end, s.at.0],
+            own: false,
         });
     }
     below.reverse();
@@ -258,6 +258,7 @@ pub(crate) fn pieces(
         blend: run.blend().clone(),
         faces: run.faces(),
         over: [from, to],
+        own: true,
     });
     for (k, s) in up.iter().enumerate() {
         let end = up.get(k + 1).map_or(hi, |n| n.at.0);
@@ -265,6 +266,7 @@ pub(crate) fn pieces(
             blend: s.blend.clone(),
             faces: s.faces,
             over: [s.at.0, end],
+            own: false,
         });
     }
     // a swap at the run's reach itself leaves a piece of no length there, which the sheet
@@ -328,6 +330,7 @@ fn marched(
         for t in order {
             stop.check()?;
             budget.charge(1)?;
+            seed = r.start(t, (last, seed), budget, stop)?;
             let near = if proved {
                 None
             } else {
@@ -411,6 +414,61 @@ fn marched(
 pub(crate) const SETTLED: f64 = 1e-3;
 
 impl Rolling<'_> {
+    /// Where Newton starts for the section at `t`: at the feet `last` of the section at `from`,
+    /// or, for a chamfer held along its faces' sections ([`Blend::held_along`]) still on the
+    /// run's own supports, on the run's traced rails there. Its distances are read along the
+    /// faces from the edge, and from feet a sixteenth of a whole rim away its Newton does not
+    /// settle, or settles on the mirror root across the edge (row `PF8635`). A foot past its
+    /// rail's end is moved from the last section's as the edge itself moves on its support.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn start(
+        &self,
+        t: f64,
+        (from, last): (f64, [Point2; 2]),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<[Point2; 2], TraceError> {
+        if self.faces != self.run.faces() || !self.blend.held_along() {
+            return Ok(last);
+        }
+        let mut out = last;
+        let supports = self.blend.supports();
+        for ((s, over), at) in supports.iter().zip(self.run.rails()).zip(&mut out) {
+            if over[0] <= t && t <= over[1] {
+                *at = s.rail().point(t);
+                continue;
+            }
+            let surface = s.surface();
+            let mut edge = [Point2::new(0.0, 0.0); 2];
+            let mut read = true;
+            for (e, x) in edge.iter_mut().zip([from, t]) {
+                budget.charge(1)?;
+                stop.check()?;
+                match surface.invert(self.blend.spine().point(x), None, None, budget, stop) {
+                    Ok(on) => *e = on.foot().at,
+                    Err(_) => read = false,
+                }
+            }
+            if !read {
+                continue;
+            }
+            // the shorter way round a period
+            let d = surface.domain();
+            let step = |by: f64, period: Option<f64>| match period {
+                Some(p) => by - p * (by / p).round(),
+                None => by,
+            };
+            *at = Point2::new(
+                at.x + step(edge[1].x - edge[0].x, d.u.period()),
+                at.y + step(edge[1].y - edge[0].y, d.v.period()),
+            );
+        }
+        Ok(out)
+    }
+
     /// The unproved section at `t`; `None` where it does not settle or a foot of it is off
     /// its face.
     fn near(
@@ -505,9 +563,10 @@ impl Rolling<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Station>, TraceError> {
-        let edge = self.run.sole();
-        let (_, edge_t) = curve_of(self.body, edge)?;
+        let edge = self.run.along(self.body)?;
+        let (_, edge_t) = edge.curve(self.body)?;
         let tracer = Tracer {
+            held: Arc::default(),
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
             body: self.body,
@@ -524,7 +583,10 @@ impl Rolling<'_> {
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
             settles: false,
+            passes_side: [false; 2],
             past: self.run.past(),
+            stops: self.run.stops(),
+            cut: self.run.cut(),
             unrolled: [None, None],
             swapped: [None, None],
             ruled: self.run.ruled,
@@ -532,16 +594,18 @@ impl Rolling<'_> {
             sampled: None,
             exits: None,
             exit_past_end: None,
-            to_crossing: [0.0; 2],
+            to_crossing: [super::Past::default(); 2],
             fold: None,
             rim: self.run.rim(),
             on_meeting: self.run.on_meeting,
             proofs: self.run.proofs(),
             grown: None,
+            stretch: super::Stretch::Edge,
             flat_past: [[None; 2]; 2],
+            ring_rail: None,
             planned: None,
             far_edge: [None; 2],
-            free_end: false,
+            after_exit: AfterExit::RollsOn,
             creased: None,
         };
         let face = pick(self.faces, first);
@@ -570,14 +634,14 @@ impl Rolling<'_> {
             // the side kept over the faces it was led over, as the runs' own pieces do
             // (also where the run kept constant offsets between straight sections, which end
             // at the seam: [`super::neighbour::Start::held`])
-            let size = self.run.held_at().map_or_else(
-                || self.blend.size().clone(),
-                |h| DefSize::Chords(h.distances.map(Length::from_mm)),
-            );
-            let moved = if matches!(size, DefSize::Chords(_)) {
+            let size = self
+                .run
+                .held_at()
+                .map_or_else(|| self.blend.size().clone(), |h| h.law.size());
+            let moved = if size.from_edge() {
                 led_across(
                     self.body,
-                    edge,
+                    &edge,
                     left,
                     (face, seam, onto),
                     pick(s.uv(), first),

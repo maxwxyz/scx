@@ -22,16 +22,26 @@
 //! or whose wall edge the picks join to its pair by another way too, so that no order of the
 //! two exists, keeps its setback.
 //!
+//! **Nets** (row `PF8694`): beside nets the corner is the same one, told by the edges' own
+//! directions at the vertex, as [`super::saddle`]'s is: no net is read as a plane. The mitre is
+//! read off the body the first pass built, and a corner it left without one is refused by name.
+//!
 //! Decided from the plan and the body before anything is built.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Vec3;
 
-use super::saddle::{Along, SQUARE, Saddle, SaddleCorner, leaning_setbacks, roomy, shared_face};
+use super::saddle::{
+    Along, SQUARE, Saddle, SaddleCorner, across, leaning_setbacks, roomy, shared_face,
+};
+use super::used_up_edge::{Rim, UsedUp};
 use super::{away, ball_round, bend_of, plane_round, same_radius, size_of};
 use crate::insert::MadeFace;
-use crate::plan::Plan;
-use crate::{BlendAsk, BlendOptions, CornerChoice, CornerKind};
+use crate::plan::{Bend, Plan};
+use crate::{BlendAsk, BlendOptions, CornerChoice, CornerKind, InsertError};
 
 /// One corner of [`leaning_rim`], with what the pair's rounds use of its edges.
 struct RimCorner {
@@ -42,6 +52,35 @@ struct RimCorner {
     reach_wall: f64,
     /// How far along each pair edge the pair's rails on the shared face cross.
     reach_pair: [f64; 2],
+    /// How far along the wall edge each of the two rounds reaches; `reach_wall` is the larger.
+    setbacks: [f64; 2],
+    /// That crossing in the pair edges' directions.
+    crossing: [f64; 2],
+    /// The radius of the pair, and the edges' directions from the vertex: the wall edge's and the pair's.
+    big_r: f64,
+    up: Vec3,
+    along: [Vec3; 2],
+    /// The pair's shared face.
+    plane: FaceId,
+    /// Whether the rounds take material off.
+    convex: bool,
+}
+
+impl RimCorner {
+    /// The corner as [`UsedUp::read`] reads it.
+    fn rim(&self) -> Rim {
+        Rim {
+            vertex: self.corner.vertex,
+            wall: self.wall,
+            plane: self.plane,
+            up: self.up,
+            along: self.along,
+            pair: self.pair,
+            radii: [self.big_r, self.corner.radius],
+            setbacks: self.setbacks,
+            crossing: self.crossing,
+        }
+    }
 }
 
 /// The passes of `asks` planned as `plan` on `body` (module docs); `None` where no corner is
@@ -49,15 +88,21 @@ struct RimCorner {
 /// asked at it, is none.
 ///
 /// Work: three directions a corner, and a walk over the asked edges' ends for each round of
-/// corners dropped for want of room.
+/// corners dropped for want of room; of a corner whose wall edge is used up, its end face's edges.
+///
+/// # Errors
+///
+/// A spent budget or a stop, from the reading of a used up wall edge.
 pub(crate) fn leaning_rim(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-) -> Option<Saddle> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Saddle>, InsertError> {
     if opts.any_swept() {
-        return None;
+        return Ok(None);
     }
     let mut corners: Vec<RimCorner> = plan
         .corners()
@@ -74,12 +119,39 @@ pub(crate) fn leaning_rim(
         .collect();
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.clone()).collect();
     let tol = body.resolution().approx().mm();
+    // a wall edge too short for its one corner's rounds, whatever else that corner lacks
+    let mut used_up: Vec<UsedUp> = Vec::new();
+    let mut at_wall: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for c in &corners {
+        *at_wall.entry(c.wall).or_default() += 1;
+    }
+    let mut short = Vec::new();
+    for c in corners
+        .iter()
+        .filter(|c| c.convex && at_wall.get(&c.wall) == Some(&1))
+    {
+        if length(body, c.wall).is_some_and(|len| !roomy(c.reach_wall, len, tol)) {
+            short.push(c.rim());
+        }
+    }
+    if !short.is_empty() {
+        budget.charge(picked.len() as u64)?;
+        stop.check()?;
+        let asked: BTreeSet<EdgeId> = picked.iter().copied().collect();
+        for rim in &short {
+            used_up.extend(UsedUp::read(body, rim, &asked, budget, stop)?);
+        }
+    }
+    let gone: BTreeSet<EdgeId> = used_up.iter().map(UsedUp::wall).collect();
     // each round of the loop drops a corner or is the last
     let first = loop {
         if corners.is_empty() {
-            return None;
+            return Ok(None);
         }
         let whole = |e: EdgeId| {
+            if gone.contains(&e) {
+                return false;
+            }
             let need: f64 = corners
                 .iter()
                 .flat_map(|c| {
@@ -107,13 +179,17 @@ pub(crate) fn leaning_rim(
         let mut keep = keep.into_iter();
         corners.retain(|_| keep.next().unwrap_or(false));
     };
-    Some(Saddle {
+    let kept: BTreeSet<EdgeId> = corners.iter().map(|c| c.wall).collect();
+    used_up.retain(|u| kept.contains(&u.wall()));
+    Ok(Some(Saddle {
         first,
         corners: corners.into_iter().map(|c| c.corner).collect(),
         rolled: false,
         owed: Vec::new(),
         doubt: None,
-    })
+        in_turn: false,
+        used_up,
+    }))
 }
 
 /// The corner at `v` of the three asked edges `blended`, where it is one (module docs).
@@ -130,12 +206,17 @@ fn rim_corner(
     if e0 == e1 || e1 == e2 || e0 == e2 {
         return None;
     }
+    let stored = blended.iter().all(|&e| plane_round(body, e));
     let read = |e: EdgeId| -> Option<(EdgeId, f64, Vec3, [FaceId; 2])> {
-        if !ball_round(plan, asks, e) || !plane_round(body, e) {
+        if !ball_round(plan, asks, e) {
             return None;
         }
         let r = size_of(plan, asks, e)?.mm();
-        let (dir, faces) = away(body, e, v).ok()?;
+        let (dir, faces) = if stored {
+            away(body, e, v).ok()?
+        } else {
+            across(body, e, v)?
+        };
         (r.is_finite() && r > 0.0).then_some((e, r, dir, faces))
     };
     let (x, y, z) = (read(e0)?, read(e1)?, read(e2)?);
@@ -182,11 +263,19 @@ fn rim_corner(
                 plane,
                 rim: [ea, eb],
             },
-            nets: false,
+            nets: !stored,
+            beside: false,
         },
         wall,
         pair: [ea, eb],
+        big_r,
+        up,
+        along: [da, db],
+        plane,
+        convex: bend == Bend::Convex,
         reach_wall: a_up.max(b_up),
+        setbacks: [a_up, b_up],
+        crossing: [b_on_a, a_on_b],
         reach_pair: [
             (b_on_a + a_on_b * cos).max(0.0),
             (a_on_b + b_on_a * cos).max(0.0),

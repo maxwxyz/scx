@@ -23,7 +23,7 @@ use scx_num::vector3d::{Vec3, sqrt};
 use scx_nurbs::Approach;
 
 use super::{
-    Blend, Hom, KNOT_ORDER, Knot, Laid, SHORT_SPAN, SectionMemo, Ser, Size, Tight, coefs, knot,
+    Blend, Hom, KNOT_ORDER, Knot, Laid, SHORT_SPAN, SectionMemo, Ser, Tight, coefs, knot,
     point_over, station, station_solved_on,
 };
 
@@ -96,7 +96,7 @@ fn true_bends(blend: &Blend, joint: &Knot, far: &Knot) -> Option<[Vec3; 2]> {
     for (r, a) in rate.iter_mut().zip(x) {
         *r = w * (*r - a);
     }
-    let lines = station::feet_on_lines(blend, x, approach, KNOT_ORDER, |_| Some(rate));
+    let lines = station::feet_on_lines(blend, t, x, approach, KNOT_ORDER, |_| Some(rate));
     let ov = point_over(blend, t, approach, x, lines)?;
     let foot = station_solved_on(blend, Ivl::from(t), approach, x, lines, &ov, 3)?
         .feet
@@ -159,7 +159,7 @@ pub(super) fn cut_beside(
     let [a, b] = bent.t;
     // a chamfer held from its edge moves its held lengths along the run, which the series
     // leaves out: its true curvature is not read here
-    if matches!(blend.size(), Size::Chords(_)) {
+    if blend.size().from_edge() {
         return None;
     }
     let mut solve = |t: f64| knot(blend, tight.layout, t, memo, tight.how).ok();

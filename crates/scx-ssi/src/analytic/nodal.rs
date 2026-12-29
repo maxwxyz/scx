@@ -59,8 +59,7 @@
 //! ([`Expansion`]): the axis's squared distance from the centre (or between the axes) equals
 //! `(R - r)^2`, and two cylinders' axes cross. An input off the class by any rounding
 //! falls through to the next closed form or the general path, which traces it, but for the
-//! torus's near planes and cylinders near the tee (below), which state how far. The
-//! control
+//! near pairs below, which state how far. The control
 //! points are computed in interval arithmetic ([`Ivl`]); their widths bound how far the
 //! rounded curve can stand from the exact one (a rational curve with positive weights is a
 //! convex combination of its control points), and a bound past a sixteenth of the tolerance
@@ -88,15 +87,85 @@
 //! r sin(psi) c + L b` from the foot on `a`, and the larger's equation gives `L = (k s r
 //! sin(psi) +- |s| y) / s^2` with `y^2 = R^2 - (R - r + gap + r cos psi)^2`. Moving the smaller
 //! by `gap` along `n` puts the pair on the class, whose `y_0^2` (the same at `gap = 0`) is never
-//! negative. Where both are real at one `psi` they differ by `|gap|` across and by at most
-//! `sqrt(|y^2 - y_0^2|) / |s| <= sqrt((2 R + |gap|) |gap|) / |s|` along `b`. Where the section
-//! has no point at `psi` (`r (1 - cos psi) < gap`), `y_0` is within that same root, and the
-//! section's point at the end of that range (`y = 0`) lies within `r psi <= pi sqrt(r gap /
-//! 2) <= sqrt(5 r gap)` along the circle (`1 - cos psi >= 2 psi^2 / pi^2`), and its `L` within
-//! `|k| / |s|` of that more (the `sin(psi)` term); a negative gap is the same with the two
-//! swapped. So the curve stands within `near = |gap| + sqrt((2 R + |gap|) |gap|) / |s| +
-//! sqrt(5 r |gap|) (1 + |k| / |s|)` of the section (at square axes `s = 1`, `k = 0`). Each curve
-//! states it, as the torus's near planes do; the node stays an answer point.
+//! negative. Write `g = gap`, `v = r (1 - cos psi)`, `z = r sin psi`. Where both sections are
+//! real at one angle, match the same sign of the root. The squared displacement is
+//! `g^2 + (y - y_0)^2 / s^2 <= 2 R |g| / s^2`: the two arguments of `R^2 - x^2` are in
+//! `[-R, R]` and differ by `g`, so the squared roots differ by at most `(2 R - |g|) |g|`.
+//!
+//! Only for `g > 0` and `v < g` is an angle missing (`|g|` is far below `r` and `R - r`: the
+//! bound is within a [`SMALL`]th of both). Match the tee there to the end at `v = g` on the
+//! same side of the circle, where `y = 0`. Across `n` the difference is `v`, and
+//! `y_0^2 = 2 R v - v^2`. Since `z^2 = v (2 r - v)` increases up to `v = r`,
+//! `dz^2 <= 2 r (g - v)`. The other two directions give `dz^2 + (k dz +- y_0)^2 / s^2 =
+//! (dz^2 + y_0^2 +- 2 k dz y_0) / s^2`. With `v = g t` the squared displacement is at most
+//! `2 g / s^2` times `r (1 - t) + R t + 2 |k| sqrt(r R t (1 - t))`, whose largest value over `t`
+//! in `[0, 1]` is the larger eigenvalue of `[[r, k sqrt(r R)], [k sqrt(r R), R]]`. That is at
+//! least `R`, so one bound holds at every angle and in both directions, the node included:
+//! `near^2 = |g| (R + r + sqrt((R - r)^2 + 4 k^2 r R)) / s^2`. At square axes it is `2 R |g|`.
+//!
+//! **A sphere and a cylinder near the class** (row `PF10173`: a body turned rounds the axis off
+//! by some 2e-12 mm). Off it by `g`, the axis `d' = R - r + g` from the centre, the section passes
+//! the node at up to `sqrt(2 R |g|)`: 2e-4 mm at `R = 10000`, past the tolerance, while a little
+//! way off it is within a rounding of the lobes. So the two are bounded apart. From the centre,
+//! along `u`, `y` and `z`, the wall's point at the angle `psi` from the node is on the sphere
+//! where `Z^2 = R^2 - d'^2 - r^2 - 2 d' r cos(psi)`; with the cylinder moved by `g` onto the class
+//! `Z_0^2 = 2 d r (1 - cos(psi))`, `d = R - r`, which is never negative. So every point of the
+//! section has a point of the lobes at its angle, on its side, and `|Z^2 - Z_0^2| <= e =
+//! |d'^2 - d^2| + 2 r |g|`. The two stand within `|g| + e / |Z_0|` of each other.
+//!
+//! - *Past the height `h`* above and below the node, `|Z_0| >= h`, that is the bound the curves
+//!   state ([`IntersectionCurve::near`]), and `h` is where it comes under the tolerance.
+//! - *Within it* a point of the lobes stands `|Z_0| sqrt(R / d)` from the node, so the section's
+//!   is in the ball of radius `rho = h sqrt(R / d) + |g| + sqrt(e)` about it. There the walls
+//!   touch: a point of the cylinder's has `|P|^2 - R^2 = Z^2 - Z_0^2` within `e`, where `Z^2 <=
+//!   rho^2` and `Z_0^2 = (d / r) 2 r^2 (1 - cos(psi)) <= (d / r) (rho + |g|)^2`; a point of the
+//!   sphere's lies `q <= rho^2 / 2 R` below the node along `u` and its squared distance from the
+//!   axis is `r^2 - 2 r (g + q) + (g + q)^2 + Y^2`, `Y^2 <= rho^2`. Both distances are asked
+//!   to be within the tolerance. No curve is given there: its error would be past the tolerance, and a caller that adds
+//!   what a curve states to what it allows would let an edge that far off pass for one along it.
+//!
+//! That the walls touch in the ball says nothing of how far the section runs in it: it does run
+//! there, up to `rho` long, or two branches of it do. The answer gives the ball ([`NearNode`]), and
+//! only a caller that proves no such stretch lies inside both of its faces may take it. The cut is
+//! made in the lobe's own angle and its height proved at the stored parameter ([`Cut`]).
+//!
+//! Where either fails, or the ball is no small part of the radii, the pair is the general
+//! path's. This is the one reading of a ball and a cylinder a rounding off touching, and it has
+//! two answers, each asked for by name:
+//!
+//! - A caller that reads where faces cross asks [`near_node`](super::near_node) and gets the
+//!   curves out of the ball and the touch.
+//! - The Boolean asks for walls a rounding off touching to be read as touching
+//!   ([`Places::Rounded`](super::Places::Rounded)), as its edges need curves that end in the
+//!   node. It asks so for a common part and a join only: the two faces of a cut lie on one side of
+//!   the touch, and read as touching, a gap the stored numbers do hold would be told as a pinch.
+//!   It gets the whole lobes. They lie on the sphere, and on the cylinder moved by `g`, so
+//!   they stand within `|g|` of both walls: each states that ([`IntersectionCurve::on_surfaces`]),
+//!   and not how far the section stands, which is past the tolerance in the ball.
+//!
+//! **Where the whole section is near.** Let the axis stand `R - r + g` from the centre. Moving
+//! the post by `g` along `u` puts the pair on the class. Match the two sections at one angle
+//! `psi` about the post from the node, `v = r (1 - cos psi)`. Where both are real the points
+//! have one `y`, stand `g` apart along `u`, and both have `x^2 + z^2 = R^2 - y^2` with `|x| <=
+//! R`, so `(z - z_0)^2 <= |z^2 - z_0^2| <= (2 R - |g|) |g|`: they stand within `sqrt(2 R |g|)`.
+//! Only for `g > 0` is an angle missing, where `v < v_e = g (2 R + g) / (2 (R - r + g))`. Match
+//! the class's point there with the section's at `v_e`, whose `z` is 0. Along `u` they differ by
+//! at most `max(g, v_e - g) <= g R / (R - r)`; along `y` by at most `sqrt(2 r (v_e - v))`, as `y^2
+//! = v (2 r - v)`; and `z_0^2 = 2 (R - r) v`. So the squared distance is at most `g^2 R^2 / (R -
+//! r)^2 + max(r / (R - r), 1) (2 R + g) g`, which covers every angle and both directions. Where it is
+//! within half the tolerance (an edge's trims need the rest) a common part and a join get the
+//! whole lobes, stating it. Any other caller gets them only where `|g|` is within the rounding of
+//! `R` itself too (`as_radius`), or as the check
+//! ([`Places::Stated`](super::Places::Stated)), and only where what is stated, the curves' own rounding
+//! in it, is within half the document's own tolerance, whatever the faces record.
+//!
+//! **The tee placed far out.** The tee has no such proof. Its opening is a root of the gap, and a
+//! place is stored to the last bit of its coordinates only. Where the gap is past [`near_tee`]'s
+//! reach and no more than the rounding of the largest coordinate at the touch (`places_rounded`),
+//! a Boolean's common part or join gets the class's curve, stating its distance to the two walls
+//! alone. This is a convention, not a proof that the walls touch: the
+//! allowance goes by the largest coordinate whatever its direction, so where that one is square to
+//! the gap it covers gaps the stored numbers do hold.
 //!
 //! **Clipped and oriented.** Each lobe is cut where it crosses a side of either extent (the
 //! roots of a quartic in Bernstein form per piece, [`bernstein_roots`]), and the spans whose
@@ -112,6 +181,7 @@ use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -120,12 +190,12 @@ use scx_surface::{Closed, Cylinder};
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Axes, Clip};
 use super::coaxial::{Form, Revolution};
-use super::{Intersection, IntersectionCurve};
+use super::{Intersection, IntersectionCurve, NearNode};
 
 /// A vector of intervals.
 type V = [Ivl; 3];
 
-/// The coefficients of `1, cos(phi), sin(phi), cos(2 phi), sin(2 phi)` in a lobe's
+/// The coefficients of `sin^2(phi), cos(phi), sin(phi), cos^2(phi), sin(2 phi)` in a lobe's
 /// homogeneous point `(N, W)`.
 struct Trig {
     n: [V; 5],
@@ -140,9 +210,13 @@ pub(super) fn nodal(
     clip: &Clip<'_>,
     tol: f64,
 ) -> Option<Closed<Intersection>> {
-    let (trig, node) = match (ra.form, rb.form) {
-        (Form::Sphere { r: big }, Form::Cylinder { r }) => sphere_cylinder(ra, big, rb, r)?,
-        (Form::Cylinder { r }, Form::Sphere { r: big }) => sphere_cylinder(rb, big, ra, r)?,
+    let (trig, node, stands) = match (ra.form, rb.form) {
+        (Form::Sphere { r: big }, Form::Cylinder { r }) => {
+            sphere_cylinder(ra, big, rb, r, clip, tol)?
+        }
+        (Form::Cylinder { r }, Form::Sphere { r: big }) => {
+            sphere_cylinder(rb, big, ra, r, clip, tol)?
+        }
         (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) if r1 > r2 => {
             return crossing_cylinders(ra, r1, rb, r2, clip, tol);
         }
@@ -151,33 +225,237 @@ pub(super) fn nodal(
         }
         _ => return None,
     };
-    Some(answer(&trig, node, clip, &[], 0.0, tol).map_or(Closed::General, Closed::Solved))
+    let got = stands.answer(&trig, node, clip, tol);
+    // What is delivered states the curves' own rounding besides, and that sum has the ceiling.
+    if matches!(stands, Stands::Within(_))
+        && !clip.rounded()
+        && let Closed::Solved(Intersection::Pieces { curves, .. }) = &got
+        && curves.iter().any(|k| k.near.mm() > clip.ceiling())
+    {
+        return Some(Closed::General);
+    }
+    Some(got)
+}
+
+/// How far the section of a pair may stand from the class's curve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stands {
+    /// On the class to the bit: nothing is stated.
+    Exact,
+    /// Within this of the curve, both ways, and that is within the tolerance.
+    Within(f64),
+    /// Off the class, and read as touching for a caller that asks for that: each surface stands
+    /// within this of the curve (module docs), and nothing is said of the section.
+    Touching(f64),
+}
+
+impl Stands {
+    /// [`answer`] with what is stated of its curves.
+    fn answer(self, trig: &Trig, node: V, clip: &Clip<'_>, tol: f64) -> Closed<Intersection> {
+        let near = match self {
+            Self::Exact => 0.0,
+            Self::Within(d) | Self::Touching(d) => d,
+        };
+        let Some(mut found) = answer(trig, node, clip, &[], None, near, tol) else {
+            return Closed::General;
+        };
+        if let (Self::Touching(_), Intersection::Pieces { curves, .. }) = (self, &mut found) {
+            for c in curves {
+                c.on_surfaces = Some(c.near);
+            }
+        }
+        Closed::Solved(found)
+    }
+}
+
+/// The largest coordinate of `p`, in size.
+pub(super) const fn size_of(p: Point3) -> f64 {
+    p.x.abs().max(p.y.abs()).max(p.z.abs())
+}
+
+/// A sphere and a cylinder whose axis stands near `R - r` from the centre, not on it (module
+/// docs, "A sphere and a cylinder near the class"): the exact pair's lobes, cut where they leave a
+/// ball about the node, stating how far the section may stand from them, and the node,
+/// `Tangent`: the walls touch in the ball. `None` for any other pair, the exact one among them.
+pub(super) fn near_sphere_cylinder(
+    [ra, rb]: [&Revolution; 2],
+    clip: &Clip<'_>,
+    tol: f64,
+) -> Option<NearNode> {
+    let (s, big, c, r) = match (ra.form, rb.form) {
+        (Form::Sphere { r: big }, Form::Cylinder { r }) => (ra, big, rb, r),
+        (Form::Cylinder { r }, Form::Sphere { r: big }) => (rb, big, ra, r),
+        _ => return None,
+    };
+    if big <= r || !near_the_class(s, big, c, r, tol) {
+        return None;
+    }
+    let (off, zz) = off_the_class(s, big, c, r);
+    if off.sign() == 0 {
+        return None;
+    }
+    let touch = Touch::of([big, r], (off.enclosure() / zz.enclosure()).mag(), tol)?;
+    let (trig, node) = sphere_cylinder_form(s, big, c, r, false);
+    let cut = Cut {
+        half: touch.half,
+        top: Ivl::from(2.0) * ((Ivl::from(big) - Ivl::from(r)) * Ivl::from(r)).sqrt(),
+    };
+    let answer = answer(&trig, node, clip, &[], Some(&cut), touch.near, tol)?;
+    // The node as stored is off its enclosure's by half the widths at most.
+    let stored = node.iter().map(|c| c.hi - c.lo).sum::<f64>();
+    Some(NearNode {
+        answer,
+        touch: point(node),
+        within: Length::from_mm((touch.rho + stored) * (1.0 + 1e-12)),
+    })
+}
+
+/// What a caller that would read a near sphere and cylinder as touching has to know of the walls
+/// about the touch ([`super::near_touch`]). `None` for any other pair, the exact one among them.
+pub(super) fn near_touch([ra, rb]: [&Revolution; 2], tol: f64) -> Option<super::NearTouch> {
+    let (s, big, c, r) = match (ra.form, rb.form) {
+        (Form::Sphere { r: big }, Form::Cylinder { r }) => (ra, big, rb, r),
+        (Form::Cylinder { r }, Form::Sphere { r: big }) => (rb, big, ra, r),
+        _ => return None,
+    };
+    if big <= r || !near_the_class(s, big, c, r, tol) {
+        return None;
+    }
+    let (off, zz) = off_the_class(s, big, c, r);
+    if off.sign() == 0 {
+        return None;
+    }
+    let off = (off.enclosure() / zz.enclosure()).mag();
+    let (_, node) = sphere_cylinder_form(s, big, c, r, false);
+    let stored = node.iter().map(|c| c.hi - c.lo).sum::<f64>();
+    let up = |x: f64| Length::from_mm(x * (1.0 + 1e-12));
+    Some(super::NearTouch {
+        touch: point(node),
+        opening: opening([big, r], off).map(|d| up(d + stored)),
+        within: Touch::of([big, r], off, tol).map(|t| up(t.rho + stored)),
+    })
+}
+
+/// The ball a near sphere and cylinder touch in (module docs, "A sphere and a cylinder near the
+/// class").
+struct Touch {
+    /// How high above and below the node the curve leaves it.
+    half: f64,
+    /// How far the section may stand from the curve past it.
+    near: f64,
+    /// The radius of the ball about the node that holds the section the curve leaves out.
+    rho: f64,
+    /// How far the axis stands off the class.
+    gap: f64,
+}
+
+impl Touch {
+    /// For the radii `[R, r]` and the axis's squared distance from the centre `off` from
+    /// `(R - r)^2`: `None` where the section stands past the tolerance outside every ball the
+    /// walls are proved to touch in.
+    fn of([big, r]: [f64; 2], off: f64, tol: f64) -> Option<Self> {
+        let up = |x: Ivl| Ivl::from(x.hi);
+        let (bi, ri, two) = (Ivl::from(big), Ivl::from(r), Ivl::from(2.0));
+        let (d, off, tl) = (bi - ri, Ivl::from(off), Ivl::from(tol));
+        let g = gap(d, off)?;
+        let e = up(off + two * ri * g);
+        // Under the tolerance with the lobe's own rounding, a sixteenth of it, beside it.
+        let half = (e * Ivl::from(1.125) / tl).hi.max(SMALL * tol);
+        // The curve's bound holds from below the stored cut and the ball reaches past it ([`Cut`]),
+        // so nothing lies between.
+        let [low, high] = CUT.map(|f| Ivl::from(half) * Ivl::from(f));
+        let near = (g + e / low).hi;
+        let rho = up(high * (bi / d).sqrt() + g + e.sqrt());
+        // The cylinder's wall from the sphere, then the sphere's from the cylinder.
+        let wide = rho + g;
+        let from_sphere = (Ivl::from((d / ri).hi.max(1.0)) * wide * wide + e) / bi;
+        let sunk = g + rho * rho / (two * bi);
+        let from_cylinder = two * sunk + (sunk * sunk + rho * rho) / ri;
+        let apart = from_sphere.hi.max(from_cylinder.hi);
+        let fits = near + tol / 16.0 <= tol && apart <= tol && rho.hi * SMALL <= d.lo.min(r);
+        fits.then_some(Self {
+            half,
+            near,
+            rho: rho.hi,
+            gap: g.hi,
+        })
+    }
+}
+
+/// Where the lobes of a sphere and a cylinder leave the node's ball: at the height `half` above and
+/// below it, `top` being the lobes' greatest, `2 sqrt(d r)`.
+struct Cut {
+    half: f64,
+    top: Ivl,
+}
+
+/// How far below and above `half` a cut may lie: [`Touch::of`] takes the curve's bound from the
+/// one and the ball from the other, and [`Cut::at`] proves the stored cut between them.
+const CUT: [f64; 2] = [0.999, 1.001];
+
+impl Cut {
+    /// The parameter `s` whose span `[-s, s]` of a lobe reparametrised by `rho` ([`lobe`]) lies out
+    /// of the ball. `None` where the height at the stored `s` is not proved within [`CUT`] of
+    /// `half`.
+    ///
+    /// The height is read from the exact form, not from the rounded curve: `|Z_0| = top cos(psi) =
+    /// top (1 - t^2) / (1 + t^2)`, `t = tan(psi / 2) = rho s / (1 - s + rho s)` for `s >= 0` and the
+    /// same mirrored, so it falls all the way from the lobe's middle to either end.
+    fn at(&self, rho: f64) -> Option<f64> {
+        let c = self.half / self.top.mid();
+        if !(c > 0.0 && c < 1.0) {
+            return None;
+        }
+        let t = ((1.0 - c) / (1.0 + c)).sqrt();
+        let s = t / (rho * (1.0 - t) + t);
+        if !(s > 0.0 && s < 1.0) {
+            return None;
+        }
+        let (one, x) = (Ivl::from(1.0), Ivl::from(s));
+        let (rest, run) = (one - x, Ivl::from(rho) * x);
+        // `(1 - t^2) / (1 + t^2)` over `t = run / (rest + run)`, `1 - t` never a difference.
+        let whole = rest + run;
+        let height = self.top * rest * (whole + run) / (whole * whole + run * run);
+        let [low, high] = CUT.map(|f| Ivl::from(self.half) * Ivl::from(f));
+        (height.lo >= low.hi && height.hi <= high.lo).then_some(s)
+    }
 }
 
 /// The curves and the node, clipped (module docs), also at the sides `tube`; `None` for
-/// `General`. The section stands within `near` of the exact form's curves.
+/// `General`. The section stands within `near` of the exact form's curves, out of the node's ball
+/// where a `ball` cuts them.
 fn answer(
     trig: &Trig,
     node: V,
     clip: &Clip<'_>,
     tube: &[(Vec3, f64)],
+    ball: Option<&Cut>,
     near: f64,
     tol: f64,
 ) -> Option<Intersection> {
     let mut curves = Vec::new();
     for second in [false, true] {
-        let (forward, off) = lobe(trig, second, false, tol)?;
+        let (forward, off, rho) = lobe(trig, second, false, tol)?;
         let at = |c: &NurbsCurve<3>, t| c.derivs::<2>(t, Approach::Above).ok();
         let [p, d] = at(&forward, 0.0)?;
         let backwards = clip.backwards(Point3::from(p), Vec3::from(d));
-        let curve = if backwards {
-            lobe(trig, second, true, tol)?.0
+        // Run backwards the lobe is made anew from its other end, with a bound of its own.
+        let (curve, off, rho) = if backwards {
+            lobe(trig, second, true, tol)?
         } else {
-            forward
+            (forward, off, rho)
         };
-        // An exact pair's rounding is not stated, as no closed form's is.
-        let near = if near > 0.0 { near + off } else { 0.0 };
-        for [t0, t1] in spans(&curve, clip, tube, tol)? {
+        let mut parts = spans(&curve, clip, tube, tol)?;
+        if let Some(cut) = ball {
+            let s = cut.at(rho)?;
+            for [t0, t1] in &mut parts {
+                (*t0, *t1) = (t0.max(-s), t1.min(s));
+            }
+            parts.retain(|[t0, t1]| t0 < t1);
+        }
+        for [t0, t1] in parts {
+            // An exact pair's rounding is not stated, as no closed form's is.
+            let near = if near > 0.0 { near + off } else { 0.0 };
             curves.push(IntersectionCurve {
                 near: Length::from_mm(near),
                 ..IntersectionCurve::new(
@@ -244,31 +522,31 @@ fn spans(
     Some(kept)
 }
 
-/// The powers of `t` in `(1 + t^2)^2` times each of [`Trig`]'s functions of `phi`
-/// (`cos(phi) = (1 - t^2) / (1 + t^2)`, `sin(phi) = 2 t / (1 + t^2)`).
-const POWERS: [[f64; 5]; 5] = [
-    [1.0, 0.0, 2.0, 0.0, 1.0],
-    [1.0, 0.0, 0.0, 0.0, -1.0],
-    [0.0, 2.0, 0.0, 2.0, 0.0],
-    [1.0, 0.0, -6.0, 0.0, 1.0],
-    [0.0, 4.0, 0.0, -4.0, 0.0],
+/// Quartic Bernstein controls on `[0, 1]` of each [`Trig`] basis function times
+/// `(1+t^2)^2`, scaled by six. Substituting `t = tan(phi/2)` gives, in order,
+/// `4t^2, 1-t^4, 2t(1+t^2), (1-t^2)^2, 4t(1-t^2)`. A power `t^j` contributes
+/// `C(i,j)/C(4,j)` to control i. The first two controls of `sin^2(phi)` and the last two of
+/// `cos^2(phi)` vanish exactly, so an end where one of them is 0 takes nothing from the other's
+/// coefficient, however large: a weight `A cos^2(phi) + B sin^2(phi)` is never a difference.
+/// Forming the ends by cancellation of large interval coefficients can lose the entire rounding
+/// budget for nearly equal cylinders, or for a ring torus with a small hole.
+const CONTROLS: [[f64; 5]; 5] = [
+    [0., 0., 4., 12., 24.],
+    [6., 6., 6., 6., 0.],
+    [0., 3., 6., 12., 24.],
+    [6., 6., 4., 0., 0.],
+    [0., 6., 12., 12., 0.],
 ];
 
-/// `C(i, j) / C(4, j)`, the Bernstein coefficient's share of each power on `[0, 1]`.
-const SHARE: [[f64; 5]; 5] = [
-    [1.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 1.0, 0.0, 0.0, 0.0],
-    [1.0, 2.0, 1.0, 0.0, 0.0],
-    [1.0, 3.0, 3.0, 1.0, 0.0],
-    [1.0, 4.0, 6.0, 4.0, 1.0],
-];
-const BINOMIAL: [f64; 5] = [1.0, 4.0, 6.0, 4.0, 1.0];
+/// The most a lobe's weight at its middle and at its ends may differ by, as a factor, before its
+/// halves are reparametrised ([`lobe`]).
+const EVEN: f64 = 32.0;
 
 /// The lobe through `psi` in `[-pi/2, pi/2]` (`phi = psi`, or `psi + pi` for the
 /// `second`), run backwards (`psi` to `-psi`) when `flip`: a NURBS of degree four on
-/// `[-1, 1]` (module docs), and the rounding bound. `None` when a weight is not certainly positive or the rounding
+/// `[-1, 1]` (module docs), the rounding bound and the `rho` both halves are reparametrised by. `None` when a weight is not certainly positive or the rounding
 /// bound passes `tol / 16`.
-fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3>, f64)> {
+fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3>, f64, f64)> {
     let sign = |k: usize| {
         let odd_order = k == 1 || k == 2;
         let odd_angle = k == 2 || k == 4;
@@ -281,34 +559,18 @@ fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3
         }
         s
     };
-    // Homogeneous power coefficients `[x, y, z, w]` of `t^j`.
-    let zero = Ivl::from(0.0);
-    let mut power = [[zero; 4]; 5];
-    for (k, row) in POWERS.iter().enumerate() {
-        let s = sign(k);
-        let n = trig.n.get(k)?;
-        let w = trig.w.get(k)?;
-        let [nx, ny, nz] = *n;
-        let coef = [nx, ny, nz, *w].map(|c| c.times_point(s));
-        for (j, &m) in row.iter().enumerate() {
-            if m != 0.0 {
-                let slot = power.get_mut(j)?;
-                for (x, c) in slot.iter_mut().zip(coef) {
-                    *x = *x + c.times_point(m);
-                }
-            }
-        }
-    }
     let bernstein = |odd: f64| -> Option<[[Ivl; 4]; 5]> {
-        let mut b = [[zero; 4]; 5];
-        for (i, row) in SHARE.iter().enumerate() {
-            for (j, &m) in row.iter().enumerate().take(i + 1) {
-                let scale = Ivl::from(m * if j % 2 == 1 { odd } else { 1.0 })
-                    / Ivl::from(*BINOMIAL.get(j)?);
-                let pj = power.get(j)?;
-                let slot = b.get_mut(i)?;
-                for (x, &c) in slot.iter_mut().zip(pj) {
-                    *x = *x + c * scale;
+        let mut b = [[Ivl::from(0.0); 4]; 5];
+        for (k, row) in CONTROLS.iter().enumerate() {
+            let s = sign(k) * if k == 2 || k == 4 { odd } else { 1.0 };
+            let &[nx, ny, nz] = trig.n.get(k)?;
+            let coef = [nx, ny, nz, *trig.w.get(k)?];
+            for (slot, &m) in b.iter_mut().zip(row) {
+                if m != 0.0 {
+                    let factor = Ivl::from(m * s) / Ivl::from(6.);
+                    for (x, c) in slot.iter_mut().zip(coef) {
+                        *x = *x + c * factor;
+                    }
                 }
             }
         }
@@ -320,6 +582,28 @@ fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3
     let above = bernstein(1.0)?;
     let mut homogeneous: Vec<[Ivl; 4]> =
         below.iter().chain(above.iter().skip(1)).copied().collect();
+    // A thin crescent's weights run from its ends' to the middle's by `R / d`, and the parameter
+    // bunches where they are small, so whatever encloses the curve over a part of it reads
+    // thousands. Both halves are reparametrised alike (`w_(4+j)` and `w_(4-j)` times `rho^j`, the
+    // same curve) until the two weights are of one size; `rho` a power of two rounds nothing.
+    // perf: a Boolean of rods 4 and 3.99 took a second for 40 ms.
+    let mut halves = 1.0;
+    if let (Some(end), Some(middle)) = (homogeneous.first(), homogeneous.get(4)) {
+        let (mut q, mut rho) = (middle[3].mid() / end[3].mid(), 1.0);
+        while q.is_finite() && q > EVEN {
+            (q, rho) = (q / 16.0, rho * 2.0);
+        }
+        while q > 0.0 && q < 1.0 / EVEN {
+            (q, rho) = (q * 16.0, rho * 0.5);
+        }
+        halves = rho;
+        if rho != 1.0 {
+            for (i, h) in homogeneous.iter_mut().enumerate() {
+                let f = (0..i.abs_diff(4)).fold(1.0, |f, _| f * rho);
+                *h = h.map(|c| Ivl::new(c.lo * f, c.hi * f));
+            }
+        }
+    }
     // Both ends are the node. Where the weight has no `sin(phi)` term it is even in the angle
     // there, so the two ends carry one exact weight. The oblique tee's do not: its second
     // piece is reparametrised (`w_(4+j)` times `rho^j`, the same curve, the knot at 0 being of
@@ -389,14 +673,109 @@ fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3
     knots.extend([0.0; 4]);
     knots.extend([1.0; 5]);
     let curve = NurbsCurve::new(KnotVector::new(4, knots).ok()?, points, Some(weights)).ok()?;
-    Some((curve, bound))
+    Some((curve, bound, halves))
 }
 
 /// The sphere of radius `big` (`s`'s) against the cylinder of radius `r` (`c`'s), when
-/// the axis stands exactly `big - r > 0` from the centre: the lobes' form and the node.
-fn sphere_cylinder(s: &Revolution, big: f64, c: &Revolution, r: f64) -> Option<(Trig, V)> {
+/// the axis stands `big - r > 0` from the centre, exactly or near it (module docs, "A sphere and a
+/// cylinder near the class"): the lobes' form, the node and how the section stands to them.
+fn sphere_cylinder(
+    s: &Revolution,
+    big: f64,
+    c: &Revolution,
+    r: f64,
+    clip: &Clip<'_>,
+    tol: f64,
+) -> Option<(Trig, V, Stands)> {
+    if Expansion::difference(big, r).sign() <= 0 || !near_the_class(s, big, c, r, tol) {
+        return None;
+    }
+    let (off, zz) = off_the_class(s, big, c, r);
+    let exact = off.sign() == 0;
+    let stands = if exact {
+        Stands::Exact
+    } else {
+        let off = (off.enclosure() / zz.enclosure()).mag();
+        // Half the tolerance: an edge's trims need the rest of it.
+        let within = opening([big, r], off).filter(|&d| d <= 0.5 * tol);
+        if clip.rounded() {
+            match within {
+                Some(d) => Stands::Within(d),
+                None => Stands::Touching(Touch::of([big, r], off, tol)?.gap),
+            }
+        } else if clip.stated() || as_radius(big, r, off) {
+            // The curves' own rounding is added to it, and the sum held to it, in [`nodal`].
+            Stands::Within(within.filter(|&d| d <= clip.ceiling())?)
+        } else {
+            return None;
+        }
+    };
+    let (trig, node) = sphere_cylinder_form(s, big, c, r, exact);
+    Some((trig, node, stands))
+}
+
+/// The gap up to which two cylinders that a caller asks to have read as placed ([`super::Places::Rounded`])
+/// are read as touching: the rounding of the largest coordinate a point has that is within `r`,
+/// the larger radius, of `at` ([`rounding_of_copies`]), `at` on an axis beside the touch.
+///
+/// This is a rule for reading a touch, not a bound on how far off one the stored places can be.
+/// Pairs that touch as designed, placed by one random turn and move up to 1e6 out, stood off by at
+/// most 0.12 of it where the axes' origins were within 1.5 of the larger radius, the turned
+/// axes' share in that, and by 0.7 with an origin ten radii off beside the world's origin. A wall
+/// whose origin is stored farther off yet, or that was moved many times, may be off by more, and is
+/// then not read as touching. It is measured at the touch and not from the stored origins, so it
+/// does not depend on where along an axis its origin is.
+pub(super) fn places_rounded(at: Point3, r: f64) -> f64 {
+    rounding_of_copies(size_of(at) + r).mm()
+}
+
+/// Whether the axis, its squared distance `off` from `(R - r)^2`, stands off the class by no more
+/// than the rounding of the radius `big` itself ([`rounding_of_copies`]), wherever the pair is. So
+/// near, the pair is the class for a caller that asks for the walls as stored, a Boolean's cut
+/// among them: a cut of such a pair is pinched at the touch however it is built, while from some ten
+/// times that gap on a cut may come out clean, in two pieces or in one, and has to stay so.
+fn as_radius(big: f64, r: f64, off: f64) -> bool {
+    let d = Ivl::from(big) - Ivl::from(r);
+    gap(d, Ivl::from(off)).is_some_and(|g| g.hi <= rounding_of_copies(big).mm())
+}
+
+/// Whether the axis stands within `tol` of `big - r` from the centre. Most pairs stand far off
+/// the class, so this is asked in plain arithmetic before [`off_the_class`].
+fn near_the_class(s: &Revolution, big: f64, c: &Revolution, r: f64, tol: f64) -> bool {
+    let [x, y, _] = c.axes.local(s.axes.o);
+    (fmath::hypot(x, y) - (big - r)).abs() <= tol
+}
+
+/// How far the whole section may stand from the lobes, both ways, for the radii `[R, r]` and the
+/// axis's squared distance `off` from `(R - r)^2` (module docs, "Where the whole section is
+/// near"). `None` where that is no small part of the radii.
+fn opening([big, r]: [f64; 2], off: f64) -> Option<f64> {
+    let (bi, ri, two) = (Ivl::from(big), Ivl::from(r), Ivl::from(2.0));
+    let (d, off) = (bi - ri, Ivl::from(off));
+    let g = gap(d, off)?;
+    let ratio = Ivl::from((ri / d).hi.max(1.0));
+    let across = g * bi / d;
+    let far = (ratio * (two * bi + g) * g + across * across).sqrt().hi;
+    (far * SMALL <= d.lo.min(r)).then_some(far)
+}
+
+/// The most an axis stands off the class whose squared distance is `off` from `d^2`: `|g| = off /
+/// (d' + d)`, and `d' >= d - off / d`.
+fn gap(d: Ivl, off: Ivl) -> Option<Ivl> {
+    let sum = Ivl::from(2.0) * d - off / d;
+    sum.is_positive().then(|| Ivl::from((off / sum).hi))
+}
+
+/// How far the squared distance of the cylinder's axis `z` from the sphere's centre stands past
+/// `(R - r)^2`, times `|z|^2`, and `|z|^2`, both exactly on the input doubles.
+pub(super) fn off_the_class(
+    s: &Revolution,
+    big: f64,
+    c: &Revolution,
+    r: f64,
+) -> (Expansion, Expansion) {
     let (centre, o, z) = (s.axes.o, c.axes.o, c.axes.z);
-    // |w|^2 |z|^2 - (w . z)^2 = (R - r)^2 |z|^2, exactly, with w = centre - o.
+    // |w|^2 |z|^2 - (w . z)^2 less (R - r)^2 |z|^2, with w = centre - o.
     let w = [
         Expansion::difference(centre.x, o.x),
         Expansion::difference(centre.y, o.y),
@@ -404,17 +783,25 @@ fn sphere_cylinder(s: &Revolution, big: f64, c: &Revolution, r: f64) -> Option<(
     ];
     let zs = [z.x, z.y, z.z].map(Expansion::of);
     let gap = Expansion::difference(big, r);
-    if gap.sign() <= 0 {
-        return None;
-    }
     let ww = dot_e(&w, &w);
     let zz = dot_e(&zs, &zs);
     let wz = dot_e(&w, &zs);
     let lhs = ww.mul(&zz).sub(&wz.mul(&wz));
     let rhs = gap.mul(&gap).mul(&zz);
-    if lhs.sub(&rhs).sign() != 0 {
-        return None;
-    }
+    (lhs.sub(&rhs), zz)
+}
+
+/// The lobes' form and the node of the sphere of radius `big` and the cylinder of radius `r`
+/// moved square to its axis until that stands `big - r` from the centre, where it stands already
+/// if `exact`.
+fn sphere_cylinder_form(
+    s: &Revolution,
+    big: f64,
+    c: &Revolution,
+    r: f64,
+    exact: bool,
+) -> (Trig, V) {
+    let (centre, o, z) = (s.axes.o, c.axes.o, c.axes.z);
     // The frame, in intervals.
     let (cv, ov, zv) = (ivp(centre), ivp(o), ivv(z));
     let (bi, ri) = (Ivl::from(big), Ivl::from(r));
@@ -423,7 +810,10 @@ fn sphere_cylinder(s: &Revolution, big: f64, c: &Revolution, r: f64) -> Option<(
     let zh = scale(zv, Ivl::from(1.0) / zn);
     let wv = sub(cv, ov);
     let foot = add(ov, scale(zh, dot(wv, zh)));
-    let u = scale(sub(foot, cv), Ivl::from(1.0) / d);
+    let away = sub(foot, cv);
+    // On the class the foot stands `d` away; near it, by the gap more or less.
+    let length = if exact { d } else { dot(away, away).sqrt() };
+    let u = scale(away, Ivl::from(1.0) / length);
     let y = cross(zh, u);
     let p = add(cv, scale(u, bi));
     let root = (d / ri).sqrt();
@@ -432,15 +822,15 @@ fn sphere_cylinder(s: &Revolution, big: f64, c: &Revolution, r: f64) -> Option<(
     let zero = [Ivl::from(0.0); 3];
     // x - p = -r (1 + cos 2phi) u - r sin 2phi y - 2 r sqrt(d / r) cos phi z.
     let n = [
-        sub(p, scale(u, ri)),
+        p,
         neg(scale(zh, two * ri * root)),
         zero,
-        neg(scale(u, ri)),
+        sub(p, scale(u, two * ri)),
         neg(scale(y, ri)),
     ];
     let o = Ivl::from(0.0);
-    let w = [Ivl::from(1.0), o, o, o, o];
-    Some((Trig { n, w }, p))
+    let w = [Ivl::from(1.0), o, o, Ivl::from(1.0), o];
+    (Trig { n, w }, p)
 }
 
 /// The ring torus of radii `[big, small]` about `axes` cut by the plane through `p0` normal
@@ -494,20 +884,18 @@ pub(super) fn torus_plane(
     };
     let x = unit(cross(zv, nv));
     let z = cross(nv, x);
-    // N = D p + 2 d sqrt(R r) cos phi x + r sqrt(R d) sin 2phi z, D = (d + R)/2 + (d - R)/2
-    // cos 2phi.
-    let half = Ivl::from(0.5);
-    let (d0, d2) = ((d + bi) * half, (d - bi) * half);
+    // N = D p + 2 d sqrt(R r) cos phi x + r sqrt(R d) sin 2phi z,
+    // D = d cos^2 phi + R sin^2 phi.
     let (none, zero) = ([Ivl::from(0.0); 3], Ivl::from(0.0));
     let trig = Trig {
         n: [
-            scale(p, d0),
+            scale(p, bi),
             scale(x, two * d * (bi * ri).sqrt()),
             none,
-            scale(p, d2),
+            scale(p, d),
             scale(z, ri * (bi * d).sqrt()),
         ],
-        w: [d0, zero, zero, d2, zero],
+        w: [bi, zero, zero, d, zero],
     };
     // The curve meets the meridian circles' angle `psi` at the height `r sin psi`, and where
     // `x^2 = (R + r cos psi)^2 - d^2`: of the two, the one it crosses rather than grazes.
@@ -524,7 +912,7 @@ pub(super) fn torus_plane(
             tube.extend([(along, -c - h), (along, -c + h)]);
         }
     }
-    Some(answer(&trig, p, clip, &tube, near, tol).map_or(Closed::General, Closed::Solved))
+    Some(answer(&trig, p, clip, &tube, None, near, tol).map_or(Closed::General, Closed::Solved))
 }
 
 /// How many times the opening a ring torus's radii at the node are at least.
@@ -631,10 +1019,51 @@ fn crossing_cylinders(
     tol: f64,
 ) -> Option<Closed<Intersection>> {
     let axes = [(a.axes.o, a.axes.z), (b.axes.o, b.axes.z)];
-    let (triple, near) = match tee(axes, big, r) {
-        Some(t) => (t, 0.0),
-        None => near_tee(axes, big, r, tol)?,
+    let (triple, stands) = tee_of(axes, [big, r], tol, clip.rounded())?;
+    let (trig, p) = crossing_form(axes, big, r, &triple);
+    Some(stands.answer(&trig, p, clip, tol))
+}
+
+/// The side and the reading of a tee ([`crossing_cylinders`]); `rounded` where walls a rounding off their
+/// touch are asked for as touching.
+fn tee_of(
+    axes: [(Point3, Vec3); 2],
+    [big, r]: [f64; 2],
+    tol: f64,
+    rounded: bool,
+) -> Option<(Expansion, Stands)> {
+    if let Some(t) = tee(axes, big, r) {
+        return Some((t, Stands::Exact));
+    }
+    if let Some((t, near)) = near_tee(axes, big, r, tol) {
+        return Some((t, Stands::Within(near)));
+    }
+    // perf: a pair not asked about as rounded ends here, as it did.
+    if !rounded {
+        return None;
+    }
+    let (t, gap) = stored_tee(axes, [big, r])?;
+    Some((t, Stands::Touching(gap)))
+}
+
+/// Whether [`nodal`] takes the two cylinders as a tee: their section is two lobes that cross in one node, where
+/// the smaller touches the larger from inside. `rounded` as [`tee_of`]'s.
+pub(super) fn is_tee([ra, rb]: [&Revolution; 2], tol: f64, rounded: bool) -> bool {
+    let (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) = (ra.form, rb.form) else {
+        return false;
     };
+    let axis = |x: &Revolution| (x.axes.o, x.axes.z);
+    let (axes, r) = if r1 > r2 {
+        ([axis(ra), axis(rb)], [r1, r2])
+    } else {
+        ([axis(rb), axis(ra)], [r2, r1])
+    };
+    tee_of(axes, r, tol, rounded).is_some()
+}
+
+/// The lobes' form and the node of the tee of radii `big` and `r` on `axes`, `triple` the sign of
+/// its side (module docs).
+fn crossing_form(axes: [(Point3, Vec3); 2], big: f64, r: f64, triple: &Expansion) -> (Trig, V) {
     let [(oa, za), (ob, zb)] = axes;
     let one = Ivl::from(1.0);
     let unit = |v: V| scale(v, one / dot(v, v).sqrt());
@@ -659,36 +1088,66 @@ fn crossing_cylinders(
     let au2 = rrs / (e * g);
     let aw2 = rrs / (g * g);
     let (au, aw) = (au2.sqrt(), aw2.sqrt());
-    let half = Ivl::from(0.5);
     let two = Ivl::from(2.0);
-    // W = u^2 + w^2, over `1, cos, sin, cos 2phi, sin 2phi`.
+    // W = u^2 + w^2, over `sin^2, cos, sin, cos^2, sin 2phi`.
     let z = Ivl::from(0.0);
-    let w = [
-        (au2 + aw2) * half + w0 * w0,
-        z,
-        two * w0 * aw,
-        (au2 - aw2) * half,
-        z,
-    ];
+    let w02 = w0.square();
+    let w = [aw2 + w02, z, two * w0 * aw, au2 + w02, z];
     // N = W p - 2 r u (b + u n + w c).
     let neg = |v: V| v.map(|x| x.times_point(-1.0));
-    let ru2 = ri * au2;
+    let ru2 = two * ri * au2;
     let n_ = [
-        sub(scale(p, w[0]), scale(n, ru2)),
+        scale(p, w[0]),
         neg(scale(add(bh, scale(c, w0)), two * ri * au)),
         scale(p, w[2]),
         sub(scale(p, w[3]), scale(n, ru2)),
         neg(scale(c, ri * au * aw)),
     ];
-    let trig = Trig { n: n_, w };
-    Some(answer(&trig, p, clip, &[], near, tol).map_or(Closed::General, Closed::Solved))
+    (Trig { n: n_, w }, p)
+}
+
+/// Two cylinders whose axes cross `R - r + gap` apart, `gap` no more than [`places_rounded`], whose
+/// opening is past the tolerance ([`near_tee`]'s are not; module docs, "The tee placed far out"):
+/// `Some((triple, |gap|))`, the most the smaller stands from the tee's curve. `None` for any other
+/// pair, or where the opening, at most `sqrt(2 (R + r) |gap|) / |s|`, is no longer
+/// small beside `r` and `R - r`.
+fn stored_tee(axes: [(Point3, Vec3); 2], [big, r]: [f64; 2]) -> Option<(Expansion, f64)> {
+    let inner = big - r;
+    if inner <= 0.0 {
+        return None;
+    }
+    let [(oa, za), (ob, zb)] = axes;
+    // Plain arithmetic first, as in `near_tee`.
+    let normal = za.cross(zb);
+    let sine = normal.length() / (za.length() * zb.length());
+    let apart = (ob - oa).dot(normal).abs() / normal.length();
+    // Where the larger's axis passes the smaller's.
+    let along = (ob - oa).cross(zb).dot(normal) / normal.dot(normal);
+    let rounded = places_rounded(oa + za * along, big);
+    let opening = (2.0 * (big + r) * rounded).sqrt() / sine;
+    let close = (apart - inner).abs() <= 2.0 * rounded && opening * SMALL <= inner.min(r);
+    if !close {
+        return None;
+    }
+    let (axb, triple) = triple(axes);
+    let cross2 = dot_e(&axb, &axb);
+    if triple.sign() == 0 || cross2.sign() == 0 {
+        return None;
+    }
+    // The distance once, from exact products: at a small angle a rounded normal would move it.
+    let (t, c2) = (triple.enclosure(), cross2.enclosure());
+    let gap = (Ivl::from(t.mag()).hull(Ivl::from(t.mig())) / c2.sqrt()
+        - (Ivl::from(big) - Ivl::from(r)))
+    .mag();
+    (gap <= rounded).then_some((triple, gap))
 }
 
 /// Two cylinders whose axes cross `R - r + gap` apart, `gap` not zero (the tee on the input
 /// doubles is [`tee`]'s): the tee's curve, made with the smaller cylinder moved by `gap`
 /// along the common perpendicular, stands within `near` of the section (module docs,
-/// "Cylinders near the tee"). `Some((triple, near))` where `near`, rounded up, is within the
-/// tolerance and a [`SMALL`]th of `r` and `R - r`; `None` otherwise (the general path's).
+/// "Cylinders near the tee"). `Some((triple, near))` where a coarser bound, which chooses the
+/// path, and `near`, both rounded up, are within the tolerance and a [`SMALL`]th of `r` and
+/// `R - r`; `None` otherwise (the general path's).
 fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Expansion, f64)> {
     let inner = big - r;
     if inner <= 0.0 {
@@ -712,7 +1171,13 @@ fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Ex
     let (av, bv, wv) = (ivv(za), ivv(zb), sub(ivp(ob), ivp(oa)));
     let cr = cross(av, bv);
     let cr2 = dot(cr, cr);
-    let dist = Ivl::from(dot(wv, cr).mag()) / cr2.sqrt();
+    // Which pairs this closed form takes is asked with a coarser bound than the one stated
+    // below, on purpose: the opening plus the way round the missing arc, both at their
+    // largest. Asked with the stated bound, more pairs would come here, and each would get a
+    // node where the general path resolves two branches that pass each other; faces that
+    // build on those branches were lost so (nearly equal rods, PR #622).
+    let projection = dot(wv, cr);
+    let dist = Ivl::from(projection.mag()) / cr2.sqrt();
     let (bi, ri) = (Ivl::from(big), Ivl::from(r));
     let gap = Ivl::from((dist - bi + ri).mag());
     // `|s|` and `|k|`: the sine and cosine of the axes' angle.
@@ -720,11 +1185,22 @@ fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Ex
     let sn = Ivl::from((cr2 / ab2).sqrt().mig());
     let cs = Ivl::from((dot(av, bv) / ab2.sqrt()).mag());
     let two = Ivl::from(2.0);
-    let near = (gap
+    let screen = (gap
         + ((two * bi + gap) * gap).sqrt() / sn
         + (Ivl::from(5.0) * ri * gap).sqrt() * (Ivl::from(1.0) + cs / sn))
         .hi;
-    (near.is_finite() && near <= tol && near * SMALL <= inner.min(r)).then_some((triple, near))
+    let fits = |d: f64| d.is_finite() && d <= tol && d * SMALL <= inner.min(r);
+    if !fits(screen) {
+        return None;
+    }
+    // How far the section may stand off, stated. The distance may be below `R - r`, where the
+    // projection's lower end gives the larger gap, so both ends are kept.
+    let dist = Ivl::from(projection.mig()).hull(Ivl::from(projection.mag())) / cr2.sqrt();
+    let gap = Ivl::from((dist - bi + ri).mag());
+    let four = Ivl::from(4.0);
+    let spread = ((bi - ri) * (bi - ri) + four * cs * cs * bi * ri).sqrt();
+    let near = ((gap * (bi + ri + spread)).sqrt() / sn).hi;
+    fits(near).then_some((triple, near))
 }
 
 pub(super) fn dot_e(a: &[Expansion; 3], b: &[Expansion; 3]) -> Expansion {
@@ -768,3 +1244,6 @@ fn cross([a0, a1, a2]: V, [b0, b1, b2]: V) -> V {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod placed_tests;

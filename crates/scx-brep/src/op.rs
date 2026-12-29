@@ -16,19 +16,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use scx_base::hash::{Rng, mix};
 use scx_num::budget::{Budget, Stop};
 pub use scx_num::cert::Proofs;
 use scx_num::cert::{
     Basis, BoundSite, Cert, Debts, Decision, DecisionSite, Estimate, Licence, Mark, MarkSampled,
     NoteId, Owed, Recorded, Site, Stamp, Unproved,
 };
-use scx_num::hash::{Rng, mix};
+use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::{
-    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, FaceSide, Origin, RegionId,
-    VertexId,
+    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, KeptIndex, LoopRecord, Operand,
+    Origin, RegionId, Tracked, VertexId,
 };
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
@@ -77,6 +78,30 @@ impl<'a> Cx<'a> {
             stop,
             trace,
         }
+    }
+
+    /// Runs `f`, unless this is asked inside another such `f` on the same scratch: then `None`, and
+    /// `f` is not run. For a route whose steps blend again, so that no input can take it into itself
+    /// without end (row `PF10564`). The mark is off again however `f` ends.
+    pub fn once<R>(&mut self, f: impl FnOnce(&mut Cx<'_>) -> R) -> Option<R> {
+        struct Mark<'s>(&'s mut Scratch);
+        impl Drop for Mark<'_> {
+            fn drop(&mut self) {
+                self.0.once = false;
+            }
+        }
+        if self.scratch.once {
+            return None;
+        }
+        self.scratch.once = true;
+        let mark = Mark(&mut *self.scratch);
+        Some(f(&mut Cx::new(
+            self.doc,
+            self.settings,
+            &mut *mark.0,
+            self.stop,
+            self.trace,
+        )))
     }
 
     /// Runs `f` on this context with a budget of what `budget` has left, then charges `budget`
@@ -280,6 +305,23 @@ impl<'a> Cx<'a> {
             _ => None,
         });
         if let Some(owed) = owed
+            && !(self.scratch.owed.iter()).any(|n| n.owed == owed && n.at.is_none())
+        {
+            self.scratch.rest_on(owed);
+        }
+        self.rest_on_each(body, scx_surface::Surface::rests_on);
+    }
+
+    /// Notes that the operation may offset the faces of `body`: where one's offset rests on a pole read by
+    /// estimate ([`scx_surface::Surface::offset_rests_on`], row PF7215), the result owes its proof in
+    /// every mode, whatever the offsets decided and whether or not one is left in it.
+    pub fn rest_on_poles(&mut self, body: &Brep) {
+        self.rest_on_each(body, scx_surface::Surface::offset_rests_on);
+    }
+
+    /// Notes once what `of` says a face of `body` rests on.
+    fn rest_on_each(&mut self, body: &Brep, of: impl Fn(&scx_surface::Surface) -> Option<Owed>) {
+        if let Some(owed) = body.faces().find_map(|f| of(f.surface()))
             && !(self.scratch.owed.iter()).any(|n| n.owed == owed && n.at.is_none())
         {
             self.scratch.rest_on(owed);
@@ -603,6 +645,8 @@ pub struct Scratch {
     /// The warnings a step deep inside an operation noted for its result
     /// ([`Scratch::note_warning`]), not yet taken into a report.
     warned: Vec<Warning>,
+    /// Whether a route that may not start inside itself is running ([`Cx::once`]).
+    once: bool,
 }
 
 impl Default for Scratch {
@@ -626,6 +670,7 @@ impl core::fmt::Debug for Scratch {
             .field("decided", &self.decided.len())
             .field("settled", &self.settled.len())
             .field("warned", &self.warned.len())
+            .field("once", &self.once)
             .finish()
     }
 }
@@ -878,8 +923,8 @@ impl Scratch {
     }
 
     /// The units spent in this scratch that no report carries, by the operations that note
-    /// them (the split, the trim, the imprint, the stop at a body, the stitch and the ruled
-    /// strip): a caller that keeps one budget over several of them adds what this grew by to
+    /// them (the Boolean, the split, the trim, the imprint, the stop at a body, the stitch and
+    /// the ruled strip): a caller that keeps one budget over several of them adds what this grew by to
     /// the works reported.
     #[must_use]
     pub const fn unreported(&self) -> u64 {
@@ -924,6 +969,7 @@ impl Scratch {
             decided: Vec::new(),
             settled: Vec::new(),
             warned: Vec::new(),
+            once: false,
         }
     }
 
@@ -1243,6 +1289,17 @@ impl Trace for NoTrace {
     fn event(&self, _: Event) {}
 }
 
+/// Why a net keeps a fold past its face ([`WarningKind::MarginFolds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum MarginFold {
+    /// The margin cannot be cut without a change to the net where the face reads it, or the net
+    /// closes and has no margin to cut.
+    NotCut,
+    /// Cut as near the face as leaves it unchanged, the net folds still.
+    StillFolds,
+}
+
 /// What a [`Warning`] says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -1309,6 +1366,38 @@ pub enum WarningKind {
     /// body as given the read had come to, which may be gone from the result. It and the edges
     /// after it were not checked; what was found before it is named as usual.
     BlendCutsUnread,
+    /// The blend of the entity, a picked edge of the body the operation was given, does not reach `face`,
+    /// one of the edge's two (row `PF9124`): the planes its two ends stand on, a wall turned out past the
+    /// edge's end among them, meet short of the blend's contact line there, within the part. The blend is
+    /// its whole section between those planes, so the volume is the one asked for; only its line on that
+    /// face is gone.
+    BlendLostContact {
+        /// The face, of the body given.
+        face: FaceId,
+        /// The size up to which the blend keeps a line on it, as the size was asked (a chamfer of two
+        /// distances by its larger one). `None` where the line is gone and only that size could not be read.
+        up_to: Option<Mm>,
+    },
+    /// Whether the blend of the entity, a picked edge of the body the operation was given, lost its contact line
+    /// on one of its faces ([`Self::BlendLostContact`]) was not read: the operation's budget ended first,
+    /// or the part or the section where its ends' planes meet could not be told. The blend is as asked;
+    /// not known, never known to be lost.
+    BlendContactsUnread,
+    /// The blend of the entity, a picked piece of an edge an opening parts, ends at the opening's `wall`,
+    /// and whether every line of the blend leaves the part through the opening was not told: one only
+    /// touches a face of it, or runs along it (row `PF10564`). The blend stands as made: right where the
+    /// opening parts the blend as was read, else up to the opening's other faces short or over there.
+    BlendEndUnread {
+        /// The wall, a face of the body given.
+        wall: FaceId,
+    },
+    /// The entity, a face an offset or a shell moved, lies on a net that folds past the face (row
+    /// `PF9058`), and the margin with the fold could not be cut off: the full check reads the whole net and
+    /// finds the fold there, and an offset of the face again may meet it. The face and its bounds are as made.
+    MarginFolds {
+        /// Why the fold is still there.
+        why: MarginFold,
+    },
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.
@@ -1353,6 +1442,19 @@ pub enum WarningKind {
         /// The edge made one with it.
         gone: EdgeId,
     },
+    /// The face was a lens with a chain of edges on one side: bounded by the edge `gone` and by
+    /// two or more others end to end between its two vertices, `gone` within the reach of each
+    /// of them along the part beside it, so no face at the resolution. It is left out and
+    /// `gone` cut at the chain's inner vertices, each part made one with the edge of the chain
+    /// beside it, and the faces either side meet along the chain (the Boolean's PF7022). One
+    /// warning for each edge of the chain, end to end, all on the one face and naming the one
+    /// `gone`: together they are the edges it became.
+    ChainedLensDropped {
+        /// The edge of the chain a part of `gone` was made one with.
+        kept: EdgeId,
+        /// The edge cut and made one with the chain.
+        gone: EdgeId,
+    },
     /// The face was a strip: bounded by one edge, `kept`, and a run of edges between its two
     /// vertices that `onto` alone bounds besides, every point of it within their reaches of
     /// the surface of `onto`, so no face at the resolution. It is left out and the run's
@@ -1366,12 +1468,14 @@ pub enum WarningKind {
     /// The face's NURBS surface was put on the sphere it is, its poles made points first (row
     /// `PF7505`): the stored control points of each such end are one point's products with their
     /// weights, rounded apart, and the stored surface's side beside them is not proved. What is proved
-    /// is the side of the surface with those roundings taken off, over the whole face. The sphere is
-    /// in the net's place in the result.
+    /// is the side of the surface with those roundings taken off, over the whole face, a trim that ran
+    /// past such an end by a rounding of its own ended there (row `PF8809`). The sphere is in the net's
+    /// place in the result.
     PolesMadePoints {
         /// How far at most taking them off moves the net.
         by: Mm,
-        /// How far at most the sphere is from the stored net over the face, `by` included.
+        /// How far at most the sphere is from the stored net over the face, `by` and what a trim ran
+        /// past an end included.
         within: Mm,
     },
     /// The face was a side of a feature thinner than the resolution at every point, left out
@@ -1381,6 +1485,8 @@ pub enum WarningKind {
     /// (the Boolean's PF2819). The face is one of the operation's own (its draft's), not of
     /// the result. The result records the feature's area and the bound it puts on the
     /// volume ([`Brep::removed`]).
+    /// Where a blend's own Boolean left it out, the entity is a picked edge, of the body given: one that
+    /// stands for all the edges that Boolean trimmed for, since which of them it was is not known (PF10170).
     FeatureRemoved {
         /// How it was left out.
         how: Removal,
@@ -1422,6 +1528,16 @@ pub enum WarningKind {
         section: usize,
         /// The two segments as given, the lesser first; the same twice for one against itself.
         segments: [usize; 2],
+    },
+    /// A section of a loft along one rail may stand across a corner of the rail, and the loft ran through
+    /// it smooth: the rail turns on both sides of the section, between two straight stretches too long to be
+    /// part of an even bend, as estimated from the turn and chord lengths, and the sections go round with
+    /// it. The same rail may be drawn for a bend in a few chords or for a corner cut off or rounded, where a smooth loft
+    /// gives the wrong size beside it (row `PF11526`). A section where the rail starts to turn and one where
+    /// it has turned settle it. On the outside region, the body as a whole; one a section.
+    SectionMayStraddleCorner {
+        /// The section, in loft order.
+        section: usize,
     },
     /// Whether two segments of a loft's closed section cross was not decided: the search did not
     /// finish, and found no place where they may
@@ -1470,22 +1586,35 @@ pub enum WarningKind {
         at: [Mm; 3],
     },
     /// The result touches itself at the entity, a vertex, alone: the faces round it are in several
-    /// pieces that share nothing else, as where a pocket's side just meets a hole's rim and that point
-    /// is all that holds the two parts beside it together. The solid is built as it is; the full check
-    /// names the same vertex (`vertex_not_manifold`). Where the parts are joined elsewhere too, a cut
-    /// takes each back to a vertex of its own instead ([`Removal::Opened`], row `PF8475`).
+    /// pieces that share nothing else there, as where a pocket's side just meets a hole's rim and that
+    /// point is all that holds the two parts beside it together, a drill just meets a wall's outline,
+    /// or two balls touch. The body is built as it is, and no operand touched itself there before.
+    /// Said once a vertex. The full check names the same vertex (`vertex_not_manifold`) but where one
+    /// piece is the inside of a face, which it passes. Where a cut leaves thin ends of a part joined
+    /// elsewhere too at a rim, it takes each back to a vertex of its own instead
+    /// ([`Removal::Opened`], row `PF8475`).
     Pinched {
         /// Where, x, y and z.
         at: [Mm; 3],
     },
+    /// Two thin ends of material that is joined elsewhere meet along the entity, a straight edge, and
+    /// it is left as one edge with four faces: what giving each end an edge of its own would take off is
+    /// not proved small, as where a side is straight at the line and bends just after it. Such a
+    /// line is opened otherwise ([`Removal::Opened`], row `PF8542`).
+    LineContactKept,
     /// The face, one of the operand (an id of the body given, as
     /// [`FeatureRemoved`](WarningKind::FeatureRemoved)'s), was used up: its neighbours met
     /// over it before the move, offset or draft had gone its whole way, so no face of the
     /// result is made of it (row `PF7500`, Brett's D128). The part still ends where it was
     /// asked to; an end that was itself asked for and not reached is
     /// [`EndedShort`](WarningKind::EndedShort) instead, never both. One warning for the faces
-    /// that go at one distance and touch each other, naming the first by id; the changes
-    /// list every one as removed.
+    /// that go at one distance and touch each other, naming the first by id (the wall, where a
+    /// round one closes on its axis and takes its ends along); the changes list every one as
+    /// removed.
+    ///
+    /// Also said by a deletion, of a face that was not picked and has nothing left of it once its
+    /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, rows
+    /// `PF9798` and `PF9761`): one warning each, `after` `None`, as nothing moved.
     FaceUsedUp {
         /// Where the finished body closes over it, x, y and z.
         at: [Mm; 3],
@@ -1575,6 +1704,104 @@ pub enum WarningKind {
         /// Where that was, x, y and z.
         at: [Mm; 3],
     },
+    /// The face, one of the result, stands where it did: a flat face that was moved went past
+    /// it and kept to its own footprint (row `PF8520`, rulings D108 and D129). A top lowered
+    /// past a shelf beside it leaves the shelf as a ledge over it. Nobody asked for the face
+    /// to move, and the body is right. One warning for each such face, never for one that went
+    /// along with the moved face or has nothing left
+    /// ([`FaceUsedUp`](WarningKind::FaceUsedUp)).
+    LeftStanding {
+        /// A place on its edge over the moved face's outline: x, y and z.
+        at: [Mm; 3],
+        /// How far it stands above the plane the moved face was asked to go to, along that
+        /// face's normal out of the material: the height of the ledge. Negative where it lies
+        /// below, as where a boss is raised past a taller one beside it.
+        above: Mm,
+        /// The face of the operand it is, an id of the body given.
+        passed: FaceId,
+        /// The picked face that went past it, an id of the body given: the one that ends
+        /// farthest off, where several did.
+        by: FaceId,
+    },
+    /// A shell's wall is thinner than asked beside an opening (row `PF9220`). The entity is the top of a
+    /// lip, a flat of the body given between the open face and a wall that is inset. In its whole
+    /// thickness that wall would run past the opening and close it, or be cut by the opening's plane, so
+    /// the lip stands as it was and the cavity ends on that plane, carried down beside the lip's top.
+    /// The body is right but for that wall, which is as thick as asked again deeper than the lip's top
+    /// moved in. Where the whole wall ends on the opening it is built so and nothing is said.
+    ThinBesideOpening {
+        /// The thinnest that wall is beside the lip's top, square to its outer face. `None`
+        /// where the place is not over that face, as on a side shorter than the wall asked, and where
+        /// the work ran out before it was measured.
+        thinnest: Option<Mm>,
+        /// The largest wall that is whole beside this lip. Another part of the body may stop a
+        /// shell at a thinner one.
+        largest: Mm,
+    },
+    /// A part of a sheet standing on another, a rib on a floor, has no face left on the thickened
+    /// body: no face of it comes from one of the part's, on either side (row `PF7243`). The part's
+    /// wall lies inside the others', or stands out by no more than the resolution, a film the union
+    /// takes in. The body is right. The entity is a face of the part, of the sheet given, the
+    /// one with the lowest id. A part of which something still stands out is not named.
+    PartInsideWall {
+        /// How far to each side of the sheet the wall reaches.
+        reach: Mm,
+    },
+    /// Both edges of a step lower than its two rounds are blended, and the flat at its foot is
+    /// too narrow for the round there to stand where the top's round, left in its own place, puts
+    /// it (row `PF9073`, ruling D165). So the foot's round kept its place instead, resting on the
+    /// flat's far edge, and the top's round moved to meet it. The body is right. On a flat
+    /// `needs` wide or more the top's round stays and the foot's moves. The entity is the foot's
+    /// edge as picked, of the body given.
+    StepFootKeptItsPlace {
+        /// The width of the flat the foot's round needs beside a top's round in its own place.
+        needs: Mm,
+        /// The flat's width.
+        has: Mm,
+    },
+    /// A blend was asked to run on past the ends of its edges, and none of them has a choice: each
+    /// runs out of the part there already, or has no end (row `PF7967`, Brett D166). The body is
+    /// the one it would be without asking. The entity is the first picked edge by id, an id of the
+    /// body given. An end without a choice beside one that has it is not named.
+    RunOnChangedNothing,
+    /// The flat face a blend stopped in went with the blend, though it was not picked: it is the
+    /// blend's own end, and has no place on the body without it (row `PF9234`). The entity is that
+    /// face, an id of the body given. An end of a chamfer across a round's end goes only where it is
+    /// proved covered (row `PF9761`); one that is not the blend's own flat is said
+    /// [`FaceUsedUp`](Self::FaceUsedUp).
+    EndWentWithBlend {
+        /// The picked blend it was the end of.
+        blend: FaceId,
+    },
+    /// Whether the tip of a web, at the entity, stands over `face` was not told (row `PF9669`). A
+    /// local edit cuts such a tip off. Here the corner is within the resolution of the plane of
+    /// `face`, and how high an edge that ends there, or at a corner of the tip, rises over that plane
+    /// was not told from the resolution, after the edit or before it, or was not read as the
+    /// units set aside for that ended first. So nothing was cut or filled there: the body is the plain
+    /// edit, and a tip may stand over the face, or a groove go down through it, by more than the
+    /// resolution; how far is not known. Not known, never known to be there. The entity is the corner, a vertex of
+    /// the body given. One for each corner and face.
+    WebTipUnread {
+        /// The face, of the body given.
+        face: FaceId,
+    },
+    /// The flat face that was moved ran on past the end of a face beside it, on which it could as
+    /// well have stopped flush (row `PF10599`, Brett's D188): a slope pushed up past the top of the step
+    /// it leans on goes on over that top, as a lip. The moved end continues past this face. Inspect the lip
+    /// or extra cut. The entity is the moved face, an id of the body given. One warning for each
+    /// face passed so, wherever the face started, as long as it stands further past than it did; one that comes out sideways
+    /// under the corner, by the mouth of a notch, is told too. Nothing is
+    /// said where the end stopped, or where a lip was only carried along.
+    EndRunsOn {
+        /// The face it ran on past, an id of the body given.
+        beside: FaceId,
+    },
+    /// Whether the entity, a face that was moved, ran on past the end of a face beside it
+    /// ([`Self::EndRunsOn`]) was not read to the end. The check could not establish how far the end ran on.
+    /// Inspect this end before using the result. What was found is named as usual. Either it stands past such a face and how a corner of it came there could not be told (a round
+    /// wall, four faces at the corner), or the reading's own small grant ran out. Then the moved faces after it
+    /// in the order asked were not read either.
+    EndRunsOnUnread,
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
@@ -1657,12 +1884,50 @@ pub enum NotHonoured {
     /// zero or less included: no round is left, the edge it rounded is left sharp (row
     /// `PF3512`, the owner's 12-12 sub-resolution ruling; the pin refuses it, `Collapses`).
     RoundCollapses,
-    /// The pick (a lone round asked to keep its face's far edge,
+    /// The pick (a blend asked to keep its face's far edge,
     /// `EdgeOverflow::KeepEdges`) is rolled past that edge instead: no ball through the edge
-    /// is taken by the outline there (none touches it, or the arc of the one that does would
-    /// reach the round's axis; a spindle torus whose arc stays clear is kept, row `PF6105`),
-    /// so the round rolls past it as under `RollPast` and the edge is gone (row `PF5959`).
+    /// is taken by the outline there (none touches it, the arc of the one that does would
+    /// reach the round's axis, or the ends of the edge are not ones it is built between; a spindle
+    /// torus whose arc stays clear is kept, row `PF6105`), so the round rolls past it as under
+    /// `RollPast` and the edge is gone (rows `PF5959`, `PF9129`, `PF9256`). Said whatever route built
+    /// the blend, along a straight edge between planes, or nets, and an arc or circle between a plane
+    /// square to its axis and a cylinder about it.
+    /// Or a lone blend passes a wall's foot that runs along it at a slant, which no one section
+    /// ends on, or a foot its typed angle does not end at, or one picked together with an edge
+    /// that shares a corner with it, or in a request where one pick's cut reaches another's that
+    /// would keep its foot, or that foot (row `PF7858`). Or a round of a request of several gives its
+    /// outer far edge up to another pick there, or runs along a tangent chain (row `PF7336`).
     EdgeRolledPast,
+    /// The pick (a round asked to end at `vertex` on the tangent plane of the face its wall
+    /// stands on, `SurfaceExtension::Tangent`) ends there on that face carried on instead, as
+    /// under `Follow` (row `PF6136`, Brett D120): the face's slope changes along the wall (a
+    /// cone under a flat wall), and the ruled surface straight on from it is not built yet.
+    EndFollowsFace {
+        /// The vertex of the end.
+        vertex: VertexId,
+    },
+    /// As [`Self::EndFollowsFace`], but whether the round follows the face or that face was
+    /// there under it already is not shown either way.
+    EndNotVerified {
+        /// The vertex of the end.
+        vertex: VertexId,
+    },
+    /// The pick is a round made again after an edit beside it, and its body does not tell with
+    /// which `SurfaceExtension` its end at `vertex` was made: more than one gives the end it had, and
+    /// they part now. It went back with one choice for the whole round where one gives all its ends
+    /// (row `PF9455`).
+    EndChoiceNotTold {
+        /// The vertex of the end.
+        vertex: VertexId,
+    },
+    /// The distance asked along a face the pick (a lone chamfered edge) borders is longer than
+    /// that face: the chamfer ends at the face's far edge `edge` instead, which stays where it
+    /// is, and keeps its distance on the other face, so its slope is not the one the distances
+    /// give (row `PF7858`, the owner's D134; rolled past it under `EdgeOverflow::RollPast`).
+    DistanceStopsAtEdge {
+        /// The far edge the chamfer ends at.
+        edge: EdgeId,
+    },
     /// A setback asked along the pick (a blended edge) at `vertex`, where its round runs on
     /// into another round of the same size and section with no corner between them (a join
     /// of one chain, smooth or ending on a cliff): there is no corner to set back (row
@@ -1735,6 +2000,13 @@ pub enum NotHonoured {
         /// Why the flat face does not fit.
         why: NoFlatCorner,
     },
+    /// The pick (the vertex of a corner where three rounds and chamfers meet) is closed by one
+    /// curved patch, and the rounds do not end on the chamfers: that takes the chamfers first
+    /// there, and at another corner one of them has to go together with these rounds, so no
+    /// order fits. The corner's shape is approximate, and the difference grows with the chamfer:
+    /// beside rounds of 0.5, 0.0039 mm3 at a chamfer of 0.3 and 0.68 at 3 (rows `PF8825`,
+    /// `PF9001`).
+    RoundsNotOnChamfer,
 }
 
 /// Why no flat face closes the corner of a filling and a cutting chamfer
@@ -1751,8 +2023,9 @@ pub enum NoFlatCorner {
     NoRoom,
     /// A chamfer's size changes along its edge.
     Varying,
-    /// A chamfer of the corner, or one joined to it, also ends at another corner where fills and
-    /// cuts meet, which is built the fill first.
+    /// The two chamfers are not made in one pass: one of the corner, or one joined to it, also
+    /// ends at another corner where fills and cuts meet, which is built the fill first, or leaves
+    /// its face before its end.
     Passes,
     /// The two chamfers' surfaces do not bound a flat face in closed form there.
     Shape,
@@ -1915,7 +2188,7 @@ pub enum Removal {
     Closed,
     /// A face no wider than the edges either side of it reach is made one of them, the faces
     /// beside it meeting along it ([`WarningKind::LensDropped`],
-    /// [`WarningKind::StripDropped`], which name it). Also the neck a union's two solids would
+    /// [`WarningKind::ChainedLensDropped`], [`WarningKind::StripDropped`], which name it). Also the neck a union's two solids would
     /// be joined through, thinner than the resolution where their walls overlap: its edges are
     /// made one point or line, and the solids meet there without being joined (PF3435,
     /// PF6251). Also the part of a round past a crease between two end faces, thinner than the
@@ -1939,7 +2212,9 @@ pub enum Removal {
 pub struct Removed {
     /// How it was left out.
     pub how: Removal,
-    /// An upper bound on its area, in mm²: of the faces either side of it, read on one.
+    /// An upper bound on its area, in mm²: of the faces either side of it, read on one. An
+    /// estimate, no upper bound, where [`Removed::owed`] is [`Owed::RimStripWidth`] or
+    /// [`Owed::LegacyRemoved`].
     pub area: f64,
     /// An upper bound on the volume it held or left (mm³): its area times the most its
     /// sides stood apart, at most the resolution (`area x resolution`, the ruling's (d)),
@@ -1947,7 +2222,14 @@ pub struct Removed {
     /// lean and carry it wider across its thickness than the face its area is read on
     /// (PF7541). 0 for [`Removal::Rounded`], whose
     /// result is exact.
+    /// Where [`Removed::owed`] names a debt it is an estimate, no upper bound: nothing may be
+    /// certified by it.
     pub bound: f64,
+    /// The proof [`Removed::bound`] lacks; `None` where it is an upper bound (PF7597).
+    /// [`Owed::FilmLocal`]: how far the film's faces part beside the area they share is not
+    /// bounded; `area` is. [`Owed::RimStripWidth`]: `area` is an estimate too.
+    /// [`Owed::LegacyRemoved`]: a file that did not say, so neither figure is known to be a bound.
+    pub owed: Option<Owed>,
 }
 
 /// What one edge or vertex's records owe: every debt of its own record and (an edge's) its
@@ -2034,7 +2316,9 @@ pub fn sampled_warnings(body: &Brep) -> Vec<Warning> {
 /// Each edge or vertex of `body` with each proof its records owe as skipped
 /// ([`Basis::Deferred`]: an edge's own, or a bound of one of its uses; [`Marks`]), in entity
 /// order: what a caller that ran under [`Proofs::Defer`] may prove later (research 99 §5).
-/// Empty for a body built under [`Proofs::Prove`]. One whose records
+/// A body built under [`Proofs::Prove`] owes one where an operation left a proof open and marked
+/// what it is of, as a blend whose check of the finished body cannot tell a wall it grew from what lies
+/// beside it, for want of budget or otherwise ([`Owed::CrossPairs`]). One whose records
 /// owe other debts too is listed here and by [`sampled_warnings`] or [`decided`].
 #[must_use]
 pub fn deferred(body: &Brep) -> Vec<(Entity, Owed)> {
@@ -2142,6 +2426,52 @@ pub fn rewrite(slot: &mut Option<Arc<Recorded>>, new: Option<Arc<Recorded>>) {
     }
 }
 
+/// Whether a debt is of a use's pcurve alone: how far its image lies from the edge's curve. A
+/// pcurve written afresh from the curve settles them, its own gap being found and recorded.
+#[must_use]
+pub const fn of_pcurve_gap(owed: Owed) -> bool {
+    matches!(owed, Owed::PcurveEdgeGap | Owed::CurveOnSurface)
+}
+
+/// The record of an entity whose form is written afresh: `new`, the fresh form's own, and every
+/// debt of `old` but the kinds the caller says are `settled`, which the fresh form no longer owes
+/// (row PF8524). The length `old` states was the old form's: `new`'s stands, or none
+/// ([`Recorded::stated`]) where `new` is `None`. Where the form is the same and only its record is made again, [`rewrite`] keeps the
+/// length as well.
+#[must_use]
+pub fn afresh(
+    old: Option<&Recorded>,
+    new: Option<Arc<Recorded>>,
+    settled: impl Fn(Owed) -> bool,
+) -> Option<Arc<Recorded>> {
+    let left = old.and_then(|o| o.basis.debts().less(settled).basis());
+    let Some(left) = left else {
+        return new;
+    };
+    match new {
+        Some(n) if n.basis.join(left) == n.basis => Some(n),
+        new => Some(owing(left, new.as_deref())),
+    }
+}
+
+/// `loops`, whose pcurves were written afresh, each use owing what the uses of `was` on its edge in
+/// its sense owed beside their old pcurve's gap ([`afresh`], [`of_pcurve_gap`]): for a caller that puts
+/// loops on a face itself. A writer of a face the draft holds ([`Draft::write_pcurves`](
+/// crate::Draft::write_pcurves) and its kin) does so on its own.
+pub fn carry_debts(was: &[(EdgeId, Sense, Arc<Recorded>)], loops: &mut [LoopRecord]) {
+    let owing: Vec<_> = (was.iter())
+        .filter(|(_, _, r)| r.basis.owes().is_some())
+        .collect();
+    if owing.is_empty() {
+        return;
+    }
+    for w in loops.iter_mut().flat_map(|l| &mut l.uses) {
+        for (_, _, r) in owing.iter().filter(|o| (o.0, o.1) == (w.edge, w.sense)) {
+            w.bound = afresh(Some(r), w.bound.take(), of_pcurve_gap);
+        }
+    }
+}
+
 /// A proof an operation owes for a retry it took ([`Scratch::owe`]), one it deferred under
 /// [`Proofs::Defer`] where no record of the result would carry it ([`Cx::defer_at`]), or the
 /// mark of a site whose sampled arm ran ([`Cx::fork_decision`], [`Cx::fork_bound`]).
@@ -2216,6 +2546,21 @@ pub fn note_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Opti
     recorded(body, scratch, mark, true)
 }
 
+/// Keeps at body level what the definition of a face of `body` rests on without proof
+/// ([`scx_surface::Surface::rests_on`], row PF7215), and whether it was not kept yet: a surface an
+/// operation made, copied or read back owes it wherever it goes.
+fn note_definitions(body: &mut Brep) -> bool {
+    let Some(owed) = body.faces().find_map(|f| f.surface().rests_on()) else {
+        return false;
+    };
+    let note = Basis::Sampled { owed };
+    let new = !body.noted().contains(&note);
+    if new {
+        body.note(note);
+    }
+    new
+}
+
 /// [`record_owed`], or [`note_owed`] where `whole_on_body`.
 fn recorded(
     body: &mut Brep,
@@ -2223,10 +2568,11 @@ fn recorded(
     mark: OwedMark,
     whole_on_body: bool,
 ) -> Option<Vec<Warning>> {
+    let rests = note_definitions(body);
     let notes = scratch.take_pending(mark);
     let nested = scratch.settled.get(mark.settled..).unwrap_or_default();
     if notes.is_empty() && nested.is_empty() {
-        return None;
+        return rests.then(Vec::new);
     }
     for &n in nested {
         body.note(n);
@@ -2238,7 +2584,9 @@ fn recorded(
             scratch.settled.push(n.basis);
         }
         let whole = matches!(n.at, None | Some(Entity::Region(_) | Entity::Shell(_)));
-        if whole_on_body && whole && marks {
+        // recorded on an edge it would change how later operations read that edge
+        let on_body = whole_on_body || n.owed == Owed::LegacyPole;
+        if on_body && whole && marks {
             body.note(n.basis);
             continue;
         }
@@ -2299,7 +2647,9 @@ pub struct UsedUp {
     /// The faces that met there: two along an edge, more at a vertex, none where not known.
     pub met: Vec<FaceId>,
     /// How far the face was itself asked to go, away from the material (into it where
-    /// negative). `None` for a face nothing was asked of.
+    /// negative). `None` for a face nothing was asked of, and for one that goes along with the
+    /// face that closed, whatever was asked of it: a blind hole's floor when its round wall comes to
+    /// its axis.
     pub asked: Option<Mm>,
 }
 
@@ -2308,7 +2658,7 @@ pub struct UsedUp {
 /// it, once ([`Done::say_used_up`], row `PF7500`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Closure {
-    /// The faces, in id order.
+    /// The faces, in id order; a round wall that closes on its axis before the ends that go with it.
     pub faces: Vec<UsedUp>,
     /// How far the operation had gone. `None` where no closed form gives it.
     pub after: Option<Mm>,
@@ -2464,18 +2814,8 @@ impl Closure {
 /// The plane of face `f` of `body`: a point of it, and its normal out of the material. `None`
 /// for a face that is no plane, or has no material on just one side.
 fn outward(body: &Brep, f: FaceId) -> Option<(Vec3, Vec3)> {
-    let face = body.face(f)?;
-    let scx_surface::Surface::Plane(p) = face.surface() else {
-        return None;
-    };
-    let solid = |side| face.shell(side).region().is_solid();
-    let z = p.frame().z().as_vec();
-    let n = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-        (false, true) => z,
-        (true, false) => -z,
-        _ => return None,
-    };
-    Some((p.frame().origin().to_vec(), n))
+    let (o, n) = body.face(f)?.outward_flat()?;
+    Some((o.to_vec(), n))
 }
 
 /// How far `at` stands over the plane through `o` square to `n`.
@@ -2575,6 +2915,171 @@ impl<C> Report<C> {
     }
 }
 
+/// `warnings` of one part, on what each one's entity became in the union with `changes`: the
+/// union's operand 0 (`None`), or the operand given, `out` its result. One on a face, an edge or a
+/// vertex that did not reach the result is dropped with it; one on a region or a shell the
+/// result does not have under that id is the whole body's, on the outside region.
+#[must_use]
+pub fn carried(
+    warnings: &[Warning],
+    from: Option<Operand>,
+    changes: &Changes,
+    out: &Brep,
+) -> Vec<Warning> {
+    fn became<I: Tracked>(k: &EntityChanges<I>, id: I, from: Option<Operand>) -> Vec<Entity> {
+        let Some(from) = from else {
+            return k.kept(id).into_iter().map(Into::into).collect();
+        };
+        let origin = Origin::Operand(from, id.into());
+        let made = k.created.iter().filter(|(_, o)| o.contains(origin));
+        let took = k.merged.iter().filter(|m| m.taken.contains(&origin));
+        let on = |c: &&crate::Coincidence<I>| c.operand == from && c.entity == id;
+        let mut out: Vec<Entity> = made
+            .map(|(y, _)| (*y).into())
+            .chain(took.map(|m| m.survivor.into()))
+            .chain(k.coincident.iter().filter(on).map(|c| c.onto.into()))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+    warnings
+        .iter()
+        .flat_map(|w| {
+            let to = match w.entity {
+                Entity::Face(f) => became(&changes.faces, f, from),
+                Entity::Edge(e) => became(&changes.edges, e, from),
+                Entity::Vertex(v) => became(&changes.vertices, v, from),
+                Entity::Region(r) if from.is_none() && out.region(r).is_some() => vec![w.entity],
+                Entity::Shell(s) if from.is_none() && out.shell(s).is_some() => vec![w.entity],
+                Entity::Region(_) | Entity::Shell(_) => vec![Entity::Region(RegionId::OUTSIDE)],
+            };
+            to.into_iter().map(|entity| Warning {
+                entity,
+                kind: w.kind,
+            })
+        })
+        .collect()
+}
+
+/// Where the entities of one part went in a union, as [`carried`] tells it of each warning, with
+/// the union's history read once for all that is asked.
+#[derive(Debug)]
+pub struct Became<'a> {
+    out: &'a Brep,
+    went: Went,
+}
+
+/// What [`Became`] reads of a history: the edited body's own entities, or an operand's.
+#[derive(Debug)]
+enum Went {
+    Own(KeptIndex<FaceId>, KeptIndex<EdgeId>, KeptIndex<VertexId>),
+    Operand(BTreeMap<Entity, BTreeSet<Entity>>),
+}
+
+impl<'a> Became<'a> {
+    /// The history `changes` of a union with the result `out`, for the entities of its operand 0
+    /// (`None`), or of the operand given. `charge` is asked for each entry before it is read.
+    ///
+    /// # Errors
+    ///
+    /// The first `charge` gives.
+    pub fn read<E>(
+        from: Option<Operand>,
+        changes: &Changes,
+        out: &'a Brep,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        fn kind<I: Tracked, E>(
+            k: &EntityChanges<I>,
+            from: Operand,
+            to: &mut BTreeMap<Entity, BTreeSet<Entity>>,
+            charge: &mut impl FnMut(usize) -> Result<(), E>,
+        ) -> Result<(), E> {
+            let mut goes = |o: &Origin, y: I| {
+                // a new edge or vertex can come of a face too: a face went where faces are
+                if let Origin::Operand(k, e) = *o
+                    && k == from
+                    && I::of(e).is_some()
+                {
+                    to.entry(e).or_default().insert(y.into());
+                }
+            };
+            for (y, origins) in &k.created {
+                charge(1)?;
+                for o in origins {
+                    charge(1)?;
+                    goes(o, *y);
+                }
+            }
+            for m in &k.merged {
+                charge(1)?;
+                for o in &m.taken {
+                    charge(1)?;
+                    goes(o, m.survivor);
+                }
+            }
+            for c in &k.coincident {
+                charge(1)?;
+                goes(&Origin::Operand(c.operand, c.entity.into()), c.onto);
+            }
+            Ok(())
+        }
+        let went = if let Some(from) = from {
+            let mut to = BTreeMap::new();
+            kind(&changes.faces, from, &mut to, &mut charge)?;
+            kind(&changes.edges, from, &mut to, &mut charge)?;
+            kind(&changes.vertices, from, &mut to, &mut charge)?;
+            Went::Operand(to)
+        } else {
+            Went::Own(
+                changes.faces.kept_index(&mut charge)?,
+                changes.edges.kept_index(&mut charge)?,
+                changes.vertices.kept_index(&mut charge)?,
+            )
+        };
+        Ok(Self { out, went })
+    }
+
+    /// What `entity` became, of its own kind: nothing where it did not reach the result. `charge` is
+    /// asked for the lookup, then for each target before it is taken.
+    ///
+    /// # Errors
+    ///
+    /// The first `charge` gives.
+    pub fn of<E>(
+        &self,
+        entity: Entity,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Vec<Entity>, E> {
+        fn paid<I: Into<Entity>, E>(
+            to: impl Iterator<Item = I>,
+            mut charge: impl FnMut(usize) -> Result<(), E>,
+        ) -> Result<Vec<Entity>, E> {
+            to.map(|y| charge(1).map(|()| y.into())).collect()
+        }
+        charge(1)?;
+        let own = matches!(self.went, Went::Own(..));
+        let whole = match entity {
+            Entity::Region(r) => Some(own && self.out.region(r).is_some()),
+            Entity::Shell(s) => Some(own && self.out.shell(s).is_some()),
+            Entity::Face(_) | Entity::Edge(_) | Entity::Vertex(_) => None,
+        };
+        if let Some(there) = whole {
+            let outside = Entity::Region(RegionId::OUTSIDE);
+            let to = if there { entity } else { outside };
+            return paid(core::iter::once(to), charge);
+        }
+        match (entity, &self.went) {
+            (Entity::Face(f), Went::Own(k, _, _)) => paid(k.of(f), charge),
+            (Entity::Edge(e), Went::Own(_, k, _)) => paid(k.of(e), charge),
+            (Entity::Vertex(v), Went::Own(_, _, k)) => paid(k.of(v), charge),
+            (_, Went::Operand(to)) => paid(to.get(&entity).into_iter().flatten().copied(), charge),
+            (Entity::Region(_) | Entity::Shell(_), Went::Own(..)) => Ok(Vec::new()),
+        }
+    }
+}
+
 /// A finished operation.
 #[derive(Debug, Clone)]
 pub struct Done<C> {
@@ -2586,14 +3091,46 @@ pub struct Done<C> {
     pub report: Report<C>,
 }
 
+/// A place on the finished body, with the vertex there or the first of the edge's.
+type Met = ([Mm; 3], Option<VertexId>);
+
+/// A caller's stop, asked now and once in each block of a search that has no other end.
+struct Blocks<'a, E> {
+    ask: &'a mut dyn FnMut() -> Result<(), E>,
+    left: usize,
+}
+
+impl<E> Blocks<'_, E> {
+    /// The steps of a search between two polls: tens of microseconds.
+    const LONG: usize = 256;
+
+    fn ask(&mut self) -> Result<(), E> {
+        self.left = Self::LONG;
+        (self.ask)()
+    }
+
+    fn step(&mut self) -> Result<(), E> {
+        if self.left == 0 {
+            self.ask()?;
+        }
+        self.left -= 1;
+        Ok(())
+    }
+}
+
 impl<C> Done<C> {
     /// A finished operation. Its report's Sampled and Decided warnings on edges and vertices
     /// are made the ones `body`'s records give ([`marked`]): every Sampled or Decided record
     /// the result holds, built or carried, is returned as a warning, never left to the record
     /// alone (the owner, 12-12: a sampled result is indicated, never rejected; row PF3740).
+    ///
+    /// Its [`Pinched`](WarningKind::Pinched) warnings are settled on `body`: one a step gave is
+    /// kept, under the vertex's id here, only where `body` still touches itself at the place the
+    /// step named. After a step that moved the body, ask again with [`Done::say_pinched`].
     #[must_use]
     pub fn new(mut body: Brep, changes: Changes, mut report: Report<C>) -> Self {
         report.warnings = noted_marked(core::mem::take(&mut report.warnings), &mut body);
+        crate::pinch::settle(&mut report.warnings, &body);
         Self {
             body,
             changes,
@@ -2601,10 +3138,40 @@ impl<C> Done<C> {
         }
     }
 
+    /// Says each vertex at which the body touches itself alone ([`WarningKind::Pinched`]) and none
+    /// of `operands`, the bodies the caller gave, did: for the end of an operation that joins or
+    /// cuts bodies (row `PF8581`). An operand's touch is known by its place: within the larger of the
+    /// two vertices' accuracies (the resolution at the least), in at least as many pieces. Asked again
+    /// on one result with the same operands it says the same, never twice.
+    #[must_use]
+    pub fn say_pinched(mut self, operands: &[&Brep]) -> Self {
+        crate::pinch::say(&mut self.report.warnings, &self.body, operands);
+        self
+    }
+
+    /// [`Done::say_pinched`] on the caller's account: `charge` is asked for each body's vertex and
+    /// edge slots before its walk, and for one before each of the result's touches is held against one
+    /// of the operands', so that a budget and a stop end it between any two. The operands are walked
+    /// only where the result touches itself.
+    ///
+    /// # Errors
+    ///
+    /// The first `charge` gives.
+    pub fn say_pinched_charged<E>(
+        mut self,
+        operands: &[&Brep],
+        charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        crate::pinch::say_charged(&mut self.report.warnings, &self.body, operands, charge)?;
+        Ok(self)
+    }
+
     /// This result and then `next`, an operation on this one's body, as one: `next`'s body,
     /// the changes composed ([`Changes::then`], operands kept) and the reports composed
     /// ([`Report::then`]), so no step's warning is lost on the way (row `PF3482`). A step of
-    /// another kind is retyped first ([`Done::kind`]). What `next` used up is stated by the
+    /// another kind is retyped first ([`Done::kind`]). A [`Pinched`](WarningKind::Pinched) warning is
+    /// kept by its place, so one of this result is lost where `next` moved the body
+    /// ([`Done::say_pinched`] asks anew). What `next` used up is stated by the
     /// faces of the body this one was given, each whole face once (row `PF7500`).
     #[must_use]
     pub fn then(self, mut next: Self) -> Self {
@@ -2621,15 +3188,21 @@ impl<C> Done<C> {
     /// Says each separate piece of `body`, the operand, that went whole with a face of
     /// `picked` moved ([`PieceGone`](WarningKind::PieceGone)), and strikes its faces from what
     /// was used up.
-    fn say_pieces_gone(&mut self, body: &Brep, picked: &[FaceId]) {
+    fn say_pieces_gone<E>(
+        &mut self,
+        body: &Brep,
+        picked: &[FaceId],
+        poll: &mut Blocks<'_, E>,
+    ) -> Result<(), E> {
         if body.lumps().nth(1).is_none() {
-            return;
+            return Ok(());
         }
         for lump in body.lumps().filter_map(|l| body.region(l)) {
-            let faces: BTreeSet<FaceId> = lump
-                .shells()
-                .flat_map(|s| s.faces().map(|(f, _)| f.id()))
-                .collect();
+            let mut faces = BTreeSet::new();
+            for (f, _) in lump.shells().flat_map(super::Shell::faces) {
+                poll.step()?;
+                faces.insert(f.id());
+            }
             let Some(&first) = picked.iter().filter(|f| faces.contains(f)).min() else {
                 continue;
             };
@@ -2653,6 +3226,7 @@ impl<C> Done<C> {
                 c.faces.retain(|u| !faces.contains(&u.face));
             }
         }
+        Ok(())
     }
 
     /// Says the faces used up on the way from `body`, the operand ([`Report::closed`]), and
@@ -2666,20 +3240,46 @@ impl<C> Done<C> {
     /// [`FaceUsedUp`](WarningKind::FaceUsedUp), naming its first face. A face that is none of
     /// `body`'s is not named. A separate piece of `body` that went whole with one of the faces
     /// `picked` is [`PieceGone`](WarningKind::PieceGone), and none of its faces is said.
-    #[must_use]
-    pub fn say_used_up(mut self, body: &Brep, picked: &[FaceId]) -> Self {
-        self.say_pieces_gone(body, picked);
+    ///
+    /// Each event looks through the finished body's edges. `poll`, the caller's stop, is asked at
+    /// each event and at every [`Blocks::LONG`] steps of a search.
+    ///
+    /// # Errors
+    ///
+    /// What `poll` answers.
+    pub fn say_used_up<E>(
+        mut self,
+        body: &Brep,
+        picked: &[FaceId],
+        mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let poll = &mut Blocks {
+            ask: &mut poll,
+            left: 0,
+        };
+        self.say_pieces_gone(body, picked, poll)?;
         let zone = self.body.resolution().zone().mm();
         for c in core::mem::take(&mut self.report.closed) {
+            poll.ask()?;
             let faces: Vec<&UsedUp> = c
                 .faces
                 .iter()
                 .filter(|u| body.face(u.face).is_some())
                 .collect();
-            let short = faces.iter().find_map(|u| self.ended_short(u, body, zone));
+            let mut short = None;
+            for u in &faces {
+                short = self.ended_short(u, body, zone, poll)?;
+                if short.is_some() {
+                    break;
+                }
+            }
             let Some(first) = faces.first() else { continue };
-            let warning = short.unwrap_or_else(|| {
-                let at = self.meet(first).map_or(first.at, |(at, _)| at);
+            let warning = if let Some(short) = short {
+                short
+            } else {
+                let at = self
+                    .meet_polled(first, poll)?
+                    .map_or(first.at, |(at, _)| at);
                 let clear = outward(body, first.face).map(|(o, n)| {
                     let asked = first.asked.map_or(0.0, Mm::mm);
                     Mm::new((over(at, o, n) - asked).abs())
@@ -2693,22 +3293,32 @@ impl<C> Done<C> {
                         others: faces.len() - 1,
                     },
                 }
-            });
+            };
             self.report.warnings.push(warning);
         }
         self.report.warnings.sort();
-        self
+        Ok(self)
     }
 
     /// The warning that the end asked of `u` is not reached: `None` where nothing was asked of
     /// it, or the faces that met over it meet on the plane asked for.
-    fn ended_short(&self, u: &UsedUp, body: &Brep, zone: f64) -> Option<Warning> {
-        let asked = u.asked?.mm();
-        let (o, n) = outward(body, u.face)?;
-        let (at, vertex) = self.meet(u).unwrap_or((u.at, None));
+    fn ended_short<E>(
+        &self,
+        u: &UsedUp,
+        body: &Brep,
+        zone: f64,
+        poll: &mut Blocks<'_, E>,
+    ) -> Result<Option<Warning>, E> {
+        let Some(asked) = u.asked.map(Mm::mm) else {
+            return Ok(None);
+        };
+        let Some((o, n)) = outward(body, u.face) else {
+            return Ok(None);
+        };
+        let (at, vertex) = self.meet_polled(u, poll)?.unwrap_or((u.at, None));
         let went = over(at, o, n);
         if (went - asked).abs() <= zone {
-            return None;
+            return Ok(None);
         }
         // Past the plane asked for, the material goes on and what closed is an opening in it.
         let what = if went > asked {
@@ -2725,7 +3335,7 @@ impl<C> Done<C> {
         // then no length along the ask says how far it came.
         let reached = went * asked.signum();
         let within = (0.0..asked.abs()).contains(&reached);
-        Some(Warning {
+        Ok(Some(Warning {
             entity: vertex.map_or(Entity::Region(RegionId::OUTSIDE), Entity::Vertex),
             kind: WarningKind::EndedShort {
                 at,
@@ -2734,7 +3344,7 @@ impl<C> Done<C> {
                 lost: Some(u.face),
                 what,
             },
-        })
+        }))
     }
 
     /// Where the faces that met over `u` meet in the result, nearest to where it closed: a
@@ -2742,7 +3352,17 @@ impl<C> Done<C> {
     /// with the first by id of its ends. The first by id of several as near. `None` where they
     /// no longer meet.
     #[must_use]
-    pub fn meet(&self, u: &UsedUp) -> Option<([Mm; 3], Option<VertexId>)> {
+    pub fn meet(&self, u: &UsedUp) -> Option<Met> {
+        let mut never = || Ok::<(), core::convert::Infallible>(());
+        let poll = &mut Blocks {
+            ask: &mut never,
+            left: 0,
+        };
+        self.meet_polled(u, poll).unwrap_or_else(|e| match e {})
+    }
+
+    /// [`Self::meet`], asking `poll` in each block of edges.
+    fn meet_polled<E>(&self, u: &UsedUp, poll: &mut Blocks<'_, E>) -> Result<Option<Met>, E> {
         let met: Vec<Vec<FaceId>> = u.met.iter().map(|&f| self.changes.faces.kept(f)).collect();
         // How many of `met` come together in `on`: those that went into one face are one, and
         // so are the pieces of one.
@@ -2763,6 +3383,7 @@ impl<C> Done<C> {
         let mut at: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
         let mut along = Vec::new();
         for e in self.body.edges() {
+            poll.step()?;
             let on: BTreeSet<FaceId> = e.fins().map(|x| x.face).collect();
             let ends = [e.start().id(), e.end().id()];
             for v in ends.into_iter().filter(|_| met.len() > 2) {
@@ -2784,10 +3405,10 @@ impl<C> Done<C> {
         let nearest = |a: (f64, [Mm; 3], VertexId), b: (f64, [Mm; 3], VertexId)| {
             if b.0 < a.0 { b } else { a }
         };
-        corners
+        Ok(corners
             .reduce(nearest)
             .or_else(|| along.into_iter().reduce(nearest))
-            .map(|(_, p, v)| (p, Some(v)))
+            .map(|(_, p, v)| (p, Some(v))))
     }
 
     /// Settles the notes made since `mark` ([`Scratch::owe`]) on the finished body, as
@@ -2801,6 +3422,25 @@ impl<C> Done<C> {
             warnings.dedup();
             self.report.warnings = warnings;
         }
+    }
+
+    /// Notes on the finished body that the offsets of `faces` of `from` it was made with rest on a pole read
+    /// by estimate, where one does ([`scx_surface::Surface::offset_rests_on`], row PF7215), and warns of it
+    /// ([`marked`]): [`Cx::rest_on_poles`] for an operation that offsets the faces it is asked and no other.
+    pub fn rest_on_poles_of(&mut self, from: &Brep, faces: impl IntoIterator<Item = FaceId>) {
+        let owed = (faces.into_iter().filter_map(|f| from.face(f)))
+            .find_map(|f| f.surface().offset_rests_on());
+        let Some(note) = owed.map(|owed| Basis::Sampled { owed }) else {
+            return;
+        };
+        if self.body.noted().contains(&note) {
+            return;
+        }
+        self.body.note(note);
+        let warnings = core::mem::take(&mut self.report.warnings);
+        let mut warnings = marked(warnings, &self.body);
+        warnings.dedup();
+        self.report.warnings = warnings;
     }
 
     /// Adds `from`'s notes to the result's ([`Brep::note_all`]) and warns of those it did
@@ -3001,6 +3641,159 @@ pub trait Outcome {
 mod tests {
     use super::*;
     use crate::{Draft, FaceId, VertexId};
+
+    /// Read once, a union's history tells of every entity what [`carried`] tells of a warning on it.
+    /// The reading asks for each entry, and what is asked after it, a late miss with the rest, reads
+    /// no entry again (review 1381H): as many units as entries, at every count.
+    #[test]
+    fn a_unions_history_is_read_once_for_every_warning() {
+        let doc = Document::default();
+        let out = Draft::new().finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let id = FaceId::from_raw;
+        let tool = Operand::from_raw(1);
+        let theirs = |f: u32| Origin::Operand(tool, Entity::Face(id(f)));
+        let changes = |n: u32| {
+            let made = |f: u32, of: Vec<Origin>| (id(f), crate::Origins::new(of));
+            let mut faces = EntityChanges {
+                created: (0..n)
+                    .map(|k| made(5000 + k, vec![Origin::Face(id(k)), theirs(k)]))
+                    .collect(),
+                removed: (0..n).map(id).collect(),
+                merged: vec![crate::Merge {
+                    survivor: id(4000),
+                    absorbed: vec![id(4001)],
+                    taken: vec![theirs(7), theirs(4002)],
+                }],
+                coincident: vec![crate::Coincidence {
+                    operand: tool,
+                    entity: id(8),
+                    onto: id(4000),
+                }],
+                ..EntityChanges::default()
+            };
+            faces.created.push(made(9000, vec![theirs(3), theirs(4)]));
+            Changes {
+                faces,
+                ..Changes::default()
+            }
+        };
+        let on = |entity| Warning {
+            entity,
+            kind: WarningKind::Coincident,
+        };
+        let free = |_| Ok::<_, ()>(());
+        for n in [10, 100, 1000] {
+            let changes = changes(n);
+            for from in [None, Some(tool)] {
+                let mut asked = 0;
+                let read = Became::read(from, &changes, &out, |k| {
+                    asked += k;
+                    Ok::<_, ()>(())
+                });
+                let read = read.unwrap();
+                // two origins each and the entry itself, and the few beside them
+                assert!(asked <= 3 * n as usize + 12, "{n}: {asked}");
+                let faces = [0, 3, 7, 8, 9, 4000, 4001, 4002, 9999];
+                let whole = [
+                    Entity::Region(RegionId::OUTSIDE),
+                    Entity::Region(RegionId::from_raw(9)),
+                    Entity::Edge(EdgeId::from_raw(2)),
+                ];
+                for e in faces.map(|f| Entity::Face(id(f))).into_iter().chain(whole) {
+                    let one = carried(&[on(e)], from, &changes, &out);
+                    let one: Vec<Entity> = one.iter().map(|w| w.entity).collect();
+                    assert_eq!(read.of(e, free), Ok(one), "{n} {from:?} {e:?}");
+                }
+                // a caller's end between any two entries ends the reading there
+                for end in [0, 1, asked / 2, asked - 1] {
+                    let mut left = end;
+                    let ended = Became::read(from, &changes, &out, |k| {
+                        left = usize::checked_sub(left, k).ok_or("the end")?;
+                        Ok::<_, &str>(())
+                    });
+                    assert!(ended.is_err(), "{end} of {asked}");
+                }
+            }
+        }
+    }
+
+    /// A face is an origin of the edge and the vertex where it was cut, and an edge of a face
+    /// (review 1382J). A warning on it goes to faces alone: to none where no face of it is left.
+    #[test]
+    fn a_warning_goes_only_to_what_is_of_its_entitys_kind() {
+        let doc = Document::default();
+        let out = Draft::new().finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let (face, edge, corner) = (FaceId::from_raw, EdgeId::from_raw, VertexId::from_raw);
+        let tool = Operand::from_raw(1);
+        let of = |e: Entity| {
+            let both = vec![Origin::of(e).unwrap(), Origin::Operand(tool, e)];
+            crate::Origins::new(both)
+        };
+        let (f3, e4) = (Entity::Face(face(3)), Entity::Edge(edge(4)));
+        for (left, merged) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut changes = Changes::default();
+            changes.faces.removed = vec![face(3)];
+            changes.edges.removed = vec![edge(4)];
+            changes.vertices.created = vec![(corner(91), of(f3))];
+            changes.edges.created = vec![(edge(92), of(f3))];
+            changes.faces.created = vec![(face(94), of(e4))];
+            if left {
+                changes.faces.created.insert(0, (face(93), of(f3)));
+            }
+            if merged {
+                changes.edges.merged = vec![crate::Merge {
+                    survivor: edge(95),
+                    absorbed: Vec::new(),
+                    taken: vec![Origin::Operand(tool, f3), Origin::Operand(tool, e4)],
+                }];
+            }
+            for from in [None, Some(tool)] {
+                let read = Became::read(from, &changes, &out, |_| Ok::<_, ()>(())).unwrap();
+                let went = |e| read.of(e, |_| Ok::<_, ()>(())).unwrap();
+                for e in [f3, e4, Entity::Vertex(corner(3))] {
+                    let said = Warning {
+                        entity: e,
+                        kind: WarningKind::Coincident,
+                    };
+                    let one = carried(&[said], from, &changes, &out);
+                    let one: Vec<Entity> = one.iter().map(|w| w.entity).collect();
+                    assert_eq!(went(e), one, "{left} {merged} {from:?} {e:?}");
+                }
+                let faces: &[Entity] = if left { &[Entity::Face(face(93))] } else { &[] };
+                assert_eq!(went(f3), faces, "{left} {merged} {from:?}");
+            }
+        }
+    }
+
+    /// A face cut into thousands: each piece is asked for before it is taken, so a grant that ends
+    /// takes no more pieces than it paid for (review 1382J).
+    #[test]
+    fn the_pieces_of_a_face_are_paid_for_one_by_one() {
+        let doc = Document::default();
+        let out = Draft::new().finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let id = FaceId::from_raw;
+        let tool = Operand::from_raw(1);
+        let of = vec![
+            Origin::Face(id(3)),
+            Origin::Operand(tool, Entity::Face(id(3))),
+        ];
+        let of = crate::Origins::new(of);
+        let mut changes = Changes::default();
+        changes.faces.created = (0..5000).map(|k| (id(100 + k), of.clone())).collect();
+        changes.faces.removed = vec![id(3)];
+        for from in [None, Some(tool)] {
+            let read = Became::read(from, &changes, &out, |_| Ok::<_, ()>(())).unwrap();
+            for grant in [0, 1, 7, 5000, 5001] {
+                let mut asked = 0;
+                let found = read.of(Entity::Face(id(3)), |k| {
+                    asked += k;
+                    if asked > grant { Err(()) } else { Ok(()) }
+                });
+                assert_eq!(asked, (grant + 1).min(5001), "{from:?} {grant}");
+                assert_eq!(found.is_ok(), grant == 5001, "{from:?} {grant}");
+            }
+        }
+    }
 
     /// A first step cuts wall 1 in two, one piece keeping the number, gives wall 4 the number 12
     /// and leaves wall 7 alone. What the second uses up is told by those walls: wall 1 once, when

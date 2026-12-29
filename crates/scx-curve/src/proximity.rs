@@ -99,6 +99,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::error::{Degenerate, Part};
 use crate::hull::controls;
+use crate::property::enclosure_units;
 use crate::{Curve, CurveError};
 
 /// How many times a piece is halved at most.
@@ -114,7 +115,12 @@ pub const MAX_PIECES: usize = 4096;
 /// quarter's number and the next one's are exact, and a parameter is known to a sixteenth of a
 /// radian, so that the cuts rise and no piece between two is longer than 1.75. Past `2^53` a
 /// number and the next one are the same `f64`.
-const MAX_QUARTER: f64 = (1_u64 << 48) as f64;
+pub(crate) const MAX_QUARTER: f64 = (1_u64 << 48) as f64;
+
+/// How many roundings long a curve's end piece is made before its directions are read
+/// ([`Curve::tangent_cone`]): a cubic's neighbouring control points, a third of it apart, then
+/// tell a direction to `6 / 8192`, under a tenth of a degree.
+const SHORT: f64 = 8192.0;
 
 /// A piece enclosed by a segment: the piece lies within `rho` of the segment from `a` to
 /// `b`, and the segment lies within `rho` of the piece (module docs).
@@ -189,6 +195,16 @@ pub(crate) fn segment_distance(p: Point3, a: Point3, b: Point3) -> f64 {
     ((w - along * t).length() + gamma(4) * (w.length() + along.length())) * (1.0 + gamma(2))
 }
 
+/// An upper bound on how far the hull of `points`, each within `rounding` of its true place
+/// along each coordinate, reaches from the segment from `p` to `q`.
+fn farthest(points: &[Point3], rounding: f64, p: Point3, q: Point3) -> f64 {
+    let far = points
+        .iter()
+        .map(|&x| segment_distance(x, p, q))
+        .fold(0.0_f64, f64::max);
+    (far + rounding * 3.0_f64.sqrt()) * (1.0 + gamma(1))
+}
+
 /// The angle between `a` and `b`: `atan2` of the cross product's length and the dot product.
 pub(crate) fn angle(a: Vec3, b: Vec3) -> f64 {
     fmath::atan2(a.cross(b).length(), a.dot(b))
@@ -255,6 +271,50 @@ pub(crate) fn hull_breaks(curve: &Curve, a: f64, b: f64) -> Option<Vec<f64>> {
         cuts.push(b);
     }
     Some(cuts)
+}
+
+/// How many knots [`proof_breaks`] reads between two looks at the stop flag.
+const KNOTS_AT_ONCE: usize = 256;
+
+/// [`hull_breaks`] for a proof over at most [`MAX_PIECES`] pieces: `None` too as soon as a curve
+/// is found to need more, which nothing can be proved of, without its other knots being read. `poll`
+/// is asked before every [`KNOTS_AT_ONCE`] knots.
+pub(crate) fn proof_breaks<E>(
+    curve: &Curve,
+    a: f64,
+    b: f64,
+    mut poll: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Vec<f64>>, E> {
+    poll()?;
+    let Curve::Nurbs(n) = curve else {
+        return Ok(hull_breaks(curve, a, b));
+    };
+    if !(a.is_finite() && b.is_finite() && a <= b) {
+        return Ok(None);
+    }
+    let ks = n.knots();
+    let inside = ks
+        .get(ks.partition_point(|&u| u <= a)..ks.partition_point(|&u| u < b))
+        .unwrap_or_default();
+    let mut cuts = vec![a];
+    for (i, block) in inside.chunks(KNOTS_AT_ONCE).enumerate() {
+        if i > 0 {
+            poll()?;
+        }
+        for &u in block {
+            if cuts.last() != Some(&u) {
+                // a piece ends at each cut but the first, and at `b`
+                if cuts.len() == MAX_PIECES {
+                    return Ok(None);
+                }
+                cuts.push(u);
+            }
+        }
+    }
+    if b > a {
+        cuts.push(b);
+    }
+    Ok(Some(cuts))
 }
 
 /// [`hull_breaks`], one unit charged for each cut there may be, and the stop polled, before any
@@ -580,33 +640,37 @@ impl Reparam {
     }
 
     /// An upper bound on the largest distance between `a`'s control points and `b`'s paired
-    /// with them by the map; infinite where a coordinate is not finite.
-    fn control_gap(self, a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> f64 {
-        let gap = |&[px, py, pz]: &[f64; 3], &[qx, qy, qz]: &[f64; 3]| {
+    /// with them by the map, each a rational curve's stored numerator over its weight, as a point
+    /// is read (row PF8573); infinite where a coordinate is not finite.
+    fn control_gap<'a>(self, a: &'a NurbsCurve<3>, b: &'a NurbsCurve<3>) -> f64 {
+        let gap = |&[px, py, pz]: &[f64; 3], &[qx, qy, qz]: &[f64; 3], w: Option<&f64>| {
             // one point written twice is nought apart (the bound below rounds up past it)
             if [px, py, pz] == [qx, qy, qz] {
                 return 0.0;
             }
             let d = |x: f64, y: f64| Ivl::from(x).sub_ulp(Ivl::from(y));
             let (above, _) = length_bounds([d(px, qx), d(py, qy), d(pz, qz)]);
+            let above = match w {
+                Some(&w) => Ivl::from(above).div_ulp(Ivl::from(w)).hi,
+                None => above,
+            };
             if above.is_finite() {
                 above
             } else {
                 f64::INFINITY
             }
         };
-        let (pa, pb) = (a.points(), b.points());
-        if self.reversed {
-            pa.iter()
-                .zip(pb.iter().rev())
-                .map(|(p, q)| gap(p, q))
-                .fold(0.0, f64::max)
-        } else {
-            pa.iter()
-                .zip(pb)
-                .map(|(p, q)| gap(p, q))
-                .fold(0.0, f64::max)
-        }
+        let stored = |c: &'a NurbsCurve<3>| c.weighted_points().unwrap_or_else(|| c.points());
+        let (pa, pb) = (stored(a), stored(b));
+        let last = pb.len().saturating_sub(1);
+        // the two curves' weights are the same in the pairs' order
+        let weight = |k: usize| a.weights().and_then(|w| w.get(k));
+        (pa.iter().enumerate())
+            .filter_map(|(k, p)| {
+                let q = pb.get(if self.reversed { last - k } else { k })?;
+                Some(gap(p, q, weight(k)))
+            })
+            .fold(0.0, f64::max)
     }
 
     /// `b`'s parameter for `a`'s `t`, enclosed.
@@ -674,30 +738,25 @@ impl Reparam {
                     insert(&mut xb, &mut pb, p, u)?;
                 }
                 (xa == xb && pa.len() == pb.len()).then_some(())?;
-                Some((map, refined_gap(&pa, &pb, b)))
+                Some((map, refined_gap(&pa, &pb)))
             })
     }
 }
 
-/// A NURBS curve's homogeneous control points `(w P, w)`, enclosed, read backwards where
+/// A NURBS curve's homogeneous control points, enclosed: the stored numerators and weights a
+/// point is read from (a product that underflowed is not `w P`, row PF8573), read backwards where
 /// `reversed`; `None` where a weight is not positive.
 fn homogeneous(c: &NurbsCurve<3>, reversed: bool) -> Option<Vec<[Ivl; 4]>> {
     let one = vec![1.0; c.points().len()];
     let weights = c.weights().unwrap_or(&one);
     let mut out = c
-        .points()
+        .weighted_points()
+        .unwrap_or_else(|| c.points())
         .iter()
         .zip(weights)
         .map(|(&[x, y, z], &w)| {
             let v = Ivl::from(w);
-            (w > 0.0).then(|| {
-                [
-                    v.mul_ulp(Ivl::from(x)),
-                    v.mul_ulp(Ivl::from(y)),
-                    v.mul_ulp(Ivl::from(z)),
-                    v,
-                ]
-            })
+            (w > 0.0).then(|| [Ivl::from(x), Ivl::from(y), Ivl::from(z), v])
         })
         .collect::<Option<Vec<_>>>()?;
     if reversed {
@@ -750,11 +809,10 @@ fn insert(knots: &mut Vec<f64>, points: &mut Vec<[Ivl; 4]>, p: usize, u: f64) ->
 
 /// [`Reparam::stray_bounds`]' bound from the two curves' homogeneous points on one basis:
 /// infinite where a figure is not finite or a weight not proved positive.
-fn refined_gap(pa: &[[Ivl; 4]], pb: &[[Ivl; 4]], b: &NurbsCurve<3>) -> f64 {
-    let far = b
-        .points()
+fn refined_gap(pa: &[[Ivl; 4]], pb: &[[Ivl; 4]]) -> f64 {
+    let far = pb
         .iter()
-        .map(|&[x, y, z]| length_bounds([x, y, z].map(Ivl::from)).0)
+        .map(|&[x, y, z, w]| Ivl::from(length_bounds([x, y, z]).0).div_ulp(w).hi)
         .fold(0.0, f64::max);
     let least = pa
         .iter()
@@ -1034,7 +1092,7 @@ impl Curve {
         if !([a, b, lo, hi, radius].iter().all(|v| v.is_finite()) && radius >= 0.0) {
             return Ok(None);
         }
-        let Some(mut cuts) = hull_breaks(self, a, b) else {
+        let Some(mut cuts) = proof_breaks(self, a, b, || stop.check())? else {
             return Ok(None);
         };
         if cuts.len() == 1 {
@@ -1454,6 +1512,31 @@ impl Curve {
         gap: Length,
         stop: &Stop,
     ) -> Result<bool, CurveError> {
+        let free = &mut Budget::unlimited();
+        self.proved_apart_within(interval, other, other_interval, gap, free, stop)
+    }
+
+    /// [`Curve::proved_apart`] on `budget`: each pair of ranges is paid for, by the enclosures it
+    /// makes, and the stop heard, before it is read.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] when `budget` runs out, [`CurveError::Stopped`] when `stop` is
+    /// set: neither says anything of the curves.
+    pub fn proved_apart_within(
+        &self,
+        interval: Extent1d,
+        other: &Self,
+        other_interval: Extent1d,
+        gap: Length,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        let units = |c: &Self| match c {
+            Self::Nurbs(n) => enclosure_units(c) + n.points().len() as u64 / 16,
+            _ => 1,
+        };
+        let units = [units(self), units(other)];
         let gap = gap.mm();
         let clear = |p: &Ivl, q: &Ivl| p.hi < q.lo && round_down(q.lo - p.hi) >= gap;
         for (curve, d) in [(self, interval), (other, other_interval)] {
@@ -1474,6 +1557,8 @@ impl Curve {
             if visits > MAX_PIECES {
                 return Ok(false);
             }
+            let made = |h: &Option<Rc<Held>>, u: u64| if h.is_some() { 0 } else { u };
+            budget.charge(made(&ha, units[0]) + made(&hb, units[1]))?;
             let ha = ha.unwrap_or_else(|| Held::of(self, a));
             let hb = hb.unwrap_or_else(|| Held::of(other, b));
             let (x, y) = (ha.boxed, hb.boxed);
@@ -1529,7 +1614,9 @@ impl Curve {
     /// knot: it is left out, and its points' spread is added to the rounding, so the ends
     /// and every chord from its points are held as a rounded point's are. Its own tangent
     /// (across a knot the curve may turn at) is not held: it matters only to two points
-    /// closer than the rounding, which are one point. Returns `None` for a piece of no
+    /// closer than the rounding, which are one point. An end piece longer than that but still
+    /// too short to tell its directions is read on a longer piece of its own knot span
+    /// ([`Self::lengthen_ends`], row `PF6126`). Returns `None` for a piece of no
     /// length, such a difference on another curve, or a cone of a quarter turn or more.
     #[must_use]
     pub fn tangent_cone(&self, a: f64, b: f64) -> Option<TangentCone> {
@@ -1542,6 +1629,8 @@ impl Curve {
             pieces.push(piece_points(self, x, y)?);
         }
         let mut rounding = pieces.iter().fold(0.0_f64, |m, (_, e)| m.max(*e)) * 3.0_f64.sqrt();
+        // whether the piece at each end is still the one a knot cut off there
+        let mut cut_off = [pieces.len() > 1; 2];
         if matches!(self, Self::Nurbs(_)) {
             let spread = |points: &[Point3]| {
                 points
@@ -1560,12 +1649,16 @@ impl Curve {
                 if pieces.len() > 1 && s <= 2.0 * rounding {
                     extra = extra.max(s + 2.0 * rounding);
                     pieces.remove(end);
+                    if let Some(c) = cut_off.get_mut(usize::from(at_end)) {
+                        *c = false;
+                    }
                 }
             }
             rounding += extra;
         }
         let first = *pieces.first()?.0.first()?;
         let last = *pieces.last()?.0.last()?;
+        rounding = self.lengthen_ends(&mut pieces, [a, b], cut_off, rounding)?;
         let chord = last - first;
         let length = chord.length();
         if length.is_nan() || length <= 2.0 * rounding {
@@ -1605,6 +1698,75 @@ impl Curve {
         })
     }
 
+    /// The end pieces of a NURBS curve over `[a, b]`, each cut off by a knot, that are shorter
+    /// than [`SHORT`] roundings, read again on a longer piece of the same knot span: the knot
+    /// stays, the other end moves out towards the span's other knot. The longer piece holds the
+    /// short one, so a cone of its differences holds the short one's tangents, and its
+    /// differences' directions are not lost to their rounding. Without it a rail whose interval
+    /// started `1e-14` before its joint's knot had no cone, and two rails that meet at their
+    /// ends alone were not proved to (row `PF6126`). `cut_off`: which ends' pieces a knot cut off
+    /// and are still there. The rounding of all the pieces.
+    fn lengthen_ends(
+        &self,
+        pieces: &mut [(Vec<Point3>, f64)],
+        [a, b]: [f64; 2],
+        cut_off: [bool; 2],
+        rounding: f64,
+    ) -> Option<f64> {
+        let Self::Nurbs(n) = self else {
+            return Some(rounding);
+        };
+        let ks = n.knots();
+        let mut widest = rounding;
+        let [at_a, at_b] = cut_off;
+        // the knot that cuts each end's piece off, and its span's other knot
+        let above = ks.partition_point(|&u| u <= a);
+        let below = ks.partition_point(|&u| u < b);
+        let at = |i: Option<usize>| i.and_then(|i| ks.get(i)).copied();
+        let ends = [
+            (at_a, 0, a, at(Some(above)), at(above.checked_sub(1))),
+            (
+                at_b,
+                pieces.len().saturating_sub(1),
+                b,
+                at(below.checked_sub(1)),
+                at(Some(below)),
+            ),
+        ];
+        for (cut_off, i, end, knot, far) in ends {
+            let (Some(piece), Some(knot), Some(far)) = (pieces.get_mut(i), knot, far) else {
+                continue;
+            };
+            let length = match (piece.0.first(), piece.0.last()) {
+                (Some(&p), Some(&q)) => (q - p).length(),
+                _ => continue,
+            };
+            let enough = SHORT * rounding;
+            if !(cut_off && length > 0.0 && length < enough) || far == end {
+                continue;
+            }
+            let out = knot + (end - knot) * (enough / length);
+            let out = if far < knot {
+                out.max(far)
+            } else {
+                out.min(far)
+            };
+            // taken only where the longer piece holds the short one and stays in its span
+            let holds = if far < knot {
+                far <= out && out <= end && end < knot
+            } else {
+                knot < end && end <= out && out <= far
+            };
+            if !holds {
+                continue;
+            }
+            let (points, e) = piece_points(self, out.min(knot), out.max(knot))?;
+            widest = widest.max(e * 3.0_f64.sqrt());
+            *piece = (points, e);
+        }
+        Some(widest)
+    }
+
     /// The parameters that cut `[a, b]` so that each piece has one hull: a NURBS curve's
     /// knots, a circle or ellipse every quarter turn. Returns `None` for an interval not
     /// finite or reversed, and on a circle or ellipse for one of thousands of quarter turns or
@@ -1624,6 +1786,47 @@ impl Curve {
         hull_points(self, a, b)
     }
 
+    /// [`Self::hull_points`] piece by piece, each given to `piece` with its rounding as it is made and
+    /// charged before: one unit for each cut there may be before any is listed, and
+    /// [`enclosure_units`](crate::enclosure_units) for each piece, whether it has a hull or not. The stop is
+    /// asked for before each piece. So a trim over many knots never holds more than one piece's points, and
+    /// once the cuts are listed, which is one block, it ends within one piece of its budget or a stop. `piece`
+    /// answers whether to go on; `Some(false)` says it
+    /// ended the walk. `None` where the interval is not finite or ordered, or a piece has no hull: pieces
+    /// before that one were given.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] and [`CurveError::Stopped`], and no other.
+    pub fn walk_hull(
+        &self,
+        a: f64,
+        b: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+        mut piece: impl FnMut(&[Point3], f64) -> bool,
+    ) -> Result<Option<bool>, CurveError> {
+        let Some(cuts) = charged_breaks(self, a, b, budget, stop)? else {
+            return Ok(None);
+        };
+        let units = enclosure_units(self);
+        let mut points = Vec::new();
+        // one point where the interval is one
+        let nexts = cuts.iter().skip(1).chain((cuts.len() == 1).then_some(&a));
+        for (&x, &y) in cuts.iter().zip(nexts) {
+            budget.charge(units)?;
+            stop.check()?;
+            points.clear();
+            let Some(rounding) = append_piece(&mut points, self, x, y) else {
+                return Ok(None);
+            };
+            if !piece(&points, rounding) {
+                return Ok(Some(false));
+            }
+        }
+        Ok(Some(true))
+    }
+
     /// An upper bound on how far any point of this curve over `[a, b]` lies from the segment
     /// from `p` to `q`: the largest distance from the segment of its hull points
     /// ([`Self::hull_points`]), each widened by its rounding. The distance to a segment is
@@ -1633,13 +1836,66 @@ impl Curve {
     #[must_use]
     pub fn farthest_from_segment(&self, a: f64, b: f64, p: Point3, q: Point3) -> Option<f64> {
         let (points, rounding) = hull_points(self, a, b)?;
-        let grow = rounding * 3.0_f64.sqrt();
-        let far = points
-            .iter()
-            .map(|&x| segment_distance(x, p, q))
-            .fold(0.0_f64, f64::max);
-        let d = (far + grow) * (1.0 + gamma(1));
+        let d = farthest(&points, rounding, p, q);
         d.is_finite().then_some(d)
+    }
+
+    /// [`Self::farthest_from_segment`] where that is at most `radius`, a piece whose hull reaches
+    /// farther halved until its halves' hulls do not: the largest of the pieces' bounds. `None`
+    /// where the curve is not proved that near: a point of it stands farther, or
+    /// [`DEPTH`] halvings of a piece or [`MAX_PIECES`] in all do not tell. Charged as [`Self::walk_hull`]
+    /// is: the cuts before any is listed, then each piece before its hull is made, the stop
+    /// asked for each time.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] and [`CurveError::Stopped`], and no other.
+    pub fn near_segment(
+        &self,
+        interval: &Extent1d,
+        [p, q]: [Point3; 2],
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, CurveError> {
+        let (a, b) = (interval.min(), interval.max());
+        let Some(cuts) = charged_breaks(self, a, b, budget, stop)? else {
+            return Ok(None);
+        };
+        let units = enclosure_units(self);
+        // one point where the interval is one
+        let nexts = cuts.iter().skip(1).chain((cuts.len() == 1).then_some(&a));
+        let (mut points, mut halves) = (Vec::new(), Vec::new());
+        let (mut far, mut halved) = (0.0_f64, 0_usize);
+        for (&x, &y) in cuts.iter().zip(nexts) {
+            halves.push((x, y, DEPTH));
+            while let Some((x, y, depth)) = halves.pop() {
+                budget.charge(units)?;
+                stop.check()?;
+                points.clear();
+                let Some(rounding) = append_piece(&mut points, self, x, y) else {
+                    return Ok(None);
+                };
+                let d = farthest(&points, rounding, p, q);
+                if d <= radius {
+                    far = far.max(d);
+                    continue;
+                }
+                let mid = 0.5 * (x + y);
+                halved += 1;
+                // no halving brings a point of the curve nearer
+                if depth == 0
+                    || halved > MAX_PIECES
+                    || !(x < mid && mid < y)
+                    || segment_distance(self.point(mid), p, q) > radius
+                {
+                    return Ok(None);
+                }
+                halves.push((mid, y, depth - 1));
+                halves.push((x, mid, depth - 1));
+            }
+        }
+        Ok(Some(far))
     }
 
     /// A segment and a radius that enclose the piece of this curve over `[a, b]`: every
@@ -1845,3 +2101,7 @@ impl Curve {
         Ok((!stray.is_nan()).then_some(stray))
     }
 }
+
+#[cfg(test)]
+#[path = "proximity_tests.rs"]
+mod tests;

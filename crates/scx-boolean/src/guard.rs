@@ -16,7 +16,9 @@
 //!   refused where its solid is kept elsewhere (ruling (b), Brett 12-12: to be built valid
 //!   with a warning, PF3319): a wall between two voids, thinner than the resolution along the line, is closed there into an edge of four fins, a body
 //!   touching itself where the exact one is a manifold wall (a tube bored a micron from its
-//!   wall, brep-bench `tangent/bore-a-micron-from-the-wall`, research 88 `PF506`). Surfaces
+//!   wall, brep-bench `tangent/bore-a-micron-from-the-wall`, research 88 `PF506`). One as thick
+//!   as the resolution, within the reach stage 4 read its two surfaces as one place at, is
+//!   closed so too (`PF8251`). Surfaces
 //!   tangent within rounding (a wall of nothing) build the four-fin edge as D5 has it. Faces stage 4 found coincident over a
 //!   patch are asked the same at points of the patch (`MR1q`, 74 §106): a cube less a copy of
 //!   itself raised by less than the resolution would otherwise lose the slab between them, and
@@ -40,26 +42,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, PointClass};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, UvSide};
 use scx_curve::CurveError;
 use scx_mass::{MassError, MassUnsupported, Sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::{EPS_REL, PARALLEL_ANGLE_RAD};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::SsiError;
 use scx_ssi::general::SharedRegion;
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceKind, revolution_twin, turning};
 
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
-use crate::faceface::{Coincidence, FaceFace, Lying};
+use crate::faceface::{Coincidence, FaceFace, Lying, Section};
 use crate::film::{NetFilms, NetRead};
-use crate::geom::{Operands, Side, nurbs_at, surface_foot};
-use scx_ssi::analytic::Contact;
+use crate::geom::{Operands, Side, face_foot, nurbs_at, surface_foot};
+use scx_ssi::analytic::{BallAtPlane, Contact, ball_at_plane, near_touch};
 
 /// Units in the last place of a foot's coordinates that the offset between two feet may
 /// carry: each foot is a closed form of a few roundings at the coordinates' magnitude, and
@@ -327,6 +331,10 @@ pub(crate) fn thin_at_contacts(
             // within the resolution of its wall) by their moves off that axis
             // ([`circle_spread`]).
             (scx_curve::Curve::Circle(c), Some((sa, sb))) => circle_spread(c, &[sa, sb]),
+            // PF7888: the helix a screw wall and a cylinder on its axis touch along
+            // ([`helix_spread`]).
+            (_, Some((Surface::Procedural(w), Surface::Cylinder(c)))) => helix_spread(sec, 0, w, c),
+            (_, Some((Surface::Cylinder(c), Surface::Procedural(w)))) => helix_spread(sec, 1, w, c),
             // PF3347: any other straight section (a cylinder beside a cone along its
             // generator) by its surfaces' leans along it.
             (_, Some((sa, sb))) => {
@@ -398,11 +406,18 @@ pub(crate) fn thin_at_contacts(
                 more,
                 bend: contact_bend(ops, ff, key),
                 depth: [None; 3],
+                rounding: [0.0; 3],
                 wall: false,
                 mid_wall: false,
+                at,
             });
             if let Some(slot) = at_part.depth.get_mut(part) {
                 *slot = height;
+            }
+            if let Some((a, b)) = ops.a.face(faces[0]).zip(ops.b.face(faces[1]))
+                && let Some(slot) = at_part.rounding.get_mut(part)
+            {
+                *slot = feet_rounding([a, b], at);
             }
             at_part.wall |= matches!(reading, Reading::Lost { kind, .. } if solid_kept(kind));
             at_part.mid_wall |=
@@ -412,6 +427,7 @@ pub(crate) fn thin_at_contacts(
             if part != 1 {
                 continue;
             }
+            at_part.at = at;
         }
         match strict {
             Reading::Clear | Reading::Within { .. } | Reading::Beyond { .. } => {}
@@ -458,7 +474,9 @@ pub(crate) fn thin_at_contacts(
                 // at slope 2e-6 through its top's middle, the wedge 1e-5 thick at its end; the
                 // pin returns it empty). Past the reach, and at any other contact at or past the
                 // zone, it stays refused (ruling (e)).
-                if whole && depth >= zone && depth <= ops.coincidence(None, None) {
+                // What the two bodies share is held to that reach as read ([`only_touch`]).
+                let one = depth <= ops.coincidence(None, None);
+                if whole && depth >= zone && (one || only_touch(ops, faces)) {
                     thin.at_reach(faces, depth);
                 } else if depth >= zone {
                     return Err(thinner(faces));
@@ -472,6 +490,11 @@ pub(crate) fn thin_at_contacts(
             Reading::Pinched { .. } => return Err(thinner(faces)),
             Reading::Film { owner, bound } => thin.film(faces, owner, bound),
         }
+    }
+    // Before the walls read along a contact: a seam that runs beside a ball's and a post's touch
+    // reads the same wall there, bounded along the seam alone, not proved thin.
+    if let Some(faces) = film_at_near_touch(ops, ff, rule, labels, budget, stop)? {
+        return Err(thinner(faces));
     }
     // PF3319, PF3385: a wall kept elsewhere read at a tangent section or a lying edge, proved
     // under the resolution all along the contact ([`Along::bound`]), is pinched to an edge of
@@ -492,8 +515,16 @@ pub(crate) fn thin_at_contacts(
             (0, i, _) => Seat::Section(i),
             (_, i, _) => Seat::Lying(i),
         };
-        if a.bound(more) < zone {
+        let bound = a.bound(more);
+        // PF8251: a wall as thick as the resolution to rounding, whose nominal readings bound it
+        // within the coincidence reach stage 4 holds nominal distances to ([`Along::nominal`]),
+        // is pinched with the thinner ones. That bound decides only which rule holds here; the
+        // wall is recorded at its proved depth, `bound`.
+        if bound < zone {
             thin.pinch(a.faces, seat);
+        } else if a.mid_wall && a.nominal(more) <= ops.coincidence(None, None) {
+            thin.pinch(a.faces, seat);
+            thin.at_reach(a.faces, bound);
         } else if a.mid_wall {
             let piece = match key {
                 (1, i, own) if !a.section && more.is_infinite() => ff.lying.get(i).zip(Some(own)),
@@ -505,7 +536,7 @@ pub(crate) fn thin_at_contacts(
             if cap < zone {
                 thin.pinch(a.faces, seat);
             } else {
-                return Err(thinner(a.faces));
+                return Err(unproved(ops, a.faces, a.at));
             }
         }
     }
@@ -541,6 +572,162 @@ pub(crate) fn thin_at_contacts(
         }
     }
     Ok(thin)
+}
+
+/// The pair of a ball's and a post's face that cross a hair beside their touch with a wall thinner
+/// than the resolution between them there, solid between two voids (PF10296: a post cut out of a
+/// ball, 1e-6 short of its wall). Such a wall counts as absent, and the body opened there is not
+/// built yet, so the caller refuses it.
+///
+/// The wall is thinnest at the touch and nothing marks that place: only a seam that happens to pass
+/// it lies on the other face, or is cut beside it. So it is asked at the touch itself, and the answer
+/// is one wherever the seams lie. A wall of the resolution or more stays, as does what stands within
+/// the feet's rounding, which is a touch.
+///
+/// A section elsewhere on the two faces does not say that they reach the touch: a wall proved thin
+/// there stands only where both do ([`stands`]). Where that is not told, or either boundary is too
+/// long to ask ([`TRIM_MOST`]), the pair is refused as not told apart ([`unproved`]).
+// perf: a look at two surfaces a section, a unit each 64 of them, and for each pair of a ball and a
+// post that cross within the tolerance of touching the pieces of both boundaries, which are enclosed
+// on their first read, and two feet. A wall proved thin there takes two feet more, with the place of
+// each against its face.
+fn film_at_near_touch(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[FaceId; 2]>, BooleanError> {
+    let res = ops.a.resolution();
+    let mut pairs: BTreeSet<[FaceId; 2]> = BTreeSet::new();
+    for some in ff.sections.chunks(POLL) {
+        stop.check()?;
+        budget.charge(some.len() as u64 / 64)?;
+        pairs.extend(
+            some.iter()
+                .map(|s| s.faces)
+                .filter(|&f| nearly_touch(ops, f)),
+        );
+    }
+    for faces in pairs {
+        let (Some(a), Some(b)) = (ops.a.face(faces[0]), ops.b.face(faces[1])) else {
+            continue;
+        };
+        let long = boundary_size(a, budget, stop)?.max(boundary_size(b, budget, stop)?);
+        let uv_box = |face: scx_brep::Face<'_>, side: Side| {
+            face.uv_box().ok_or_else(|| {
+                BooleanError::Defect(BooleanDefect::NoUvBox {
+                    operand: side.operand(),
+                    face: face.id(),
+                })
+            })
+        };
+        let (ae, be) = (uv_box(a, Side::A)?, uv_box(b, Side::B)?);
+        let acc = Accuracy::new(Length::from_mm(ops.coincidence(a.accuracy(), b.accuracy())))
+            .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
+        let Some(near) = near_touch(a.surface(), &ae, b.surface(), &be, [acc; 2], res) else {
+            continue;
+        };
+        let reading = lost_sliver(
+            ops,
+            faces,
+            near.touch,
+            Asked::Section,
+            false,
+            (0.0, None),
+            false,
+            rule,
+            labels,
+            &|_| false,
+            budget,
+            stop,
+        )?;
+        if !matches!(reading, Reading::Lost { depth, .. } if depth < res.zone().mm()) {
+            continue;
+        }
+        if long > TRIM_MOST {
+            return Err(unproved(ops, faces, near.touch));
+        }
+        let mut sides = [None; 2];
+        for (slot, (face, side)) in sides.iter_mut().zip([(a, Side::A), (b, Side::B)]) {
+            stop.check()?;
+            *slot = face_foot(face, side, near.touch, budget, stop)?.side;
+        }
+        match stands(sides) {
+            Some(true) => return Ok(Some(faces)),
+            Some(false) => {}
+            None => return Err(unproved(ops, faces, near.touch)),
+        }
+    }
+    Ok(None)
+}
+
+/// The sections or boundary pieces read between two looks at the stop flag.
+const POLL: usize = 1024;
+
+/// The most pieces of one face's boundary a place is asked against in [`film_at_near_touch`].
+const TRIM_MOST: u64 = 1 << 20;
+
+/// Whether `faces` are a ball's and a post's whose walls pass each other, from inside the ball,
+/// within a few times what the pair is held together by: in plain arithmetic, so that no other
+/// pair's boundary is read. [`near_touch`] decides.
+fn nearly_touch(ops: Operands<'_>, faces: [FaceId; 2]) -> bool {
+    let (Some(a), Some(b)) = (ops.a.face(faces[0]), ops.b.face(faces[1])) else {
+        return false;
+    };
+    let ((Surface::Sphere(ball), Surface::Cylinder(post))
+    | (Surface::Cylinder(post), Surface::Sphere(ball))) = (a.surface(), b.surface())
+    else {
+        return false;
+    };
+    let (o, axis) = (ball.frame().origin(), post.frame());
+    let off = (o - axis.origin()).cross(axis.z().as_vec()).length();
+    let gap = off - (ball.radius().mm() - post.radius().mm());
+    let reach = ops.coincidence(a.accuracy(), b.accuracy());
+    gap.abs() <= 4.0 * reach + feet_rounding([a, b], o)
+}
+
+/// The pieces the boundary of `face` is enclosed in on its first read: one a use, and one for each
+/// control point of a spline. Each is charged as it is counted.
+fn boundary_size(
+    face: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<u64, BooleanError> {
+    let mut size = 0_u64;
+    for (i, u) in face.uses().enumerate() {
+        if i % POLL == 0 {
+            stop.check()?;
+        }
+        let points = match u.geom() {
+            UseGeom::Pcurve {
+                curve: scx_curve::Curve2::Nurbs(c),
+                ..
+            } => c.points().len(),
+            UseGeom::Pcurve {
+                curve: scx_curve::Curve2::OnChart(c),
+                ..
+            } => match c.curve() {
+                scx_curve::Curve::Nurbs(c) => c.points().len(),
+                _ => 0,
+            },
+            _ => 0,
+        } as u64;
+        budget.charge(1 + points)?;
+        size = size.saturating_add(1 + points);
+    }
+    Ok(size)
+}
+
+/// Whether both faces reach a place, from where it lies against each: not where it is outside
+/// either, whatever is told of the other; `None` where neither says so and one is not told. A place
+/// at a face's boundary is reached: the wall runs on from it on the face's side.
+fn stands(sides: [Option<UvSide>; 2]) -> Option<bool> {
+    if sides.contains(&Some(UvSide::Outside)) {
+        return Some(false);
+    }
+    sides.iter().all(Option::is_some).then_some(true)
 }
 
 /// Whether a convex edge lying inside a face of the other side stands off it by more than
@@ -871,10 +1058,66 @@ pub(crate) fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<
             return one_side(h.lo, h.hi, toward.map(|u| u.dot(n))) + 4.0 * h.rounding();
         }
         within(of)
-            .and_then(|x| film_bound(on.surface(), of.surface(), &x, toward))
+            .and_then(|x| film_bound(ops, on.surface(), of.surface(), &x, toward))
             .map_or(f64::INFINITY, |f| f.bound)
     };
     off(face_a, face_b, side).min(off(face_b, face_a, side.map(|u| -u)))
+}
+
+/// Whether the two bodies only touch along the planar pair `faces` (`a`'s face, then `b`'s), which
+/// stage 4 read as one place: the one rule for flat overlaps of the resolution.
+///
+/// Two bodies that overlap by the resolution or less touch, and what they share there is gone. In
+/// doubles an overlap of the resolution is it, or a rounding over or under it: `1.00001 - 1` is
+/// 7e-17 over, `25 - 24.99999` 4e-16 under. So it is measured as stage 4 measured the pair to read
+/// it as one place: the thickness as read, held to the resolution and the rounding of copies past it
+/// ([`Operands::coincidence`]). What rounding alone puts beside the resolution is the resolution,
+/// on either side of it, and stage 4, the guard and the empty result's witness answer alike.
+///
+/// [`pair_depth`] is the most the overlap can be, the rounding of its own reading added, up to four
+/// times what that reach allows: held to the reach, it refused what stage 4 had read as a touch. It
+/// is what the result records.
+///
+/// Only for what both bodies fill between the planes, the material of each on the side the other
+/// stands. A wall or a floor of one body that a cut leaves is no overlap, and one exactly the
+/// resolution thick is not gone (D190). `false` for any other pair.
+// perf: one boundary walk per face of a pair whose solid is not proved under the resolution.
+pub(crate) fn only_touch(ops: Operands<'_>, faces: [FaceId; 2]) -> bool {
+    let [Some(a), Some(b)] = [ops.a.face(faces[0]), ops.b.face(faces[1])] else {
+        return false;
+    };
+    let [Some(into_a), Some(into_b)] = [a, b].map(into_material) else {
+        return false;
+    };
+    // How deep `of` stands past the plane of `on`, into the material there.
+    let deep = |on: scx_brep::Face<'_>, of: scx_brep::Face<'_>, into: Vec3| {
+        let (Surface::Plane(p), Surface::Plane(own)) = (on.surface(), of.surface()) else {
+            return f64::INFINITY;
+        };
+        let n = p.frame().z().as_vec();
+        plane_heights(p.frame().origin(), n, Some(own), face_edges(of))
+            .map_or(f64::INFINITY, |h| one_side(h.lo, h.hi, Some(into.dot(n))))
+    };
+    into_a.dot(into_b) < 0.0
+        && deep(a, b, into_a).min(deep(b, a, into_b)) <= ops.coincidence(None, None)
+}
+
+/// The unit normal of the planar face `f` that points into its material; `None` for a face not a
+/// plane, or with material on both sides or neither.
+fn into_material(f: scx_brep::Face<'_>) -> Option<Vec3> {
+    let Surface::Plane(p) = f.surface() else {
+        return None;
+    };
+    let solid = |s| f.shell(s).region().is_solid();
+    let n = p.frame().z().as_vec();
+    match (
+        solid(scx_brep::FaceSide::Front),
+        solid(scx_brep::FaceSide::Back),
+    ) {
+        (true, false) => Some(n),
+        (false, true) => Some(-n),
+        _ => None,
+    }
 }
 
 /// How much more than at `at`, its middle, a straight piece `curve` over `t` (a lying edge,
@@ -938,6 +1181,71 @@ fn line_spread(
         };
     }
     reach * lean
+}
+
+/// How much more than at its middle the wall between a screw wall `w`, of the operand `on`, and a
+/// cylinder `c` on the screw's axis may stand along the section `sec` of the two (PF7888), where that
+/// runs along one row of the wall. The screw's own motion carries both surfaces onto themselves,
+/// and the row with them, so with the axes one the wall is as high all along. The cylinder's axis
+/// stands off the screw's by at most their distance at the screw's origin and their angle over the
+/// section's reach from it, and the wall's surface off its definition by its bound, or the section
+/// off the row by the pcurve's gap where that is more: a height is read off each at both places.
+///
+/// The row is the section's own pcurve on the wall, one value of the profile's parameter all along
+/// ([`along_a_row`]), as the closed form gives a helix. Infinite where the section carries none (a
+/// traced one, tangent or not, may wander over the profile), for a wall that is no screw, one whose
+/// radius grows with the turn, and a curve with no control points to bound its reach by.
+fn helix_spread(
+    sec: &Section,
+    on: usize,
+    w: &scx_surface::Procedural,
+    c: &scx_surface::Cylinder,
+) -> f64 {
+    let t = sec.t;
+    let row = sec.pcurves.get(on).and_then(Option::as_ref);
+    if !row.is_some_and(along_a_row) {
+        return f64::INFINITY;
+    }
+    let Some(gap) = sec.gaps.get(on).copied().flatten() else {
+        return f64::INFINITY;
+    };
+    let scx_surface::Definition::Sweep(sweep) = w.definition() else {
+        return f64::INFINITY;
+    };
+    let scx_surface::Motion::Screw(m) = sweep.motion() else {
+        return f64::INFINITY;
+    };
+    let scx_curve::Curve::Nurbs(n) = &sec.curve else {
+        return f64::INFINITY;
+    };
+    if m.law().is_some() || t.min() >= t.max() {
+        return f64::INFINITY;
+    }
+    let (o, k) = (m.origin(), m.axis().as_vec());
+    let z = c.frame().z().as_vec();
+    let rel = o - c.frame().origin();
+    // The section lies in the hull of its control points.
+    let reach = n
+        .points()
+        .iter()
+        .map(|&p| Point3::from_array(p).distance(o))
+        .fold(0.0, f64::max);
+    let off = (rel - z * rel.dot(z)).length() + z.cross(k).length() * reach;
+    2.0 * (off + w.bound().max(gap.mm()) + NORMAL_ROUNDING * (reach + rel.length()))
+}
+
+/// Whether a pcurve on a swept wall holds one value of the profile's parameter, `v`, exactly: a line
+/// along the row, or a curve without weights whose control points all have that `v`. One with weights
+/// is not read: its control points are quotients, and equal ones do not prove the row.
+fn along_a_row(pc: &scx_curve::Curve2) -> bool {
+    match pc {
+        scx_curve::Curve2::Line(l) => l.direction().y == 0.0,
+        scx_curve::Curve2::Nurbs(n) if n.weights().is_none() => match n.points() {
+            [[_, v], rest @ ..] => rest.iter().all(|[_, x]| x == v),
+            [] => false,
+        },
+        _ => false,
+    }
 }
 
 /// How much deeper than at one point the wall between two surfaces of revolution may stand
@@ -1423,6 +1731,27 @@ fn thinner(faces: [FaceId; 2]) -> BooleanError {
     BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces })
 }
 
+/// The refusal of a wall at `at` between `faces` that reads as one within the reach and is not
+/// proved thinner than the resolution. A ball and a post that nearly touch may well leave one of
+/// exactly the resolution, which stays, so nothing is said of its thickness: their faces are not
+/// told apart there (PF11102). Any other pair is refused as before.
+fn unproved(ops: Operands<'_>, faces: [FaceId; 2], at: Point3) -> BooleanError {
+    let kinds = ops.a.face(faces[0]).zip(ops.b.face(faces[1]));
+    let Some(kinds) =
+        kinds.map(|(a, b)| [SurfaceKind::of(a.surface()), SurfaceKind::of(b.surface())])
+    else {
+        return thinner(faces);
+    };
+    if !matches!(
+        kinds,
+        [SurfaceKind::Sphere, SurfaceKind::Cylinder] | [SurfaceKind::Cylinder, SurfaceKind::Sphere]
+    ) {
+        return thinner(faces);
+    }
+    let size = Length::from_mm(ops.a.resolution().zone().mm());
+    BooleanError::of_ssi(SsiError::Unresolved { at, size }, faces[0], faces[1], kinds)
+}
+
 /// Whether a convex edge lying on a planar face of the other side (inside it, or along its
 /// boundary edge) dips through it past rounding, its operand's corner standing on the face's
 /// material side, both planar faces beside it rising from it toward the face (`PF2867`): the
@@ -1704,7 +2033,7 @@ fn runs_on_past(
     if run.x / run.y * depth - to_edge.x <= zone {
         return Ok(false);
     }
-    let mm = |a: Option<scx_num::Accuracy>| a.map_or(0.0, |a| a.length().mm());
+    let mm = |a: Option<Accuracy>| a.map_or(0.0, |a| a.length().mm());
     let held = |b: &Brep, e: scx_brep::Edge<'_>| {
         e.ends()
             .into_iter()
@@ -1740,7 +2069,7 @@ fn runs_on_past(
 /// one side of a planar face's plane past rounding, or on its two sides past rounding with
 /// everywhere the crossing can be outside the face's loops ([`crossing_box`],
 /// [`scx_brep::Face::side_of_cell`]); else, and for any other face, where the boxes stand apart.
-fn clear_of(f: scx_brep::Face<'_>, a: Point3, b: Point3) -> bool {
+pub(crate) fn clear_of(f: scx_brep::Face<'_>, a: Point3, b: Point3) -> bool {
     if let Surface::Plane(p) = f.surface() {
         let [ha, hb] = [a, b].map(|q| {
             let h = height_over(p.frame(), q);
@@ -1780,7 +2109,7 @@ fn from_origin(f: &scx_num::frame::Frame, q: Point3) -> [Vec3<Ivl>; 3] {
 
 /// The height of `q` over the plane `f` spans, enclosed, along the product of its two axes (the
 /// stored normal is square to them only to rounding, which a far origin makes a distance).
-fn height_over(f: &scx_num::frame::Frame, q: Point3) -> Ivl {
+pub(crate) fn height_over(f: &scx_num::frame::Frame, q: Point3) -> Ivl {
     let [x, y, d] = from_origin(f, q);
     d.dot(x.cross(y))
 }
@@ -2391,8 +2720,12 @@ struct Along {
     /// How much the wall may stand above the lines through its readings ([`line_bend`]).
     bend: f64,
     depth: [Option<f64>; 3],
+    /// What the feet's rounding adds to each reading of `depth`.
+    rounding: [f64; 3],
     wall: bool,
     mid_wall: bool,
+    /// Where it was read, at its middle once read there.
+    at: Point3,
 }
 
 impl Along {
@@ -2428,7 +2761,20 @@ impl Along {
     /// contact (filleted boxes 1e-4 apart: 0 at one end, a quarter at the middle, 2.5e-7 at
     /// the other, the lean's `more` 5e-4).
     fn bound(&self, more: f64) -> f64 {
-        let [start, mid, end] = self.depth;
+        self.bound_of(self.depth, more)
+    }
+
+    /// [`Self::bound`] of the distances as they were read, each reading less what its own
+    /// feet's rounding adds to it: what a nominal distance is held to, not a proof.
+    fn nominal(&self, more: f64) -> f64 {
+        let mut read = self.depth;
+        for (d, r) in read.iter_mut().zip(self.rounding) {
+            *d = d.map(|d| d - r);
+        }
+        self.bound_of(read, more)
+    }
+
+    fn bound_of(&self, [start, mid, end]: [Option<f64>; 3], more: f64) -> f64 {
         let Some(mid) = mid else {
             return f64::INFINITY;
         };
@@ -2656,7 +3002,7 @@ fn lost_sliver(
         // their pieces ([`crate::film`]); else they are in contact, read as `Within` below.
         let read = face_b
             .bounding_box()
-            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None))
+            .and_then(|x| film_bound(ops, face_a.surface(), face_b.surface(), &x, None))
             .or_else(|| {
                 let off = film + feet_rounding([face_a, face_b], at);
                 let n = net.filter(|n| n.apart || s.abs() > off)?;
@@ -2689,10 +3035,30 @@ fn lost_sliver(
             height: film + rounding,
         });
     }
+    // PF7694: a ball and a plane that touch at one point do so because their cap is proved thinner
+    // than the zone ([`scx_ssi::analytic::ball_at_plane`]): that proof, not the feet's rounding on
+    // top of it, says how deep the cap is.
+    let told = match (asked, face_a.surface(), face_b.surface()) {
+        (Asked::Point, Surface::Sphere(k), Surface::Plane(p))
+        | (Asked::Point, Surface::Plane(p), Surface::Sphere(k))
+            if !pair =>
+        {
+            match ball_at_plane(
+                k,
+                p,
+                ops.coincidence(face_a.accuracy(), face_b.accuracy()),
+                zone,
+            ) {
+                BallAtPlane::Touch { depth } if depth.is_positive() => Some(depth.hi),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
     Ok(match lost_as(s, toward) {
         Some(kind) => Reading::Lost {
             kind,
-            depth: s.abs() + rounding,
+            depth: told.unwrap_or_else(|| s.abs() + rounding),
             // The side of `a`'s surface `b`'s stands on here, where `b` standing on the other
             // side at the same distance loses no solid (one side of a crossing only).
             side: (!lost(-s, toward)).then(|| na * s.signum()),
@@ -2766,10 +3132,12 @@ pub(crate) struct Thin {
     /// side of the planes' crossing ([`pair_depth`] with a side), the largest read: a sheet
     /// dropped on that pair is proved under the zone by it (PF3261/PF3262).
     pub(crate) depths: BTreeMap<[FaceId; 2], f64>,
-    /// Each coincident pair whose film is proved within the coincidence reach stage 4 read
-    /// the pair at, but not under the zone, with that proved depth, the largest read
-    /// (PF4881): the pair is one place, so a sheet dropped on it is proved by the reach, and
-    /// the solid recorded at that depth, not the zone.
+    /// Each coincident pair whose film is proved within the coincidence reach stage 4 read the
+    /// pair at, but not under the zone, with that proved depth, the largest read (PF4881): the
+    /// pair is one place, so a sheet dropped on it is proved by the reach, and the solid
+    /// recorded at that depth, not the zone. Also each pinched pair whose wall's nominal
+    /// readings bound it within that reach ([`Along::nominal`], PF8251), with its proved depth,
+    /// which their rounding may put past the reach: the solid is recorded at that depth.
     pub(crate) at_reach: BTreeMap<[FaceId; 2], f64>,
     /// Each pair (`a`'s face, then `b`'s) at whose tangent section a wall kept elsewhere,
     /// proved thinner than the resolution along it, is pinched to an edge of four fins: built
@@ -2807,8 +3175,8 @@ impl Thin {
         }
     }
 
-    /// The depth `depth` proved at the coincident pair `faces` within its reach but not under
-    /// the zone, the largest kept (PF4881).
+    /// The depth `depth` proved at the pair `faces`, not under the zone, whose film or wall is
+    /// within the pair's reach as [`Self::at_reach`] has it, the largest kept (PF4881).
     fn at_reach(&mut self, faces: [FaceId; 2], depth: f64) {
         let d = self.at_reach.entry(faces).or_insert(depth);
         *d = d.max(depth);
@@ -2921,16 +3289,7 @@ fn facing_bound(ops: Operands<'_>, d: &Dropped) -> Option<f64> {
     let Surface::Plane(p) = face.surface() else {
         return None;
     };
-    let solid = |s| face.shell(s).region().is_solid();
-    let n = p.frame().z().as_vec();
-    let into = match (
-        solid(scx_brep::FaceSide::Front),
-        solid(scx_brep::FaceSide::Back),
-    ) {
-        (true, false) => n,
-        (false, true) => -n,
-        _ => return None,
-    };
+    let into = into_material(face)?;
     let o = p.frame().origin();
     let mut deep = 0.0_f64;
     for &g in &d.across {
@@ -3085,7 +3444,9 @@ pub(crate) fn sheets(
                     .or_else(|| facing_bound(ops, d))
                     .unwrap_or_else(|| pair_depth(ops, p, None));
                 // PF4881: a pair read as one place within its reach is proved by the reach.
-                bound < zone || (thin.at_reach.contains_key(&p) && bound <= reach)
+                bound < zone
+                    || (thin.at_reach.contains_key(&p) && bound <= reach)
+                    || (!d.solid && only_touch(ops, p))
             });
             lone &= pairs
                 .iter()
@@ -3264,7 +3625,8 @@ struct FilmBound {
 }
 
 /// The largest distance from any point of `b`'s surface inside `within` to `a`'s surface,
-/// with rounding, where the two are cylinders or cones, balls or planes; `None` for any other
+/// with rounding, where the two are cylinders or cones, balls, planes or procedural revolutions
+/// of one generator within the coincidence reach of `ops`; `None` for any other
 /// pair, whose film is not bounded here.
 ///
 /// Two cylinders or cones (PF3318; axes `LA`, `LB` along the directions `v` runs, radii
@@ -3283,6 +3645,7 @@ struct FilmBound {
 /// affine function's largest over the box; with `toward` (a direction off `a`'s plane), only
 /// the heights on that side. `toward` is read for two planes only.
 fn film_bound(
+    ops: Operands<'_>,
     a: &Surface,
     b: &Surface,
     within: &scx_num::extent3d::Extent3d,
@@ -3383,6 +3746,22 @@ fn film_bound(
             let far = one_side(lo, hi, toward.map(|u| u.dot(n)));
             Some(FilmBound {
                 bound: far + rounding,
+                rounding,
+            })
+        }
+        // Two revolutions of one generator (PF8463: a spindle less itself slid 5e-6 along its
+        // axis): every point of `b`'s has its pair on `a`'s within the twins' own bound, read in
+        // intervals, whatever part of them `within` holds. Asked within the coincidence reach: a
+        // generator is paired with the other either way along it, the first within the tolerance
+        // taken, and only the true pairing is within that.
+        // perf: two generators' control nets read once, per coincident pair of such walls
+        // whose film a lost solid asks for.
+        (Surface::Procedural(_), Surface::Procedural(_)) => {
+            let (ta, tb) = (turning(a)?, turning(b)?);
+            let twin =
+                revolution_twin(&ta.revolution, &tb.revolution, ops.coincidence(None, None))?;
+            Some(FilmBound {
+                bound: twin.gap + ta.gap + tb.gap + rounding,
                 rounding,
             })
         }
@@ -3530,8 +3909,10 @@ mod tests {
             more,
             bend: f64::INFINITY,
             depth: [None; 3],
+            rounding: [0.0; 3],
             wall: false,
             mid_wall: false,
+            at: Point3::ORIGIN,
         }
     }
 
@@ -3729,6 +4110,24 @@ mod tests {
         assert!(a.bound(more) < 1.02 * ZONE);
     }
 
+    /// PF8251: each reading is held to the reach less its own feet's rounding: a middle whose
+    /// spread bounds the wall borrows no larger rounding from an end, nor from one that gave no
+    /// height.
+    #[test]
+    fn a_reading_borrows_no_rounding_from_another() {
+        let mut a = along(0.2 * ZONE);
+        a.depth = [None, Some(ZONE), None];
+        a.rounding = [0.5 * ZONE, 1e-15, 0.5 * ZONE];
+        assert!(a.nominal(a.more) >= 1.19 * ZONE);
+        a.depth = [Some(ZONE), Some(ZONE), Some(3.0 * ZONE)];
+        assert!(a.nominal(a.more) >= 1.19 * ZONE);
+        a.rounding = [1e-15; 3];
+        a.depth = [Some(ZONE + 1e-15); 3];
+        a.bend = 0.0;
+        assert!((a.nominal(a.more) - ZONE).abs() < 1e-18);
+        assert!(a.bound(a.more) > ZONE);
+    }
+
     /// PF3439: a line tangent to a fillet's cylinder (radius 2) square to its axis, as the
     /// corpus's filleted boxes 1e-4 apart lie, its height off the cylinder `sqrt(4 + x^2) - 2`
     /// along it. Between the readings at its ends and middle the height (signed either way)
@@ -3868,5 +4267,79 @@ mod clear_of_tests {
                 assert_eq!(clear_of(f, b, a), clear, "{o:?} {z:?} reversed");
             }
         }
+    }
+}
+
+/// Row PF10296: what is asked of a wall at a near touch ([`film_at_near_touch`]).
+#[cfg(test)]
+mod near_touch_tests {
+    use scx_brep::Document;
+    use scx_brep::UvSide::{Inside, Near, Outside};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::{cylinder, sphere};
+
+    use super::{boundary_size, stands};
+    use crate::error::BooleanError;
+    use crate::{BooleanOp, boolean};
+
+    /// A place outside either face is on no wall between them, whatever is told of the other; one
+    /// not told of a face that may hold it is no answer.
+    #[test]
+    fn a_place_not_told_is_no_witness() {
+        for reached in [Inside, Near] {
+            assert_eq!(stands([Some(reached), Some(Inside)]), Some(true));
+            assert_eq!(stands([Some(Near), Some(reached)]), Some(true));
+            assert_eq!(stands([Some(reached), Some(Outside)]), Some(false));
+            assert_eq!(stands([None, Some(reached)]), None);
+            assert_eq!(stands([Some(reached), None]), None);
+        }
+        assert_eq!(stands([None, Some(Outside)]), Some(false));
+        assert_eq!(stands([Some(Outside), None]), Some(false));
+        assert_eq!(stands([None, None]), None);
+    }
+
+    /// A boundary is charged by the pieces it is enclosed in, its splines' points among them, as
+    /// they are counted: a limit or a stop ends it.
+    #[test]
+    fn a_long_boundary_is_charged_as_it_is_counted() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let ball = sphere(&at(0.0, 0.0), Length::from_mm(10.0), &doc)
+            .unwrap()
+            .body;
+        let [r, h] = [5.0, 30.0].map(Length::from_mm);
+        let post = cylinder(&at(5.0 - 1e-5, -15.0), r, h, &doc).unwrap().body;
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let part = boolean(&ball, &post, BooleanOp::Intersect, &mut cx)
+            .unwrap()
+            .body;
+        let mut most = 0;
+        for face in part.faces() {
+            let mut all = Budget::unlimited();
+            let size = boundary_size(face, &mut all, &stop).unwrap();
+            assert_eq!(size, all.used());
+            assert!(
+                size > face.uses().count() as u64,
+                "splines are counted by their points"
+            );
+            for grant in [0, 1, size - 1] {
+                let got = boundary_size(face, &mut Budget::new(grant), &stop);
+                assert!(
+                    matches!(got, Err(BooleanError::Exhausted { .. })),
+                    "{grant}"
+                );
+            }
+            let set = Stop::new();
+            set.set();
+            let got = boundary_size(face, &mut Budget::unlimited(), &set);
+            assert!(matches!(got, Err(BooleanError::Cancelled)));
+            most = most.max(size);
+        }
+        assert!(most > 100, "{most}");
     }
 }

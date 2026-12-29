@@ -9,9 +9,11 @@
     clippy::indexing_slicing
 )]
 
-use core::f64::consts::{FRAC_1_SQRT_2, PI};
+use core::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, ChamfersMeet, EdgeOverflow, InsertError, Size, blend_with,
+};
 use scx_brep::Brep;
 use scx_brep::op::WarningKind;
 use scx_num::fmath;
@@ -368,18 +370,26 @@ fn a_swallowed_edge_is_read_on_nets_as_on_planes() {
 }
 
 /// The pin's `a_strip_with_opposite_spans_picked_is_refused_whole`: one cut over both picks takes
-/// both unpicked spans too.
+/// both unpicked spans too. Rolled past only: each round alone keeps the unpicked span across the strip
+/// (PF7336), and picked together they leave what both leave.
 #[test]
 fn a_strip_with_opposite_spans_picked_is_refused() {
     let b = split_strip([8.0, 12.0], [8.0, 12.0]);
     let mut picks = [[0.2, 20.0, 5.0], [0.0, 19.8, 15.0]];
+    let took = |o: &Brep| vol(&b) - vol(o);
+    let alone = picks.map(|p| round_at(&b, &[p], 1.0).unwrap());
+    let both = with_cx(|cx| {
+        let [x, y] = &alone;
+        scx_boolean::boolean(x, y, scx_boolean::BooleanOp::Intersect, cx).unwrap()
+    });
     for _ in 0..2 {
-        let refused = round_at(&b, &picks, 1.0);
-        assert!(
-            refused.is_err(),
-            "built, took {}",
-            vol(&b) - vol(&refused.unwrap())
-        );
+        let past = rounds(&b, &picks.map(|p| (p, 1.0)), EdgeOverflow::RollPast);
+        assert!(past.is_err(), "built, took {}", took(&past.unwrap()));
+        let kept = round_at(&b, &picks, 1.0).unwrap();
+        // 8 long each: between the strip's face, the wall and the arc about (0.6, 19)
+        let by_hand = 8.0 * (0.04 - 0.5 * (fmath::asin(0.6) - 0.6));
+        assert!((took(&kept) - 2.0 * by_hand).abs() < 1e-9);
+        assert!((took(&kept) - took(&both.body)).abs() < 1e-9);
         picks.reverse();
     }
 }
@@ -482,8 +492,8 @@ fn a_swallowed_chain_asked_with_swept_turns_is_not_the_mitre() {
 }
 
 /// A strip split by notches is rounded and chamfered as a whole one is: unequal rounds are one
-/// round of the larger, and a chamfer one plane set back from the strip's own edges
-/// (rows `PF4027`, `PF4028`).
+/// round of the larger, and two chamfers a ridge, or one plane set back from the strip's own edges
+/// where that is asked for (rows `PF4027`, `PF4028`, `PF8849`).
 #[test]
 fn a_split_strip_is_one_corner_as_a_whole_one_is() {
     let mut wrong = Wrong::default();
@@ -498,15 +508,29 @@ fn a_split_strip_is_one_corner_as_a_whole_one_is() {
                 wrong.close(&what, vol(&b) - vol(&o), long * STRIP, 1e-6);
             }
         }
-        let edges = [edge_at(&b, p), edge_at(&b, q)];
-        let what = format!("{what}, chamfer");
-        if let Some(o) = wrong.built(&what, crate::sc::chamfer(&b, &edges, 1.0)) {
-            wrong.close(
-                &what,
-                vol(&b) - vol(&o),
-                long * (0.5 * 1.2 * 1.2 - 0.02),
-                1e-6,
-            );
+        // two triangles 1 by 1 at 135 degrees, less the one over the overlap of their bands on the
+        // strip, its sides at 22.5 degrees
+        let over = 2.0 - 0.2 * SQRT_2;
+        let ridge = FRAC_1_SQRT_2 - over * over * fmath::tan(PI / 8.0) / 4.0;
+        let plane = 0.5 * 1.2 * 1.2 - 0.02;
+        for (meet, section) in [
+            (ChamfersMeet::Ridge, ridge),
+            (ChamfersMeet::OnePlane, plane),
+        ] {
+            let what = format!("{what}, chamfers, {meet:?}");
+            let ask = BlendAsk {
+                edges: vec![edge_at(&b, p), edge_at(&b, q)],
+                size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+                section: Section::Chord,
+            };
+            let opts = BlendOptions {
+                chamfers_meet: meet,
+                ..BlendOptions::default()
+            };
+            let made = with_cx(|cx| blend_with(&b, &[ask], &opts, cx).map(|d| d.done.body));
+            if let Some(o) = wrong.built(&what, made) {
+                wrong.close(&what, vol(&b) - vol(&o), long * section, 1e-6);
+            }
         }
     }
     wrong.done();

@@ -27,7 +27,9 @@
 //! nested one way there, the group fails as one item, [`PatchCause::Nesting`].
 //!
 //! **The height field and MK11's patch.** Any other loop is filled as follows: four sides by
-//! [`scx_make::coons`] ([`Fill::Coons`]) when their corners are convex; any other loop that
+//! [`scx_make::coons`] ([`Fill::Coons`]) when their corners are convex, each turned by the
+//! sides' own tangents too, and each side is one piece (`takes_coons`), or one side does
+//! something between the field's stations that they do not show (`stations_see`); any other loop that
 //! stands as a height field over its plane by that field, the matched fill at G0
 //! ([`Fill::Matched`], the pin's `fill::fill_loop`, which the pin's `patch_edges` takes for
 //! every loop off a plane; row PF3248: the n-sided patch about its middles' mean folds over
@@ -72,7 +74,8 @@
 //! ([`Fill::Tangent`]). Asked [`Continuity::G2`] the loop is filled by the pin's
 //! curvature-matching fill ([`scx_make::fill_matched`], the pin's `corner_g2::corner_patch`
 //! through `fill::matched_patch`, research 88 PF1704): one bicubic height field over the
-//! loop's plane, least squares on position, tangent plane and normal curvature at stations
+//! loop's plane (but a loop of fewer than three corners, a tube's or a cone's rim, or one
+//! that stands as no height field takes the general fill at G1 and G2, row PF3321), least squares on position, tangent plane and normal curvature at stations
 //! along each side, faded off near the loop's corners ([`Fill::Matched`]). Its tolerances
 //! are the pin's: distance `face_tolerance` (1e-6 of the body's size, at least 1e-5 mm),
 //! angle 0.05 degrees, curvature `5e-3` of the largest principal curvature beside the
@@ -95,7 +98,7 @@
 //! past the tangent planes are held best-effort, as tightly as the fill's finest space allows,
 //! not refused on a miss (as the pin): what they reached is reported in [`Hole::iso`] (the
 //! pin's `PatchReport`), sampled at the stations (`Owed::IsoOrderJump`). The same holds for
-//! a G2 loop the general fill takes (a crown or points, rows PF1848, PF3322): its
+//! a G2 loop the general fill takes (a round rim, a crown or points, rows PF3321, PF1848, PF3322): its
 //! `jumps[2]` is read at the stations and owed likewise. The matched G2 patch owes none.
 //!
 //! **Through points** ([`patch_loop`]'s `points`, row PF1797, the pin's general fill's
@@ -178,14 +181,15 @@ use scx_brep::{
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
-    ArcForm, CurvatureJump, InnerJoin, IsoAchieved, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec,
-    MatchedStation, Neighbour, PatchError, PatchSide, RingBreak, RingEdge, Tangency, coons,
-    dome_loop, fill_matched, iso_fill, n_sided, n_sided_tangent, ring_breaks,
-    stands_as_height_field,
+    ArcForm, CurvatureJump, FIRST_SIDE_STATIONS, InnerJoin, IsoAchieved, IsoLayout, IsoSpec,
+    MatchedAcross, MatchedSpec, MatchedStation, Neighbour, PatchError, PatchRefusal, PatchSide,
+    RingBreak, RingEdge, Tangency, coons, dome_loop, fill_matched_held, iso_fill, n_sided,
+    n_sided_tangent, ring_breaks, stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -195,8 +199,8 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{SignPending, StitchError, StitchUnsupported, Want, open_edges, stitch};
-use scx_surface::{Aim, GapError, Short, pcurve_edge_gap};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Aim, Bracket, GapError, Short, pcurve_edge_gap};
+use scx_surface::{KeptSide, Plane, Surface};
 
 use crate::error::{PatchCause, RepairCause, RepairDefect, RepairError};
 use crate::heal::OnItemFailure;
@@ -276,8 +280,11 @@ pub struct Matched {
     pub angle: f64,
     /// The angle tolerance (radians).
     pub angle_tol: f64,
-    /// The largest normal-curvature miss (1/mm) across the loop at the stations clear of the
-    /// corners' fades ([`scx_make::FADE_SHARE`] of each run), and the tolerance.
+    /// The largest normal-curvature miss (1/mm) across the loop, read at the stations only. It
+    /// leaves out the stretch beside each corner of the hole: [`scx_make::FADE_SHARE`], 15 per
+    /// cent, of the run to the next corner. The fill leaves the curvature free there on
+    /// purpose, since the faces that meet at the corner ask two. A corner is where the loop
+    /// turns by more than a degree, so a run may be several edges.
     pub curvature: f64,
     /// The curvature tolerance (1/mm); infinite where G2 was not asked, which asks no
     /// curvature.
@@ -307,8 +314,9 @@ pub enum Continuity {
     G1,
     /// The pin's matched fill: one height field G1 and G2 to each neighbour at its stations,
     /// clear of the loop's corners, within stated tolerances; else refused. Where the general
-    /// fill takes the loop instead ([`Fill::Iso`]: a crown, or points it holds), `jumps[2]`
-    /// is read at its stations and reported in [`Hole::iso`] (sampled, `Owed::IsoOrderJump`).
+    /// fill takes the loop instead ([`Fill::Iso`]: a round rim, walls square to the loop's
+    /// plane, a crown, or points it holds), `jumps[2]` is read at its stations and reported in
+    /// [`Hole::iso`] (sampled, `Owed::IsoOrderJump`).
     G2,
     /// The curvature's rate of change too: the pin's general fill, each neighbour's height
     /// jet to order three held best-effort at its stations, as tightly as the finest space
@@ -1062,9 +1070,11 @@ struct Placed {
     matched: Option<Matched>,
     /// An isoparametric fill's figures.
     iso: Option<IsoAchieved>,
-    /// What the patch's faces owe beyond its fill's own: on a plain G0 loop off a plane (not
-    /// Coons), [`Owed::HeightFieldRoute`] for the sampled route decision, and
-    /// [`Owed::PinRetry`] where the n-sided patch was made after the height field refused
+    /// What the patch's faces owe beyond its fill's own: on a plain G0 loop off a plane read
+    /// for the height field (any but four convex sides [`takes_coons`] gives a Coons patch at
+    /// once), [`Owed::HeightFieldRoute`] for the sampled route decision, whichever patch it
+    /// led to, and [`Owed::PinRetry`] where the patch, Coons on four convex sides and n-sided
+    /// on others, was made after the height field refused
     /// (the pin's `patch_loop` fallback to its general fill, RD88); on an isoparametric fill
     /// asked G2, G3 or G4, [`Owed::IsoOrderJump`] for its seams' order-k jumps.
     owed: Vec<Owed>,
@@ -1204,10 +1214,12 @@ fn chain(runs: &[Run], set: &[usize]) -> Result<Vec<Run>, PatchCause> {
     Ok(out)
 }
 
-/// A pcurve writer's failure on `edges`' hole: the stop's, or the hole's.
+/// A pcurve writer's failure on `edges`' hole: the stop's, the budget's, or the hole's.
 fn pcurve_fail(stop: &Stop, edges: &[EdgeId], cause: scx_brep::PcurveWriteError) -> Fail {
     if stop.is_set() {
         Fail::Error(RepairError::Cancelled)
+    } else if cause.kind() == ErrorKind::Exhausted {
+        Fail::Error(RepairError::Exhausted { item: 0, work: 0 })
     } else {
         Fail::Item(PatchCause::Pcurve {
             edges: edges.to_vec(),
@@ -1347,18 +1359,23 @@ fn place(
         .ok()
         .filter(|_| plain && convex_corners(&sides));
     // Any other plain G0 loop (no points, no crown: both taken above) that stands as a height
-    // field over its plane is that field, the pin's `fill::fill_loop` (row PF3248); the
-    // n-sided patch below only where it does not, decided before any fill.
+    // field over its plane is that field, the pin's `fill::fill_loop` (row PF3248), and so are
+    // four convex sides a Coons patch does not suit ([`takes_coons`], row PF9354) and whose
+    // course the field's stations show ([`stations_see`]). Below, only
+    // where it does not (half a round post's side, whose Coons patch is the side itself), the
+    // Coons patch on four convex sides and the n-sided patch on others, decided before any fill.
     // Owed::PinRetry, the pin's own retry (`kernel::fill::patch_loop`): a loop that passes the height-field
     // test but whose field misses the loop at every grid (MatchShort, a steep rim), or is
-    // found no height field at a denser round (NotHeightField), takes the n-sided patch, the
-    // stand-in for the pin's `general_fill` (`Err(SplineError::Unsupported(_)) if crown ==
+    // found no height field at a denser round (NotHeightField), takes the patch below, the
+    // Coons patch or the stand-in for the pin's `general_fill` (`Err(SplineError::Unsupported(_)) if crown ==
     // 0.0`), owing Owed::PinRetry on its faces (RD88, removal PF3278). Nothing is drafted before the fill
     // refuses, so the patch starts from the same draft.
-    // sampled: the route (height field or n-sided patch) is the height-field test's answer at
-    // its stations (Owed::HeightFieldRoute), owed by either patch.
+    // sampled: the route (height field, or the Coons or n-sided patch) is the height-field
+    // test's answer at its stations (Owed::HeightFieldRoute), owed by whichever is made.
     let mut owed = Vec::new();
-    if plain && four.is_none() {
+    let coons_at_once =
+        four.is_some() && (takes_coons(&sides) || !stations_see(&sides, fill_tolerance(body)));
+    if plain && !coons_at_once {
         owed.push(Owed::HeightFieldRoute);
         match place_matched(body, t, runs, face_sides, asked, doc, budget, stop) {
             Ok(Some(mut placed)) => {
@@ -1374,6 +1391,8 @@ fn place(
                     ),
                 ..
             })) => owed.insert(0, Owed::PinRetry),
+            // A field no grid of which holds the loop between its stations (OffFill) is refused:
+            // the pin has no such refusal, so none of its retries follows one.
             Err(e) => return Err(e),
         }
     }
@@ -1457,6 +1476,8 @@ struct MatchSide<'a> {
 struct FaceAcross<'a> {
     surface: &'a Surface,
     pcurve: &'a Curve2,
+    /// The whole edge's interval: a side may be cut from a part of it.
+    over: Extent1d,
     fin: Sense,
     /// G2: the face's normal curvature is asked too.
     bend: bool,
@@ -1504,6 +1525,7 @@ impl<'a> MatchSide<'a> {
             across: self.across.as_ref().map(|f| FaceAcross {
                 surface: f.surface,
                 pcurve: f.pcurve,
+                over: f.over,
                 fin: f.fin,
                 bend: f.bend,
                 jet: f.jet,
@@ -1536,55 +1558,65 @@ impl<'a> MatchSide<'a> {
         d.normalized().map(UnitVec3::as_vec)
     }
 
-    /// The station at `t`: the point and what the face across asks (G1, G2), and, for the
-    /// largest curvature beside the loop, the face's largest principal curvature there (0
-    /// where G2 is not asked).
-    fn station(&self, t: f64, corner: bool) -> Option<(MatchedStation, f64)> {
+    /// The station at `t` of side `k`: the point and what the face across asks (G1, G2), and,
+    /// for the largest curvature beside the loop, the face's largest principal curvature there
+    /// (0 where G2 is not asked).
+    ///
+    /// The face is read on its own side of the edge ([`KeptSide`]): where it ends at a knot of
+    /// its surface, the piece past that is no part of it (issue #1479).
+    fn station(
+        &self,
+        k: usize,
+        t: f64,
+        corner: bool,
+    ) -> Result<(MatchedStation, f64), PatchRefusal> {
         let s = self.at(t);
-        let side = self.side(s);
         let point = self.curve.point(s);
-        let Some(face) = &self.across else {
-            let station = MatchedStation {
-                point,
-                across: None,
-                corner,
-                clash: false,
-            };
-            return Some((station, 0.0));
+        let mut station = MatchedStation {
+            point,
+            across: None,
+            corner,
+            clash: false,
         };
-        let uv = face.pcurve.point(s);
-        let sides = [Approach::Above; 2];
-        let normal = face.surface.normal(uv, sides)?.as_vec();
+        let Some(face) = &self.across else {
+            return Ok((station, 0.0));
+        };
+        let most = face.jet.unwrap_or(if face.bend { 2 } else { 1 });
+        let (surface, uv) = (face.surface, face.pcurve.point(s));
+        let own = KeptSide::at(surface, face.pcurve, face.over, face.fin, s, most)
+            .map_err(|_| PatchRefusal::NoSide { curve: k })?;
         // The face's boundary runs the edge by its use's sense, counter-clockwise about the
         // face's front: away from the face is the boundary's right, `boundary x normal`.
-        let along = self.curve.jet::<1>(s, side).d[0] * face.fin.sign();
-        let leave = along.cross(normal).normalized()?.as_vec();
-        let (bend, largest) = if face.bend {
-            let b = face.surface.normal_curvature(uv, sides, leave)?;
-            (Some(b.along), b.largest)
-        } else {
-            (None, 0.0)
+        let along = self.curve.jet::<1>(s, self.side(s)).d[0] * face.fin.sign();
+        let sides = own
+            .sides_across(surface, uv, along)
+            .map_err(|_| PatchRefusal::NoSide { curve: k })?;
+        let read = || {
+            let normal = surface.normal(uv, sides)?.as_vec();
+            let leave = along.cross(normal).normalized()?.as_vec();
+            let (bend, largest) = if face.bend {
+                let b = surface.normal_curvature(uv, sides, leave)?;
+                (Some(b.along), b.largest)
+            } else {
+                (None, 0.0)
+            };
+            // The face as a height over its tangent plane to the order asked (the pin's
+            // `Beside::across`, `surface_jet` for a G2 to G4 edge of its general fill).
+            let jet = match face.jet {
+                Some(order) => Some(surface_jet(surface, uv, sides, normal, leave, order)?),
+                None => None,
+            };
+            let across = MatchedAcross {
+                leave,
+                normal,
+                bend,
+                jet,
+            };
+            Some((across, largest))
         };
-        // The face as a height over its tangent plane to the order asked (the pin's
-        // `Beside::across`, `surface_jet` for a G2 to G4 edge of its general fill).
-        let jet = match face.jet {
-            Some(order) => Some(surface_jet(face.surface, uv, sides, normal, leave, order)?),
-            None => None,
-        };
-        Some((
-            MatchedStation {
-                point,
-                across: Some(MatchedAcross {
-                    leave,
-                    normal,
-                    bend,
-                    jet,
-                }),
-                corner,
-                clash: false,
-            },
-            largest,
-        ))
+        let (across, largest) = read().ok_or(PatchRefusal::Neighbour(k))?;
+        station.across = Some(across);
+        Ok((station, largest))
     }
 }
 
@@ -1605,6 +1637,62 @@ fn corners(sides: &[MatchSide<'_>]) -> Result<Vec<bool>, Fail> {
     Ok(corner)
 }
 
+/// What rounding may turn or lift a flat wall by, as a share of the loop's size.
+const FLAT: f64 = 1e-9;
+
+/// Whether the loop and the faces across it appear flat in one plane at the stations, eight a
+/// side, to rounding ([`FLAT`]). It shows no planarity; it picks a route only, and what the fill
+/// meets is measured on the fill. `pay` is asked before each side is read, and nothing past the
+/// first normal that differs is read.
+fn appears_flat(
+    sides: usize,
+    stations: &mut scx_make::MatchedStationsFn<'_>,
+    pay: &mut dyn FnMut(usize) -> Result<(), PatchError>,
+) -> Result<bool, PatchError> {
+    let ts = [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
+    let mut first = None;
+    let (mut size, mut height) = (0.0_f64, 0.0_f64);
+    for k in 0..sides {
+        pay(ts.len())?;
+        for s in stations(k, &ts)? {
+            let Some(across) = s.across else {
+                return Ok(false);
+            };
+            let (from, up) = *first.get_or_insert((s.point, across.normal));
+            let turned = across.normal.cross(up).length();
+            if turned.is_nan() || turned > FLAT {
+                return Ok(false);
+            }
+            size = size.max(s.point.distance(from));
+            height = height.max((s.point - from).dot(up).abs());
+        }
+    }
+    Ok(height <= FLAT * size)
+}
+
+/// Where the four sides of a ring fill start on the loop, for a loop of fewer than three
+/// corners. One with more has no ring, and nothing of it is read. `pay` is asked once, for the
+/// chords of every edge, before any is read.
+fn ring_of(
+    sides: &[MatchSide<'_>],
+    corner: &[bool],
+    pay: &mut dyn FnMut(usize) -> Result<(), PatchError>,
+) -> Result<Option<[RingBreak; 4]>, PatchError> {
+    if corner.iter().filter(|c| **c).count() >= 3 {
+        return Ok(None);
+    }
+    pay(sides.len() * scx_make::RING_LENGTH_SAMPLES)?;
+    let edges: Vec<RingEdge<'_>> = sides
+        .iter()
+        .map(|s| RingEdge {
+            curve: s.curve,
+            interval: s.interval,
+            sense: s.sense,
+        })
+        .collect();
+    Ok(ring_breaks(&edges, corner))
+}
+
 /// The hole filled by the pin's matched fill (`fill::matched_patch` over
 /// `fill_matched::fill_matched`): one height field over the loop's plane, through `points`
 /// (row PF1797), meeting the faces round it as `continuity` asks: G1 within
@@ -1614,9 +1702,9 @@ fn corners(sides: &[MatchSide<'_>]) -> Result<Vec<bool>, Fail> {
 /// projection, which must stay within that tolerance ([`PatchCause::OffFill`]). Anything the
 /// fill cannot meet is refused as [`PatchCause::Patch`]. On failure `t` is left part-edited.
 ///
-/// Short of G2 (G1 asked, row PF1792, or G0 through points), only where the loop stands as a
-/// height field over its plane ([`scx_make::stands_as_height_field`], decided before the
-/// fill); where it does not, the pin's isoparametric fill ([`scx_make::iso_fill`], PF1799
+/// Only where the loop has three corners or more, or at G1 with no points or crown appears
+/// flat in its walls' own plane (G1, G2; row PF3321), and stands as a height field over its
+/// plane ([`scx_make::stands_as_height_field`], decided before the fill); where it does not, the pin's isoparametric fill ([`scx_make::iso_fill`], PF1799
 /// through points, PF1910 at G1 without) on a loop it lays out (three or more corners, its
 /// sides running corner to corner over one edge or several, or a loop of fewer than three
 /// corners in four pieces), else `None`, for the caller's tangent n-sided patch or refusal.
@@ -1649,6 +1737,14 @@ fn place_matched(
     // A crown beside a G1 or G2 side is the general fill's; at G0 the height field's.
     let crowned = crown != 0.0 && continuity != Continuity::G0;
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
+    // G1 and G2 with no crown: as many sides as the matched fill reads, whichever fill is taken.
+    let held = matches!(continuity, Continuity::G1 | Continuity::G2);
+    if held && !crowned && runs.len() > scx_make::MAX_MATCHED_SIDES {
+        return Err(Fail::Item(PatchCause::Patch {
+            edges,
+            cause: PatchError::Refused(PatchRefusal::Count { given: runs.len() }),
+        }));
+    }
     let zone = doc.resolution().zone();
     let mut sides = Vec::with_capacity(runs.len());
     // The fill's distance tolerance, the pin's `face_tolerance`: 1e-6 of the body's size, at
@@ -1680,6 +1776,7 @@ fn place_matched(
             Some(FaceAcross {
                 surface: face.surface(),
                 pcurve,
+                over: *interval,
                 fin: u.sense(),
                 bend: g2,
                 jet: None,
@@ -1694,22 +1791,22 @@ fn place_matched(
     }
     let n = sides.len();
     let corner = corners(&sides)?;
-    let no_station = |k: usize| {
+    let no_station = |refusal: PatchRefusal| {
         Fail::Item(PatchCause::Patch {
             edges: edges.clone(),
-            cause: PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)),
+            cause: PatchError::Refused(refusal),
         })
     };
     let mut stations = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
         let side = sides
             .get(k)
-            .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))?;
+            .ok_or(PatchError::Refused(PatchRefusal::Neighbour(k)))?;
         ts.iter()
             .map(|&t| {
                 let at_corner = t == 0.0 && corner.get(k).copied().unwrap_or(false);
-                side.station(t, at_corner)
+                side.station(k, t, at_corner)
                     .map(|s| s.0)
-                    .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))
+                    .map_err(PatchError::Refused)
             })
             .collect()
     };
@@ -1750,15 +1847,40 @@ fn place_matched(
     if plain && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))? {
         return Ok(None);
     }
+    let mut pay = |units: usize| {
+        stop.check().map_err(|_| PatchError::Stopped)?;
+        budget.charge(units as u64).map_err(PatchError::Exhausted)
+    };
+    // What the general fill takes whatever the loop is; the walls are not read for it.
+    let decided = crowned || past_g2 || g0_points;
+    // G1 and G2 on a loop of fewer than three corners (a tube's or a cone's rim): the ring,
+    // whichever way its walls lean, as the pin's `patch_edges_report` (row PF3321). A height
+    // field that leaves a steep wall along it overshoots: over a cone's rim of radius 10 whose
+    // wall leans 1 in 10 it rose 50 mm and held 7,961 mm3, where the ring rises 5 and holds
+    // 1,228. At G1 a rim that appears flat in its walls' plane (a disc missing from a plate) is
+    // no cap: the height field over it is that plane, one face.
+    // perf: up to eight stations a side at G1, paid (PF3321).
+    let round = held && !decided && corner.iter().filter(|c| **c).count() < 3;
+    let ring_at_once = round
+        && (g2
+            || !points.is_empty()
+            || !appears_flat(n, &mut stations, &mut pay).map_err(|e| failed(e, edges.clone()))?);
+    let general = !plain
+        && (decided
+            || ring_at_once
+            || !if g2 {
+                // perf: a round of stations read once more at G2, paid (PF3321)
+                let mut paid = |k: usize, ts: &[f64]| {
+                    pay(ts.len())?;
+                    stations(k, ts)
+                };
+                stands_as_height_field(n, &mut paid)
+            } else {
+                stands_as_height_field(n, &mut stations)
+            }
+            .map_err(|e| failed(e, edges.clone()))?);
     'general: {
-        if plain
-            || !(crowned
-                || past_g2
-                || g0_points
-                || ((!g2 || !points.is_empty())
-                    && !stands_as_height_field(n, &mut stations)
-                        .map_err(|e| failed(e, edges.clone()))?))
-        {
+        if !general {
             break 'general;
         }
         // Through points, or at G1 (PF1910), on a loop no height field takes: the pin's
@@ -1781,15 +1903,7 @@ fn place_matched(
         // length (the pin's `ring_sides`, #27981). Each edge is cut where a side starts inside
         // it, on its own knots where they are near: a cut at a quarter of its parameter left a
         // sliver of a span beside a knot, and equations no solve could take (row PF7479).
-        let edges_of: Vec<RingEdge<'_>> = sides
-            .iter()
-            .map(|s| RingEdge {
-                curve: s.curve,
-                interval: s.interval,
-                sense: s.sense,
-            })
-            .collect();
-        let breaks = ring_breaks(&edges_of, &corner);
+        let breaks = ring_of(&sides, &corner, &mut pay).map_err(|e| failed(e, edges.clone()))?;
         let mut pieces = Vec::with_capacity(n + 4);
         // The edge each piece is cut from, and the piece each of the ring's sides starts at.
         let mut per_edge = Vec::with_capacity(n);
@@ -1823,10 +1937,11 @@ fn place_matched(
         let piece_corner = corners(&pieces)?;
         let Some(layout) = IsoLayout::of(&piece_corner, ring) else {
             // A crown or points have no other fill: the general fill's refusal of the layout.
-            // A plain G1 loop with no layout here (fewer than three corners, not four
-            // edges) is the caller's tangent n-sided patch, chosen from the corners before
-            // any fill (the pin refuses such a loop: `iso_fill`'s "fewer than three corners").
-            if crowned || past_g2 {
+            // So has G2 on a loop no height field takes. A plain G1 loop with no layout here
+            // (fewer than three corners, not four edges) is the caller's tangent n-sided patch,
+            // chosen from the corners before any fill (the pin refuses such a loop:
+            // `iso_fill`'s "fewer than three corners").
+            if crowned || past_g2 || g2 {
                 return Err(Fail::Item(PatchCause::Patch {
                     edges,
                     cause: PatchError::Unsupported(scx_make::PatchUnsupported::IsoLayout {
@@ -1848,13 +1963,13 @@ fn place_matched(
             |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
                 let side = pieces
                     .get(k)
-                    .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))?;
+                    .ok_or(PatchError::Refused(PatchRefusal::Neighbour(k)))?;
                 ts.iter()
                     .map(|&t| {
                         let at_corner = t == 0.0 && piece_corner.get(k).copied().unwrap_or(false);
-                        side.station(t, at_corner)
+                        side.station(k, t, at_corner)
                             .map(|s| s.0)
-                            .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))
+                            .map_err(PatchError::Refused)
                     })
                     .collect()
             };
@@ -1943,8 +2058,8 @@ fn place_matched(
     for (k, side) in sides.iter().enumerate().filter(|_| g2) {
         for i in 0..16 {
             let (_, l) = side
-                .station(f64::from(i) / 16.0, false)
-                .ok_or_else(|| no_station(k))?;
+                .station(k, f64::from(i) / 16.0, false)
+                .map_err(&no_station)?;
             largest = largest.max(l);
         }
     }
@@ -1953,7 +2068,7 @@ fn place_matched(
         // tolerance is a share of a round's).
         return Err(Fail::Item(PatchCause::Patch {
             edges,
-            cause: PatchError::Refused(scx_make::PatchRefusal::MatchSpec),
+            cause: PatchError::Refused(PatchRefusal::MatchSpec),
         }));
     }
     let spec = MatchedSpec {
@@ -1968,16 +2083,33 @@ fn place_matched(
         points,
         crown,
     };
-    let fill = fill_matched(n, &mut stations, &spec, budget, stop)
-        .map_err(|e| failed(e, edges.clone()))?;
-    let field = Field {
-        surface: fill.surface,
+    // A grid is taken where each edge's certified gap on it is within the tolerance: its
+    // stations alone miss what the field does between them (a slot across a hollow top met
+    // 1.09e-5 at each and stood 1.12e-5 off between two), and the next grid holds it.
+    // perf: a fill is certified once per grid that meets its stations, one in most loops.
+    let field_of = |fill: &scx_make::MatchedFill| Field {
+        surface: fill.surface.clone(),
         origin: fill.origin,
         along: fill.axes[0],
         normal: fill.normal,
         counter_clockwise: fill.counter_clockwise,
     };
-    let (face, raised) = held_to_runs(body, t, runs, field, face_sides, tol, doc, budget, stop)?;
+    let mut on: Option<Result<OnRuns, Fail>> = None;
+    let mut held = |fill: &scx_make::MatchedFill, budget: &mut Budget, stop: &Stop| {
+        let got = gaps_on(body, runs, field_of(fill), tol, doc, budget, stop);
+        let off = matches!(got, Err(Fail::Item(PatchCause::OffFill { .. })));
+        on = Some(got);
+        Ok(!off)
+    };
+    let fill = fill_matched_held(n, &mut stations, &spec, &mut held, budget, stop);
+    let (fill, on) = match (fill, on) {
+        (Ok(fill), Some(Ok(on))) => (fill, on),
+        // Its own failure, or the last grid's gap where every grid past it fell short too.
+        (Ok(_) | Err(PatchError::Unsupported(_)), Some(Err(e))) => return Err(e),
+        (Err(e), _) => return Err(failed(e, edges)),
+        (Ok(_), None) => return Err(defect()),
+    };
+    let (face, raised) = held_to_runs(t, runs, on, face_sides, doc, budget, stop)?;
     Ok(Some(Placed {
         fill: Fill::Matched,
         faces: vec![face],
@@ -1999,6 +2131,19 @@ fn place_matched(
         iso: None,
         owed: Vec::new(),
     }))
+}
+
+/// Whether the bracket `reached` by a gap search that ended early for `why` may stand for the
+/// gap: ended by precision, any finite one; by the budget, one that tells which side of `limit`
+/// the gap is on.
+fn serves(reached: &Bracket, why: Short, limit: f64) -> bool {
+    let (low, high) = (reached.lower(), reached.upper());
+    high.is_finite()
+        && match why {
+            Short::Precision => true,
+            Short::Exhausted(_) => at_most(high, limit) || !at_most(low, limit),
+            _ => false,
+        }
 }
 
 /// Whether `x` is at or below `limit`; never for a NaN.
@@ -2105,6 +2250,10 @@ fn place_on(
     for p in projected {
         let need = p.gap.upper();
         if !at_most(need, on.within.mm()) {
+            if budget.used() > budget.limit() && at_most(p.gap.lower(), on.within.mm()) {
+                // The work ran out with the gap on either side of the allowance.
+                return Err(Fail::Error(RepairError::Exhausted { item: 0, work: 0 }));
+            }
             return Err(off(p.edge, need));
         }
         raise_to(t, Entity::Edge(p.edge), need, doc.resolution(), &mut raised)?;
@@ -2194,7 +2343,8 @@ fn place_dome(
         normal: made.normal,
         counter_clockwise: made.counter_clockwise,
     };
-    let (face, raised) = held_to_runs(body, t, runs, field, face_sides, tol, doc, budget, stop)?;
+    let on = gaps_on(body, runs, field, tol, doc, budget, stop)?;
+    let (face, raised) = held_to_runs(t, runs, on, face_sides, doc, budget, stop)?;
     Ok(Placed {
         fill: Fill::Dome,
         faces: vec![face],
@@ -2229,21 +2379,25 @@ struct Field {
     counter_clockwise: bool,
 }
 
-/// `field` as a face of `t` on the edges of `runs`: each edge's pcurve is its projection onto the
-/// field's plane, its gap on the field certified, at most `tol`, and the edge raised to it where
-/// it is past the edge's reach. Returns the face and the raises.
-#[allow(clippy::too_many_arguments)]
-fn held_to_runs(
+/// A field's surface as the face of a loop has it, and each run's use of it ([`gaps_on`]).
+struct OnRuns {
+    surface: Surface,
+    given: Vec<Given>,
+    /// Each run's certified gap on the surface.
+    gaps: Vec<f64>,
+}
+
+/// `field` against the edges of `runs`: each edge's pcurve is its projection onto the field's
+/// plane, its gap on the field certified. A gap past `tol` is [`PatchCause::OffFill`].
+fn gaps_on(
     body: &Brep,
-    t: &mut Draft,
     runs: &[Run],
     field: Field,
-    face_sides: [scx_brep::ShellId; 2],
     tol: f64,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(FaceId, Vec<Raise>), Fail> {
+) -> Result<OnRuns, Fail> {
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
     let zone = doc.resolution().zone();
     // The loop runs counter-clockwise about the face's front where it runs so about the
@@ -2269,7 +2423,7 @@ fn held_to_runs(
         .and_then(|f| Chart::new(f, Sense::Forward, ChartKind::Plane).ok())
         .ok_or_else(defect)?;
     let mut given = Vec::with_capacity(runs.len());
-    let mut raised = Vec::new();
+    let mut gaps = Vec::with_capacity(runs.len());
     for r in runs {
         let edge = body.edge(r.edge).ok_or_else(defect)?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -2290,12 +2444,17 @@ fn held_to_runs(
             stop,
         ) {
             Ok(g) => g,
-            // A search the cap or precision ended still leaves a certified bracket.
-            Err(GapError::Undecided {
-                reached,
-                why: Short::Exhausted(_) | Short::Precision,
-            }) if reached.upper().is_finite() => reached,
+            // A search the budget or precision ended still leaves a certified bracket, but one
+            // the budget left on either side of the tolerance is no miss of the fill's.
+            Err(GapError::Undecided { reached, why }) if serves(&reached, why, tol) => reached,
             Err(_) if stop.is_set() => return Err(Fail::Error(RepairError::Cancelled)),
+            // Out of work before the gap was known: that, not a fault of the fill.
+            Err(GapError::Undecided {
+                why: Short::Exhausted(_),
+                ..
+            }) => {
+                return Err(Fail::Error(RepairError::Exhausted { item: 0, work: 0 }));
+            }
             Err(_) => return Err(defect()),
         };
         let need = gap.upper();
@@ -2314,6 +2473,34 @@ fn held_to_runs(
             interval: *interval,
             bound: certified_gap(need),
         });
+        gaps.push(need);
+    }
+    Ok(OnRuns {
+        surface,
+        given,
+        gaps,
+    })
+}
+
+/// The surface of `on` as a face of `t` on the edges of `runs`, each edge raised to its gap
+/// where that is past the edge's reach. Returns the face and the raises.
+fn held_to_runs(
+    t: &mut Draft,
+    runs: &[Run],
+    on: OnRuns,
+    face_sides: [scx_brep::ShellId; 2],
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(FaceId, Vec<Raise>), Fail> {
+    let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
+    let OnRuns {
+        surface,
+        given,
+        gaps,
+    } = on;
+    let mut raised = Vec::new();
+    for (r, need) in runs.iter().zip(gaps) {
         raise_to(t, Entity::Edge(r.edge), need, doc.resolution(), &mut raised)?;
     }
     let seq = vec![runs.iter().map(|r| (r.edge, r.sense)).collect::<Vec<_>>()];
@@ -2582,7 +2769,9 @@ fn raise_to(
     if need <= before.length().mm() {
         return Ok(());
     }
-    let rec = crate::hold::measured(need).ok_or_else(defect)?;
+    let rec = Recorded::measured(Length::from_mm(need))
+        .map(std::sync::Arc::new)
+        .ok_or_else(defect)?;
     raised.push(Raise {
         entity,
         before,
@@ -2730,12 +2919,15 @@ fn join_in(
                 interval: *interval,
                 pcurve: pc,
             };
-            let (pcurve, gap) = rim::pcurve_on((r.edge, &curve, on), &side, uv, res, budget, stop)
-                .map_err(|off| match off {
-                    rim::Off::Stopped => Fail::Error(RepairError::Cancelled),
-                    rim::Off::Exhausted => Fail::Error(RepairError::Exhausted { item: 0, work: 0 }),
-                    rim::Off::Pcurve(cause) => pcurve_fail(stop, &edges, cause),
-                })?;
+            let (pcurve, gap) =
+                rim::pcurve_on((r.edge, &curve, on), &side, uv, s.within, res, budget, stop)
+                    .map_err(|off| match off {
+                        rim::Off::Stopped => Fail::Error(RepairError::Cancelled),
+                        rim::Off::Exhausted => {
+                            Fail::Error(RepairError::Exhausted { item: 0, work: 0 })
+                        }
+                        rim::Off::Pcurve(cause) => pcurve_fail(stop, &edges, cause),
+                    })?;
             if !at_most(gap, s.within) {
                 return Err(Fail::Item(PatchCause::OffFill {
                     edges,
@@ -2818,6 +3010,206 @@ fn join_in(
     })
 }
 
+/// Whether a Coons patch suits the loop of four sides whose corners are convex
+/// ([`convex_corners`]): it takes its shape from the sides' own derivatives, where the height
+/// field reads their points alone. Where it does not, a loop that stands as a height field is
+/// that field; one that does not, or whose stations every grid of the field misses, is a Coons
+/// patch still.
+///
+/// - At a corner its two partials are the two sides' tangents. Where a side runs on into the
+///   next (a slot's half circle into its straight side) they lie on one line, and the patch
+///   has no normal there; where the loop turns back the other way (an end wider than the
+///   slot) it folds across its rim. The points round such a corner still bound one height
+///   field, so the loop needs no corner to be filled. Every corner must turn the loop's way,
+///   seen on its plane, by more than [`CORNER_TURN_DEG`] and less than half a turn
+///   ([`Turn::Convex`]). A cusp, where the loop turns straight back, stays a Coons corner,
+///   refused by name ([`PatchCause::FlatCorner`]).
+/// - Its net holds the knots of both sides of a pair. Two traced intersection curves facing
+///   each other (the rims a slot's two ends cut in a hollow top) carry the same divisions a
+///   rounding apart, so the net had spans `7e-16` wide, a crease to the check at each. The
+///   field has no knot of theirs. Every side must be one piece ([`one_piece`]).
+///
+/// Elsewhere the loop is the pin's height field, as the pin fills every loop off a plane.
+///
+/// Both tests are choices of a fill, not of its shape: the two fills differ inside one rim, so
+/// a loop resized until a corner passes a degree, or a side given a knot that leaves its curve
+/// as it was, can change its fill and with it the patch's inside.
+fn takes_coons(sides: &[(&Curve, Extent1d, Sense)]) -> bool {
+    let run = |&(c, i, sense): &(&Curve, Extent1d, Sense), end: bool| {
+        let (s, from) = if end == (sense == Sense::Forward) {
+            (i.max(), Approach::Below)
+        } else {
+            (i.min(), Approach::Above)
+        };
+        (c.point(s), c.jet::<1>(s, from).d[0] * sense.sign())
+    };
+    let n = sides.len();
+    let corners: Vec<Point3> = sides.iter().map(|s| run(s, false).0).collect();
+    let Some(normal) = corner_normal(&corners).normalized().map(UnitVec3::as_vec) else {
+        return false;
+    };
+    let turns = (0..n).all(|k| {
+        let (Some(a), Some(b)) = (sides.get((k + n - 1) % n), sides.get(k)) else {
+            return false;
+        };
+        let on = |d: Vec3| (d - normal * d.dot(normal)).normalized();
+        let (Some(arrive), Some(leave)) = (on(run(a, true).1), on(run(b, false).1)) else {
+            return false;
+        };
+        matches!(
+            Turn::of(arrive.as_vec(), leave.as_vec(), normal),
+            Turn::Convex | Turn::Cusp
+        )
+    });
+    turns && sides.iter().all(|(c, i, _)| one_piece(c, *i))
+}
+
+/// The Newell normal of the polygon `corners`, not of unit length: the sum of the cross
+/// products of its corners, each read from the first. Read from the origin, the products of a
+/// loop far from it round the normal away (a 10 mm loop at `2^29` had its turned by 11
+/// degrees), and the loop's reading would change where the body is moved.
+fn corner_normal(corners: &[Point3]) -> Vec3 {
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let Some(&first) = corners.first() else {
+        return zero;
+    };
+    let next = corners.iter().cycle().skip(1);
+    corners
+        .iter()
+        .zip(next)
+        .fold(zero, |sum, (&a, &b)| sum + (a - first).cross(b - first))
+}
+
+/// How a loop turns at a corner, seen on its plane ([`Turn::of`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Turn {
+    /// The loop's way, by more than [`CORNER_TURN_DEG`] and less than half a turn.
+    Convex,
+    /// By at most [`CORNER_TURN_DEG`] either way: the sides run on into each other.
+    On,
+    /// The other way, by more than [`CORNER_TURN_DEG`] and less than half a turn.
+    Reflex,
+    /// Straight back, by half a turn to the rounding of the two tangents.
+    Cusp,
+}
+
+impl Turn {
+    /// The turn from the unit tangent `arrive` to the unit tangent `leave`, both on the plane
+    /// of the unit `normal`, about which the loop runs counter-clockwise.
+    fn of(arrive: Vec3, leave: Vec3, normal: Vec3) -> Self {
+        // The sine of a turn within the rounding of two unit vectors, their cross product and
+        // the normal: a turn this close to half a turn has no side to read.
+        const ROUNDING: f64 = 64.0 * f64::EPSILON;
+        let sine = arrive.cross(leave).dot(normal);
+        let back = arrive.dot(leave) < 0.0;
+        let least = if back {
+            ROUNDING
+        } else {
+            scx_num::fmath::sin(CORNER_TURN_DEG.to_radians())
+        };
+        if sine > least {
+            Self::Convex
+        } else if sine < -least {
+            Self::Reflex
+        } else if back {
+            Self::Cusp
+        } else {
+            Self::On
+        }
+    }
+}
+
+/// Whether the height field's first stations ([`FIRST_SIDE_STATIONS`]) show the course of every
+/// side to `tol`: between two of them the side stays by its chord as the stations beside say
+/// it does. The field knows a side by its stations alone. A bump narrower than their step is
+/// nowhere on its first grids, which run straight under it, and is past the finest too, so
+/// four convex sides with one are a Coons patch, which carries the sides' own curves, chosen
+/// here before any grid is tried.
+///
+/// - What the stations say: how far each stands off the chord of its two neighbours. On a
+///   side bending evenly that is four times its rise over the chord of one step, so a side
+///   is let rise by the whole of it, the larger at a step's two ends. A side running on from
+///   straight to round, or bending over, is well within.
+/// - What the side does: an estimate from above, the largest distance of its control points over the step
+///   from that chord (it lies in their hull; weights positive).
+///
+/// Lines and conics bend evenly and have nothing between stations. A piece that cannot be cut
+/// out is left to the field, as a loop of any other shape is.
+fn stations_see(sides: &[(&Curve, Extent1d, Sense)], tol: f64) -> bool {
+    sides.iter().all(|(c, i, _)| match c {
+        Curve::Nurbs(_) => rises_unseen(c, *i).is_none_or(|by| by <= tol),
+        _ => true,
+    })
+}
+
+/// An estimate, to select the fill by, of the most by which `curve` over a step between two of its
+/// stations rises off the step's chord past what the stations beside say ([`stations_see`]), in
+/// mm; `None` where a step cannot be cut out of it. In exact arithmetic the control points of a
+/// piece of positive weights bound it from above; the cut and the distances here are rounded, so
+/// this certifies nothing about `curve`.
+fn rises_unseen(curve: &Curve, over: Extent1d) -> Option<f64> {
+    let count = FIRST_SIDE_STATIONS;
+    #[allow(clippy::cast_precision_loss)]
+    let at = |k: usize| {
+        if k == count {
+            over.max()
+        } else {
+            over.min() + (over.max() - over.min()) * (k as f64 / count as f64)
+        }
+    };
+    let stations: Vec<Point3> = (0..=count).map(|k| curve.point(at(k))).collect();
+    // How far each station stands off its neighbours' chord; the side's two ends have one.
+    let mut stands = vec![0.0f64];
+    stands.extend(stations.windows(3).filter_map(|w| match w {
+        [a, p, b] => Some(off_chord(*p, *a, *b)),
+        _ => None,
+    }));
+    stands.push(0.0);
+    let mut most = 0.0f64;
+    for (k, (ends, says)) in stations.windows(2).zip(stands.windows(2)).enumerate() {
+        let (&[a, b], &[before, after]) = (ends, says) else {
+            return None;
+        };
+        let Ok(Curve::Nurbs(step)) = curve.restrict(Extent1d::new(at(k), at(k + 1))?) else {
+            return None;
+        };
+        if step.weights().is_some_and(|w| w.iter().any(|&w| w <= 0.0)) {
+            return None;
+        }
+        let rise = step
+            .points()
+            .iter()
+            .map(|p| off_chord(Point3::from_array(*p), a, b))
+            .fold(0.0, f64::max);
+        most = most.max(rise - before.max(after));
+    }
+    Some(most)
+}
+
+/// The distance of `p` from the segment `a` to `b`.
+fn off_chord(p: Point3, a: Point3, b: Point3) -> f64 {
+    let (d, v) = (b - a, p - a);
+    let along = d.dot(d);
+    let t = if along > 0.0 {
+        (v.dot(d) / along).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (v - d * t).length()
+}
+
+/// Whether `curve` is one piece over `within`: a NURBS curve with no knot inside it, or any
+/// other curve.
+fn one_piece(curve: &Curve, within: Extent1d) -> bool {
+    match curve {
+        Curve::Nurbs(c) => !c
+            .knots()
+            .iter()
+            .any(|&x| x > within.min() && x < within.max()),
+        _ => true,
+    }
+}
+
 /// Whether the loop's corners (each side's start, run in its sense) turn one way about their
 /// Newell normal, each turn's sign proved in intervals: a convex polygon. A Coons patch
 /// blends its corners bilinearly, and the bilinear map of a quadrilateral is one to one only
@@ -2833,13 +3225,7 @@ fn convex_corners(sides: &[(&Curve, Extent1d, Sense)]) -> bool {
         .collect();
     let n = corners.len();
     let at = |k: usize| corners.get(k % n).copied();
-    let mut normal = Vec3::new(0.0, 0.0, 0.0);
-    for k in 0..n {
-        let (Some(a), Some(b)) = (at(k), at(k + 1)) else {
-            return false;
-        };
-        normal += Vec3::from(a.to_array()).cross(Vec3::from(b.to_array()));
-    }
+    let normal = corner_normal(&corners);
     // Each turn's sign is proved in intervals (EC2b): a turn within rounding of straight is
     // not convex, and the four-sided loop takes the n-sided patch, which does not fold.
     let ivl = |p: Point3| [p.x, p.y, p.z].map(Ivl::from);
@@ -3049,6 +3435,8 @@ fn neighbour_joins(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
@@ -3139,5 +3527,214 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A straight side from `a` to `b`, one span on `[0, 1]`.
+    fn straight(a: Point3, b: Point3) -> Curve {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![a.to_array(), b.to_array()];
+        Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+    }
+
+    /// The loop of `(0, 0, 0)`, `(10, 0, 0)`, `(10, 10, 2)`, `(0, 10, 2)`, moved by `by` along
+    /// each axis: straight sides, but the second a cubic Bezier leaving its corner towards
+    /// `leave` (its second control point).
+    fn bent(leave: [f64; 3], by: f64) -> [Curve; 4] {
+        let p = |[x, y, z]: [f64; 3]| Point3::new(x + by, y + by, z + by);
+        let [a, b] = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]].map(p);
+        let [c, d] = [[10.0, 10.0, 2.0], [0.0, 10.0, 2.0]].map(p);
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = [b, p(leave), p([10.0, 9.0, 2.0]), c].map(Point3::to_array);
+        let cubic = NurbsCurve::new(knots, net.to_vec(), None).unwrap();
+        [
+            straight(a, b),
+            Curve::Nurbs(cubic.into()),
+            straight(c, d),
+            straight(d, a),
+        ]
+    }
+
+    /// Whether a loop takes a Coons patch, and whether its corners are convex.
+    fn read(curves: &[Curve; 4]) -> (bool, bool) {
+        let on = Extent1d::new(0.0, 1.0).unwrap();
+        let sides: Vec<_> = curves.iter().map(|c| (c, on, Sense::Forward)).collect();
+        (takes_coons(&sides), convex_corners(&sides))
+    }
+
+    /// How a loop is filled does not hang on where it lies: the corner turns by 2.8 degrees
+    /// (sine 0.0490), and every coordinate moved by `2^29` leaves each difference exact.
+    #[test]
+    fn a_loop_far_from_the_origin_is_read_as_at_it() {
+        for by in [0.0, FAR_AWAY, -FAR_AWAY] {
+            assert_eq!(read(&bent([10.5, 0.0, 0.125], by)), (true, true), "{by}");
+        }
+    }
+
+    const FAR_AWAY: f64 = 536_870_912.0;
+
+    /// The bent side's corner turned by `degrees` on the loop's plane, whose normal is
+    /// `(0, -1, 5)` to its length: the first side arrives along x, `(0, 5, 1)` is a quarter
+    /// turn on.
+    fn turned(degrees: f64) -> [f64; 3] {
+        let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+        let across = s / 26.0f64.sqrt();
+        [10.0 + c, 5.0 * across, across]
+    }
+
+    /// A corner is one from a turn of a degree on, either side of it told apart.
+    #[test]
+    fn a_corner_turns_by_more_than_a_degree() {
+        for by in [0.0, FAR_AWAY] {
+            for (degrees, coons) in [
+                (0.0, false),
+                (0.99, false),
+                (1.01, true),
+                (90.0, true),
+                (-0.99, false),
+                (-1.01, false),
+                (-90.0, false),
+            ] {
+                let got = read(&bent(turned(degrees), by));
+                assert_eq!(got, (coons, true), "{degrees} degrees, {by}");
+            }
+        }
+    }
+
+    /// Up to half a turn a corner turns the loop's way, past it the other way, however near:
+    /// the sign is read, not a band about it. Straight back is neither, a cusp, which stays
+    /// with the Coons patch that refuses it by name.
+    #[test]
+    fn a_corner_near_a_reversal_is_read_by_its_side() {
+        // The bent side leaves below the first: a turn of -179.6 degrees (sine -0.00766).
+        let past = [9.5, -1.0 / 256.0, 0.0];
+        for by in [0.0, FAR_AWAY] {
+            assert_eq!(read(&bent(past, by)), (false, true), "{by}");
+        }
+        for off in [1.0, 0.5, 1e-3, 1e-9] {
+            assert!(read(&bent(turned(180.0 - off), 0.0)).0, "{off} short");
+            assert!(!read(&bent(turned(-180.0 + off), 0.0)).0, "{off} past");
+        }
+        assert!(read(&bent([9.5, 0.0, 0.0], 0.0)).0, "a cusp");
+        let (x, up) = (Vec3::X, Vec3::Z);
+        assert_eq!(Turn::of(x, x * -1.0, up), Turn::Cusp);
+        assert_eq!(Turn::of(x, x, up), Turn::On);
+        for (sine, want) in [(1e-9, Turn::Convex), (-1e-9, Turn::Reflex)] {
+            assert_eq!(Turn::of(x, Vec3::new(-1.0, sine, 0.0), up), want);
+        }
+    }
+
+    /// Stations of a round of `n` sides on the unit circle, the walls flat but the last one, which
+    /// leans by `lean`; `read` counts the stations given.
+    fn circle(
+        n: usize,
+        lean: f64,
+        read: &AtomicUsize,
+    ) -> impl FnMut(usize, &[f64]) -> Result<Vec<MatchedStation>, PatchError> {
+        move |k, ts| {
+            read.fetch_add(ts.len(), Relaxed);
+            let tilt = if k + 1 == n { lean } else { 0.0 };
+            Ok(ts
+                .iter()
+                .map(|t| {
+                    let a = core::f64::consts::TAU * (k as f64 + t) / n as f64;
+                    let out = Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.0);
+                    let (c, s) = (scx_num::fmath::cos(tilt), scx_num::fmath::sin(tilt));
+                    MatchedStation {
+                        point: Point3::new(out.x, out.y, 0.0),
+                        across: Some(MatchedAcross {
+                            leave: Vec3::new(-out.x * c, -out.y * c, s),
+                            normal: Vec3::new(out.x * s, out.y * s, c),
+                            bend: None,
+                            jet: None,
+                        }),
+                        corner: false,
+                        clash: false,
+                    }
+                })
+                .collect())
+        }
+    }
+
+    /// Every side of a finely divided rim is paid for before it is read, the last as the first:
+    /// a wall that leans there alone is found, a short grant and a stop end it unread.
+    #[test]
+    fn a_rim_s_flatness_is_paid_for_side_by_side() {
+        let (n, all) = (200, 200 * 8);
+        for (lean, want) in [(0.0, true), (1e-3, false)] {
+            let (read, mut paid) = (AtomicUsize::new(0), 0);
+            let got = appears_flat(n, &mut circle(n, lean, &read), &mut |u| {
+                assert_eq!(paid, read.load(Relaxed));
+                paid += u;
+                Ok(())
+            });
+            assert_eq!((got.unwrap(), read.load(Relaxed), paid), (want, all, all));
+        }
+        // one leaning wall all round tells on its first side
+        let read = AtomicUsize::new(0);
+        assert!(!appears_flat(1, &mut circle(1, 0.1, &read), &mut |_| Ok(())).unwrap());
+        assert_eq!(read.load(Relaxed), 8);
+        let short = PatchError::Exhausted(scx_num::budget::Exhausted { limit: 80 });
+        for (why, sides) in [(short, 10), (PatchError::Stopped, 3)] {
+            let read = AtomicUsize::new(0);
+            let mut left = sides;
+            let got = appears_flat(n, &mut circle(n, 0.0, &read), &mut |_| {
+                if left == 0 {
+                    return Err(why.clone());
+                }
+                left -= 1;
+                Ok(())
+            });
+            assert_eq!((got, read.load(Relaxed)), (Err(why), sides * 8));
+        }
+    }
+
+    /// The ring's chords are paid for before they are read, on an edge of many knots as on a
+    /// plain one; a square's four corners make no ring, and nothing is asked for.
+    #[test]
+    fn a_ring_s_chords_are_paid_for_and_a_square_has_none() {
+        // once round a circle of 10, near enough, in 4,000 knots
+        let count = 4_000_u32;
+        let mut knots = vec![0.0, 0.0];
+        knots.extend((1..count).map(|i| f64::from(i) / f64::from(count)));
+        knots.extend([1.0, 1.0]);
+        let points = (0..=count)
+            .map(|i| {
+                let a = core::f64::consts::TAU * f64::from(i % count) / f64::from(count);
+                [
+                    10.0 * scx_num::fmath::cos(a),
+                    10.0 * scx_num::fmath::sin(a),
+                    0.0,
+                ]
+            })
+            .collect();
+        let net = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        let dense = Curve::Nurbs(net.into());
+        let side = |curve| MatchSide {
+            curve,
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+            sense: Sense::Forward,
+            across: None,
+        };
+        let one = [side(&dense)];
+        let mut asked = Vec::new();
+        let got = ring_of(&one, &[false], &mut |u| {
+            asked.push(u);
+            Ok(())
+        });
+        let quarters = [0.0, 0.25, 0.5, 0.75];
+        assert_eq!(
+            got.unwrap().unwrap().map(|b| (b.edge, b.at)),
+            quarters.map(|f| (0, f))
+        );
+        assert_eq!(asked, [scx_make::RING_LENGTH_SAMPLES]);
+        let short = PatchError::Exhausted(scx_num::budget::Exhausted { limit: 63 });
+        for why in [short, PatchError::Stopped] {
+            let got = ring_of(&one, &[false], &mut |_| Err(why.clone()));
+            assert_eq!(got, Err(why));
+        }
+        let straight = line(0.0, &[]);
+        let square = [&straight; 4].map(side);
+        let got = ring_of(&square, &[true; 4], &mut |_| panic!("asked to pay"));
+        assert_eq!(got, Ok(None));
     }
 }

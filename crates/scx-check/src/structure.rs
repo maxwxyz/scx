@@ -3,7 +3,8 @@
 //! structure that neither `Draft::finish` nor the contract's other tests answer.
 //!
 //! - **Vertex manifoldness.** A vertex is manifold when the faces round it form one piece:
-//!   its *link* is connected. The link has a node for each end of an edge at the vertex
+//!   its *link* is connected ([`pinched`], kept in scx-brep, where the operations' warning asks
+//!   the same). The link has a node for each end of an edge at the vertex
 //!   (an edge, and which of its two ends) and an arc for each corner of a face there (a use
 //!   ending at the vertex, and the next use of its loop that is not a collapsed point, which
 //!   joins the two nodes the corner touches). One block's corner is a circle, a sheet's
@@ -23,8 +24,11 @@
 
 use std::collections::BTreeMap;
 
+use scx_base::union_find;
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, Fin, ShellId, Use, VertexId};
 use scx_num::frame::Sense;
+
+pub use scx_brep::{Pinch, pinched};
 
 /// What a body is made of, by the regions on the two sides of its faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,18 +57,6 @@ impl Class {
     }
 }
 
-/// A vertex whose link is in more than one piece.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Pinch {
-    /// The vertex.
-    pub vertex: VertexId,
-    /// The pieces its link falls into, at least two.
-    pub pieces: usize,
-}
-
-/// A node of a vertex's link: one end of an edge there (`0` is the edge's start).
-type Node = (EdgeId, u8);
-
 /// The end of the use's edge that the use starts at (`0`) or ends at (`1`), in the edge's own
 /// sense.
 const fn ends_at(sense: Sense, end_of_use: bool) -> u8 {
@@ -77,77 +69,6 @@ const fn ends_at(sense: Sense, end_of_use: bool) -> u8 {
 /// Whether the use is of a collapsed edge (a point).
 fn collapsed(u: Use<'_>) -> bool {
     matches!(u.edge().shape(), EdgeShape::Collapsed)
-}
-
-/// The vertices whose link is not connected, in id order. A vertex with no corner (a wire's
-/// or a lone one) is not examined.
-pub fn pinched(body: &Brep) -> Vec<Pinch> {
-    let mut arcs: BTreeMap<VertexId, Vec<(Node, Node)>> = BTreeMap::new();
-    for f in body.faces() {
-        for lp in f.loops() {
-            let uses: Vec<Use<'_>> = lp.uses().filter(|&u| !collapsed(u)).collect();
-            for (i, &u) in uses.iter().enumerate() {
-                // The next use that is not a point: collapsed uses sit at one vertex.
-                let Some(&next) = uses.get((i + 1) % uses.len()) else {
-                    continue;
-                };
-                arcs.entry(u.end().id()).or_default().push((
-                    (u.edge().id(), ends_at(u.sense(), true)),
-                    (next.edge().id(), ends_at(next.sense(), false)),
-                ));
-            }
-        }
-    }
-    let mut wires: BTreeMap<VertexId, Vec<Node>> = BTreeMap::new();
-    for s in body.shells() {
-        for e in s.wires() {
-            if matches!(e.shape(), EdgeShape::Collapsed) {
-                continue;
-            }
-            for (i, v) in e.ends().into_iter().enumerate() {
-                wires.entry(v).or_default().push((e.id(), u8::from(i == 1)));
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for (vertex, arcs) in arcs {
-        let mut nodes: Vec<Node> = arcs.iter().flat_map(|&(a, b)| [a, b]).collect();
-        nodes.extend(wires.get(&vertex).into_iter().flatten().copied());
-        nodes.sort_unstable();
-        nodes.dedup();
-        let at = |n: Node| nodes.binary_search(&n).unwrap_or(0);
-        let mut root: Vec<usize> = (0..nodes.len()).collect();
-        for &(a, b) in &arcs {
-            let (ra, rb) = (find(&mut root, at(a)), find(&mut root, at(b)));
-            if ra != rb
-                && let Some(slot) = root.get_mut(ra.max(rb))
-            {
-                *slot = ra.min(rb);
-            }
-        }
-        let pieces = (0..nodes.len())
-            .filter(|&i| find(&mut root, i) == i)
-            .count();
-        if pieces > 1 {
-            out.push(Pinch { vertex, pieces });
-        }
-    }
-    out
-}
-
-/// The union-find root of `i`, flattening the path.
-fn find(root: &mut [usize], mut i: usize) -> usize {
-    while let Some(&p) = root.get(i) {
-        if p == i {
-            break;
-        }
-        let up = root.get(p).copied().unwrap_or(p);
-        if let Some(slot) = root.get_mut(i) {
-            *slot = up;
-        }
-        i = up;
-    }
-    i
 }
 
 /// The body's [`Class`], and each shell of a solid region that has a face with a solid on its
@@ -277,10 +198,7 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
     }
     for at in copies.values() {
         if let [a, b] = at[..] {
-            let (ra, rb) = (find(&mut root, a), find(&mut root, b));
-            if let Some(slot) = root.get_mut(ra.max(rb)) {
-                *slot = ra.min(rb);
-            }
+            union_find::join(&mut root, a, b);
         }
     }
     let copy_of = |u: Use<'_>| {
@@ -296,7 +214,7 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
     );
     let mut arcs: BTreeMap<VertexId, Vec<(CopyEnd, CopyEnd)>> = BTreeMap::new();
     for (i, face) in body.faces().enumerate() {
-        let r = find(&mut root, i);
+        let r = union_find::root(&mut root, i);
         let add = |c: &mut Vec<usize>, k: usize| {
             if let Some(x) = c.get_mut(r) {
                 *x += k;
@@ -334,7 +252,7 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
         copies
             .get(&key)
             .and_then(|at| at.first())
-            .map(|&i| find(root, i))
+            .map(|&i| union_find::root(root, i))
     };
     for &key in copies.keys() {
         if let Some(r) = surface_of(key, &mut root)
@@ -350,13 +268,10 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
         let at = |n| nodes.binary_search(&n).unwrap_or(0);
         let mut link: Vec<usize> = (0..nodes.len()).collect();
         for &(a, b) in arcs {
-            let (ra, rb) = (find(&mut link, at(a)), find(&mut link, at(b)));
-            if let Some(slot) = link.get_mut(ra.max(rb)) {
-                *slot = ra.min(rb);
-            }
+            union_find::join(&mut link, at(a), at(b));
         }
         for (k, &(edge, c, _)) in nodes.iter().enumerate() {
-            if find(&mut link, k) == k
+            if union_find::root(&mut link, k) == k
                 && let Some(r) = surface_of((edge, c), &mut root)
                 && let Some(x) = v.get_mut(r)
             {
@@ -365,7 +280,7 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
         }
     }
     (0..n)
-        .filter(|&i| find(&mut root, i) == i && !bad.get(i).copied().unwrap_or(true))
+        .filter(|&i| union_find::root(&mut root, i) == i && !bad.get(i).copied().unwrap_or(true))
         .filter_map(|i| {
             let [vi, ei, fi, li] = [&v, &e, &f, &l].map(|c| c.get(i).copied().unwrap_or(0));
             let face = *faces.get(i)?;

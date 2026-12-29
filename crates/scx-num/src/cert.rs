@@ -683,6 +683,32 @@ pub struct Recorded {
 }
 
 impl Recorded {
+    /// A [`Basis::Measured`] record of `length`, or `None` when `length` is no valid
+    /// [`Accuracy`] (negative, NaN, or infinite).
+    #[must_use]
+    pub fn measured(length: Length) -> Option<Self> {
+        Accuracy::new(length).map(|acc| Self {
+            acc,
+            basis: Basis::Measured,
+        })
+    }
+
+    /// A [`Basis::Certified`] record of `bound` with [`Reads::NONE`], or `None` when `bound`
+    /// is no valid [`Accuracy`] (negative, NaN, or infinite).
+    #[inline]
+    #[must_use]
+    pub fn certified(claim: Claim, method: Method, bound: Length) -> Option<Self> {
+        Accuracy::new(bound).map(|acc| Self {
+            acc,
+            basis: Basis::Certified(Cert {
+                claim,
+                bound,
+                method,
+                reads: Reads::NONE,
+            }),
+        })
+    }
+
     /// The accuracy the record states, `None` where it states none and the entity lies within
     /// the body's resolution, as one with no record does: zero on a basis that owes (see the
     /// type).
@@ -962,5 +988,52 @@ mod tests {
             Owed::from_record_word("tangent_trace"),
             Some(Owed::TangentTrace)
         );
+    }
+
+    #[test]
+    fn recorded_measured_validates_length_and_sets_measured_basis() {
+        for mm in [0.0, 1.0e-6, 0.5, 12.25] {
+            let length = Length::from_mm(mm);
+            let rec = Recorded::measured(length).expect("non-negative finite length");
+            assert_eq!(rec.basis, Basis::Measured);
+            assert_eq!(rec.acc.length(), length);
+            assert_eq!(rec.stated(), Some(rec.acc));
+        }
+        for bad in [-1.0e-9, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(Recorded::measured(Length::from_mm(bad)), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn recorded_certified_validates_bound_and_preserves_fields() {
+        for (claim, method, mm) in [
+            (Claim::PcurveOnSurface, Method::Interval, 0.0),
+            (Claim::PcurveOnSurface, Method::Interval, -0.0),
+            (Claim::CurveOnSurfaces, Method::Bernstein, 1.0e-6),
+            (Claim::CurveOnSurfaces, Method::Taylor, 0.25),
+        ] {
+            let bound = Length::from_mm(mm);
+            let rec = Recorded::certified(claim, method, bound).expect("valid bound");
+            assert_eq!(rec.acc.length(), Length::from_mm(mm + 0.0));
+            assert_eq!(rec.stated(), Some(rec.acc));
+            let Basis::Certified(cert) = rec.basis else {
+                panic!("expected Basis::Certified, got {:?}", rec.basis);
+            };
+            assert_eq!(cert.claim, claim);
+            assert_eq!(cert.method, method);
+            assert_eq!(cert.bound.mm().to_bits(), bound.mm().to_bits());
+            assert_eq!(cert.reads, Reads::NONE);
+        }
+        for bad in [-1.0e-9, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                Recorded::certified(
+                    Claim::PcurveOnSurface,
+                    Method::Interval,
+                    Length::from_mm(bad)
+                ),
+                None,
+                "{bad}"
+            );
+        }
     }
 }

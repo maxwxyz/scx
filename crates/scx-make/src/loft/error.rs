@@ -6,6 +6,7 @@ use core::fmt;
 use scx_curve::{CurveError, PropertyError};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::NurbsSurfaceError;
 use scx_nurbs_surface::fit::SurfaceFitError;
@@ -73,6 +74,11 @@ impl DraftMiss {
     }
 }
 
+/// `x` to two figures, the nearest.
+pub(super) fn two_figures(x: f64) -> f64 {
+    format!("{x:.1e}").parse().unwrap_or(x)
+}
+
 /// What a [`LoftRefusal::WallsCross`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -85,6 +91,18 @@ pub enum Crossed {
     /// The whole wall, which runs through its own centre between two sections and back through
     /// it: a lobe between that no section asks for (PF7644).
     Centre,
+}
+
+/// An end angle to try for a loft refused as [`LoftRefusal::WallsCross`], everything else as asked
+/// (PF8730): a suggestion. The loft's skin at that angle was made, found regular and passed the
+/// screen for crossing walls, which leaves open what it cannot decide; no body was made. It was
+/// found by halving, so an angle nearer the one asked may do too.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Apart {
+    /// The end whose angle it is.
+    pub end: End,
+    /// The angle ([`Leave::angle`](super::Leave::angle), radians), between 0 and the one asked.
+    pub angle: f64,
 }
 
 /// Why the input of a loft is refused: the caller can change it.
@@ -364,6 +382,14 @@ pub enum LoftRefusal {
         /// Between which sections (`span` and `span + 1`).
         span: usize,
     },
+    /// The one rail of a loft comes to the loft's middle between two sections. The rail sizes the section
+    /// about that middle, so it would shrink to almost nothing there (PF11666).
+    RailMeetsMiddle {
+        /// Between which sections (`span` and `span + 1`).
+        span: usize,
+        /// The loft's middle there, in space.
+        place: Point3,
+    },
     /// Three or more rails along one line at a station: no plane to fit them in.
     RailsInLine {
         /// Between which sections.
@@ -497,9 +523,22 @@ pub enum LoftRefusal {
         at: [f64; 2],
         /// What crosses.
         how: Crossed,
+        /// An angle to try at one end, where a solid loft's ends ask for angles and one was found,
+        /// rounded toward 0 to two figures in degrees.
+        apart: Option<Apart>,
+    },
+    /// One part of the loft's skin goes through another, or through a part of its own wall, between
+    /// the sections: proved to stand out of it on both sides (PF10040).
+    PassesThrough {
+        /// About where, in space.
+        place: Point3,
+        /// By how much at least, in mm.
+        by: f64,
     },
     /// A section of a solid loft reaches an end section's plane inside that section, so the
-    /// wall would lie on the end face or go through it (PF3287).
+    /// wall would lie on the end face or go through it (PF3287). Or the two end sections' planes
+    /// meet in a line through the inside of both, so the end faces would go through each other
+    /// (issue #639).
     BackOnCap {
         /// The section that reaches the plane.
         section: usize,
@@ -746,13 +785,38 @@ pub enum LoftRefusal {
     },
     /// A rail held loft (guided, rails in space, two rails) with a rail span still not
     /// proved within the tolerance at [`MAX_WIRES`](super::MAX_WIRES) wires (the pin's
-    /// `RailPastStationCap`, PF1775): the tolerance asked, the largest bound the last skin
-    /// proved, and the wires used. No tolerance is loosened and no unproved loft returned.
+    /// `RailPastStationCap`, PF1775): the rail, the tolerance asked, the largest bound the last
+    /// skin proved, and the wires used. No tolerance is loosened and no unproved loft returned.
     RailPastStationCap {
+        /// The rail the bound is largest for.
+        rail: usize,
         /// The tolerance asked (mm).
         asked: f64,
         /// The largest bound proved on any span at the cap (mm).
         reached: f64,
+        /// The wires skinned.
+        wires: usize,
+    },
+    /// The one rail cuts a corner of the loft by a step the tolerance shows, or is not proved to hide
+    /// (`shown`), and the section there is on the step: neither of the step's two corners has a section
+    /// across it.
+    StepAtCorner {
+        /// The section on the step.
+        section: usize,
+        /// The step's length (mm).
+        long: f64,
+        /// Whether the step is proved to show: the corner is farther from the rail than the tolerance.
+        /// Else refused on doubt: it was not proved within the tolerance, nor past it.
+        shown: bool,
+    },
+    /// A loft that bends with its sections (PF11321) round so far a turn that
+    /// [`MAX_WIRES`](super::MAX_WIRES) wires are too few to follow it, though every rail is held
+    /// within the tolerance.
+    BendPastStationCap {
+        /// The first step between two sections, `span` and the next, that wants more wires.
+        span: usize,
+        /// The tolerance asked (mm).
+        asked: f64,
         /// The wires skinned.
         wires: usize,
     },
@@ -878,6 +942,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::EndNoDerivative { .. }) => "loft_end_no_derivative",
             Self::Refused(LoftRefusal::RailsMeet { .. }) => "loft_rails_meet",
             Self::Refused(LoftRefusal::Shrinks { .. }) => "loft_station_shrinks",
+            Self::Refused(LoftRefusal::RailMeetsMiddle { .. }) => "loft_rail_meets_middle",
             Self::Refused(LoftRefusal::RailsInLine { .. }) => "loft_rails_in_line",
             Self::Refused(LoftRefusal::RailsTooClose { .. }) => "loft_rails_too_close",
             Self::Refused(LoftRefusal::StationFolds { .. }) => "loft_station_folds",
@@ -898,6 +963,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Pinched { .. }) => "loft_pinched",
             Self::Refused(LoftRefusal::TurnsOver { .. }) => "loft_turns_over",
             Self::Refused(LoftRefusal::WallsCross { .. }) => "loft_walls_cross",
+            Self::Refused(LoftRefusal::PassesThrough { .. }) => "loft_passes_through",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
@@ -943,6 +1009,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::TooManyHoles { .. }) => "loft_too_many_holes",
             Self::Refused(LoftRefusal::HolesAmbiguous { .. }) => "loft_holes_ambiguous",
             Self::Refused(LoftRefusal::RailPastStationCap { .. }) => "loft_rail_past_station_cap",
+            Self::Refused(LoftRefusal::BendPastStationCap { .. }) => "loft_bend_past_station_cap",
+            Self::Refused(LoftRefusal::StepAtCorner { .. }) => "loft_step_at_corner",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Segment { .. } => "loft_segment_kind",
@@ -1150,6 +1218,18 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::RailsMeet { section }) => {
                 write!(f, "two rails meet section {section} at one point")
             }
+            Self::Refused(LoftRefusal::RailMeetsMiddle { span, place }) => {
+                f.write_str("the rail comes to the middle of the loft ")?;
+                match span.checked_add(1) {
+                    Some(next) => write!(f, "between sections {span} and {next}")?,
+                    None => write!(f, "after section {span}")?,
+                }
+                write!(
+                    f,
+                    ", near ({}, {}, {}): its section would shrink to almost nothing there",
+                    place.x, place.y, place.z
+                )
+            }
             Self::Refused(LoftRefusal::Shrinks { span }) => write!(
                 f,
                 "a station on span {span} would shrink to nothing: a rail through its middle, or two rails meeting"
@@ -1229,7 +1309,25 @@ impl fmt::Display for LoftError {
                 f,
                 "the loft would turn inside out between its sections, at v = {at}"
             ),
-            Self::Refused(LoftRefusal::WallsCross { at: [u, v], how }) => match how {
+            Self::Refused(LoftRefusal::PassesThrough { place, by }) => write!(
+                f,
+                "the loft passes through itself between sections, by {} mm at least, near ({}, {}, {})",
+                super::apart::rounded_in(*by),
+                place.x,
+                place.y,
+                place.z
+            ),
+            Self::Refused(LoftRefusal::WallsCross {
+                at: [u, v],
+                how: Crossed::Walls,
+                apart: Some(Apart { end, angle }),
+            }) => write!(
+                f,
+                "the loft walls cross between sections, near u = {u}, v = {v}: try {} degrees at the loft's {}",
+                two_figures(angle.to_degrees()),
+                end.name()
+            ),
+            Self::Refused(LoftRefusal::WallsCross { at: [u, v], how, .. }) => match how {
                 Crossed::Walls => write!(
                     f,
                     "the loft walls cross between sections, near u = {u}, v = {v}: where an end asks an angle or a strength, a smaller one may keep them apart"
@@ -1440,12 +1538,27 @@ impl fmt::Display for LoftError {
                 "the holes of loft section {section} cannot be paired by position: each hole needs one nearest match"
             ),
             Self::Refused(LoftRefusal::RailPastStationCap {
+                rail,
                 asked,
                 reached,
                 wires,
             }) => write!(
                 f,
-                "a rail is not held within {asked} mm by {wires} wires: the bound reached is {reached} mm"
+                "rail {rail} is not held within {asked} mm by {wires} wires: the bound reached is {reached} mm"
+            ),
+            Self::Refused(LoftRefusal::StepAtCorner {
+                section,
+                long,
+                shown,
+            }) => write!(
+                f,
+                "the rail {} the corner at section {section} by a step {long} mm long{}: it needs a section across each end of the step, or a rail that turns there at one point"
+                , if *shown { "cuts" } else { "may cut" },
+                if *shown { "" } else { ", not proved to be within the tolerance" }
+            ),
+            Self::Refused(LoftRefusal::BendPastStationCap { span, asked, wires }) => write!(
+                f,
+                "{wires} wires are too few for the loft to follow its bend after section {span} within {asked} mm; its rails are held"
             ),
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")
@@ -1502,6 +1615,18 @@ impl core::error::Error for LoftError {
     }
 }
 
+impl scx_brep::Located for LoftError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(
+                LoftRefusal::PassesThrough { place, .. }
+                | LoftRefusal::RailMeetsMiddle { place, .. },
+            ) => place.loci(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl From<LoftDefect> for LoftError {
     fn from(d: LoftDefect) -> Self {
         Self::Defect(d)
@@ -1534,6 +1659,7 @@ impl From<NurbsSurfaceError> for LoftError {
     fn from(e: NurbsSurfaceError) -> Self {
         match e {
             NurbsSurfaceError::Stopped(s) => Self::Stopped(s),
+            NurbsSurfaceError::Exhausted(x) => Self::Exhausted(x),
             other => Self::Defect(LoftDefect::Surface(other)),
         }
     }

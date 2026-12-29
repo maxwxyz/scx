@@ -19,13 +19,18 @@
 //!   `a`'s faces, nothing added or removed);
 //! - `revolved(frame, profile)`, a profile turned the whole way round the frame's z, its points
 //!   `[distance from the axis, height along it]` ([`crate::revolved`], PF7134);
-//! - `extruded(frame, profile, height)`, a profile pulled straight up, and `raised(shape, point,
+//! - `extruded(frame, profile, height)`, a profile (or `bezier_loop([[x, y], ...])`, one Bezier
+//!   curve back to its start, PF9589) pulled straight up, and `raised(shape, point,
 //!   normal, height)`, the outline of `shape`'s one flat face in that plane, read back from its
 //!   edges, pulled up from it ([`crate::extruded`], PF7661);
 //! - `chord_round(body, edges, width)`, a round sized by its chord, and `curvature_round(body,
 //!   edges, radius)`, a curvature-continuous one (PF7661), with `round`'s options but a law;
 //! - `turned(shape, point, axis, deg)`, a copy of a shape turned about the line through `point`
 //!   along `axis`, right-handed ([`crate::revolved::Turned`], PF7134);
+//! - `mirrored(shape, point, normal)`, `moved(shape, [x, y, z])` and `scaled(shape, point,
+//!   factor)`, copies of a shape; `screw(frame, profile, pitch, turns)`, a profile as `revolved`
+//!   takes it, rising `pitch` a turn; `bodies([a, b, ...])`, several shapes as one result, nothing
+//!   joined, each checked by itself ([`crate::moved`], PF9590);
 //! - `push(shape, faces, d)` and `offset_faces(shape, faces, d)`, the faces `face(primitive, name)`
 //!   names, or an array of them, moved `d` along their outward normals (into the material where
 //!   negative) by the direct move or the face offset ([`crate::push`], PF7643);
@@ -73,12 +78,16 @@
 //!   corner by `at_corner(edges, [x, y])` ([`crate::swept`], PF6366);
 //! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
 //!   `in_plane`, `meeting`, `convex`, `concave`, `loft_seams` or `sweep_edges`, or an array of them (one blend
-//!   of all their edges), and an optional
+//!   of all their edges, for which `round` also takes an array of radii, one a selection), and an optional
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
 //!   `keep_edges` on both, when not given) or `#{ wall_foot: "stop" | "cut_under" }` (what it does
 //!   where a wall stands on its face inside its band: scx's option, `stop` when not given; the
-//!   pin's rounds stop and its chamfers cut under, whatever is asked); a round's options may also
+//!   pin's rounds stop and its chamfers cut under, whatever is asked) or `#{ surface: "tangent" | "follow" }` (how a
+//!   round ends where the curved face its edge ends on stops at the wall: scx's option, `tangent`
+//!   when not given; the pin always follows); a chamfer's may give
+//!   `one_plane: true` (both edges of a flat chamfered wider than it: one plane in the flat's place,
+//!   scx's option, where both kernels leave a ridge when not given); a round's options may also
 //!   give it a radius law, `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
 //!   each: bool | [#{ radius, law, start }, ..] }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
@@ -86,9 +95,12 @@
 //!   start, all in one blend; as a list, one law per selection of `edges`, any key left out
 //!   as the round gives it ([`crate::law`], PF6354, PF8126); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
-//!   (each kernel's own default when not given);
-//! - `expect(shape, #{check: "clean", faces, edges, vertices, solids, volume, seams, rails, smooth, reduced})`, `show(shape)`,
+//!   (each kernel's own default when not given), and `corner: "setback"` sets back and fills the
+//!   corners where two of them meet beside an edge that stays sharp too (each kernel's default
+//!   when not given: a mitre);
+//! - `expect(shape, #{check: "clean", faces, edges, vertices, solids, volume, apart, overlaps, seams, rails, smooth, reduced})`, `show(shape)`,
 //!   `solids` how many solids the body is, `volume: [v, tol]` its volume and how closely that is known (mm³), derived outside both kernels,
+//!   `apart: [other, d, tol]` that it is clear of the shape `other` by `d` mm, `overlaps: other` that the two share material, asked of both kernels ([`crate::apart`]),
 //!   `seams` how many curve edges are proved G2 with no crease above 1e-9 rad witnessed, every other one a crease ([`crate::case::Expect::seams`]),
 //!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
 //!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `smooth` a free corner's tangency gate
@@ -101,7 +113,6 @@
 //!
 //! Every case also has the standard parameter `nurbs` ([`crate::case::NURBS`]), declared by
 //! the lab after the script runs: a script never declares or reads it.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
@@ -113,10 +124,12 @@ use rhai::packages::{
 use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position};
 use scx_num::fmath;
 
+use crate::apart::{Apart, Stand};
 use crate::case::{
-    Bend, BlendKind, Case, Edges, Expect, FaceName, Foot, NURBS, Node, Op, Overflow, Param, Pick,
-    Place, Point, Range, SmoothNear, Sweep, Value,
+    Bend, BlendKind, Case, Edges, Expect, Extension, FaceName, Foot, NURBS, Node, Op, Overflow,
+    Param, Pick, Place, Point, Range, SmoothNear, Sweep, Value,
 };
+use crate::extruded::{BezierLoop, Drawn};
 use crate::law::{Law, Piece, Rails};
 
 /// The most operations one script run may take.
@@ -198,6 +211,32 @@ fn finite(x: f64, what: &str) -> Fallible<f64> {
         Ok(x)
     } else {
         fail(format!("{what}: not finite"))
+    }
+}
+
+/// `bezier_loop`'s curve from its control points and the parameters it is cut at.
+fn bezier_loop(control: &Array, cuts: &Array) -> Fallible<BezierLoop> {
+    const WHAT: &str = "bezier_loop point";
+    let control = control
+        .iter()
+        .map(
+            |c| match c.read_lock::<Array>().as_deref().map(Vec::as_slice) {
+                Some([x, y]) => Ok([finite(num(x, WHAT)?, WHAT)?, finite(num(y, WHAT)?, WHAT)?]),
+                _ => fail(format!("{WHAT}: not [x, y]")),
+            },
+        )
+        .collect::<Fallible<Vec<_>>>()?;
+    let cuts = cuts
+        .iter()
+        .map(|t| num(t, "bezier_loop cut"))
+        .collect::<Fallible<Vec<_>>>()?;
+    match BezierLoop::new(control, cuts) {
+        Some(b) => Ok(b),
+        None => fail(format!(
+            "bezier_loop: 4 to {} points, the last the first again, and cuts that rise between \
+                 0 and 1",
+            scx_profile::MAX_BEZIER_CTRL
+        )),
     }
 }
 
@@ -417,6 +456,40 @@ fn volume_of(v: &Dynamic) -> Fallible<(f64, f64)> {
     Ok((volume, tol))
 }
 
+/// The other shape an expectation names, by its node.
+fn other_shape(v: &Dynamic, what: &str) -> Fallible<usize> {
+    match v.clone().try_cast::<Shape>() {
+        Some(s) => Ok(s.0),
+        None => fail(format!("{what}: not a shape")),
+    }
+}
+
+/// `expect`'s `apart: [shape, distance, tol]`: the distance and its allowance, both above 0.
+fn apart_of(v: &Dynamic) -> Fallible<Apart> {
+    let Some(a) = v.read_lock::<Array>() else {
+        return fail("expect apart: not [shape, distance, tol]".to_string());
+    };
+    let [to, distance, tol] = a.as_slice() else {
+        return fail("expect apart: not [shape, distance, tol]".to_string());
+    };
+    let to = other_shape(to, "expect apart")?;
+    let above_0 = |v: &Dynamic, what: &str| -> Fallible<f64> {
+        let x = finite(num(v, what)?, what)?;
+        if x > 0.0 {
+            Ok(x)
+        } else {
+            fail(format!("{what}: {x} is not above 0"))
+        }
+    };
+    Ok(Apart {
+        to,
+        stand: Stand::Clear {
+            distance: above_0(distance, "expect apart distance")?,
+            tol: above_0(tol, "expect apart tol")?,
+        },
+    })
+}
+
 fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
     let mut e = Expect {
         node,
@@ -443,6 +516,19 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 }
             }
             "volume" => e.volume = Some(volume_of(v)?),
+            "apart" | "overlaps" => {
+                if e.apart.is_some() {
+                    return fail("expect: apart and overlaps together".to_string());
+                }
+                e.apart = Some(if k == "apart" {
+                    apart_of(v)?
+                } else {
+                    Apart {
+                        to: other_shape(v, "expect overlaps")?,
+                        stand: Stand::Overlap,
+                    }
+                });
+            }
             "rails" => {
                 let Some(r) = v.read_lock::<Map>() else {
                     return fail("expect rails: not a map of path, angle and tol".to_string());
@@ -649,8 +735,11 @@ fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
 struct Options {
     overflow: Option<Overflow>,
     wall_foot: Option<Foot>,
+    extension: Option<Extension>,
+    one_plane: bool,
     law: Option<Law>,
     setback: Option<f64>,
+    turns_set_back: bool,
 }
 
 /// One selection's own law in a round's `each` list: a map of `radius`, `law` and `start`, any
@@ -682,7 +771,9 @@ fn own_law(name: &str, own: &Dynamic, size: f64, law: &Law) -> Fallible<Law> {
 
 /// The [`Options`] of the map `m`, given to the blend `name` of size `size`.
 fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
-    let (mut overflow, mut wall_foot, mut setback) = (None, None, None);
+    let (mut overflow, mut wall_foot, mut extension, mut setback) = (None, None, None, None);
+    let mut turns_set_back = false;
+    let mut one_plane = false;
     let (mut stations, mut smooth, mut start) = (None, None, None);
     let (mut along, mut each, mut laws) = (None, None, None);
     for (k, v) in m {
@@ -699,6 +790,20 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                     format!("{name} wall_foot: {foot} is not \"stop\" or \"cut_under\"")
                 })?);
             }
+            "surface" => {
+                let law = v.to_string();
+                extension = Some(Extension::named(&law).ok_or_else(|| {
+                    format!("{name} surface: {law} is not \"tangent\" or \"follow\"")
+                })?);
+            }
+            "one_plane" => {
+                one_plane = v
+                    .as_bool()
+                    .map_err(|_| format!("{name} one_plane: not true or false"))?;
+                if one_plane && kind != BlendKind::Chamfer {
+                    return fail(format!("{name}: one_plane is a chamfer's"));
+                }
+            }
             "law" => stations = Some(stations_of(name, v)?),
             "setback" => {
                 let d = finite(num(v, "setback")?, "setback")?;
@@ -706,6 +811,13 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                     return fail(format!("{name} setback: {d} is not above 0"));
                 }
                 setback = Some(d);
+            }
+            "corner" => {
+                let corner = v.to_string();
+                if corner != "setback" {
+                    return fail(format!("{name} corner: {corner} is not \"setback\""));
+                }
+                turns_set_back = true;
             }
             "smooth" => {
                 smooth = Some(
@@ -773,8 +885,11 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
     Ok(Options {
         overflow,
         wall_foot,
+        extension,
+        one_plane,
         law,
         setback,
+        turns_set_back,
     })
 }
 
@@ -800,12 +915,37 @@ fn blend(
     opts: Option<&Map>,
 ) -> Fallible<Shape> {
     let joints = joints_of(name, joints)?;
-    let size = finite(num(size, "blend size")?, "blend size")?;
+    let sizes: Vec<f64> = match size.read_lock::<Array>() {
+        Some(own) => own
+            .iter()
+            .map(|r| finite(num(r, "blend size")?, "blend size"))
+            .collect::<Fallible<_>>()?,
+        None => Vec::new(),
+    };
+    let size = match sizes.first() {
+        Some(&first) => first,
+        None => finite(num(size, "blend size")?, "blend size")?,
+    };
+    if !sizes.is_empty() && (kind != BlendKind::Round || opts.is_some()) {
+        return fail(format!(
+            "{name}: a size for each selection is a plain round's"
+        ));
+    }
+    if !sizes.is_empty() && sizes.len() != joints.len() {
+        return fail(format!(
+            "{name}: {} sizes for {} selections",
+            sizes.len(),
+            joints.len()
+        ));
+    }
     let Options {
         overflow,
         wall_foot,
+        extension,
+        one_plane,
         law,
         setback,
+        turns_set_back,
     } = match opts {
         Some(m) => options_of(name, kind, m, size)?,
         None => Options::default(),
@@ -832,10 +972,14 @@ fn blend(
         from: joints,
         kind,
         size,
+        sizes,
         overflow,
         wall_foot,
+        extension,
+        one_plane,
         law,
         setback,
+        turns_set_back,
     }))
 }
 
@@ -1017,20 +1161,48 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         },
     );
     let s = Rc::clone(state);
+    let make = move |at: Place,
+                     profile: crate::taper::Profile,
+                     height: &Dynamic,
+                     draft: &Dynamic,
+                     corner: crate::taper::CornerRule|
+          -> Fallible<Shape> {
+        let node = Node::Tapered(crate::taper::Tapered {
+            at,
+            profile,
+            height: finite(num(height, "height")?, "height")?,
+            draft: finite(num(draft, "draft")?, "draft")?,
+            corner,
+        });
+        Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+    };
+    let plain = make.clone();
+    e.register_fn(
+        "tapered",
+        move |at: Place, profile: crate::taper::Profile, height: Dynamic, draft: Dynamic| {
+            plain(
+                at,
+                profile,
+                &height,
+                &draft,
+                crate::taper::CornerRule::Extend,
+            )
+        },
+    );
     e.register_fn(
         "tapered",
         move |at: Place,
               profile: crate::taper::Profile,
               height: Dynamic,
-              draft: Dynamic|
+              draft: Dynamic,
+              corner: ImmutableString|
               -> Fallible<Shape> {
-            let node = Node::Tapered(crate::taper::Tapered {
-                at,
-                profile,
-                height: finite(num(&height, "height")?, "height")?,
-                draft: finite(num(&draft, "draft")?, "draft")?,
-            });
-            Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+            let corner = match corner.as_str() {
+                "extend" => crate::taper::CornerRule::Extend,
+                "tangent" => crate::taper::CornerRule::Tangent,
+                other => return fail(format!("corner: {other} is neither extend nor tangent")),
+            };
+            make(at, profile, &height, &draft, corner)
         },
     );
     for with_ends in [false, true] {
@@ -1098,19 +1270,36 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         },
     );
     let s = Rc::clone(state);
+    let pull = move |at: Place, profile: Drawn, height: &Dynamic| -> Fallible<Shape> {
+        let height = height_of(height, "extruded height")?;
+        Ok(s.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Node::Extruded(crate::extruded::Extruded {
+                at,
+                profile,
+                height,
+            })))
+    };
+    let pull_loop = pull.clone();
     e.register_fn(
         "extruded",
-        move |at: Place, profile: crate::taper::Profile, height: Dynamic| -> Fallible<Shape> {
-            let height = height_of(&height, "extruded height")?;
-            Ok(s.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(Node::Extruded(crate::extruded::Extruded {
-                    at,
-                    profile,
-                    height,
-                })))
+        move |at: Place, profile: crate::taper::Profile, height: Dynamic| {
+            pull(at, Drawn::Profile(profile), &height)
         },
     );
+    e.register_type_with_name::<BezierLoop>("BezierLoop");
+    e.register_fn(
+        "extruded",
+        move |at: Place, profile: BezierLoop, height: Dynamic| {
+            pull_loop(at, Drawn::BezierLoop(profile), &height)
+        },
+    );
+    e.register_fn("bezier_loop", |control: Array| {
+        bezier_loop(&control, &Array::new())
+    })
+    .register_fn("bezier_loop", |control: Array, cuts: Array| {
+        bezier_loop(&control, &cuts)
+    });
     let s = Rc::clone(state);
     e.register_fn(
         "raised",
@@ -1139,6 +1328,76 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(st.push(node))
         },
     );
+    let s = Rc::clone(state);
+    let placed = move |body: Shape, how: crate::moved::How| -> Fallible<Shape> {
+        let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let body = st.known(body)?;
+        Ok(st.push(Node::Moved(crate::moved::Moved { body, how })))
+    };
+    let place = placed.clone();
+    e.register_fn(
+        "mirrored",
+        move |body: Shape, point: Array, normal: Array| -> Fallible<Shape> {
+            let how = crate::moved::How::Mirrored {
+                point: vec3(&point, "mirrored point")?,
+                normal: vec3(&normal, "mirrored normal")?,
+            };
+            place(body, how)
+        },
+    );
+    let place = placed.clone();
+    e.register_fn("moved", move |body: Shape, by: Array| -> Fallible<Shape> {
+        let by = vec3(&by, "moved by")?;
+        place(body, crate::moved::How::Shifted { by })
+    });
+    e.register_fn(
+        "scaled",
+        move |body: Shape, point: Array, factor: Dynamic| -> Fallible<Shape> {
+            let point = vec3(&point, "scaled point")?;
+            let factor = finite(num(&factor, "scaled factor")?, "scaled factor")?;
+            if factor <= 0.0 {
+                return fail("scaled: the factor is above 0".to_string());
+            }
+            placed(body, crate::moved::How::Scaled { point, factor })
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "screw",
+        move |at: Place,
+              profile: crate::taper::Profile,
+              pitch: Dynamic,
+              turns: Dynamic|
+              -> Fallible<Shape> {
+            let node = Node::Threaded(crate::moved::Threaded {
+                section: crate::revolved::Revolved { at, profile },
+                pitch: finite(num(&pitch, "screw pitch")?, "screw pitch")?,
+                turns: finite(num(&turns, "screw turns")?, "screw turns")?,
+            });
+            Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn("bodies", move |all: Array| -> Fallible<Shape> {
+        let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut parts = Vec::with_capacity(all.len());
+        for shape in all {
+            let Some(shape) = shape.try_cast::<Shape>() else {
+                return fail("bodies: a list of shapes".to_string());
+            };
+            let node = st.known(shape)?;
+            if parts.contains(&node) || st.case.parts(node).is_some() {
+                return fail(format!(
+                    "bodies: shape {node} twice, or itself several bodies"
+                ));
+            }
+            parts.push(node);
+        }
+        if parts.len() < 2 {
+            return fail("bodies: two shapes or more".to_string());
+        }
+        Ok(st.push(Node::Bodies(parts)))
+    });
     for way in [crate::push::Way::Push, crate::push::Way::Offset] {
         let s = Rc::clone(state);
         e.register_fn(
@@ -1186,6 +1445,35 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(s.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(Node::Sheet(sheet)))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn("stitch", move |all: Array| -> Fallible<Shape> {
+        let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut parts = Vec::with_capacity(all.len());
+        for shape in all {
+            let Some(shape) = shape.try_cast::<Shape>() else {
+                return fail("stitch: a list of sheets".to_string());
+            };
+            parts.push(st.known(shape)?);
+        }
+        if parts.len() < 2 {
+            return fail("stitch: two sheets or more".to_string());
+        }
+        Ok(st.push(Node::Stitched(parts)))
+    });
+    let s = Rc::clone(state);
+    e.register_fn(
+        "thicken",
+        move |body: Shape, out: Dynamic, inside: Dynamic| -> Fallible<Shape> {
+            let out = finite(num(&out, "thicken out")?, "thicken out")?;
+            let inside = finite(num(&inside, "thicken inside")?, "thicken inside")?;
+            if out < 0.0 || inside < 0.0 || out + inside <= 0.0 {
+                return fail("thicken: two walls, neither below 0 nor both 0".to_string());
+            }
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let body = st.known(body)?;
+            Ok(st.push(Node::Thickened(crate::sheet::Thick { body, out, inside })))
         },
     );
     let s = Rc::clone(state);
@@ -1506,6 +1794,11 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
         let node = st.known(shape)?;
         let ex = expect_of(node, &m)?;
+        if let Some(a) = &ex.apart
+            && st.known(Shape(a.to))? == node
+        {
+            return fail(format!("expect: shape {node} measured to itself"));
+        }
         if ex.rails.is_some()
             && !matches!(
                 st.case.nodes.get(node),

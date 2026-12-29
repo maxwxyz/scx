@@ -171,26 +171,14 @@ struct Groups {
 }
 
 impl Groups {
-    fn root(&mut self, mut x: usize) -> usize {
-        while let Some(&p) = self.parent.get(x) {
-            if p == x {
-                break;
-            }
-            let gp = self.parent.get(p).copied().unwrap_or(p);
-            if let Some(slot) = self.parent.get_mut(x) {
-                *slot = gp;
-            }
-            x = p;
-        }
-        x
+    fn root(&mut self, x: usize) -> usize {
+        scx_base::union_find::root(&mut self.parent, x)
     }
 
     fn join(&mut self, i: usize, j: usize) {
         let (ri, rj) = (self.root(i), self.root(j));
-        if ri != rj
-            && let Some(p) = self.parent.get_mut(ri.max(rj))
-        {
-            *p = ri.min(rj);
+        if ri != rj {
+            scx_base::union_find::join(&mut self.parent, ri, rj);
             self.joins += 1;
         }
     }
@@ -433,7 +421,9 @@ impl<B: Bounds> BoxTree<B> {
         self.boxes.is_empty()
     }
 
-    /// The union of the placed boxes (those without a NaN bound), if there are any.
+    /// The union of the boxes in the tree, if there are any. An item whose box had a NaN bound
+    /// when the tree was built is not in the tree: its box is not in the union, also after a
+    /// [`refit`](Self::refit).
     #[must_use]
     pub fn bounds(&self) -> Option<B> {
         self.nodes.first().map(|n| n.bounds)
@@ -444,6 +434,9 @@ impl<B: Bounds> BoxTree<B> {
     /// exact; only the work to find it depends on how far boxes moved from where the tree
     /// was built). It stops at the first ancestor whose box does not change, as no box above
     /// it can: at most O(depth) a refit, after one O(n) pass on the first.
+    ///
+    /// An item whose box had a NaN bound when the tree was built stays out of the tree: each
+    /// query tests its new box on its own, and [`bounds`](Self::bounds) does not hold it.
     ///
     /// Returns `false`, changing nothing, when `item` is not an item or `b` has a NaN bound
     /// (which no extent holds; a union cannot hold it).
@@ -625,6 +618,49 @@ impl<B: Bounds> BoxTree<B> {
         visit: impl FnMut(usize, &B) -> ControlFlow<T>,
     ) -> ControlFlow<T> {
         self.descend(q, tol, &mut space.stack, visit)
+    }
+
+    /// Visit candidates with a changing cut-off. Before entering each node or
+    /// item, `keep` sees its bounds and the current state. Rejecting a node
+    /// rejects all its items, so only reject when the box excludes every one.
+    /// The second child is tested *after* visiting the first. `right_first`
+    /// is only a traversal hint and need not be conservative.
+    ///
+    /// Either callback can break the walk. Unplaced items (NaN bounds) are
+    /// always offered to `visit` at the end, without a call to `keep`.
+    pub fn visit_pruned<S, T>(
+        &self,
+        state: &mut S,
+        right_first: impl Fn(&B, &B) -> bool,
+        mut keep: impl FnMut(&mut S, &B) -> ControlFlow<T, bool>,
+        mut visit: impl FnMut(&mut S, usize) -> ControlFlow<T>,
+    ) -> ControlFlow<T> {
+        let mut stack = vec![0];
+        while let Some(k) = stack.pop() {
+            let Some(n) = self.nodes.get(k) else {
+                continue;
+            };
+            if !keep(state, &n.bounds)? {
+                continue;
+            }
+            if let Some((a, b)) = n.children {
+                let reverse = self
+                    .nodes
+                    .get(a)
+                    .zip(self.nodes.get(b))
+                    .is_some_and(|(l, r)| right_first(&l.bounds, &r.bounds));
+                stack.extend(if reverse { [a, b] } else { [b, a] });
+            } else {
+                for &i in self.items(n) {
+                    if let Some(bounds) = self.boxes.get(i)
+                        && keep(state, bounds)?
+                    {
+                        visit(state, i)?;
+                    }
+                }
+            }
+        }
+        self.unplaced.iter().try_for_each(|&i| visit(state, i))
     }
 
     /// The one descent behind every query of a box.
@@ -1015,9 +1051,37 @@ impl<B: Bounds> BoxTree<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+
+    #[test]
+    fn pruning_rechecks_the_second_child_and_propagates_breaks() {
+        let boxes: Vec<_> = (0..16)
+            .map(|i| Extent3d::from_point(Point3::new(f64::from(i), 0., 0.)).unwrap())
+            .collect();
+        let tree = BoxTree::new(&boxes);
+        let mut seen = Vec::new();
+        let walked: ControlFlow<()> = tree.visit_pruned(
+            &mut seen,
+            |a, b| a.max().x < b.max().x,
+            |seen, _| ControlFlow::Continue(seen.is_empty()),
+            |seen, i| {
+                seen.push(i);
+                ControlFlow::Continue(())
+            },
+        );
+        assert!(walked.is_continue());
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0] >= 12);
+        let stopped = tree.visit_pruned(
+            &mut (),
+            |_, _| false,
+            |(), _| ControlFlow::Break(7),
+            |(), _| ControlFlow::Break(0),
+        );
+        assert_eq!(stopped, ControlFlow::Break(7));
+    }
 
     fn random_boxes(rng: &mut Rng, n: usize) -> Vec<Extent3d> {
         (0..n)

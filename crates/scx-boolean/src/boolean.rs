@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
-use scx_brep::op::{Cx, Done, Marks, MergeFaces, Proofs, Report, decided_warnings, record_owed};
+use scx_brep::op::{
+    Cx, Done, Marks, MergeFaces, Proofs, Report, decided_warnings, note_owed, record_owed,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, CrossProof, Document, EdgeId, Entity, FaceId, Operand};
@@ -19,6 +21,7 @@ use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
 use crate::imprint::{Dangling, Imprint, imprint};
+use crate::one_touch::without_twin_touches;
 use crate::pairs::face_pairs;
 use crate::points::{Point, coincident_corners, merge};
 use crate::rim_touch;
@@ -215,6 +218,18 @@ fn marked_with(
     across: MergeFaces,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, Failed> {
+    marked_given(a, b, op, across, &Incidences::NONE, cx)
+}
+
+/// [`marked_with`] with `facts` stated.
+pub(crate) fn marked_given(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    across: MergeFaces,
+    facts: &Incidences,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, Failed> {
     let operands = |e| failed(e, Named::Operands);
     if one_body(a, b) {
         return same_body(a, op, cx).map_err(operands);
@@ -226,25 +241,48 @@ fn marked_with(
     } else {
         None
     };
-    let done = match rejoined {
+    let mut done = if let Some(done) = rejoined {
         // a step's operands are the body built so far and a part of `a` or `b`, as numbered
         // by the step: not the caller's (t2 1218zzHC)
-        Some(done) => done.map_err(|e| failed(e, Named::Steps))?,
-        None => combine_with(a, b, &Rule::of(op), across, cx).map_err(operands)?,
+        done.map_err(|e| failed(e, Named::Steps))?
+    } else {
+        let rule = Rule::of(op);
+        let pinch = crate::mouth::Pinch::of(&rule);
+        crate::merge::merge_for(&[a, b], pinch, facts, cx)
+            .and_then(|m| m.into_select(&rule, across, cx))
+            .map_err(operands)?
     };
-    if done.body.faces().next().is_none() {
-        refute_empty(
-            a,
-            b,
-            op,
-            opened_whole(&done),
-            cx.settings.proofs,
-            &mut cx.budget(),
-            cx.stop,
-        )
-        .map_err(operands)?;
-    }
+    check_empty(a, b, op, &mut done, cx).map_err(operands)?;
     Ok(done)
+}
+
+// The witness check is a separate step. On failure the scratch carries
+// both spends. On success the caller charges only the final report.
+fn check_empty(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    done: &mut Done<NoItems>,
+    cx: &mut Cx<'_>,
+) -> Result<(), BooleanError> {
+    if done.body.faces().next().is_none() {
+        done.report.work = cx.own_budget(|budget, cx| {
+            // Combine and its witness check share one allowance.
+            // On failure own_budget records the whole debit once.
+            budget.charge(done.report.work)?;
+            refute_empty(
+                a,
+                b,
+                op,
+                opened_whole(done),
+                cx.settings.proofs,
+                budget,
+                cx.stop,
+            )?;
+            Ok::<_, BooleanError>(budget.used())
+        })?;
+    }
+    Ok(())
 }
 
 /// [`boolean`] with the result's crossing proof (research 101): the face pairs of the result
@@ -290,19 +328,14 @@ pub(crate) fn proved_with(
         return Ok((done, proof));
     }
     let rule = Rule::of(op);
-    let (done, proof) = crate::merge::merge_for(&[a, b], crate::mouth::Pinch::of(&rule), cx)?
-        .into_select_proved(&rule, MergeFaces::KeepOperandEdges, inherit, cx)?;
-    if done.body.faces().next().is_none() {
-        refute_empty(
-            a,
-            b,
-            op,
-            opened_whole(&done),
-            cx.settings.proofs,
-            &mut cx.budget(),
-            cx.stop,
-        )?;
-    }
+    let (mut done, proof) = crate::merge::merge_for(
+        &[a, b],
+        crate::mouth::Pinch::of(&rule),
+        &Incidences::NONE,
+        cx,
+    )?
+    .into_select_proved(&rule, MergeFaces::KeepOperandEdges, inherit, cx)?;
+    check_empty(a, b, op, &mut done, cx)?;
     Ok((done, proof))
 }
 
@@ -334,6 +367,26 @@ pub fn manifold(body: &Brep) -> Result<(), BooleanError> {
     match body.edges().find(|e| e.fins().len() > 2) {
         Some(e) => Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
             at: Entity::Edge(e.id()),
+        })),
+        None => Ok(()),
+    }
+}
+
+/// [`manifold`] of a Boolean's result, which also refuses one whose operands left an edge contact
+/// that the build opened ([`scx_brep::op::Removal::Opened`] named at an edge, row `PF8542`): for a
+/// caller to whom the contact itself is the answer, as a shell's walls that meet along a line.
+///
+/// # Errors
+///
+/// [`BooleanUnsupported::NonManifold`] at an edge of more than two fins, or an edge opened.
+pub fn uncontacted<C>(done: &Done<C>) -> Result<(), BooleanError> {
+    manifold(&done.body)?;
+    let how = scx_brep::op::Removal::Opened;
+    let opened = scx_brep::op::WarningKind::FeatureRemoved { how };
+    let mut warned = done.report.warnings.iter().filter(|w| w.kind == opened);
+    match warned.find(|w| matches!(w.entity, Entity::Edge(_))) {
+        Some(w) => Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
+            at: w.entity,
         })),
         None => Ok(()),
     }
@@ -404,8 +457,13 @@ pub fn combine_with(
     across: MergeFaces,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    crate::merge::merge_for(&[a, b], crate::mouth::Pinch::of(rule), cx)?
-        .into_select(rule, across, cx)
+    crate::merge::merge_for(
+        &[a, b],
+        crate::mouth::Pinch::of(rule),
+        &Incidences::NONE,
+        cx,
+    )?
+    .into_select(rule, across, cx)
 }
 
 /// [`combine`] with `facts` stated ([`crate::boolean_given`]): no facts is [`combine`].
@@ -416,7 +474,7 @@ pub(crate) fn run(
     facts: &Incidences,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    staged(a, b, rule, facts, cx).map(|(done, _)| done)
+    staged(a, b, rule, facts, cx).map(|(done, _)| done.say_pinched(&[a, b]))
 }
 
 /// [`run`] with what stages 1 to 4 found, for a caller that reads the meet as well as the
@@ -433,6 +491,8 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
+    let drawn = crate::clearance::drawn_in(ops, *cx.doc, cx.promotes(), &mut budget, cx.stop)?;
+    let ops = drawn.ops(ops);
     let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
     let (met, found) = meet_sampling(
         ops,
@@ -470,11 +530,18 @@ pub(crate) fn staged(
     .map_err(|e| note_taken(cx, &sampled, e))?;
     let (mut body, mut warnings) = (built.body, built.warnings);
     let taken: Vec<_> = sampled.iter().map(|t| (t, true)).collect();
-    record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
+    record_sampled(
+        &mut body,
+        &mut warnings,
+        &taken,
+        (&built.origins, &built.bystanders),
+        cx,
+    );
+    let changes = drawn.since(built.changes, &body);
     Ok((
         Done::new(
             body,
-            built.changes,
+            changes,
             Report::new(warnings, Vec::new(), built.raised, budget.used()),
         ),
         (found, ff),
@@ -518,11 +585,16 @@ pub(crate) struct Meet {
 /// face crossings and gaps, Full scope); at body level where none of them is left, or where
 /// `origins` is `None` (a step before a merge's last, whose faces the result renumbers). The
 /// body's Decided warnings are joined to `warnings`. Nothing where no sampled arm ran.
+///
+/// A face of `apart`, of a solid that took no part (row `PF9998`), keeps its records: what a decision
+/// owes for it goes on the pieces of the other faces it names, and at body level where it names none.
+/// So does what names no face, where there is such a solid. The proof of a net, a deferral no body
+/// keeps, goes on a face of another solid, also where nothing is left of the net's own.
 pub(crate) fn record_sampled(
     body: &mut Brep,
     warnings: &mut Vec<scx_brep::op::Warning>,
     taken: &[(&crate::contact::Taken, bool)],
-    origins: &BTreeMap<FaceId, (Side, FaceId)>,
+    (origins, apart): (&BTreeMap<FaceId, (Side, FaceId)>, &BTreeSet<FaceId>),
     cx: &mut Cx<'_>,
 ) {
     if taken.is_empty() {
@@ -530,8 +602,10 @@ pub(crate) fn record_sampled(
     }
     let mark = cx.scratch.owed_mark();
     let mut nets: BTreeSet<(Option<FaceId>, Owed)> = BTreeSet::new();
+    // where a net's debt goes that has no piece left on a solid that takes part
+    let mut spare: Option<Option<FaceId>> = None;
     for &(t, last) in taken {
-        let pieces: Vec<FaceId> = if last {
+        let mut pieces: Vec<FaceId> = if last {
             origins
                 .iter()
                 .filter(|(_, o)| t.faces.contains(o))
@@ -542,10 +616,21 @@ pub(crate) fn record_sampled(
         };
         if let Rests::Net(owed) = t.what {
             if !net_said(body, &pieces, owed) {
+                if !apart.is_empty() {
+                    pieces.retain(|f| !apart.contains(f));
+                    if pieces.is_empty() {
+                        pieces.extend(*spare.get_or_insert_with(|| {
+                            let others = body.faces().map(scx_brep::Face::id);
+                            let others: Vec<_> = others.filter(|f| !apart.contains(f)).collect();
+                            net_slot(body, &others)
+                        }));
+                    }
+                }
                 nets.insert((net_slot(body, &pieces), owed));
             }
             continue;
         }
+        pieces.retain(|f| !apart.contains(f));
         if pieces.is_empty() {
             t.what.note(cx, None);
         }
@@ -555,9 +640,22 @@ pub(crate) fn record_sampled(
     }
     // the nets' last: each goes where nothing is owed yet, else into a warning (`Brep::owe`)
     for (at, owed) in nets {
+        if at.is_none() && !apart.is_empty() {
+            // nothing is left but solids that took no part
+            warnings.push(scx_brep::op::Warning {
+                entity: Entity::Region(scx_brep::RegionId::OUTSIDE),
+                kind: scx_brep::op::WarningKind::Deferred { owed },
+            });
+            continue;
+        }
         Rests::Net(owed).note(cx, at.map(Entity::Face));
     }
-    warnings.extend(record_owed(body, cx.scratch, mark).unwrap_or_default());
+    let unplaced = if apart.is_empty() {
+        record_owed(body, cx.scratch, mark)
+    } else {
+        note_owed(body, cx.scratch, mark)
+    };
+    warnings.extend(unplaced.unwrap_or_default());
     warnings.extend(decided_warnings(body));
     warnings.sort();
     warnings.dedup();
@@ -614,10 +712,12 @@ pub(crate) fn meet_sampling(
     stop: &Stop,
 ) -> Result<(Meet, Interference), BooleanError> {
     sampling.rest_on_nets(ops, proofs);
+    sampling.common = pinch.is_some_and(crate::mouth::Pinch::keeps_common);
     let given = Given::of(ops, facts)?;
     let mut found = interfere_given(ops, &given, sampling, budget, stop)?;
     given.judge_edges(ops, &found, proofs, budget, stop)?;
     found.tangent = given.tangent_pairs();
+    found.cuts = given.cuts();
     found.pinch = pinch;
     let lens = if pinch.is_some_and(crate::mouth::Pinch::unites) {
         ThinLens::Cross
@@ -648,6 +748,8 @@ pub(crate) fn meet_sampling(
                 |walls: &[FaceId; 2]| ff.held_crevices.contains(walls) && !links.contains(walls);
             rim_touch::shut(&mut found, opens, ops.a.resolution().zone().mm());
             found.links = Some(links);
+            // The points a held touch left over stand on the mouth's closing arcs (PF8231).
+            found.points.append(&mut ff.left_over);
             (ff, imprinted, classes) =
                 stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
         }
@@ -656,6 +758,17 @@ pub(crate) fn meet_sampling(
         }
     }
     ff.near = crate::near_touch::find(ops, &mut found, &ff, budget, stop)?;
+    let promotes = sampling.promotes;
+    crate::clearance::hold_classes(
+        ops,
+        &found.pairs,
+        &imprinted,
+        &classes,
+        proofs,
+        promotes,
+        budget,
+        stop,
+    )?;
     let met = Meet {
         imprinted,
         classes,
@@ -685,6 +798,9 @@ fn stages_4_to_6(
         Ok(ff) => ff,
         Err(e) => return Err(found.after_feet(e)),
     };
+    for &[fa, fb] in &ff.by_cut {
+        sampling.owe_on(Owed::SharedCut, vec![(Side::A, fa), (Side::B, fb)]);
+    }
     crate::mouth::drop_lying(ops, &mut ff);
     given.judge_faces(&ff)?;
     let imprinted = imprint(
@@ -741,6 +857,8 @@ fn has_nurbs(ops: Operands<'_>) -> bool {
 /// Where the operands meet: stages 1 to 3, with what they read of the faces.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Interference {
+    /// The plane faces stated left by one cut, `a`'s then `b`'s ([`crate::Fact::OneCut`]).
+    pub(crate) cuts: Vec<[FaceId; 2]>,
     /// The face pairs whose boxes meet, by `a`'s id then `b`'s.
     pub(crate) pairs: Vec<(FaceId, FaceId)>,
     /// The merged points, in order.
@@ -874,6 +992,8 @@ pub(crate) fn interfere_pairs(
     contacts.extend(corners);
     // A crossing of two edges beside a corner that can only be that corner (PF7886).
     let contacts = without_corner_crossings(ops, contacts);
+    // One touch of two edges, met from both sides at two places (PF8742).
+    let contacts = without_twin_touches(ops, contacts, sampling)?;
     let merged = merge(ops, &found.touched, &contacts, budget, stop)?;
     let points = merged.points;
     let mut spans = found.spans;
@@ -884,6 +1004,7 @@ pub(crate) fn interfere_pairs(
     });
     spans.dedup();
     Ok(Interference {
+        cuts: Vec::new(),
         pairs,
         points,
         spans,

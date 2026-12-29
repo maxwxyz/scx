@@ -82,15 +82,16 @@ use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin};
 use scx_curve::Curve;
-use scx_local::LocalError;
+use scx_num::budget::Budget;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, SurfaceError};
 
 use crate::error::OffsetError;
+use crate::features::BandedPocket;
 use crate::join::{Join, offset_body_by};
-use crate::shell::{Shelled, by_boolean, operands_as, solid_boolean};
+use crate::shell::{Outer, Shelled, by_boolean, operands_as, solid_boolean};
 
 /// How close two directions are to parallel (the sine of their angle).
 const PARALLEL: f64 = 1.0e-9;
@@ -237,15 +238,15 @@ fn thin_feature(
                 let positive = s
                     .weights()
                     .is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
-                let uv = face.uv_box()?.intersect(s.domain())?;
                 if !positive {
                     return None;
                 }
+                let (uv, pad) = net_cover(face, s)?;
                 nets.push(NetFace {
                     face: f,
                     net: s,
                     uv,
-                    pad: 0.0,
+                    pad,
                 });
             }
             // A procedural face (a thread's flank and root, a screw sweep) lies within its
@@ -586,7 +587,22 @@ fn curve_hull(
     Some(out)
 }
 
-/// The control points of `s` over the box `uv` cut into `pieces` by `pieces` boxes, or
+/// The part of its net `s` a face is on, and how far from the net over it the face goes where it
+/// runs on past an open end: [`Face::net_cover_past`] in millimetres, by the control points' box. Every
+/// hull of the net over the part, whole or in pieces, holds the face with that much round it.
+pub(crate) fn net_cover(
+    face: Face<'_>,
+    s: &scx_nurbs_surface::NurbsSurface<3>,
+) -> Option<(scx_num::extent2d::Extent2d, f64)> {
+    let (uv, past) = face.net_cover_past()?;
+    if past == 0.0 {
+        return Some((uv, 0.0));
+    }
+    let hull = scx_num::extent3d::Extent3d::hull(net_hull(s, uv, 1)?)?;
+    Some((uv, past * (hull.max() - hull.min()).length()))
+}
+
+/// The control points of `s` over the box `uv`, all of it, cut into `pieces` by `pieces` boxes, or
 /// `None` when a piece cannot be cut out.
 pub(crate) fn net_hull(
     s: &scx_nurbs_surface::NurbsSurface<3>,
@@ -594,7 +610,13 @@ pub(crate) fn net_hull(
     pieces: u32,
 ) -> Option<Vec<Point3>> {
     let k = f64::from(pieces);
-    let at = |a: f64, b: f64, i: u32| a + (b - a) * f64::from(i) / k;
+    // The box's own two sides at the ends: `a + (b - a)` can fall short of `b`, and over a short
+    // last span that is a good part of the zone.
+    let at = |a: f64, b: f64, i: u32| match i {
+        0 => a,
+        i if i == pieces => b,
+        i => a + (b - a) * f64::from(i) / k,
+    };
     let (u0, u1, v0, v1) = (uv.x_min(), uv.x_max(), uv.y_min(), uv.y_max());
     let mut out = Vec::new();
     for i in 0..pieces {
@@ -621,15 +643,26 @@ pub(crate) fn net_hull(
 /// The inward shell of `body` by the wall `thickness` with `opened` open, its thin pins
 /// ([`thin_pins`]) left solid (module docs): the body less the offset of the body without
 /// them. `None` when there is no such pin, or a step refuses (the caller's refusal stands);
-/// a stop or an exhausted budget is returned.
+/// a stop or an exhausted budget is returned. Where what is left has a thread whose turns run
+/// into each other its cavity is chosen up front ([`crate::features::cavity_in_bands`], its reading
+/// out of `look`), and from there on whatever a step refuses is the shell's refusal.
+///
+/// `chosen` is such a thread's pocket, read with the pins still on: then `None` says that there is
+/// no pin, and nothing else. A pin whose deletion refuses is the shell's refusal, and what is left
+/// without that thread to be taken off in bands is refused by its name
+/// ([`crate::features::BandedPocket::lost`]).
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from any step.
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from any step; any error of a step
+/// after such a choice, or with `chosen`.
 pub(crate) fn shell_without_pins(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     thickness: Length,
+    chosen: Option<&BandedPocket>,
+    look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
     let mut pins = thin_pins(body, opened, thickness, cx)?;
@@ -652,15 +685,29 @@ pub(crate) fn shell_without_pins(
         OffsetError::Stopped | OffsetError::Exhausted => Err(e),
         _ => Ok(None),
     };
-    let base = match scx_local::delete_faces(body, &pins, cx) {
+    let base = match scx_local::delete_picks_alone(body, &pins, cx) {
         Ok(d) => d,
-        Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
-        Err(_) => return Ok(None),
+        Err(e) => {
+            return match OffsetError::of_spent(e.kind()) {
+                Some(spent) => Err(spent),
+                None if chosen.is_some() => Err(OffsetError::Local(e)),
+                None => Ok(None),
+            };
+        }
     };
     // What is left is hollowed as a body of its own: bores whose grown interiors are proved to
     // overlap take the feature split, chosen from the body (row `PF7690`, `crate::features`).
-    let other = if crate::features::bores_meet(&base.body, opened, thickness.mm(), cx)? {
-        match crate::features::cavity(&base.body, opened, thickness, Join::Extend, cx) {
+    let banded = crate::features::cavity_in_bands(&base.body, opened, thickness, look, cx)
+        .map_err(|e| crate::shell::wall(e, thickness, body))?;
+    if let (None, Some(pocket)) = (&banded, chosen) {
+        return Err(pocket.lost());
+    }
+    let in_bands = banded.is_some();
+    let kept = |e: OffsetError| if in_bands { Err(e) } else { kept(e) };
+    let other = if let Some(other) = banded {
+        other
+    } else if crate::features::bores_meet(&base.body, opened, thickness.mm(), cx)? {
+        match crate::features::cavity(&base.body, opened, thickness, Join::Extend, look, cx) {
             Ok(Some(o)) => o,
             Ok(None) => return Ok(None),
             Err(e) => return kept(e),
@@ -684,17 +731,26 @@ pub(crate) fn shell_without_pins(
         crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
             .map_err(|e| crate::shell::wall(e, thickness, body))?
     };
-    let mut done = match by_boolean(body, &other, opened, thickness.mm(), base.report.kind(), cx) {
+    let mut done = match by_boolean(outer, &other, thickness.mm(), base.report.kind(), cx) {
         Ok(done) => done,
         Err(e) => return kept(e),
     };
     for (dome, frame, radius) in domes {
         // O(1) per dome: one sphere and one Boolean, as the pin.
-        let Ok(ball) = scx_make::sphere(&frame, Length::from_mm(radius), cx) else {
-            return stopped(cx);
+        let ball = match scx_make::sphere(&frame, Length::from_mm(radius), cx) {
+            Ok(ball) => ball,
+            Err(e) => match OffsetError::of_spent(e.kind()) {
+                Some(spent) => return Err(spent),
+                None if in_bands => return Err(crate::direct::feature::construction(&e)),
+                None => return Ok(None),
+            },
         };
-        let Ok(cut) = solid_boolean(&done.body, &ball.body, BooleanOp::Subtract, cx) else {
-            return stopped(cx);
+        let cut = match solid_boolean(&done.body, &ball.body, BooleanOp::Subtract, cx) {
+            Ok(cut) => cut,
+            Err(e) => match OffsetError::of_spent(e.kind()) {
+                Some(spent) => return Err(spent),
+                None => return kept(OffsetError::Boolean(e)),
+            },
         };
         // The ball's faces are the dome's inset; its edges and vertices are new.
         let own = operands_as(cut.changes, |x| match x {
@@ -705,13 +761,6 @@ pub(crate) fn shell_without_pins(
         done = Done::new(cut.body, changes, done.report.then(cut.report.kind()));
     }
     Ok(Some(done))
-}
-
-/// A step that failed: the stop where it was asked for, else no route here (the caller's
-/// refusal stands).
-fn stopped<T>(cx: &Cx<'_>) -> Result<Option<T>, OffsetError> {
-    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-    Ok(None)
 }
 
 /// A dome's inset ball for an inward shell with no face open (the pin's `DomeInset`).

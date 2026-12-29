@@ -43,7 +43,7 @@ pub(super) fn smooth_neighbours(
     for lp in f.loops() {
         for u in lp.uses() {
             let x = u.record().edge;
-            if x == tracer.edge || out.iter().any(|(e, _)| *e == x) {
+            if tracer.edge.covers(x) || out.iter().any(|(e, _)| *e == x) {
                 continue;
             }
             let Some(edge) = body.edge(x) else {
@@ -80,7 +80,7 @@ pub(super) fn smooth_seams(
         for u in lp.uses() {
             let x = u.record().edge;
             let joins = |e: scx_brep::Edge<'_>| e.fins().any(|fin| fin.face == onto);
-            if x == tracer.edge || out.contains(&x) || !body.edge(x).is_some_and(joins) {
+            if tracer.edge.covers(x) || out.contains(&x) || !body.edge(x).is_some_and(joins) {
                 continue;
             }
             match crate::sides(body, x, tracer.scale, budget, stop) {
@@ -167,13 +167,13 @@ pub(super) struct Start<'r> {
 /// Those of reading the seam's edge.
 pub(super) fn led_across(
     body: &Brep,
-    e: EdgeId,
+    e: &crate::link_edge::LinkEdge<'_>,
     was: &Support,
     (face, seam, onto): (FaceId, EdgeId, FaceId),
     at: Point2,
     swapped: Support,
 ) -> Result<Support, TraceError> {
-    let own = crate::on_edge::faces_of(body, e);
+    let own = e.faces(body);
     if own.contains(&onto) && !own.contains(&face) {
         return Ok(swapped);
     }
@@ -242,9 +242,9 @@ pub(super) fn on_neighbour(
         // neighbour alone, the run's foot where it rolls back onto the edge's face was not
         // the piece's (chain_beside_a_window's slot face, 0.009 apart)
         let swapped = match (&size, tracer.blend.supports().get(k)) {
-            (DefSize::Chords(_), Some(was)) => {
+            (DefSize::Chords(_) | DefSize::Angled { .. }, Some(was)) => {
                 let at = start.seeds.get(k).copied().unwrap_or(seed);
-                led_across(body, tracer.edge, was, (face, seam, n), at, swapped)?
+                led_across(body, &tracer.edge, was, (face, seam, n), at, swapped)?
             }
             _ => swapped,
         };
@@ -259,10 +259,10 @@ pub(super) fn on_neighbour(
         // near the plane comes to the seam (chain_beside_a_window's round link on the groove,
         // the seam ending at the link's end: read by signs there the foot was behind the
         // seam, and the station refused `Undecided`)
-        let pair = match body.edge(tracer.edge) {
-            Some(edge) if matches!(size, DefSize::Chords(_)) => {
+        let pair = match tracer.edge.ends(body) {
+            Ok(ends) if size.from_edge() => {
                 let mut pair = pair;
-                for vertex in edge.ends() {
+                for vertex in ends {
                     for t_v in tracer.edge_t {
                         pair = super::roll_on::at_seam_vertex(
                             body,
@@ -290,6 +290,7 @@ pub(super) fn on_neighbour(
         };
         let blend = blend.narrowing_as(&tracer.blend);
         let t = Tracer {
+            held: Arc::clone(&tracer.held),
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
             body,
@@ -306,6 +307,7 @@ pub(super) fn on_neighbour(
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
             settles: false,
+            passes_side: [false; 2],
             // the swapped rail is on its face; the other keeps its continued support
             past: {
                 let mut past = tracer.past;
@@ -315,6 +317,8 @@ pub(super) fn on_neighbour(
                 past
             },
             unrolled: tracer.unrolled,
+            stops: tracer.stops,
+            cut: tracer.cut,
             swapped: tracer.swapped,
             // the swapped slot is the neighbour's surface
             ruled: {
@@ -334,16 +338,18 @@ pub(super) fn on_neighbour(
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,
-            to_crossing: [0.0; 2],
+            to_crossing: [super::Past::default(); 2],
             fold: None,
             rim: tracer.rim,
             on_meeting: tracer.on_meeting,
             proofs: tracer.proofs,
             grown: None,
+            stretch: super::Stretch::Edge,
             flat_past: [[None; 2]; 2],
+            ring_rail: None,
             planned: None,
             far_edge: [None; 2],
-            free_end: false,
+            after_exit: tracer.after_exit,
             creased: tracer.creased,
         };
         let reading = Reading {
@@ -355,7 +361,7 @@ pub(super) fn on_neighbour(
                 march_run::<Whole>(
                     &t,
                     &reading,
-                    start.tm,
+                    (start.tm, reading.p),
                     first,
                     seeds,
                     [start.lims, [start.reach, start.along], start.caps],

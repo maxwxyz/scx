@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point face_mid
   note The default: box square to x, the seam crossing the middle of its +x face (the old cross = face_mid). The pin's 13 faces are one more than its own clear (12) at the same volume: the seam's vertex parts the +x round (a pin bug in the face count, docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).
@@ -11,13 +11,14 @@ point face_mid
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980603709628,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
+  pin {"area":1320.6980592149446,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297905}
   expect match
 
 point face_mid_nurbs
@@ -30,6 +31,7 @@ point face_mid_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -49,6 +51,7 @@ point face_near_corner
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -68,6 +71,7 @@ point face_near_corner_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -87,13 +91,14 @@ point corner
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980506254185,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
+  pin {"area":1320.6980494259305,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
   expect truth 4268.3279692979 tol 0.000001 bug sphere-seam-near-box-corner-round-refused
 
 point corner_nurbs
@@ -106,6 +111,7 @@ point corner_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -127,13 +133,14 @@ point clear
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles horizontal
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6981189600606,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.327969297908}
+  pin {"area":1320.6981183707032,"edges":33,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":4268.327969297908}
   expect match
 
 point clear_nurbs
@@ -146,6 +153,7 @@ point clear_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles horizontal
   param rise 3.0
@@ -165,13 +173,14 @@ point union_only
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1324.626779597456,"edges":16,"faces":6,"outcome":"valid","rank":4,"vertices":12,"volume":4266.075681594872}
+  pin {"area":1324.6267795974566,"edges":16,"faces":6,"outcome":"valid","rank":4,"vertices":12,"volume":4266.075681594872}
   expect match
 
 point union_only_nurbs
@@ -184,6 +193,7 @@ point union_only_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -203,13 +213,14 @@ point small_square_corner
   param edges junction
   param fillet 0.5
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 4.0
-  pin {"area":1306.8508755326839,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":4239.461283779273}
+  pin {"area":1306.8508754818195,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":4239.461283779271}
   expect truth 4239.4612837793 tol 0.000001 bug sphere-seam-at-box-corner-round-volume
 
 point small_square_corner_nurbs
@@ -223,6 +234,7 @@ point small_square_corner_nurbs
   param edges junction
   param fillet 0.5
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -245,6 +257,7 @@ point seam_in_turn_round
   param edges junction
   param fillet 1.5
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 0.5
@@ -264,6 +277,7 @@ point seam_in_turn_round_nurbs
   param edges junction
   param fillet 1.5
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 0.5
@@ -272,8 +286,6 @@ point seam_in_turn_round_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect truth 4193.7294817081 tol 0.00001 bug sphere-box-capped-foot-round-refused
-  twin scx PF6548 faces:6/7 right=analytic
-  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; on the nets the box's top and the ring over the rounds, on one plane, stay two faces
 
 point face_mid_prove
   note The default under Prove: every bound proved, the same answer as Sample. The pin's 13 faces: the seam's extra round face (docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).
@@ -285,13 +297,14 @@ point face_mid_prove
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980562880838,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297904}
+  pin {"area":1320.6980562880844,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297903}
   expect match
 
 point face_mid_prove_nurbs
@@ -304,6 +317,7 @@ point face_mid_prove_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -323,13 +337,14 @@ point edges_junction
   param edges junction
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1511.872755690806,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":4793.775608071412}
+  pin {"area":1511.8727556908063,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":4793.7756080714125}
   expect match
 
 point edges_junction_nurbs
@@ -343,6 +358,7 @@ point edges_junction_nurbs
   param edges junction
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -362,13 +378,14 @@ point edges_vertical
   param edges vertical
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1478.8041151560863,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4722.675551082461}
+  pin {"area":1478.8041151560856,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4722.6755510824605}
   expect match
 
 point edges_vertical_nurbs
@@ -381,6 +398,7 @@ point edges_vertical_nurbs
   param edges vertical
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -401,13 +419,14 @@ point edges_both
   param edges both
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1472.2941574405306,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171148230707}
+  pin {"area":1472.294157827483,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171151704716}
   expect truth 4734.264041871 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_both_nurbs
@@ -421,6 +440,7 @@ point edges_both_nurbs
   param edges both
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -441,13 +461,14 @@ point edges_all
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1423.418047243129,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.9941498607595}
+  pin {"area":1423.4180476300799,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.994153334763}
   expect truth 4675.087043517724 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_all_nurbs
@@ -461,6 +482,7 @@ point edges_all_nurbs
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -481,13 +503,14 @@ point edges_both_small
   param edges both
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
   param sink 2.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1376.3840733223424,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933583196024}
+  pin {"area":1376.3841051565907,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933569158126}
   expect truth 4376.818077141 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_both_small_nurbs
@@ -500,6 +523,7 @@ point edges_both_small_nurbs
   param edges both
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -508,7 +532,6 @@ point edges_both_small_nurbs
   param w 6.0
   pin {"area":1376.3840370382495,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933567905189}
   expect truth 4376.818077141 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin pin pin-sphere-box-mixed-corner-not-rolled shape right=undecided
   equivalence required the shape exists on either input: the pin builds the same body both ways, and so does scx, the truth
 
 point chamfer_vertical
@@ -521,13 +544,14 @@ point chamfer_vertical
   param edges vertical
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1315.7532441159003,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4259.04900848661}
+  pin {"area":1315.7532441159,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4259.0490084866115}
   expect match
 
 point chamfer_vertical_nurbs
@@ -540,6 +564,7 @@ point chamfer_vertical_nurbs
   param edges vertical
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -559,13 +584,14 @@ point chamfer_junction
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1319.0069175777035,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4276.816053852446}
+  pin {"area":1319.0069175776891,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4276.816053852447}
   expect match
 
 point chamfer_junction_nurbs
@@ -578,6 +604,7 @@ point chamfer_junction_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -599,6 +626,7 @@ point edges_vertical_chamfer
   param edges vertical
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -618,13 +646,14 @@ point edges_vertical_chamfer_nurbs
   param edges vertical
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1461.6837803374885,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4655.035041363494}
+  pin {"area":1461.6837803374883,"edges":28,"faces":10,"outcome":"valid","rank":4,"vertices":20,"volume":4655.035041363493}
   expect match
   equivalence required the same chamfer of the same solid, closed form 4655.0350413645: both kernels build it from either input
 
@@ -638,6 +667,7 @@ point seam_off_corner
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -657,6 +687,7 @@ point seam_off_corner_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -677,13 +708,14 @@ point seam_band_short
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.698050625418,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297905}
+  pin {"area":1320.698050059104,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
   expect match
 
 point seam_band_short_nurbs
@@ -696,6 +728,7 @@ point seam_band_short_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -718,13 +751,14 @@ point seam_band_past
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980570959051,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
+  pin {"area":1320.698056485018,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297905}
   expect match
 
 point seam_band_past_nurbs
@@ -737,6 +771,7 @@ point seam_band_past_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -759,13 +794,14 @@ point seam_turned_short
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980567913345,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
+  pin {"area":1320.6980555918678,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297909}
   expect match
 
 point seam_turned_short_nurbs
@@ -779,6 +815,7 @@ point seam_turned_short_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -801,13 +838,14 @@ point seam_turned_past
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.6980500368172,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297907}
+  pin {"area":1320.6980494259305,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297908}
   expect match
 
 point seam_turned_past_nurbs
@@ -821,6 +859,7 @@ point seam_turned_past_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -843,13 +882,14 @@ point seam_turned2_short
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.698050625419,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
+  pin {"area":1320.6980494259305,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297905}
   expect match
 
 point seam_turned2_short_nurbs
@@ -863,6 +903,7 @@ point seam_turned2_short_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -885,13 +926,14 @@ point seam_turned2_past
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1320.698050625418,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
+  pin {"area":1320.6980500145312,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4268.327969297906}
   expect match
 
 point seam_turned2_past_nurbs
@@ -905,6 +947,7 @@ point seam_turned2_past_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -927,13 +970,14 @@ point seam_turned_w3
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 3.0
-  pin {"area":1298.2769146613725,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4227.965485498886}
+  pin {"area":1298.2769147005145,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4227.965485498888}
   expect match
 
 point seam_turned_w3_nurbs
@@ -947,6 +991,7 @@ point seam_turned_w3_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -969,13 +1014,14 @@ point seam_turned_w12
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 12.0
-  pin {"area":1379.7317096226632,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4370.149879210269}
+  pin {"area":1379.7317096226707,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4370.149879210268}
   expect match
 
 point seam_turned_w12_nurbs
@@ -989,6 +1035,7 @@ point seam_turned_w12_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1011,13 +1058,14 @@ point seam_turned_d2
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1304.8421543172508,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4229.11998645672}
+  pin {"area":1304.842153771316,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4229.119986456721}
   expect match
 
 point seam_turned_d2_nurbs
@@ -1031,6 +1079,7 @@ point seam_turned_d2_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1053,13 +1102,14 @@ point seam_turned_d8
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1358.1173123896763,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4355.801083154658}
+  pin {"area":1358.117312389676,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4355.801083154658}
   expect match
 
 point seam_turned_d8_nurbs
@@ -1073,6 +1123,7 @@ point seam_turned_d8_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1095,13 +1146,14 @@ point seam_turned_fillet05
   param edges junction
   param fillet 0.5
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1322.444906787304,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4266.659125783121}
+  pin {"area":1322.4449067873043,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4266.65912578312}
   expect match
 
 point seam_turned_fillet05_nurbs
@@ -1115,6 +1167,7 @@ point seam_turned_fillet05_nurbs
   param edges junction
   param fillet 0.5
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1137,13 +1190,14 @@ point seam_turned_fillet2
   param edges junction
   param fillet 2.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1318.306158027405,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4274.480472276863}
+  pin {"area":1318.3061594829774,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4274.4804722768695}
   expect match
 
 point seam_turned_fillet2_nurbs
@@ -1157,6 +1211,7 @@ point seam_turned_fillet2_nurbs
   param edges junction
   param fillet 2.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1164,8 +1219,7 @@ point seam_turned_fillet2_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6209 verdict right=analytic
+  expect ahead
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 
@@ -1180,13 +1234,14 @@ point edges_all_seam_corner
   param edges all
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
   param sink 1.0
   param top_fillet 0.5
   param w 6.0
-  pin {"area":1321.8088828883717,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4302.169557357756}
+  pin {"area":1321.8088512396992,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4302.16957091726}
   expect truth 4302.054064896564 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_all_seam_corner_nurbs
@@ -1200,6 +1255,7 @@ point edges_all_seam_corner_nurbs
   param edges all
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1208,7 +1264,7 @@ point edges_all_seam_corner_nurbs
   param w 6.0
   pin {"area":1321.8237653145661,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4302.304984656824}
   expect truth 4302.054064896564 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin pin pin-sphere-box-mixed-corner-not-rolled volume,shape right=undecided
+  twin pin pin-sphere-box-mixed-corner-not-rolled faces:29/28,volume,shape right=undecided
   equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways; the pin is over it both ways (4302.304985 here, 4302.169557 on the analytic input); scx builds the truth both ways (PF6609)
 
 point edges_all_seam_short_link
@@ -1222,6 +1278,7 @@ point edges_all_seam_short_link
   param edges all
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -1242,6 +1299,7 @@ point edges_all_seam_short_link_nurbs
   param edges all
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1250,9 +1308,8 @@ point edges_all_seam_short_link_nurbs
   param w 6.0
   pin {"area":1321.823768442735,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4302.304984652603}
   expect truth 4302.054064896564 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin scx PF7118 patches right=analytic
   twin pin pin-sphere-box-mixed-corner-not-rolled verdict right=undecided
-  equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways, built by scx both ways (PF6613), on the nets with one strip of a junction round beside the seam's corner still its own face (PF7118); the pin refuses the analytic input (TooLarge) and builds its notched seam corner on the NURBS images (4302.304985)
+  equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways, built by scx both ways (PF6613); the pin refuses the analytic input (TooLarge) and builds its notched seam corner on the NURBS images (4302.304985)
 
 point edges_all_seam_in_setback_wd
   note Brett's report a5f7a74a (PF6331): 13 x 10 box turned 45, every edge rounded 3; the seam crosses a junction edge 1.5 from the corner, inside the upright round's setback. scx rolls it (PF6274): truth 4875.831431947879, the junction band's parametric integral (GL 24/48/64 agree to 1e-12); allowance 1e-9 of it. The pin refuses BlendFailed.
@@ -1265,6 +1322,7 @@ point edges_all_seam_in_setback_wd
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -1285,6 +1343,7 @@ point edges_all_seam_in_setback_wd_nurbs
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -1306,6 +1365,7 @@ point slab_both
   param edges both
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 8.0
@@ -1325,6 +1385,7 @@ point slab_both_nurbs
   param edges both
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 8.0
@@ -1346,6 +1407,7 @@ point slab_both_no_room
   param edges both
   param fillet 2.99998
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 8.0
@@ -1366,6 +1428,7 @@ point slab_both_no_room_nurbs
   param edges both
   param fillet 2.99998
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 8.0
@@ -1388,6 +1451,7 @@ point edges_all_seam_15
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -1398,7 +1462,7 @@ point edges_all_seam_15
   expect ahead
 
 point edges_all_seam_15_nurbs
-  note NURBS twin of edges_all_seam_15: Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx refuses the images.
+  note NURBS twin of edges_all_seam_15: Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx builds the images since PF7311.
   row PF7311
   mode sample
   param angle 15.0
@@ -1408,6 +1472,7 @@ point edges_all_seam_15_nurbs
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -1415,10 +1480,7 @@ point edges_all_seam_15_nurbs
   param top_fillet 0.5
   param w 10.0
   pin {"area":1424.4317251932653,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.308342751618}
-  pin_wrong pin-sphere-box-all-edges-volume-moves-with-seam truth 4675.087043517724
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_loop","node":3,"outcome":"blend_loop","rank":0,"volume":null}
-  twin scx PF7311 verdict right=analytic
+  expect truth 4675.087043517724 tol 0.001 bug pin-sphere-box-all-edges-volume-moves-with-seam
   twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
   equivalence required the images are the same faces and the solid is one at every angle, 4675.087043517724: the pin refuses the analytic faces and builds the images 9 mm3 too full
 
@@ -1433,6 +1495,7 @@ point edges_all_seam_20
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -1443,7 +1506,7 @@ point edges_all_seam_20
   expect ahead
 
 point edges_all_seam_20_nurbs
-  note NURBS twin of edges_all_seam_20: Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx refuses the images.
+  note NURBS twin of edges_all_seam_20: Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx builds the images since PF7311.
   row PF7311
   mode sample
   param angle 20.0
@@ -1453,6 +1516,7 @@ point edges_all_seam_20_nurbs
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -1460,10 +1524,7 @@ point edges_all_seam_20_nurbs
   param top_fillet 0.5
   param w 10.0
   pin {"area":1424.347560284992,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.345361680652}
-  pin_wrong pin-sphere-box-all-edges-volume-moves-with-seam truth 4675.087043517724
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_loop","node":3,"outcome":"blend_loop","rank":0,"volume":null}
-  twin scx PF7311 verdict right=analytic
+  expect truth 4675.087043517724 tol 0.001 bug pin-sphere-box-all-edges-volume-moves-with-seam
   twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
   equivalence required the images are the same faces and the solid is one at every angle, 4675.087043517724: the pin refuses the analytic faces and builds the images 9 mm3 too full
 
@@ -1478,6 +1539,7 @@ point edges_all_285
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -1488,7 +1550,7 @@ point edges_all_285
   expect ahead
 
 point edges_all_285_nurbs
-  note NURBS twin of edges_all_285: The edges_all body turned 285 degrees: the ball's seam comes down beside a corner of the box and leaves the round across the corner's rail (report d9aeedd3). The same body at every angle: truth 4675.087043517724, derived in docs/12 pin-sphere-box-mixed-corner-not-rolled. scx refuses the images (PF7559), solidcore the analytic faces.
+  note NURBS twin of edges_all_285: The edges_all body turned 285 degrees: the ball's seam comes down beside a corner of the box and leaves the round across the corner's rail (report d9aeedd3). The same body at every angle: truth 4675.087043517724, derived in docs/12 pin-sphere-box-mixed-corner-not-rolled. scx builds the images since PF7559; solidcore refuses the analytic faces.
   row PF7559
   mode sample
   param angle 285.0
@@ -1498,16 +1560,54 @@ point edges_all_285_nurbs
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
   param sink 2.0
   param top_fillet 0.5
   param w 10.0
-  pin {"area":1424.3467620683534,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.2901337911535}
-  pin_wrong pin-sphere-box-all-edges-volume-moves-with-seam truth 4675.087043517724
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_loop","node":3,"outcome":"blend_loop","rank":0,"volume":null}
-  twin scx PF7559 verdict right=analytic
+  pin {"area":1424.34676225024,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.2901337911535}
+  expect truth 4675.087043517724 tol 0.001 bug pin-sphere-box-all-edges-volume-moves-with-seam
   twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
-  equivalence required the solid is the same whatever the faces are made of: the truth (4675.087043517724) both ways; scx builds it on the analytic input and refuses the NURBS images (blend_trim, PF7559); the pin refuses the analytic input and builds the NURBS images 9.2 over
+  equivalence required the solid is the same whatever the faces are made of: the truth (4675.087043517724) both ways; scx builds it on both; the pin refuses the analytic input and builds the NURBS images 9.2 over
+
+point later_upright
+  note One upright edge rounded 0.5 on its own after the junction's round of 1: it ends square at the top of the junction's mitre (PF8727). Volume by integration 4268.175127.
+  mode sample
+  param angle 0.0
+  param base sphere
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param later 0.5
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.0842813333034,"edges":44,"faces":16,"outcome":"valid","rank":4,"vertices":30,"volume":4268.175126838639}
+  expect match
+
+point later_upright_nurbs
+  note NURBS twin of later_upright: One upright edge rounded 0.5 on its own after the junction's round of 1: it ends square at the top of the junction's mitre (PF8727). Volume by integration 4268.175127.
+  mode sample
+  param angle 0.0
+  param base sphere
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param later 0.5
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.0842796241411,"edges":44,"faces":16,"outcome":"valid","rank":4,"vertices":30,"volume":4268.175126838636}
+  expect match

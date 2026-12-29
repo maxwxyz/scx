@@ -67,11 +67,11 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 
-use super::{Blend, Law, LawRound, Measure, Section, Side, Size, Support};
+use super::{Blend, Law, LawRound, Measure, RolledOff, Section, Side, Size, Support};
 use crate::invert::Closest;
 use crate::{
-    Cone, Cylinder, Plane, Procedural, Sphere, SpindlePart, SpindleView, StandInError, Surface,
-    Torus, TorusPart,
+    Cone, Cylinder, Definition, Generator, Plane, Procedural, Sphere, SpindlePart, SpindleView,
+    StandInError, Surface, Torus, TorusPart,
 };
 use scx_num::invert::Foot;
 
@@ -154,6 +154,13 @@ impl Blend {
             && law.varies()
         {
             return law_cone(&self.supports, self.spine.single()?, law, self.section);
+        }
+        // chords held over a face rolled off start on that face: the two supports read here meet
+        // elsewhere than at the spine, and the distances from there are others (row PF11236)
+        if matches!(self.size, Size::Chords(_))
+            && (self.supports.iter()).any(|s| s.leads().iter().any(RolledOff::throughout))
+        {
+            return None;
         }
         let a = analyse_as(self, held)?;
         match (a.class, self.section) {
@@ -536,17 +543,19 @@ impl Meridian {
         Point2::new((d - self.a * h).length(), h)
     }
 
-    /// The meridian components of the direction `v` at `p`.
+    /// The meridian components of `v`, a normal at `p` of a surface about the axis: `v` lies in
+    /// the half-plane of `p`, so its part square to the axis is all radial, and `p` tells only
+    /// which way that part points. The way from the axis to `p` is no direction to measure along
+    /// where `p` is on the axis to rounding, as the foot of a ball as wide as the post it rounds
+    /// is: there it is the rounding of `p`, and leans along the axis by as much as `p`'s own
+    /// rounding is of it. 1e5 from the origin that leant a plane's normal by 1.4e-4, and moved the
+    /// ball's centre 5e-8 (row `PF9844`).
     fn dir2(&self, p: Point3, v: Vec3) -> Vec2 {
         let d = p - self.o;
-        let radial = d - self.a * d.dot(self.a);
         let along = v.dot(self.a);
-        match radial.normalized() {
-            Some(u) => Vec2::new(v.dot(*u), along),
-            // On the axis the radial direction is any square to it: the part of `v` square
-            // to the axis, which the line-type supports there do not have.
-            None => Vec2::new((v - self.a * along).length(), along),
-        }
+        let out = v - self.a * along;
+        let radial = d - self.a * d.dot(self.a);
+        Vec2::new(out.length().copysign(out.dot(radial)), along)
     }
 
     fn at(&self, h: f64) -> Point3 {
@@ -762,7 +771,9 @@ fn kind(s: &Surface) -> Option<(Kind, f64)> {
     })
 }
 
-/// The spine parameter the supports are read at: the domain's middle, or its one end.
+/// The spine parameter the supports are read at: the spine's own middle, or its one end, where
+/// both rails run there and each claim ([`Support::standing_for`]) was proved there; else a
+/// station that is so ([`common_station`]).
 fn seed_param(blend: &Blend) -> f64 {
     // a joined spine (row `PF2406`): the middle of its run from end to end
     let seed = match (blend.spine.single(), blend.spine.ends()) {
@@ -770,24 +781,65 @@ fn seed_param(blend: &Blend) -> f64 {
         (None, [Some(a), Some(b)]) => (a + b) / 2.0,
         (None, _) => spine_seed(blend.spine.own()),
     };
-    // a line's or a circle's own middle may be far from the run traced along it. An analytic
-    // support has a class anywhere; one standing for it ([`Support::standing_for`]) is only
-    // near it where its rail runs, so the class is read there (row `PF6347`). A wall read as a
-    // spindle torus ([`Support::on_spindle`]) too: past its run the rail may leave the wall's
-    // arc, and the centre nearest that point is the circles' other crossing (row `PF7124`)
-    let run = blend
-        .supports
-        .iter()
-        .filter(|s| s.stand_in().is_some() || s.spindle().is_some())
+    // a line's or a circle's own middle may be far from the run traced along it. Two supports
+    // are near their class only where their own rail runs: one standing for another surface
+    // ([`Support::standing_for`], row `PF6347`), and a wall read as a spindle torus
+    // ([`Support::on_spindle`]), whose rail may leave the wall's arc past its run, where the
+    // centre nearest is the circles' other crossing (row `PF7124`)
+    let near = |s: &&Support| s.stand_in().is_some() || s.spindle().is_some();
+    let own = match shared_run(blend.supports.iter().filter(near)) {
+        Some((a, b)) if !(a <= seed && seed <= b) => f64::midpoint(a, b),
+        _ => seed,
+    };
+    // past its ends any rail is its end span continued, which may lie anywhere: on a cone's other
+    // sheet, or far along a cylinder. The class is read where both rails run, if anywhere
+    shared_run(blend.supports.iter()).map_or(own, |run| common_station(blend, own, run))
+}
+
+/// The station of the `run` both rails share that the class is read at: `own` if it lies there,
+/// else the run's middle, else its quarters and so on to its 64ths and its ends: the first of
+/// these where every claim holds. Where none does, `own` if every claim
+/// holds there, though a rail does not run there (row `PF9288`: a record made with it reads
+/// on); else, no claim being proved at any of them, the first (a net's claims are then proved
+/// again to hold it, [`Blend::stood_over`]).
+fn common_station(blend: &Blend, own: f64, (a, b): (f64, f64)) -> f64 {
+    let first = if a <= own && own <= b {
+        own
+    } else {
+        f64::midpoint(a, b)
+    };
+    let parts = (1..=6).flat_map(|k| {
+        let n = f64::from(1_u32 << k);
+        (1..1_u32 << k)
+            .step_by(2)
+            .map(move |i| a + (b - a) * (f64::from(i) / n))
+    });
+    std::iter::once(first)
+        .chain(parts)
+        .chain([a, b, own])
+        .find(|&t| claims_hold_over(blend, [t; 2]))
+        .unwrap_or(first)
+}
+
+/// Whether each support's claim was proved over all of its rail over the spine range `r`.
+fn claims_hold_over(blend: &Blend, r: [f64; 2]) -> bool {
+    blend.supports.iter().all(|s| {
+        s.stand_in().is_none_or(|claim| {
+            let slack = claim_rounding(s);
+            rail_box(s, r, slack).is_some_and(|e| claim.holds(s.surface(), &e, slack))
+        })
+    })
+}
+
+/// The run the rails of `supports` share; `None` where they share none or no rail ends.
+fn shared_run<'a>(supports: impl Iterator<Item = &'a Support>) -> Option<(f64, f64)> {
+    supports
         .filter_map(|s| match s.rail().domain() {
             ParamDomain::Bounded(e) => Some((e.min(), e.max())),
             _ => None,
         })
-        .reduce(|(a, b), (c, d)| (a.max(c), b.min(d)));
-    match run {
-        Some((a, b)) if a <= b && !(a <= seed && seed <= b) => f64::midpoint(a, b),
-        _ => seed,
-    }
+        .reduce(|(a, b), (c, d)| (a.max(c), b.min(d)))
+        .filter(|(a, b)| a <= b)
 }
 
 impl Blend {
@@ -797,15 +849,17 @@ impl Blend {
     /// end, where its end piece is continued, so a claim that does not reach there is proved
     /// again over its box joined with the rail's ([`StandIn::over_too`]).
     /// One not proved there stays as it was, and does not hold (row `PF6347`).
-    /// The blend a net keeps: a spindle reading ([`Support::on_spindle`]) is dropped.
+    /// The blend a net keeps: a spindle reading ([`Support::on_spindle`]) and the mark of a
+    /// blend's own net ([`Support::of_blend_net`], asked by the trace alone) are dropped.
     ///
     /// [`StandIn::over_too`]: crate::StandIn::over_too
     pub(crate) fn stood_over(&self, range: Extent1d) -> Self {
         let mut out = self.clone();
-        // a net keeps no spindle reading ([`Support::on_spindle`]): its record does not hold
-        // one, and the face has to answer a later operation as it does read back
+        // a net keeps no spindle reading ([`Support::on_spindle`]) and no mark: its record holds
+        // neither, and the face has to answer a later operation as it does read back
         for s in &mut out.supports {
             s.spindle = None;
+            s.blend_net = false;
         }
         if self.stand_ins_hold(Some(range)).is_ok() {
             return out;
@@ -836,16 +890,14 @@ impl Blend {
     ///
     /// [`StandInError::OffScope`].
     pub fn stand_ins_hold(&self, range: Option<Extent1d>) -> Result<(), StandInError> {
-        let seed = seed_param(self);
-        for s in &self.supports {
-            let Some(claim) = s.stand_in() else { continue };
-            let slack = claim_rounding(s);
-            let used = |r: [f64; 2]| {
-                rail_box(s, r, slack).is_some_and(|e| claim.holds(s.surface(), &e, slack))
-            };
-            if !used([seed; 2]) || range.is_some_and(|r| !used([r.min(), r.max()])) {
-                return Err(StandInError::OffScope);
-            }
+        let over = range.map(|r| [r.min(), r.max()]);
+        let used = [Some([seed_param(self); 2]), over];
+        if used
+            .into_iter()
+            .flatten()
+            .any(|r| !claims_hold_over(self, r))
+        {
+            return Err(StandInError::OffScope);
         }
         Ok(())
     }
@@ -964,14 +1016,24 @@ fn spindle_kind(view: &SpindleView, p: Point3, n: Vec3) -> Option<(Kind, f64)> {
 /// Whether two supports' sections square to their common edge are exactly lines or circles,
 /// the same all along the edge: the supports, each `surfaces` read near `points` (a NURBS
 /// support's analytic stand-in in its place, as [`Blend::exact`] reads it), are of the line
-/// or the circle class (module docs). The pin's `exact_section`
+/// or the circle class (module docs), a band of a spindle torus swept from a circle among them
+/// (row `PF11237`). The pin's `exact_section`
 /// (`fillet_executive/session/two_offsets.rs`, #25592), which decides from the same kinds
 /// whether a chamfer's sizes may be measured on the faces' own curves
 /// (scx-blend's `chamfer_section`, row `PF2094`). Compared to rounding, as the classes are.
 #[must_use]
 pub fn sections_exact(surfaces: [&Surface; 2], points: [Point3; 2]) -> bool {
+    class_reads(surfaces, points).is_some_and(|(reads, tol)| {
+        line_class(&reads, tol).is_some() || circle_class(&reads, tol).is_some()
+    })
+}
+
+/// The two surfaces read near `points`, and the rounding at their scale.
+fn class_reads(surfaces: [&Surface; 2], points: [Point3; 2]) -> Option<([Read; 2], f64)> {
     let read = |s: &Surface, p: Point3| -> Option<Read> {
-        let (kind, size) = kind(s)?;
+        let Some((kind, size)) = kind(s) else {
+            return swept_spindle(s, p);
+        };
         let foot = analytic_foot(s, p)?;
         Some(Read {
             kind,
@@ -983,15 +1045,116 @@ pub fn sections_exact(surfaces: [&Surface; 2], points: [Point3; 2]) -> bool {
     };
     let [s0, s1] = surfaces;
     let [p0, p1] = points;
-    let (Some(r0), Some(r1)) = (read(s0, p0), read(s1, p1)) else {
-        return false;
-    };
+    let (r0, r1) = (read(s0, p0)?, read(s1, p1)?);
     let scale = [r0.p, r1.p]
         .iter()
         .map(|p| p.max_dimension())
         .fold(r0.size + r1.size, f64::max);
-    let (reads, tol) = ([r0, r1], ROUNDING * scale);
-    line_class(&reads, tol).is_some() || circle_class(&reads, tol).is_some()
+    Some(([r0, r1], ROUNDING * scale))
+}
+
+/// A band of a spindle torus read at its point nearest `p`: a round about a hole narrower than twice
+/// its ball is one, and its section through the axis is the ball's circle (row `PF11237`). `None` for
+/// any other surface, one that crosses the axis, and a `p` on the axis or at the tube's centre. A
+/// circle read off a NURBS arc is not taken: that promotes geometry, which only an operation asks for
+/// ([`Support::on_spindle`]). The normal is the torus formula's, which may be the band's turned round:
+/// nothing the classes compare here depends on its sign.
+fn swept_spindle(s: &Surface, p: Point3) -> Option<Read> {
+    if let Surface::Procedural(s) = s
+        && let Definition::Revolution(r) = s.definition()
+        && !matches!(r.generator(), Generator::Conic { .. })
+    {
+        return None;
+    }
+    let view = SpindleView::of(s)?;
+    let part = view.generator_part()?;
+    let out = view.formula_normal(part, p)?;
+    let n = *out.normalized()?;
+    // from the tube's centre on the apple, towards it on the lemon
+    let past = match part {
+        TorusPart::Apple => view.minor().mm() - out.length(),
+        TorusPart::Lemon => out.length() - view.minor().mm(),
+    };
+    let p = p + n * past;
+    let (kind, size) = spindle_kind(&view, p, n)?;
+    Some(Read {
+        kind,
+        p,
+        n,
+        side: 1.0,
+        size,
+    })
+}
+
+/// The motion a pair of supports' sections are the same under ([`sections_exact`]): both surfaces are
+/// taken onto themselves by it, so every plane it carries cuts them in the same lines and circles.
+/// A third surface belongs to that section only where the *same* motion takes it onto itself too:
+/// exact with either of the two alone, it may be so under another ([`Self::holds`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SectionMotion {
+    /// Sliding along the unit direction.
+    Along(Vec3),
+    /// Turning about the line through a point along the unit direction.
+    About(Point3, Vec3),
+}
+
+impl SectionMotion {
+    /// The motion of the sections of `surfaces` read near `points`; `None` where they are not known
+    /// to be exact ([`sections_exact`] is `false`).
+    #[must_use]
+    pub fn of(surfaces: [&Surface; 2], points: [Point3; 2]) -> Option<Self> {
+        let (reads, tol) = class_reads(surfaces, points)?;
+        line_class(&reads, tol)
+            .map(|(m, _)| Self::Along(m.e))
+            .or_else(|| {
+                let (m, _) = circle_class(&reads, tol)?;
+                let about = Self::About(m.o, m.a);
+                let held = surfaces.iter().zip(points).all(|(s, p)| about.holds(s, p));
+                held.then_some(about)
+            })
+    }
+
+    /// Whether the motion takes `surface` onto itself by `near`, a point by it, to rounding at the
+    /// scale of what turns there: the surface's size and how far `near` is from the axis, wherever in
+    /// space both are. `false` where that is not told.
+    #[must_use]
+    pub fn holds(&self, surface: &Surface, near: Point3) -> bool {
+        let turned = || swept_spindle(surface, near).map(|r| (r.kind, r.size));
+        let Some((kind, size)) = kind(surface).or_else(turned) else {
+            return false;
+        };
+        match (*self, kind) {
+            (Self::Along(e), Kind::Plane { n }) => n.dot(e).abs() <= ROUNDING,
+            (
+                Self::Along(e),
+                Kind::Axial {
+                    a,
+                    shape: Axial::Cylinder { .. },
+                    ..
+                },
+            ) => parallel(a, e),
+            (Self::Along(_), _) => false,
+            (Self::About(_, a), Kind::Plane { n }) => parallel(n, a),
+            (Self::About(o, a), Kind::Sphere { c, .. }) => {
+                turn_holds(o, a, c - o, (c - o).length(), size, near)
+            }
+            // its axis where it passes `near`, not at its own origin, which may be far along it
+            (Self::About(o, a), Kind::Axial { o: o1, a: a1, .. }) => {
+                let along = a1 * (near - o1).dot(a1);
+                let run = (o1 - o).length().max((near - o1).length());
+                parallel(a1, a) && turn_holds(o, a, (o1 - o) + along, run, size, near)
+            }
+        }
+    }
+
+    /// The direction it moves `p`; `None` on its axis.
+    #[must_use]
+    pub fn direction(&self, p: Point3) -> Option<Vec3> {
+        match *self {
+            Self::Along(e) => Some(e),
+            Self::About(o, a) => a.cross(p - o).normalized().map(|u| *u),
+        }
+    }
 }
 
 /// The one nearest point of `p` on an analytic surface, in closed form; `None` for a NURBS or
@@ -1009,6 +1172,18 @@ fn analytic_foot(s: &Surface, p: Point3) -> Option<Foot<Point2>> {
         Closest::One(f) => Some(f),
         _ => None,
     }
+}
+
+/// Whether the turn about the line through `o` along the unit `a` takes a surface of `size` onto itself by
+/// `near`, its centre there `d` from `o`: half a turn, the most, moves that by twice its distance
+/// from the line, and this with what is not known of it is within rounding of the surface's size and of how
+/// far `near` is from the axis. Only differences of points come in, each good to the last bit of itself,
+/// so where the points lie does not matter. `run` is the longest of the differences `d` was made of; what its
+/// arithmetic rounds is under sixteen last bits of that.
+fn turn_holds(o: Point3, a: Vec3, d: Vec3, run: f64, size: f64, near: Point3) -> bool {
+    let off = |d: Vec3| (d - a * d.dot(a)).length();
+    let unknown = 16.0 * f64::EPSILON * run;
+    2.0 * off(d) + unknown <= ROUNDING * (size + off(near - o))
 }
 
 fn parallel(a: Vec3, b: Vec3) -> bool {
@@ -1141,7 +1316,8 @@ fn radii(size: &Size, traces: [Trace; 2], sides: [Side; 2], held: Held) -> Optio
         // setbacks are built on their net, no class here. Chords stay built as the class.
         Size::Setbacks(d) if held == Held::Kept => held_on_lines(d, traces, sides),
         Size::Chords(d) => held_on_lines(d, traces, sides),
-        Size::Law(_) | Size::Setbacks(_) => None,
+        // held where its sections vary: a link of one section all along takes constant offsets
+        Size::Law(_) | Size::Setbacks(_) | Size::Angled { .. } => None,
         Size::ChordWidth(w) => {
             let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
                 return None;
@@ -1771,5 +1947,32 @@ impl Revolved {
     /// necessarily on the circle: a control point of an arc of it).
     pub(super) fn turned(&self, q: Point2, c: f64, s: f64) -> Point3 {
         self.o + self.a * q.y + (self.x * c + self.y * s) * q.x
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+
+    /// A turn is held by how far it takes a surface off itself, wherever in space: a ball of 5 with its
+    /// centre 1/1024 off the axis is taken 1/512 off itself, at the origin and `2^40` out.
+    #[test]
+    fn a_turn_off_a_ball_s_centre_is_not_its_own_however_far_out() {
+        for h in [0.0, 1024.0, fmath::powi(2.0, 30), fmath::powi(2.0, 40)] {
+            let turn = SectionMotion::About(Point3::new(h, 0.0, 0.0), Vec3::Z);
+            let ball = |x: f64| {
+                let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+                Surface::Sphere(Sphere::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap())
+            };
+            let off = 1.0 / 1024.0;
+            assert!(
+                !turn.holds(&ball(h + off), Point3::new(h + 5.0, 0.0, 0.0)),
+                "{h}"
+            );
+            assert!(turn.holds(&ball(h), Point3::new(h + 5.0, 0.0, 0.0)), "{h}");
+        }
     }
 }

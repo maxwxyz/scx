@@ -1,5 +1,19 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
+
+point final
+  note The full acid test, all 7 stages, with the M6x1 thread in the bore. Derived volume 22421, allowance 1. solidcore refuses stage 6, the closed shell of 1.2; scx builds it. Measured failure at stage 7: a pick of the outline's edges beside the notch is undecided (lab_pick_undecided), so the rounds are not tried. By themselves the rounds beside the notch fail too (PF11098).
+  row PF11098
+  mode sample
+  param drilled yes
+  param notch 1e-5
+  param nurbs off
+  param rounds yes
+  param threaded yes
+  param wall 1.2
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":35,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"lab_pick_undecided","node":36,"outcome":"lab_pick_undecided","rank":0,"volume":null}
 
 point drilled
   note The acid test's stage 4 without its thread: pads, a bore and eight more, two of them through a pad's edge. Derived volume 143330.577.
@@ -8,22 +22,36 @@ point drilled
   param notch 0.0
   param nurbs off
   param rounds no
+  param threaded no
   param wall 0.0
-  pin {"area":19083.69039568915,"edges":123,"faces":56,"outcome":"valid","rank":4,"vertices":82,"volume":143330.57702504884}
+  pin {"area":19083.690395689155,"edges":123,"faces":56,"outcome":"valid","rank":4,"vertices":82,"volume":143330.57702504887}
   expect match
 
 point drilled_shell
-  note Measured failure: scx refuses the closed shell with the bores (stage 6). The volume is not derived.
+  note The closed shell with the bores (stage 6): two bores grown by the wall take the middle pads' columns of the void. Derived volume 22311.894; the pin refuses.
   row PF7693
   mode sample
   param drilled yes
   param notch 0.0
   param nurbs off
   param rounds no
+  param threaded no
   param wall 1.2
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":31,"outcome":"OffsetRefused","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":31,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  expect ahead
+
+point drilled_shell_part
+  note The closed shell with the bores at a thinner wall, 0.5: the two grown bores take the thin horns of the middle pads' columns of the void and leave the rest of each. Derived volume 9438.413; the pin refuses.
+  row PF8975
+  mode prove
+  param drilled yes
+  param notch 0.0
+  param nurbs off
+  param rounds no
+  param threaded no
+  param wall 0.5
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":31,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
 
 point pads_shell_rounds
   note Stages 6 and 7 without the bores: shelled closed, then the top outline rounded 0.5. Derived volume 20723.330.
@@ -32,17 +60,45 @@ point pads_shell_rounds
   param notch 0.0
   param nurbs off
   param rounds yes
+  param threaded no
   param wall 1.2
-  pin {"area":34515.12989309771,"edges":176,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":20723.329806607733}
+  pin {"area":34515.12989309771,"edges":176,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":20723.32980660774}
   expect match
 
 point notch_1e_5
-  note The acid test's stage 5: the notch would leave a wall 1e-5 thick, thinner than the resolution, so scx refuses it by rule. Derived volume 143316.440.
+  note The acid test's stage 5: the notch leaves a wall as thick as the resolution, 1e-5, along a line; scx closes it there, with a warning (PF8251). Derived volume 143316.440.
   mode sample
   param drilled yes
   param notch 1e-5
   param nurbs off
   param rounds no
+  param threaded no
   param wall 0.0
   pin {"area":19090.539692860693,"edges":128,"faces":58,"outcome":"valid","rank":4,"vertices":85,"volume":143316.4398581077}
-  expect refused refused thinner_than_resolution at 32 bug sub-resolution-wall-pinched-to-four-fins
+  expect match
+
+point slot_shell
+  note One slot with round ends in place of the bores, shelled closed by 1.2: the slot grown takes a middle pad's column of the void. Derived volume 21020.034; the pin refuses.
+  row PF9004
+  mode sample
+  param drilled slot
+  param notch 0.0
+  param nurbs off
+  param rounds no
+  param threaded no
+  param wall 1.2
+  pin {"area":null,"kind":"pin","name":"OffsetRefused","node":19,"outcome":"OffsetRefused","rank":0,"volume":null}
+  expect ahead
+
+point threaded_thin_wall
+  note The acid test's thread at a closed shell of 0.1, thinner than the 0.2157 at which its grown turns meet; no notch, no rounds. The thread starts on the bore's seam, and the wall moves the start past it. Checked in Sample alone: under Prove the thread's blunt start is refused (PF10145). Derived volume 1922.0971.
+  row PF9743
+  mode sample
+  param drilled yes
+  param notch 0.0
+  param nurbs off
+  param rounds no
+  param threaded yes
+  param wall 0.1
+  pin {"area":38441.98658503857,"edges":789,"faces":322,"outcome":"valid","rank":4,"vertices":497,"volume":1922.09710289944}
+  expect match
