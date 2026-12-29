@@ -303,6 +303,20 @@ mod tests {
     }
 
     #[test]
+    fn a_diagonal_projection_can_be_longer_than_the_largest_double() {
+        let m = f64::MAX;
+        let q = Point3::new(-m, -m, -m);
+        assert_eq!(
+            line_closest_point(Point3::ORIGIN, Vec3::new(2.0, 2.0, 2.0), q),
+            Some(-m / 2.0)
+        );
+        assert_eq!(
+            line_point_distance(Point3::ORIGIN, Vec3::new(-m, -m, -m), q),
+            Some((0.0, 1.0))
+        );
+    }
+
+    #[test]
     fn the_nearest_of_a_segment_is_its_foot_or_an_end() {
         let (a, b) = (Point3::new(1.0, 0.0, 0.0), Point3::new(5.0, 0.0, 0.0));
         for (p, x, t) in [

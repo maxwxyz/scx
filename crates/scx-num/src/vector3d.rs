@@ -1049,6 +1049,11 @@ impl Vec3 {
     /// coplanar; three vectors in essentially the same direction count as inside.
     #[must_use]
     pub fn is_inside_sector(self, bound1: Self, binormal1: Self, bound2: Self) -> bool {
+        // A zero projection short-circuits the turn before it sees the other vector.
+        if !self.is_finite() || !bound1.is_finite() || !binormal1.is_finite() || !bound2.is_finite()
+        {
+            return false;
+        }
         // SE(sNorm.Unitize()): a zero normal becomes (0,0,1).
         let norm = bound1.cross(binormal1).unit_or_z();
         // A failed projection is not a turn onto the first boundary.
@@ -1348,8 +1353,21 @@ impl Vec3 {
 
         let mut proj_ang = start_proj.angle_between(end_proj)?;
 
-        // negate angle's sign when Cross(start,end) opposes this vector
-        if start_proj.cross(end_proj).dot(self) < 0.0 {
+        // The magnitude can survive a product that overflows or rounds to zero
+        // here. Recover the sign of the same triple product in those cases.
+        let sense = start_proj.cross(end_proj).dot(self);
+        let clockwise = if !sense.is_finite() || (sense == 0.0 && proj_ang > 0.0 && proj_ang < PI) {
+            crate::predicates::orient3d(
+                start_proj.to_point(),
+                end_proj.to_point(),
+                self.to_point(),
+                Point3::ORIGIN,
+            )
+            .is_lt()
+        } else {
+            sense < 0.0
+        };
+        if clockwise {
             proj_ang = -proj_ang;
         }
         Ok(proj_ang)
@@ -1583,7 +1601,28 @@ mod tests {
             }
             assert!(!bad.is_inside_sector(Vec3::X, Vec3::Y, Vec3::Y));
             assert!(!Vec3::X.is_inside_sector(Vec3::X, Vec3::Y, bad));
+            assert!(!bad.is_inside_sector(Vec3::Z, Vec3::Z, Vec3::X));
+            assert!(!Vec3::X.is_inside_sector(bad, Vec3::Z, Vec3::X));
+            assert!(!Vec3::X.is_inside_sector(Vec3::Z, bad, Vec3::X));
+            assert!(!Vec3::X.is_inside_sector(Vec3::Z, Vec3::Z, bad));
         }
+        assert!(Vec3::X.is_inside_sector(Vec3::Z, Vec3::Z, Vec3::X));
+        assert_eq!(Vec3::Z.ccw_angle_between(Vec3::Z, Vec3::X).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_recovered_projected_angle_keeps_its_orientation() {
+        let a = Vec3::new(1e100, 1e100, 0.0);
+        let b = Vec3::new(2e210, 1e210, 0.0);
+        let angle = crate::fmath::atan2(1.0, 3.0);
+        assert!((Vec3::Z.ccw_angle_between(a, b).unwrap() + angle).abs() <= 4.0 * f64::EPSILON);
+        assert!((Vec3::Z.ccw_angle_between(b, a).unwrap() - angle).abs() <= 4.0 * f64::EPSILON);
+        assert!(!b.is_inside_sector(a, Vec3::new(-1e-100, 1e-100, 0.0), Vec3::new(1.0, 2.0, 0.0)));
+
+        let a = Vec3::new(1e-10, 0.0, 0.0);
+        let b = Vec3::new(1e-10, -1e-314, 0.0);
+        assert!(Vec3::Z.ccw_angle_between(a, b).unwrap() < 0.0);
+        assert!(Vec3::Z.ccw_angle_between(b, a).unwrap() > 0.0);
     }
 
     #[test]

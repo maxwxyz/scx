@@ -223,15 +223,16 @@ impl FromIterator<Point3> for Hull3d {
     }
 }
 
-/// Only an exactly parallel line leaves this slab unconstrained. Even a very
-/// small component can cross a slab within the span of the other two.
-fn slab(min: f64, max: f64, p: f64, v: f64) -> (f64, f64) {
+/// Only an exactly parallel line can miss a slab entirely. Test that constant
+/// coordinate here, independent of how far the line runs along another axis.
+fn slab(min: f64, max: f64, p: f64, v: f64) -> Option<(f64, f64)> {
     if v > 0.0 {
-        ((min - p) / v, (max - p) / v)
+        Some(((min - p) / v, (max - p) / v))
     } else if v < 0.0 {
-        ((max - p) / v, (min - p) / v)
+        Some(((max - p) / v, (min - p) / v))
     } else {
-        (f64::NEG_INFINITY, f64::INFINITY)
+        let tol = EFF_ZERO * (1.0 + p.abs());
+        (p >= min - tol && p <= max + tol).then_some((f64::NEG_INFINITY, f64::INFINITY))
     }
 }
 
@@ -916,9 +917,18 @@ impl Extent3d {
         } else {
             (scaled, scale)
         };
-        let (tmin_x, tmax_x) = slab(self.min.x, self.max.x, point.x, dir.x);
-        let (tmin_y, tmax_y) = slab(self.min.y, self.max.y, point.y, dir.y);
-        let (tmin_z, tmax_z) = slab(self.min.z, self.max.z, point.z, dir.z);
+        let [
+            Some((tmin_x, tmax_x)),
+            Some((tmin_y, tmax_y)),
+            Some((tmin_z, tmax_z)),
+        ] = [
+            slab(self.min.x, self.max.x, point.x, dir.x),
+            slab(self.min.y, self.max.y, point.y, dir.y),
+            slab(self.min.z, self.max.z, point.z, dir.z),
+        ]
+        else {
+            return Ok(LineHit::Miss);
+        };
         let d_min = tmin_z.max(tmin_x).max(tmin_y);
         let d_max = tmax_z.min(tmax_x).min(tmax_y);
 
@@ -926,10 +936,12 @@ impl Extent3d {
         // from the box although the line passes within tolerance, so the ends are
         // checked too when the midpoint is outside.
         let middle = d_min.midpoint(d_max);
-        let mid = point + middle * dir;
-        let tol = EFF_ZERO * (1.0 + mid.max_dimension());
-
-        if self.contains_point(mid, tol) {
+        // A far or overflowing midpoint says nothing about rounding at either end.
+        let inside = |t: f64| {
+            let q = point + t * dir;
+            q.is_finite() && self.contains_point(q, EFF_ZERO * (1.0 + q.max_dimension()))
+        };
+        if inside(middle) {
             // Measure the graze in the box's units along the dominant axis.
             if (d_min - d_max).abs() * dir.max_dimension() < EFF_ZERO {
                 // Average so the interval is exactly degenerate and never inverted.
@@ -943,10 +955,10 @@ impl Extent3d {
             }
             return Ok(LineHit::Miss);
         }
-        if self.contains_point(point + d_min * dir, tol) {
+        if inside(d_min) {
             return Ok(LineHit::Touch { t: d_min * scale });
         }
-        if self.contains_point(point + d_max * dir, tol) {
+        if inside(d_max) {
             return Ok(LineHit::Touch { t: d_max * scale });
         }
         Ok(LineHit::Miss)
@@ -1261,6 +1273,40 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_distant_midpoint_cannot_turn_a_miss_into_a_graze() {
+        let b = bx(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        for slope in [1e-13, 1e-310] {
+            let dir = v(1.0, slope, 0.0);
+            for d in [dir, -dir] {
+                assert_eq!(
+                    b.intersect_line(p(-1.0, 2.0, 0.5), d).unwrap(),
+                    LineHit::Miss
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_parallel_slab_keeps_its_own_face_tolerance() {
+        let b = bx(0.0, 0.0, 0.0, 1e308, 1.0, 1.0);
+        for d in [Vec3::X, -Vec3::X] {
+            // The far end overflows in the first case and is finite in the second.
+            for x in [-1e308, 0.0] {
+                assert_eq!(b.intersect_line(p(x, 5.0, 0.5), d).unwrap(), LineHit::Miss);
+            }
+        }
+        let unit = bx(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        assert_eq!(
+            unit.intersect_line(p(-1.0, 1.0 + 1e-13, 0.5), Vec3::X)
+                .unwrap(),
+            LineHit::Through {
+                enter: 1.0,
+                exit: 2.0
+            }
+        );
     }
 
     #[test]
