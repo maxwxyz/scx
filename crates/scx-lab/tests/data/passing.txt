@@ -736,6 +736,8 @@ undecided six_edge_vertex wing_y_in
 undecided six_edge_vertex wing_y_in_nurbs
 undecided six_edge_vertex wing_y_out
 undecided six_edge_vertex wing_y_out_nurbs
+undecided sphere_box slab_top_half
+undecided sphere_box slab_top_half_nurbs
 undecided sphere_box small_square_corner_nurbs
 undecided tapered_stadium fillet1_raised_3e_4_nurbs
 undecided three_cylinders all_linear_1_2
