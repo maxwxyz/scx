@@ -579,6 +579,23 @@ pub struct File {
     pub text: String,
 }
 
+impl File {
+    // All export paths that can contain scans must poll while emitting the
+    // final text, even when the instances have already been validated.
+    fn from_exchange(
+        exchange: Exchange,
+        has_scans: bool,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Self, WriteError> {
+        let text = if has_scans {
+            scx_p21::write::write_with(&exchange, stopped)?
+        } else {
+            scx_p21::write(&exchange)?
+        };
+        Ok(Self { exchange, text })
+    }
+}
+
 /// What a write gives. The file comes out only with what in it is not certified
 /// ([`Written::into_parts`], research 105 §5.3): a sampled, deferred or decided body is written,
 /// and says so.
@@ -1201,7 +1218,7 @@ fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64
 /// (a procedural surface, a shell of wires), a faulty or over-budget scan, an instance the
 /// exchange structure refuses, only
 /// with [`OnUnwritable::Refuse`] a scan, PMI record or piece of drawn PMI that does not write, or
-/// `cx.stop` set before the last part and its validation properties were done.
+/// `cx.stop` set while writing a part, its validation properties or the scan lists.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
@@ -1281,8 +1298,8 @@ fn write_with(
     };
     let schema = edition::schema(out.edition);
     let header = Header::new(&description, &opts.file_name, &[schema]);
-    out.file.exchange = Exchange::new(header, w.finish(None));
-    out.file.text = scx_p21::write(&out.file.exchange)?;
+    let exchange = Exchange::new(header, w.finish(None));
+    out.file = File::from_exchange(exchange, !out.scans.is_empty(), &|| cx.stop.is_set())?;
     Ok(out)
 }
 
