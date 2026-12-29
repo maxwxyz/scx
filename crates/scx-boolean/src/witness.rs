@@ -119,9 +119,8 @@ pub(crate) fn refute_empty(
 }
 
 /// Whether vertex `v` of `ops.a` bounds a face lying within the zone of a face of `ops.b` on
-/// another surface ([`crate::guard::pair_depth`]), or one the two bodies overlap at by the zone
-/// alone ([`crate::guard::only_touch`]): a vertex of a film the guard may have opened. Faces on the
-/// same surface (two bases on one plane) are a contact, not a film.
+/// another surface ([`crate::guard::pair_depth`]): a vertex of a film the guard may have
+/// opened. Faces on the same surface (two bases on one plane) are a contact, not a film.
 ///
 /// Its work: per face at `v`, one film depth per face of `ops.b` on another surface.
 fn on_film(ops: Operands<'_>, v: scx_brep::Vertex<'_>) -> bool {
@@ -137,10 +136,8 @@ fn on_film(ops: Operands<'_>, v: scx_brep::Vertex<'_>) -> bool {
             return false;
         };
         ops.b.faces().any(|face_b| {
-            let faces = [fa, face_b.id()];
             face_b.surface() != face_a.surface()
-                && (crate::guard::pair_depth(ops, faces, None) < zone
-                    || crate::guard::only_touch(ops, faces))
+                && crate::guard::pair_depth(ops, [fa, face_b.id()], None) < zone
         })
     })
 }

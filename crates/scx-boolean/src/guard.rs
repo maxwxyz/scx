@@ -474,9 +474,7 @@ pub(crate) fn thin_at_contacts(
                 // at slope 2e-6 through its top's middle, the wedge 1e-5 thick at its end; the
                 // pin returns it empty). Past the reach, and at any other contact at or past the
                 // zone, it stays refused (ruling (e)).
-                // What the two bodies share is held to that reach as read ([`only_touch`]).
-                let one = depth <= ops.coincidence(None, None);
-                if whole && depth >= zone && (one || only_touch(ops, faces)) {
+                if whole && depth >= zone && depth <= ops.coincidence(None, None) {
                     thin.at_reach(faces, depth);
                 } else if depth >= zone {
                     return Err(thinner(faces));
@@ -1062,62 +1060,6 @@ pub(crate) fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<
             .map_or(f64::INFINITY, |f| f.bound)
     };
     off(face_a, face_b, side).min(off(face_b, face_a, side.map(|u| -u)))
-}
-
-/// Whether the two bodies only touch along the planar pair `faces` (`a`'s face, then `b`'s), which
-/// stage 4 read as one place: the one rule for flat overlaps of the resolution.
-///
-/// Two bodies that overlap by the resolution or less touch, and what they share there is gone. In
-/// doubles an overlap of the resolution is it, or a rounding over or under it: `1.00001 - 1` is
-/// 7e-17 over, `25 - 24.99999` 4e-16 under. So it is measured as stage 4 measured the pair to read
-/// it as one place: the thickness as read, held to the resolution and the rounding of copies past it
-/// ([`Operands::coincidence`]). What rounding alone puts beside the resolution is the resolution,
-/// on either side of it, and stage 4, the guard and the empty result's witness answer alike.
-///
-/// [`pair_depth`] is the most the overlap can be, the rounding of its own reading added, up to four
-/// times what that reach allows: held to the reach, it refused what stage 4 had read as a touch. It
-/// is what the result records.
-///
-/// Only for what both bodies fill between the planes, the material of each on the side the other
-/// stands. A wall or a floor of one body that a cut leaves is no overlap, and one exactly the
-/// resolution thick is not gone (D190). `false` for any other pair.
-// perf: one boundary walk per face of a pair whose solid is not proved under the resolution.
-pub(crate) fn only_touch(ops: Operands<'_>, faces: [FaceId; 2]) -> bool {
-    let [Some(a), Some(b)] = [ops.a.face(faces[0]), ops.b.face(faces[1])] else {
-        return false;
-    };
-    let [Some(into_a), Some(into_b)] = [a, b].map(into_material) else {
-        return false;
-    };
-    // How deep `of` stands past the plane of `on`, into the material there.
-    let deep = |on: scx_brep::Face<'_>, of: scx_brep::Face<'_>, into: Vec3| {
-        let (Surface::Plane(p), Surface::Plane(own)) = (on.surface(), of.surface()) else {
-            return f64::INFINITY;
-        };
-        let n = p.frame().z().as_vec();
-        plane_heights(p.frame().origin(), n, Some(own), face_edges(of))
-            .map_or(f64::INFINITY, |h| one_side(h.lo, h.hi, Some(into.dot(n))))
-    };
-    into_a.dot(into_b) < 0.0
-        && deep(a, b, into_a).min(deep(b, a, into_b)) <= ops.coincidence(None, None)
-}
-
-/// The unit normal of the planar face `f` that points into its material; `None` for a face not a
-/// plane, or with material on both sides or neither.
-fn into_material(f: scx_brep::Face<'_>) -> Option<Vec3> {
-    let Surface::Plane(p) = f.surface() else {
-        return None;
-    };
-    let solid = |s| f.shell(s).region().is_solid();
-    let n = p.frame().z().as_vec();
-    match (
-        solid(scx_brep::FaceSide::Front),
-        solid(scx_brep::FaceSide::Back),
-    ) {
-        (true, false) => Some(n),
-        (false, true) => Some(-n),
-        _ => None,
-    }
 }
 
 /// How much more than at `at`, its middle, a straight piece `curve` over `t` (a lying edge,
@@ -3289,7 +3231,16 @@ fn facing_bound(ops: Operands<'_>, d: &Dropped) -> Option<f64> {
     let Surface::Plane(p) = face.surface() else {
         return None;
     };
-    let into = into_material(face)?;
+    let solid = |s| face.shell(s).region().is_solid();
+    let n = p.frame().z().as_vec();
+    let into = match (
+        solid(scx_brep::FaceSide::Front),
+        solid(scx_brep::FaceSide::Back),
+    ) {
+        (true, false) => n,
+        (false, true) => -n,
+        _ => return None,
+    };
     let o = p.frame().origin();
     let mut deep = 0.0_f64;
     for &g in &d.across {
@@ -3444,9 +3395,7 @@ pub(crate) fn sheets(
                     .or_else(|| facing_bound(ops, d))
                     .unwrap_or_else(|| pair_depth(ops, p, None));
                 // PF4881: a pair read as one place within its reach is proved by the reach.
-                bound < zone
-                    || (thin.at_reach.contains_key(&p) && bound <= reach)
-                    || (!d.solid && only_touch(ops, p))
+                bound < zone || (thin.at_reach.contains_key(&p) && bound <= reach)
             });
             lone &= pairs
                 .iter()
