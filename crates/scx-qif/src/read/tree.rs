@@ -308,6 +308,7 @@ fn keep_spaces(name: &str) -> bool {
     matches!(
         name,
         "ReportNumber"
+            | "OtherStatsEvalStatus"
             | "ReferencedQIFPlan"
             | "TextInstruction"
             | "OtherMeasureActionGroupFunction"
