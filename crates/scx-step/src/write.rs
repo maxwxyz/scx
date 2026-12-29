@@ -1527,7 +1527,7 @@ fn instances(
     let nets = nets.within(&taken);
     let preserved = nets.filters();
     for (&part, held) in &mut held {
-        held.check_filters(part, &preserved, &nets.removed_filters, &taken);
+        held.check_filters(part, &preserved, &nets.offered_filters, &taken);
         if refuse && let Some((record, cause)) = held.filter_losses.first() {
             return Err(WriteError::Pmi {
                 part,

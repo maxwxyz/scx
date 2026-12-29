@@ -1052,7 +1052,10 @@ impl fmt::Display for NetCause {
                 write!(f, "its record #{record} has a value with no part-21 form")
             }
             Self::ReplacedFilter { specification } => {
-                write!(f, "its filtration specification #{specification} was replaced")
+                write!(
+                    f,
+                    "its filtration specification #{specification} was replaced"
+                )
             }
             Self::NoEdition => f.write_str("no edition of AP242 has all its entity types"),
             Self::Edition {

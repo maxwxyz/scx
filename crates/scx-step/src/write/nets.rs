@@ -519,8 +519,8 @@ pub(super) struct Held<'a> {
     sets: Vec<Set<'a>>,
     /// In the order they were handed in.
     pub left: Vec<(NetPlace, NetCause)>,
-    /// Frames handed in with no filter but with a net for one.
-    pub removed_filters: BTreeSet<Frame>,
+    /// Frames handed in with a source specification, before checking the edition.
+    pub offered_filters: BTreeSet<Frame>,
     here: Here,
     /// The edges and vertices that are anchors, by part and body.
     named: BTreeMap<(usize, usize), Named>,
@@ -573,8 +573,8 @@ impl<'a> Held<'a> {
             }
         }
         for (at, kept, nets) in &given.sets {
-            let removed = &mut out.removed_filters;
-            let looked = look(kept, nets, &names, &mut there, &filters, removed);
+            let offered = &mut out.offered_filters;
+            let looked = look(kept, nets, &names, &mut there, &filters, offered);
             let mut whole = Vec::new();
             for net in nets {
                 match editions_of(kept, *net, &looked) {
@@ -951,7 +951,7 @@ fn look(
     names: &Known,
     there: &mut Anchors<'_, '_>,
     filters: &BTreeMap<Frame, &Filtration>,
-    removed: &mut BTreeSet<Frame>,
+    offered: &mut BTreeSet<Frame>,
 ) -> Vec<Looked> {
     let here = there.here;
     let of = |net: &usize| kept.records_of(*net);
@@ -974,12 +974,14 @@ fn look(
         };
         if let Some((frame, source)) = record.and_then(|e| kept.filter_frame(e, here))
             && let Some(filtration) = filters.get(&frame)
-            && !matches!(filtration, Filtration::FromFile(id) if *id == source)
         {
-            if matches!(filtration, Filtration::None) {
-                removed.insert(frame);
+            let original = matches!(filtration, Filtration::FromFile(id) if *id == source);
+            if original || matches!(filtration, Filtration::None) {
+                offered.insert(frame);
             }
-            cause = Some(NetCause::ReplacedFilter { specification: id });
+            if !original {
+                cause = Some(NetCause::ReplacedFilter { specification: id });
+            }
         }
         for to in record.into_iter().flat_map(refs_of) {
             let place = ids.binary_search(&to).ok();

@@ -82,15 +82,18 @@ impl Held<'_> {
         &mut self,
         part: usize,
         preserved: &BTreeSet<(usize, Record, PmiEntity)>,
-        removed: &BTreeSet<(usize, Record, PmiEntity)>,
+        offered: &BTreeSet<(usize, Record, PmiEntity)>,
         taken: &Taken,
     ) {
         self.records.filters = taken.holds(FIRST);
         for (record, frame, filtration) in self.records.filtrations() {
             let key = (part, record, frame);
             let reason = match filtration {
-                Filtration::None if !removed.contains(&key) => continue,
+                Filtration::None if !offered.contains(&key) => continue,
                 Filtration::FromFile(_) if preserved.contains(&key) => continue,
+                Filtration::FromFile(_) if !self.records.filters && offered.contains(&key) => {
+                    FilterLoss::Edition
+                }
                 Filtration::None | Filtration::FromFile(_) => FilterLoss::Missing,
                 Filtration::Filters(filters) => match check(filters) {
                     Err(reason) => reason,

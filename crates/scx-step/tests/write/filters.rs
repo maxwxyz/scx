@@ -211,7 +211,12 @@ fn loss(part: &Part<'_>, opts: &WriteOptions, want: &[(usize, Omitted)]) -> Exch
     let before = run(|cx| plan(parts, 0, &strict, cx)).unwrap_err();
     let writing = run(|cx| write(parts, 0, &strict, cx)).unwrap_err();
     for e in [before, writing] {
-        let WriteError::Pmi { part, record, cause } = e else {
+        let WriteError::Pmi {
+            part,
+            record,
+            cause,
+        } = e
+        else {
             panic!("{e:?}");
         };
         assert_eq!((part, Omitted::Filter { record, cause }), want[0]);
@@ -268,6 +273,27 @@ fn gps_filters_are_an_edition_need_of_their_own() {
         let ex = parse(&output).unwrap().exchange;
         check(&ex, [Some(0.8), Some(2.5), None]);
     }
+}
+
+#[test]
+fn gps_filter_in_a_kept_net_is_supplied_even_when_edition_one_rejects_it() {
+    let b = block([0.0; 3], SIZE);
+    let mut part = three(&b);
+    part.pmi.tolerances[0].filtration = Filtration::Filters(vec![gaussian(0.8)]);
+    let source = text(&part, &options());
+    let was = Was::new(parse(&source).unwrap().exchange);
+    let next = was.part();
+    let first = options().in_edition(Ap242Edition::First);
+    loss(&next, &first, &[loses(0, FilterLoss::Missing)]);
+    let cause = NetCause::Edition {
+        first: Ap242Edition::Second,
+        last: Ap242Edition::Fourth,
+    };
+    let net_loss = (0, Omitted::Net { at: net(0), cause });
+    let want = [loses(0, FilterLoss::Edition), net_loss];
+    let ex = loss(&next, &first.keeping(was.kept()), &want);
+    check(&ex, [None; 3]);
+    no_stale_length(&ex);
 }
 
 #[test]
