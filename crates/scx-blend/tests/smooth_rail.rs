@@ -128,7 +128,14 @@ fn check(body: &Brep, edge: EdgeId, one: bool, r: f64) {
             .body;
         let found = under(Proofs::Prove, |cx| scx_check::check(&got, cx, Scope::Full)).unwrap();
         assert_eq!(found.class, Class::Solid, "{what}");
-        assert!(found.is_proved(), "{what}: {found:?}");
+        assert!(found.is_clean() && !found.ran_short(), "{what}: {found:?}");
+        if proofs == Proofs::Prove {
+            assert!(found.is_proved(), "{what}: {found:?}");
+        } else {
+            // A full check cannot replay the decisions made while building in Sample.
+            // Only those recorded decisions may remain unchecked.
+            assert_eq!(found.unchecked, scx_brep::op::decided(&got), "{what}");
+        }
         if r == 6.0 {
             assert_eq!(got.faces().count(), if one { 14 } else { 13 }, "{what}");
         }
