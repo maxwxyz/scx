@@ -33,6 +33,7 @@
 //!   [`fillet_crossing`] between two sheets that cross, from the sides chosen.
 
 mod chain;
+mod closed;
 mod crossing;
 mod definition;
 mod edges;
