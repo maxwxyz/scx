@@ -91,16 +91,6 @@ fn length(v: Vec3) -> f64 {
     v.length_and_unit().map_or(len, |(len, _)| len)
 }
 
-/// `v` scaled to `max |v_i| = 1` when `|v|²` overflows, else `v`: the same direction.
-fn in_range(v: Vec3) -> Vec3 {
-    let scale = v.max_dimension();
-    if v.length_squared().is_finite() || !scale.is_finite() {
-        v
-    } else {
-        v / scale
-    }
-}
-
 /// The parameter of the point of the line (`line_pnt`, `line_vec`) closest to `test_point`
 /// (`smgu_LineClosestPoint`); `None` when `line_vec` has no direction or the parameter is
 /// not finite.
@@ -237,7 +227,7 @@ pub fn segment_point_angle_to_perp(
         return (0.0, param);
     }
     // gap/segment angle (0 to pi); undefined only for a point on the line
-    let Ok(ang) = in_range(vec_to_pnt).angle_between(in_range(line_vec)) else {
+    let Ok(ang) = vec_to_pnt.angle_between(line_vec) else {
         return (0.0, param);
     };
     ((ang - HALF_PI).abs(), param)
@@ -278,6 +268,21 @@ const fn lift(p: Point2) -> Point3 {
 mod tests {
     use super::*;
     use crate::vector2d::Vec2;
+
+    #[test]
+    fn the_angle_at_the_nearest_end_is_independent_of_segment_size() {
+        for s in [1.0, 1e77, 1e78, 1e100, 1e150, 1e155] {
+            let start = Point3::ORIGIN;
+            let end = Point3::new(s, 0.0, 0.0);
+            let point = Point3::new(2.0 * s, s, 0.0);
+            let (angle, t) = segment_point_angle_to_perp(start, end, point);
+            assert_eq!(t, 1.0);
+            assert!(
+                (angle - HALF_PI / 2.0).abs() <= 2.0 * f64::EPSILON,
+                "{s} {angle}"
+            );
+        }
+    }
 
     #[test]
     fn the_nearest_of_a_segment_is_its_foot_or_an_end() {
