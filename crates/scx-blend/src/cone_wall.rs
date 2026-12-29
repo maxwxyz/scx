@@ -178,11 +178,11 @@ pub(crate) fn cone_wall(
 
 /// Whether the regions of two edges are proved more than `zone` apart: by their boxes, or by the
 /// ranges of their faces along the line between the boxes' middles, or along that line square to
-/// either's edge. Boxes on the world's axes
-/// alone answer by how the body is turned (row `PF9155`): two upright regions 11 apart and 19
-/// long are apart as they stand, and their boxes meet once the block is tilted. So does the line
-/// between the middles where the regions are long beside their distance (a narrow pocket's two
-/// long rims, 58 long and 3 apart): it leans along them once the pocket is tilted.
+/// either's edge. Boxes on the world's axes alone answer by how the body is turned (row `PF9155`):
+/// two upright regions 11 apart and 19 long are apart as they stand, and their boxes meet once the
+/// block is tilted. The line between the middles alone answers so too where the regions are long
+/// beside their distance (a narrow pocket's two long rims, 58 long and 3 apart): it leans along
+/// them once the pocket is tilted.
 // perf: one range of each face of the two regions along up to three lines, only where their boxes
 // meet
 fn apart(a: &Tool, b: &Tool, zone: f64) -> bool {
@@ -820,7 +820,7 @@ fn tool(
             }
             _ => false,
         };
-        let caps: Vec<FaceId> = w.faces().filter(on).map(|f| f.id()).collect();
+        let caps: Vec<FaceId> = w.faces().filter(on).map(scx_brep::Face::id).collect();
         if caps.is_empty() {
             return Ok(None);
         }
@@ -983,6 +983,7 @@ struct Mitred {
 
 /// How the two regions capped on one mitre are proved to meet all over it.
 #[derive(Debug, Clone, Copy)]
+#[allow(clippy::large_enum_variant)] // two a region at most: a box would save nothing
 enum Alike {
     /// By their supports, one plane and two cones, which are mirror images in the mitre: the two
     /// cones, the region's own first, and the normal of the plane both edges lie on.
