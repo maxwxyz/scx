@@ -97,8 +97,8 @@ pub(crate) enum Lines {
 /// own; else an inner integral runs across a copy's knot, where its rule's cuts change with
 /// the trim, and the outer rule meets a jump it cannot halve past (PF3133).
 ///
-/// Two copies meet at an end knot, `last` of one a rounding off `first` of the next: it is
-/// taken once, the net's own where it is one of them, and otherwise the copy's nearer the net.
+/// Two copies meet at a cut, `last` of one a rounding off `first` of the next. Take it once,
+/// where [`patch::copy_start`] writes it, including the net's own ends to the bit.
 /// `None` where the copies cannot all be told ([`copies_over`]): an empty list says that no line
 /// lies in the range. Over more than `most` lines the walk ends with more than `most`, so that its
 /// work is a search on each copy and that many lines, whatever the net has.
@@ -120,10 +120,11 @@ pub(crate) fn net_lines(
     let copies = copies_over(period, [base, last], (lo, hi))?;
     let mut out = lines_up_to(s, dir, (lo, hi), which, most);
     let own = out.len();
-    // perf: a copy that starts past the range has no line in it but its start, which is the
-    // copy's below it.
-    let top = ((hi - base) / period).floor();
-    for m in copies.map(|m| m as f64).take_while(|&m| m <= top) {
+    let moved = match which {
+        Lines::Inner => knots,
+        Lines::Breaks | Lines::Cells => inside(knots, first, last),
+    };
+    for m in copies.map(|m| m as f64) {
         if m == 0.0 {
             continue;
         }
@@ -137,14 +138,23 @@ pub(crate) fn net_lines(
             patch::copy_start(period, [base, last], m),
             patch::copy_start(period, [base, last], m + 1.0),
         );
-        // A copy above the net's keeps its last end knot, one below its first: the end
-        // knot toward the net is the neighbour copy's.
+        // The quotient at `hi` can round down past a whole number even at the cut itself
+        // (#2217). Compare the cut, keeping the extra copy from `copies_over` for this check.
+        if from > hi {
+            break;
+        }
+        // Copies 0 and 1 start at the net's own ends, already in `lines_up_to`.
+        if which != Lines::Inner && m != 1.0 && which.holds((lo, hi), from) {
+            out.push(from);
+            if out.len() > most {
+                break;
+            }
+        }
         let on_copy = |x: f64| match which {
             Lines::Inner => from.min(first + at) < x && x < to.max(last + at),
-            Lines::Breaks | Lines::Cells if m > 0.0 => first + at < x && x <= last + at,
-            Lines::Breaks | Lines::Cells => first + at <= x && x < last + at,
+            Lines::Breaks | Lines::Cells => from < x && x < to,
         };
-        for x in places(between(knots, at, (lo, hi)), |&k| k + at) {
+        for x in places(between(moved, at, (lo, hi)), |&k| k + at) {
             if on_copy(x) && which.holds((lo, hi), x) {
                 out.push(x);
                 if out.len() > most {
@@ -1261,6 +1271,56 @@ mod tests {
         );
         let net = net.unwrap().with_period(ParamAxis::U).unwrap();
         Surface::Nurbs(std::sync::Arc::new(net))
+    }
+
+    /// A cell needs its end lines (#2217) even when the quotient rounds below the cut
+    /// (copy -6), or the last knot of the previous copy rounds to a different float.
+    /// The two spans of `closed` run in opposite directions at each cut.
+    #[test]
+    fn a_cell_ends_where_the_closed_net_changes_span() {
+        use Approach::{Above, Below};
+        for (a, inner, b, cut) in [
+            (0.0, 0.15, 0.3, -3.0 * 0.3),
+            (0.0, 0.15, 0.3, 3.0 * 0.3),
+            (0.0, 0.15, 0.3, 6.0 * 0.3),
+            // Just below 1, subtracting the base rounds to 2 (#2404).
+            (-1.0, -0.5, 0.0, 1.0),
+            // Both neighbours of zero round onto an end when moved home.
+            (1.0, 1.5, 2.0, 0.0),
+            (
+                -7.4156446462900885,
+                -6.535920782797785,
+                -5.594683628518089,
+                -18.341410752922087_f64,
+            ),
+        ] {
+            let s = closed(a, &[inner], b);
+            let (lo, hi) = (cut.next_down(), cut.next_up());
+            for (l, h) in [(cut, cut), (lo, cut), (cut, hi), (lo, hi)] {
+                assert_eq!(cell_lines(&s, Dir::U, l, h), [cut]);
+                let splits = surface_breaks(&s, Dir::U, l, h);
+                if l < cut && cut < h {
+                    assert_eq!(splits, [cut]);
+                } else {
+                    assert!(splits.is_empty());
+                }
+            }
+            let net = s.net().unwrap();
+            let du = |u, side| {
+                let jet = net.jet::<1>([u, 0.5], [side, Above]).unwrap();
+                jet.get(1, 0).unwrap()[0]
+            };
+            assert_eq!(net.home(ParamAxis::U, cut, Below), (b, Below));
+            assert_eq!(net.home(ParamAxis::U, cut, Above), (a, Above));
+            assert!(du(cut, Below) < 0.0 && du(cut, Above) > 0.0);
+            for side in [Below, Above] {
+                assert!(du(lo, side) < 0.0 && du(hi, side) > 0.0, "{cut} {side}");
+                if cut == 0.0 {
+                    assert_eq!(net.home(ParamAxis::U, lo, side), (b, Below));
+                    assert_eq!(net.home(ParamAxis::U, hi, side), (a, Above));
+                }
+            }
+        }
     }
 
     /// Far out the quotient and the copy's start each round. Near `-2^51.8` two copies of a period
