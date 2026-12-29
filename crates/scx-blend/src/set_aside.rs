@@ -439,11 +439,6 @@ pub(crate) fn apart(
     }
 }
 
-/// The solids of `body` that no `picked` edge is on.
-pub(crate) fn unpicked(body: &Brep, picked: &impl Fn(EdgeId) -> bool) -> BTreeSet<RegionId> {
-    reached(body, picked, |_| true)
-}
-
 /// The solids of `body` that no `picked` edge is on and whose box is `near`.
 fn reached(
     body: &Brep,
