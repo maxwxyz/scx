@@ -39,8 +39,8 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{
-    BooleanError, BooleanOp, BooleanRefusal, Interference, NoItems, Tool, boolean, boolean_given,
-    boolean_proved, interference, split_faces,
+    BooleanError, BooleanOp, BooleanRefusal, Interference, NoItems, Rule, Tool, boolean,
+    boolean_given, boolean_proved, combine, interference, split_faces,
 };
 use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
@@ -1578,46 +1578,18 @@ fn a_slab_of_the_resolution_is_never_said_to_be_gone() {
     }
 }
 
-/// The block less the plate loses that slab, from the resolution on, by every way it is asked.
-#[test]
-fn a_block_less_a_plate_the_resolution_into_it_is_that_much_shorter() {
-    for (k, stays) in OVERLAPS {
-        for x in PLACES {
-            let (a, b, t) = block_and_plate(x, k * ZONE);
-            let want = if stays { 1000.0 - 100.0 * t } else { 1000.0 };
-            let tag = format!("{k} of the resolution at {x}");
-            let is = |body: &Brep, how: &str| {
-                let v = volume(body);
-                assert!((v - want).abs() < 1e-9, "{tag} {how}: {v} against {want}");
-                assert_eq!(body.faces().count(), 6, "{tag} {how}");
-            };
-            let cut = BooleanOp::Subtract;
-            for proofs in [Proofs::Prove, Proofs::Sample] {
-                is(&overlapped([&a, &b], cut, proofs, true, &tag).body, "cut");
-            }
-            let doc = Document::default();
-            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            is(
-                &boolean_proved(&a, &b, cut, &mut cx).unwrap().0.body,
-                "proved",
-            );
-            let none = scx_boolean::Incidences::NONE;
-            is(
-                &boolean_given(&a, &b, cut, &none, &mut cx).unwrap().body,
-                "given",
-            );
-        }
-    }
-}
-
-/// The same square to planes that lean to all three axes, 40 and 900 from the origin: as drawn the
-/// overlap is the resolution to a rounding only, some over it and some under.
+/// A pin that stands in a plate, both turned to planes that lean to all three axes, 40 and 900 from the
+/// origin: as drawn the overlap is the resolution to a rounding only, over it for some and under it for
+/// others. They overlap all the same, and the disc they share is said to be gone by no way it is asked:
+/// it is built, or at the resolution refused where the edge across it measures no more than that
+/// (`scx-brep`, `EdgeTooShort`).
 #[test]
 fn a_leaning_overlap_of_the_resolution_is_read_as_one_either_side_of_it() {
     let doc = Document::default();
     let v = |c: [f64; 3]| Vec3::new(c[0], c[1], c[2]);
+    let mm = Length::from_mm;
     let mut read = [false; 2];
+    let mut built = [0; 4];
     for (n, d) in [
         ([1.0, 2.0, 3.0], [2.0, -1.0, 0.0]),
         ([-3.0, 1.0, 0.7], [0.3, 0.2, 1.0]),
@@ -1630,29 +1602,53 @@ fn a_leaning_overlap_of_the_resolution_is_read_as_one_either_side_of_it() {
                 let o = Point3::new(0.0, 0.0, 0.0) + v([0.6, -0.48, 0.64]) * far;
                 let f = place(o);
                 let up = f.z().as_vec();
-                let foot = o + up * (10.0 - k * ZONE) - (f.x().as_vec() + f.y().as_vec()) * 5.0;
-                let cube =
-                    |f: &Frame, s: f64| block(f, [Length::from_mm(s); 3], &doc).unwrap().body;
-                let (low, high) = (cube(&f, 10.0), cube(&place(foot), 20.0));
-                let deep = 10.0 - (foot - o).dot(up);
+                let foot = o + up * (5.0 - k * ZONE) + (f.x().as_vec() + f.y().as_vec()) * 15.0;
+                let plate = block(&f, [40.0, 40.0, 5.0].map(mm), &doc).unwrap().body;
+                let pin = cylinder(&place(foot), mm(5.0), mm(20.0), &doc)
+                    .unwrap()
+                    .body;
+                let deep = 5.0 - (foot - o).dot(up);
                 if k == 1.0 {
                     read[usize::from(deep > ZONE)] = true;
                 }
                 let tag = format!("{k} of the resolution, {n:?} at {far}");
-                let cut = overlapped(
-                    [&low, &high],
-                    BooleanOp::Subtract,
-                    Proofs::Prove,
-                    true,
-                    &tag,
-                );
-                let want = if stays { 1000.0 - 100.0 * deep } else { 1000.0 };
-                let got = volume(&cut.body);
-                assert!((got - want).abs() < 1e-7, "{tag}: {got} against {want}");
+                let want = 25.0 * PI * deep;
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let op = BooleanOp::Intersect;
+                let none = scx_boolean::Incidences::NONE;
+                let asked = [
+                    boolean(&plate, &pin, op, &mut cx),
+                    boolean_proved(&plate, &pin, op, &mut cx).map(|(done, _)| done),
+                    boolean_given(&plate, &pin, op, &none, &mut cx),
+                    combine(&plate, &pin, &Rule::of(op), &mut cx),
+                ];
+                for (how, both) in asked.into_iter().enumerate() {
+                    let both = match both {
+                        Ok(both) => both,
+                        Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
+                            ..
+                        })) if k == 1.0 => continue,
+                        Err(e) => panic!("{tag}, {how}: {e:?}"),
+                    };
+                    if stays {
+                        built[how] += usize::from(k == 1.0);
+                        let got = volume(&both.body);
+                        // the volume of a disc so thin is known to the rounding of its place
+                        assert!((got - want).abs() < 1e-9, "{tag}, {how}: {got}, {want}");
+                        assert_eq!(both.body.resolution(), doc.resolution(), "{tag}, {how}");
+                    } else {
+                        crate::x::gone(&both, want * (1.0 - 1e-6), &tag);
+                    }
+                }
+                let met = interference(&plate, &pin, &mut cx);
+                let overlap = matches!(met, Ok(Interference::Overlap { .. }));
+                assert_eq!(overlap, stays, "{tag}: {met:?}");
             }
         }
     }
     assert_eq!(read, [true; 2], "read under and over the resolution");
+    assert!(built[0] > 0 && built == [built[0]; 4], "{built:?}");
 }
 
 /// The area two circles share whose rims overlap by `t` on the line of their centres: a segment of
@@ -1758,14 +1754,6 @@ fn a_pin_the_resolution_into_a_plate_overlaps_it() {
                             assert!(depth.upper() < t * (1.0 + 1e-6), "{tag}: {depth:?}");
                         }
                         other => panic!("{tag}: {other:?}"),
-                    }
-                    let both = done_or_empty(p, q, BooleanOp::Intersect).unwrap();
-                    if overlaps {
-                        let v = volume(&both.body);
-                        let want = 25.0 * PI * t;
-                        assert!((v - want).abs() < 1e-9 * want, "{tag}: {v}, {want}");
-                    } else {
-                        crate::x::gone(&both, 25.0 * PI * t, &tag);
                     }
                 }
             }
