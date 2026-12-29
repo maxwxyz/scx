@@ -125,6 +125,12 @@ An `Id` with `xId`, a list of persistent identifiers or a file reference stays
 unresolved. No other document is opened. The reader performs no statistical
 evaluation.
 
+For a subgroup check, give two simple study plans twelve samples each
+and subgroup sizes two and three. Link a result with subgroup size four
+to the second plan. Switching the link to the first plan changes the
+planned size alone. An absent size and a stated size of zero exercise
+different cases, even when both records list all the expected reports.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-p21](../scx-p21/README.md),
