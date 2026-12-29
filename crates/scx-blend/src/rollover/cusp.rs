@@ -277,6 +277,8 @@ pub(crate) fn roll(
     // each remnant keeps the turn rules of the B2 it is left of; the run-on arcs no remnant
     // owns take the blend's turn (the pin's `remnant_turns`, #25510)
     let mut rules: Vec<EdgeTurn> = Vec::new();
+    // and what closes its ends (row PF9455)
+    let mut now: Vec<(EdgeId, EdgeId)> = Vec::new();
     for &e in chain.iter().filter(|e| remnants.contains(e)) {
         let origins = first.done.changes.edges.origins(e);
         let of = |b: EdgeId| {
@@ -284,6 +286,12 @@ pub(crate) fn roll(
                 || origins
                     .is_some_and(|o| o.iter().any(|x| matches!(x, Origin::Edge(y) if *y == b)))
         };
+        now.extend(
+            concave
+                .iter()
+                .filter(|&&b| b != e && of(b))
+                .map(|&b| (e, b)),
+        );
         rules.extend(
             opts.edge_turns
                 .iter()
@@ -298,9 +306,19 @@ pub(crate) fn roll(
     };
     let then = BlendOptions {
         edge_turns: rules,
+        edge_extensions: opts.extensions_on(body, at, now),
         ..opts.clone()
     };
-    let second = match crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, cx) {
+    // the lead's rounds and these are one blend's (row `PF9234`)
+    let before: Vec<FaceId> = first
+        .made
+        .iter()
+        .map(|m| m.face)
+        .chain(made_corner::fill_faces(&first.corners))
+        .collect();
+    let earlier = crate::plan::Earlier::of(opts, &before, &[]);
+    let second = match crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, earlier, cx)
+    {
         Ok(second) => second,
         Err(e) if passes_on(&e) => return Err(e),
         // its one ask is every concave round's, of one size: the ask named is the first that
@@ -316,6 +334,7 @@ pub(crate) fn roll(
         },
         made: second_made,
         corners: second_corners,
+        ends: _,
     } = second;
     let work = first.done.report.work + report.work;
     let mut shaped = made_corner::joined(

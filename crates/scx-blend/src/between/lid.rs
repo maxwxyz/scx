@@ -12,15 +12,34 @@
 //! so it ends on the surface one wall ends on, carried on over the gap, where the other wall
 //! ends on the same surface or goes on past it. Two surfaces that cross in the gap would leave
 //! a crease nothing asked for; that is refused with the wall's edge and the face across it.
+//!
+//! **Two ends that meet.** Inside the section the filling is then pierced: under a dish that goes
+//! through the floor the floor shows in a ring, and what is added is the material between the
+//! two. Where they come together on the outline a round, or a wall, is parted, or nearly. This
+//! builder names one face for each round, the walls it made and two ends, and refuses a filling
+//! it can't show to have those: once it is cut, or where the wall's own end is read. That says
+//! nothing of whether such a solid exists.
+//!
+//! **What a comparison holds for.** Heights are compared to a zone, so a [`Form`] encloses the
+//! surface as it is stored: its place in the seat is worked out in intervals, and a surface
+//! stored so far away that they grow wider than the zone leaves the comparison open, which is
+//! refused. The bound is one, on the whole difference, over the filling's section: the part of
+//! an end the answer relies on.
 
 use core::f64::consts::{PI, TAU};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId};
-use scx_make::{MakeError, block};
+use scx_make::block;
+use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
+use scx_num::jet::Jet2;
+use scx_num::ring::Ring;
+use scx_num::trig::Trig;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -28,16 +47,76 @@ use scx_surface::Surface;
 
 use super::BetweenError;
 use super::section::{Ball, Shape};
-use super::wall::{Read, Rim, Seat, Strip, material, turn};
+use super::wall::{Read, Rim, Seat, Strip, between, enclosed, material, turn};
+use crate::asked_rail::ivl_dot;
 
 /// The least share of its length a plane's normal has along the axes, and a quadric's leading
 /// coefficient there: below it the surface runs along the walls rather than across them.
 const LEAST_RISE: f64 = 1e-3;
 
-/// The points an arc of the outline is read at, and the steps, each to two thirds, the least
-/// value found there is narrowed down in: to a rounding of the arc's length.
-const READ_AT: u32 = 32;
-const NARROWED: u32 = 48;
+/// How near a search tells a height, in zones: far below what any end is compared at.
+const FINE: f64 = 1e-4;
+
+/// The boxes a search reads before it leaves a comparison open. One that is not within a
+/// rounding of its bound takes some tens.
+const MOST_READ: usize = 1 << 13;
+
+/// The share a frame's directions, and the sine and cosine a surface is drawn with, may be off
+/// a unit each, twice over: a stored radius is one to this.
+const OFF_UNIT: f64 = 1e-15;
+
+/// A number that takes an enclosed coefficient: its middle, or all of it.
+trait Coefficient: Trig {
+    fn of(c: Ivl) -> Self;
+}
+
+impl Coefficient for f64 {
+    fn of(c: Ivl) -> Self {
+        c.mid()
+    }
+}
+
+impl Coefficient for Ivl {
+    fn of(c: Ivl) -> Self {
+        c
+    }
+}
+
+impl Coefficient for Jet2 {
+    fn of(c: Ivl) -> Self {
+        Self::lift_ivl(c)
+    }
+}
+
+/// What the searches spend, and what ends them.
+pub(super) struct Work<'a> {
+    pub(super) budget: &'a mut Budget,
+    pub(super) stop: &'a Stop,
+}
+
+impl Work<'_> {
+    fn read(&mut self, boxes: usize) -> Result<(), BetweenError> {
+        self.stop.check()?;
+        self.budget
+            .charge(boxes as u64)
+            .map_err(BetweenError::Exhausted)
+    }
+}
+
+/// How far a search for a least value goes.
+#[derive(Clone, Copy)]
+enum Until {
+    /// The least is known within this, or as near as `f` itself is enclosed.
+    Within(f64),
+    /// The least is known to lie above this, or a value is known to lie below it.
+    Told(f64),
+}
+
+/// Whether `[least, some]`, the bounds [`Until::Told`] of `bar` leaves, tell that every value
+/// lies above it. `false` also where that is left open: each caller then refuses the end.
+fn above([least, _]: [f64; 2], bar: f64) -> bool {
+    least > bar
+}
 
 /// A piece of the filling's outline: an arc, counter-clockwise about its centre, or the straight
 /// piece on a flat wall.
@@ -101,36 +180,98 @@ impl Arc {
         }
     }
 
-    /// The least value of `f` along the arc: read at its ends and evenly between them, and
-    /// narrowed down on either side of the least of those. Below every number where `f` has no
-    /// value somewhere (is not a number).
-    fn least(&self, f: impl Fn(Point2) -> f64) -> f64 {
+    /// Bounds of the least value of `f` along the arc: a number no value of it is below, and
+    /// one some value of it is not above. The arc is halved where it is not told yet; each part
+    /// is bounded by its two ends where `f` only rises or falls over it, and by its second-order
+    /// expansion otherwise. The first is below every number where `f` has no value somewhere.
+    fn least(
+        &self,
+        f: &dyn Fn([Jet2; 2]) -> Jet2,
+        until: Until,
+        work: &mut Work<'_>,
+    ) -> Result<[f64; 2], BetweenError> {
         let over = self.over();
-        let f = |t: f64| f(self.at(t));
-        let step = over / f64::from(READ_AT);
-        let (mut at, mut least) = (0.0, f64::INFINITY);
-        for i in 0..=READ_AT {
-            let t = step * f64::from(i);
-            let value = f(t);
-            if value.is_nan() {
-                return f64::NEG_INFINITY;
+        let at = |t: Ivl| match *self {
+            Self::Round {
+                centre,
+                radius,
+                span: [start, _],
+            } => {
+                let (sin, cos) = Jet2::variable(Ivl::from(start) + t).sin_cos();
+                let [x, y, r] = [centre.x, centre.y, radius].map(Jet2::lift);
+                f([x + r * cos, y + r * sin])
             }
-            if value < least {
-                (at, least) = (t, value);
+            Self::Straight { from, along, .. } => {
+                let t = Jet2::variable(t);
+                f([[from.x, along.x], [from.y, along.y]]
+                    .map(|[from, along]| Jet2::lift(from) + Jet2::lift(along) * t))
+            }
+        };
+        let (mut least, mut some) = (f64::INFINITY, f64::INFINITY);
+        // the widest value at one place: no halving tells the least nearer than that
+        let mut wide = 0.0_f64;
+        let (mut open, mut read) = (vec![[0.0, over]], 0);
+        while !open.is_empty() {
+            work.read(open.len())?;
+            read += open.len();
+            let mut left = Vec::new();
+            for [a, b] in open {
+                let mid = f64::midpoint(a, b);
+                let [first, middle, last] = [a, mid, b].map(|t| at(Ivl::from(t)));
+                let ends = [first.f, middle.f, last.f];
+                if ends.iter().any(|v| !v.is_finite()) {
+                    return Ok([f64::NEG_INFINITY, some]);
+                }
+                some = ends.iter().fold(some, |s, v| s.min(v.hi));
+                wide = ends.iter().fold(wide, |w, v| w.max(v.hi - v.lo));
+                // a value that is not told to lie above the bar leaves the comparison open
+                if let Until::Told(bar) = until
+                    && ends.iter().any(|v| v.lo <= bar)
+                {
+                    return Ok([f64::NEG_INFINITY, some]);
+                }
+                let whole = at(Ivl::new(a, b));
+                let off = Ivl::new(a, b) - Ivl::from(mid);
+                let low = if whole.d1.lo >= 0.0 {
+                    first.f.lo
+                } else if whole.d1.hi <= 0.0 {
+                    last.f.lo
+                } else {
+                    let half = Ivl::from(0.5) * whole.d2 * off.square();
+                    let second = middle.f + middle.d1 * off + half;
+                    // `max` passes over what is not a number
+                    whole.f.lo.max(second.lo)
+                };
+                left.push(([a, b], low));
+            }
+            let enough = match until {
+                Until::Within(width) => some - width - 2.0 * wide,
+                Until::Told(bar) => bar,
+            };
+            open = Vec::new();
+            for ([a, b], low) in left {
+                let mid = f64::midpoint(a, b);
+                if low > enough || read >= MOST_READ || mid <= a || mid >= b {
+                    least = least.min(low);
+                } else {
+                    open.extend([[a, mid], [mid, b]]);
+                }
             }
         }
-        let (mut lo, mut hi) = ((at - step).max(0.0), (at + step).min(over));
-        for _ in 0..NARROWED {
-            let third = (hi - lo) / 3.0;
-            let (l, h) = (f(lo + third), f(hi - third));
-            least = least.min(l).min(h);
-            if l < h {
-                hi -= third;
-            } else {
-                lo += third;
-            }
-        }
-        least
+        Ok([least, some])
+    }
+
+    /// The least and the greatest value of `f` along the arc, each moved out by no more than
+    /// `width`, or by no more than `f` is enclosed to.
+    fn range(
+        &self,
+        f: &dyn Fn([Jet2; 2]) -> Jet2,
+        width: f64,
+        work: &mut Work<'_>,
+    ) -> Result<[f64; 2], BetweenError> {
+        let [least, _] = self.least(f, Until::Within(width), work)?;
+        let [most, _] = self.least(&|p| -f(p), Until::Within(width), work)?;
+        Ok([least, -most])
     }
 
     /// The point `t` past its start.
@@ -152,10 +293,13 @@ impl Arc {
 /// What the filling covers of the seat's plane.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Ground {
-    /// A point inside its section: heights are compared there.
+    /// A point of its section, on its edge where the walls touch: heights are compared there.
     pub(super) middle: Point2,
     /// A box round both walls, a flat one between its contacts, so round the section.
-    over: Extent2d,
+    extent: Extent2d,
+    /// The four contacts: every piece of the outline bows into the section, which so lies within
+    /// their hull.
+    feet: [Point2; 4],
     /// The section's outline: along the two walls, and the rounds in front and behind.
     outline: [[Arc; 2]; 2],
 }
@@ -175,38 +319,36 @@ impl Ground {
             Shape::Flat => s.contacts,
         });
         let [[wall, _], _] = &outline;
+        let [first, second] = strips;
         let across = behind.centre - front.centre;
-        let middle = if let Some((_, to)) = across.length_and_unit()
-            && front.faces(across)
-            && behind.faces(-across)
-        {
-            // halfway across the waist
+        // halfway across the waist, unless that lies in a wall: beside unlike walls that nearly
+        // touch the balls come nearest to each other over the lesser one
+        let waist = across.length_and_unit().and_then(|(_, to)| {
             let [f, b] = [
                 front.centre + to.as_vec() * front.radius,
                 behind.centre - to.as_vec() * behind.radius,
             ];
-            f + (b - f) * 0.5
-        } else {
+            let at = f + (b - f) * 0.5;
+            let free = strips.iter().all(|s| s.before(at) > 0.0);
+            (free && front.faces(across) && behind.faces(-across)).then_some(at)
+        });
+        let middle = waist.unwrap_or_else(|| {
             // out from the middle of the first wall, halfway to what is nearest
             let at = wall.at(wall.over() / 2.0);
-            let [first, second] = strips;
-            let to_second = match second.shape {
-                Shape::Round(radius) => (at - second.centre).length() - radius,
-                Shape::Flat => (at.x - second.centre.x).abs(),
-            };
             let free = [front, behind]
                 .map(|ball| (at - ball.centre).length() - ball.radius)
                 .into_iter()
-                .fold(to_second, f64::min);
+                .fold(second.before(at), f64::min);
             let out = match first.shape {
                 Shape::Round(radius) => (at - first.centre) * (1.0 / radius),
                 Shape::Flat => Vec2::new(first.toward, 0.0),
             };
-            at + out * (free / 2.0)
-        };
+            at + out * (free.max(0.0) / 2.0)
+        });
         Some(Self {
             middle,
-            over: Extent2d::hull(corners)?,
+            extent: Extent2d::hull(corners)?,
+            feet: [front.feet[0], front.feet[1], behind.feet[0], behind.feet[1]],
             outline,
         })
     }
@@ -218,9 +360,12 @@ impl Ground {
         [at, to]: [f64; 2],
         cx: &mut Cx<'_>,
     ) -> Result<Brep, BetweenError> {
-        let more = self.over.max_dimension() / 8.0;
+        let more = self.extent.max_dimension() / 8.0;
         let margin = Vec2::new(more, more);
-        let (lo, size) = (self.over.min() - margin, self.over.size() + margin * 2.0);
+        let (lo, size) = (
+            self.extent.min() - margin,
+            self.extent.size() + margin * 2.0,
+        );
         let (from, to) = if at < to {
             (at, to + more)
         } else {
@@ -231,170 +376,270 @@ impl Ground {
         let size = [size.x, size.y, to - from].map(Length::from_mm);
         block(&frame, size, cx)
             .map(|b| b.body)
-            .map_err(|e| match e {
-                MakeError::Stopped(_) => BetweenError::Stopped,
-                e => BetweenError::Make(e),
-            })
+            .map_err(BetweenError::make)
+    }
+
+    /// The most a linear `f` is off zero over the section.
+    fn most(&self, f: impl Fn([Ivl; 2]) -> Ivl) -> f64 {
+        most_over(&self.feet, f)
+    }
+
+    /// The four contacts, whose hull holds the section.
+    pub(super) const fn feet(&self) -> &[Point2; 4] {
+        &self.feet
+    }
+
+    /// A point amid the contacts, and the ways from it to every point of a box round them.
+    fn about(&self) -> (Point2, [Ivl; 2]) {
+        let [a, b, c, d] = self.feet;
+        let at = Point2::new((a.x + b.x + c.x + d.x) / 4.0, (a.y + b.y + c.y + d.y) / 4.0);
+        let ways = [|p: Point2| p.x, |p: Point2| p.y].map(|of| {
+            let way = |p| Ivl::difference(of(p), of(at));
+            way(a).hull(way(b)).hull(way(c)).hull(way(d))
+        });
+        (at, ways)
     }
 
     fn arcs(&self) -> impl Iterator<Item = &Arc> {
         self.outline.iter().flatten()
     }
-
-    /// The arc of the round in front, or of the one behind.
-    pub(super) const fn round(&self, behind: bool) -> &Arc {
-        let [_, [front, back]] = &self.outline;
-        if behind { back } else { front }
-    }
 }
 
 /// A quadric `|w|^2 - bend (w.axis)^2 = level`, `w` from its centre: a ball (`bend` 0), a
-/// cylinder (1) or a cone about its apex (`1 / cos^2` of its half-angle, `level` 0), in the
-/// seat's coordinates.
+/// cylinder (1 for a unit axis) or a cone about its apex (`1 / cos^2` of its half-angle, `level`
+/// 0), in the seat's coordinates, each number enclosed.
 #[derive(Debug, Clone, Copy)]
 struct Quadric {
-    centre: Vec3,
-    axis: Vec3,
-    bend: f64,
-    level: f64,
-    /// The factor of the height's square, `1 - bend axis.z^2`.
-    lead: f64,
+    centre: [Ivl; 3],
+    axis: [Ivl; 3],
+    bend: Ivl,
+    level: Ivl,
+    /// The factor of the height's square, `1 - bend axis.z^2`: not zero.
+    lead: Ivl,
     /// Whether this is the root whose height over the middle of both has the sign of `lead`.
     plus: bool,
 }
 
 impl Quadric {
-    /// The middle of the two roots at `p` and the square of the distance from it to either,
-    /// times `lead^2`.
-    fn roots(&self, p: Point2) -> (f64, f64) {
-        let (x, y) = (p.x - self.centre.x, p.y - self.centre.y);
-        let along = x * self.axis.x + y * self.axis.y;
-        let middle = self.centre.z + self.bend * along * self.axis.z / self.lead;
-        (middle, self.square([x * x, x * y, y * y]))
+    /// The way from the centre to `p`, in the seat's plane.
+    fn off<T: Coefficient>(&self, [x, y]: [T; 2]) -> [T; 2] {
+        let [a, b, _] = self.centre;
+        [x - T::of(a), y - T::of(b)]
     }
 
-    /// The discriminant, a quadratic form in the offset from the centre.
-    fn square(&self, [xx, xy, yy]: [f64; 3]) -> f64 {
-        let (bx, by) = (self.bend * self.axis.x, self.bend * self.axis.y);
-        self.lead * self.level
-            + (bx * self.axis.x - self.lead) * xx
-            + 2.0 * bx * self.axis.y * xy
-            + (by * self.axis.y - self.lead) * yy
+    /// The middle of the two roots at `p`.
+    fn middle<T: Coefficient>(&self, p: [T; 2]) -> T {
+        let ([x, y], [a, b, c]) = (self.off(p), self.axis);
+        let [_, _, height] = self.centre;
+        T::of(height) + T::of(self.bend * c / self.lead) * (x * T::of(a) + y * T::of(b))
+    }
+
+    /// The square of the distance from the middle of the roots at `p` to either, times `lead^2`:
+    /// the discriminant, a quadratic form in the offset from the centre.
+    fn square<T: Coefficient>(&self, p: [T; 2]) -> T {
+        let ([x, y], [a, b, _]) = (self.off(p), self.axis);
+        T::of(self.lead * self.level)
+            + T::of(self.bend * a.square() - self.lead) * x.sqr()
+            + T::of(Ivl::from(2.0) * self.bend * a * b) * (x * y)
+            + T::of(self.bend * b.square() - self.lead) * y.sqr()
+    }
+
+    /// The height of this root at `p`, no number where there is none.
+    fn value<T: Coefficient>(&self, p: [T; 2]) -> T {
+        let half = self.square(p).sqrt() / T::of(self.lead);
+        if self.plus {
+            self.middle(p) + half
+        } else {
+            self.middle(p) - half
+        }
     }
 
     fn height(&self, p: Point2) -> Option<f64> {
-        let (middle, square) = self.roots(p);
-        let half = square.max(0.0).sqrt() / self.lead;
-        (square > 0.0 || self.one_root()).then_some(if self.plus {
-            middle + half
-        } else {
-            middle - half
-        })
+        let p = [p.x, p.y];
+        let square: f64 = self.square(p);
+        let half = square.max(0.0).sqrt() / self.lead.mid();
+        let half = if self.plus { half } else { -half };
+        (square > 0.0 || self.one_root()).then_some(self.middle(p) + half)
     }
 
     /// Whether this root is the greater.
     const fn upper(&self) -> bool {
-        self.plus == (self.lead > 0.0)
+        self.plus == (self.lead.lo > 0.0)
     }
 
     /// Whether every line along the axes meets the surface once: a cone they run within the
     /// angle of. The other root is on its other nappe, which is no part of the surface.
     const fn one_root(&self) -> bool {
-        self.lead < 0.0
+        self.lead.hi < 0.0
     }
 
-    /// The least and greatest middle of the roots over `over`, and of the distance from it to
-    /// either; `None` where a line along the axes over `over` misses the quadric.
-    fn spread(&self, over: &Extent2d) -> Option<[[f64; 2]; 2]> {
-        let c = Point2::new(self.centre.x, self.centre.y);
-        let (lo, hi) = (over.min() - c, over.max() - c);
-        let corners = [[lo.x, lo.y], [lo.x, hi.y], [hi.x, lo.y], [hi.x, hi.y]];
-        // a quadratic form is least and greatest over a box at a corner, at the turning point of
-        // a side, or at its centre
-        let (qx, qy) = (
-            self.bend * self.axis.x * self.axis.x - self.lead,
-            self.bend * self.axis.y * self.axis.y - self.lead,
-        );
-        let cross = self.bend * self.axis.x * self.axis.y;
-        let turns = [
-            [lo.x, -cross * lo.x / qy],
-            [hi.x, -cross * hi.x / qy],
-            [-cross * lo.y / qx, lo.y],
-            [-cross * hi.y / qx, hi.y],
-            [0.0, 0.0],
-        ];
-        let within = |[x, y]: &[f64; 2]| lo.x <= *x && *x <= hi.x && lo.y <= *y && *y <= hi.y;
-        let range = |values: &mut dyn Iterator<Item = f64>| {
-            values.fold([f64::INFINITY, f64::NEG_INFINITY], |[l, h], v| {
-                [l.min(v), h.max(v)]
-            })
-        };
-        let middle = range(
-            &mut corners
-                .iter()
-                .map(|&[x, y]| self.roots(c + Vec2::new(x, y)).0),
-        );
-        let [least, most] = range(
-            &mut corners
-                .iter()
-                .chain(turns.iter().filter(|t| within(t)))
-                .map(|&[x, y]| self.square([x * x, x * y, y * y])),
-        );
-        ((least > 0.0 || self.one_root()) && most.is_finite()).then(|| {
+    /// The square of the distance from the middle of the roots to either, about `p` of the seat's
+    /// plane: the factors of `1, x, y, x^2, x y, y^2`.
+    fn square_about(&self, p: Point2) -> [Ivl; 6] {
+        let ([x, y], [a, b, _]) = (self.off([p.x, p.y].map(Ivl::from)), self.axis);
+        let (two, lead2) = (Ivl::from(2.0), self.lead.square());
+        let xx = (self.bend * a.square() - self.lead) / lead2;
+        let xy = two * self.bend * a * b / lead2;
+        let yy = (self.bend * b.square() - self.lead) / lead2;
+        [
+            self.level / self.lead + xx * x.square() + xy * x * y + yy * y.square(),
+            two * xx * x + xy * y,
+            two * yy * y + xy * x,
+            xx,
+            xy,
+            yy,
+        ]
+    }
+
+    /// The most the like root of `other` is off this one over the section of `ground`. The
+    /// middles are linear. Of the distances `s` and `t` from them to the roots the squares differ
+    /// by a quadratic, whose factors are small where the surfaces are alike; by no more than `n`,
+    /// and then `|s - t|` is at most `n / (s + t)` and at most the root of `n`.
+    fn off_by(&self, other: &Self, ground: &Ground) -> f64 {
+        if self.plus != other.plus || self.upper() != other.upper() {
+            return f64::INFINITY;
+        }
+        let middle = ground.most(|p| self.middle(p) - other.middle(p));
+        let (at, [x, y]) = ground.about();
+        let [one, two] = [self, other].map(|q| q.square_about(at));
+        let ways = [Ivl::from(1.0), x, y, x.square(), x * y, y.square()];
+        let mut squares = Ivl::from(0.0);
+        for ((a, b), way) in one.into_iter().zip(two).zip(ways) {
+            squares = squares + (a - b) * way;
+        }
+        let [a, b, c, d, e, f] = one;
+        let least = a + b * x + c * y + d * x.square() + e * x * y + f * y.square();
+        let n = Ivl::from(squares.mag());
+        let root = n.sqrt().hi;
+        // the least `s`, and the least `t` beside it
+        let (s2, t2) = (least.lo.max(0.0), (least - n).lo.max(0.0));
+        let both = Ivl::from(s2).sqrt() + Ivl::from(t2).sqrt();
+        let apart = if both.lo > 0.0 { (n / both).hi } else { root };
+        (Ivl::from(middle) + Ivl::from(apart.min(root))).hi
+    }
+
+    /// Whether `p`, a point of the surface known to `give` along each axis of the space, is
+    /// proved on this root; `None` where it is not told which root it is on.
+    fn holds_point(&self, seat: &Seat, (p, give): (Point3, f64)) -> Option<bool> {
+        let grown = Ivl::new(-give, give);
+        let to = between(seat.origin, p).map(|c| c + grown);
+        let [x, y, z] = seat.axes().map(|axis| ivl_dot(&to, &axis));
+        let over = (z - self.middle([x, y])) * self.lead;
+        (over.mig() > 0.0).then_some((over.lo > 0.0) == self.plus)
+    }
+
+    /// The least and greatest middle of the roots over the section of `ground`, and of the
+    /// distance from it to either; `None` where a line along the axes there misses the quadric.
+    /// The surface may end short of the section elsewhere: only the filling is cut by it.
+    fn spread(
+        &self,
+        ground: &Ground,
+        fine: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Option<[[f64; 2]; 2]>, BetweenError> {
+        // the middle is linear, so least and greatest on the outline; and so is the discriminant,
+        // a quadratic form, or at its centre, taken in wherever that may be in the section
+        let size = ground.extent.max_dimension();
+        let far = size * size + self.level.mag();
+        let mut middle = [f64::INFINITY, f64::NEG_INFINITY];
+        let [mut least, mut most] = middle;
+        for arc in ground.arcs() {
+            let [l, h] = arc.range(&|p| self.middle(p), fine, work)?;
+            middle = [middle[0].min(l), middle[1].max(h)];
+            let [l, h] = arc.range(&|p| self.square(p), far * 1e-9, work)?;
+            (least, most) = (least.min(l), most.max(h));
+        }
+        let [x, y, _] = self.centre;
+        let near = (x.hi - x.lo).max(y.hi - y.lo);
+        if (ground.extent).contains_point(Point2::new(x.mid(), y.mid()), near) {
+            let there = self.lead * self.level;
+            (least, most) = (least.min(there.lo), most.max(there.hi));
+        }
+        let covers = (least > 0.0 || self.one_root()) && most.is_finite();
+        Ok(covers.then(|| {
             [
                 middle,
-                [least, most].map(|s| s.max(0.0).sqrt() / self.lead.abs()),
+                [least, most].map(|s| s.max(0.0).sqrt() / self.lead.mig()),
             ]
-        })
+        }))
     }
 }
 
-/// A lid's height over the seat's plane.
+/// A lid's height over the seat's plane, enclosed.
 #[derive(Debug, Clone, Copy)]
 enum Form {
     /// `at + slope . p`.
-    Flat { at: f64, slope: Vec2 },
+    Flat { at: Ivl, slope: [Ivl; 2] },
     /// A root of a quadric.
     Round(Quadric),
 }
 
+/// `v . (to - from)`, enclosed to the last bit: far from the origin the products are large and
+/// nearly cancel.
+pub(super) fn along(v: Vec3, from: Point3, to: Point3) -> Ivl {
+    let by = |v: f64, from: f64, to: f64| Expansion::of(v).mul(&Expansion::difference(to, from));
+    by(v.x, from.x, to.x)
+        .add(&by(v.y, from.y, to.y))
+        .add(&by(v.z, from.z, to.z))
+        .enclosure()
+}
+
 impl Form {
-    /// The height of `surface` over the plane of `seat`, a quadric's at the root on whose side
-    /// `on` lies, and whether the surface's normal points up along the axes; `None` for another
-    /// kind and for one that runs along the walls.
-    fn of(surface: &Surface, seat: &Seat, on: Option<Point3>) -> Option<(Self, bool)> {
-        let here = |v: Vec3| Vec3::new(v.dot(seat.x), v.dot(seat.y), v.dot(seat.z));
-        let (centre, axis, bend, level, sense) = match surface {
+    /// The plane square to the axes at the height `at`.
+    fn level(at: Ivl) -> Self {
+        let zero = Ivl::from(0.0);
+        Self::Flat {
+            at,
+            slope: [zero, zero],
+        }
+    }
+
+    /// The height of `surface` over the plane of `seat`, a quadric's at the root the points `on`
+    /// it are proved to lie on, each known to the length beside it, or without them at the root
+    /// `plus`; and whether the surface's normal points up along the axes. `None` for another
+    /// kind, for one that runs along the walls and where the root is not told.
+    fn of(surface: &Surface, seat: &Seat, on: Option<&[(Point3, f64)]>) -> Option<(Self, bool)> {
+        let axes = seat.axes();
+        let here = |v: &[Ivl; 3]| axes.map(|axis| ivl_dot(v, &axis));
+        let one = Ivl::from(1.0);
+        let round = |r: f64| (Ivl::from(r) * (one + Ivl::new(-OFF_UNIT, OFF_UNIT))).square();
+        let zero = Ivl::from(0.0);
+        let (origin, axis, sense) = match surface {
             Surface::Plane(p) => {
-                let n = here(p.frame().z().into());
-                if n.z.abs() < LEAST_RISE {
+                let n = Vec3::from(p.frame().z());
+                let [x, y, z] = here(&enclosed(n));
+                if z.mig() < LEAST_RISE {
                     return None;
                 }
-                let slope = Vec2::new(-n.x / n.z, -n.y / n.z);
-                // from the plane's point nearest the seat's axis, where it reaches there
-                let o = here(p.frame().origin() - seat.origin);
-                let at = o.z - slope.x * o.x - slope.y * o.y;
-                return Some((Self::Flat { at, slope }, n.z > 0.0));
+                let at = along(n, seat.origin, p.frame().origin()) / z;
+                let slope = [-(x / z), -(y / z)];
+                return Some((Self::Flat { at, slope }, z.lo > 0.0));
             }
-            Surface::Sphere(s) => {
-                let r = s.radius().mm();
-                (s.frame().origin(), s.frame().z(), 0.0, r * r, s.sense())
-            }
-            Surface::Cylinder(c) => {
-                let r = c.radius().mm();
-                (c.frame().origin(), c.frame().z(), 1.0, r * r, c.sense())
-            }
+            Surface::Sphere(s) => (s.frame().origin(), s.frame().z(), s.sense()),
+            Surface::Cylinder(c) => (c.frame().origin(), c.frame().z(), c.sense()),
+            Surface::Cone(c) => (c.frame().origin(), c.frame().z(), c.sense()),
+            _ => return None,
+        };
+        let axis = enclosed(axis.into());
+        let mut centre = here(&between(seat.origin, origin));
+        let (bend, level) = match surface {
+            Surface::Sphere(s) => (zero, round(s.radius().mm())),
+            Surface::Cylinder(c) => (one / ivl_dot(&axis, &axis), round(c.radius().mm())),
             Surface::Cone(c) => {
-                let k = c.slope();
-                let axis = c.frame().z();
-                let apex = c.frame().origin() - Vec3::from(axis) * (c.radius().mm() / k);
-                (apex, axis, 1.0 + k * k, 0.0, c.sense())
+                // the apex
+                let back = Ivl::from(c.radius().mm()) / Ivl::from(c.slope_along_z());
+                for (o, a) in centre.iter_mut().zip(here(&axis)) {
+                    *o = *o - a * back;
+                }
+                let long = ivl_dot(&axis, &axis);
+                ((one + round(c.slope()) / long) / long, zero)
             }
             _ => return None,
         };
-        let (centre, axis) = (here(centre - seat.origin), here(axis.into()));
-        let lead = 1.0 - bend * axis.z * axis.z;
-        if lead.abs() < LEAST_RISE {
+        let axis = here(&axis);
+        let [_, _, rise] = axis;
+        let lead = one - bend * rise.square();
+        if lead.mig() < LEAST_RISE {
             return None;
         }
         let mut quadric = Quadric {
@@ -406,27 +651,94 @@ impl Form {
             plus: true,
         };
         if let Some(on) = on {
-            let p = here(on - seat.origin);
-            let (middle, _) = quadric.roots(Point2::new(p.x, p.y));
-            quadric.plus = (p.z - middle) * lead > 0.0;
+            let first = quadric.holds_point(seat, *on.first()?)?;
+            quadric.plus = first;
+            if on
+                .iter()
+                .any(|&p| quadric.holds_point(seat, p) != Some(true))
+            {
+                return None;
+            }
         }
         // away from the axis the quadric's own function rises along the walls' as its root's sign
         let up = quadric.plus == (sense == Sense::Forward);
         Some((Self::Round(quadric), up))
     }
 
+    /// The height at `p`, enclosed where `p` is; no number where a quadric has none.
+    fn value<T: Coefficient>(&self, [x, y]: [T; 2]) -> T {
+        match self {
+            Self::Flat {
+                at,
+                slope: [along, across],
+            } => T::of(*at) + T::of(*along) * x + T::of(*across) * y,
+            Self::Round(q) => q.value([x, y]),
+        }
+    }
+
     fn height(&self, p: Point2) -> Option<f64> {
         match self {
-            Self::Flat { at, slope } => Some(at + slope.x * p.x + slope.y * p.y),
+            Self::Flat { .. } => Some(self.value([p.x, p.y])),
             Self::Round(q) => q.height(p),
         }
     }
+
+    /// The most `other` is off this height anywhere over the ground's section, one bound on the
+    /// whole difference; infinite where it is a height of another kind.
+    fn off(&self, other: &Self, ground: &Ground) -> f64 {
+        match (self, other) {
+            (Self::Flat { .. }, Self::Flat { .. }) => {
+                ground.most(|p| self.value(p) - other.value(p))
+            }
+            (Self::Round(q), Self::Round(r)) => q.off_by(r, ground),
+            _ => f64::INFINITY,
+        }
+    }
+
+    /// Whether this height is nowhere along `arc` more than `zone` under `other`, proved.
+    fn stays_over(
+        &self,
+        other: &Self,
+        arc: &Arc,
+        zone: f64,
+        work: &mut Work<'_>,
+    ) -> Result<bool, BetweenError> {
+        let over = |p: [Jet2; 2]| self.value(p) - other.value(p);
+        Ok(above(arc.least(&over, Until::Told(-zone), work)?, -zone))
+    }
+}
+
+/// The most a linear `f` is off zero over the hull of `corners`.
+fn most_over(corners: &[Point2; 4], f: impl Fn([Ivl; 2]) -> Ivl) -> f64 {
+    let all = corners.map(|p| f([p.x, p.y].map(Ivl::from)).mag());
+    all.into_iter().fold(0.0, f64::max)
+}
+
+/// Whether `face` lies on the plane square to the axes at `height`, within the resolution over
+/// the hull of `corners`, which holds the filling's section there, and faces `up` along them.
+pub(super) fn on_level(
+    body: &Brep,
+    face: FaceId,
+    (height, up): (f64, bool),
+    (seat, corners): (&Seat, &[Point2; 4]),
+) -> bool {
+    let Some((f, (front, _))) = body.face(face).zip(material(body, face)) else {
+        return false;
+    };
+    let Some((form, normal_up)) = Form::of(f.surface(), seat, None) else {
+        return false;
+    };
+    let level = Form::level(Ivl::from(height));
+    let zone = body.resolution().zone().mm();
+    let flat = matches!(form, Form::Flat { .. });
+    flat && (normal_up != front) == up
+        && most_over(corners, |p| level.value(p) - form.value(p)) <= zone
 }
 
 /// How far the filling is made past a lid it is cut by.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Past {
-    /// The height the filling is made to: past the lid all over the ground.
+    /// The height the filling is made to: past the lid all over its section.
     pub(super) to: f64,
     /// Where a quadric's other root lies on the filling's side of this one: the height it comes
     /// nearest to, and one that parts the two roots, where one does.
@@ -446,32 +758,57 @@ pub(super) struct Lid {
     /// Whether the face faces up, away from its material.
     pub(super) faces_up: bool,
     form: Form,
+    /// The least and greatest height along each arc of the ground's outline.
+    along: [[[f64; 2]; 2]; 2],
+    /// A quadric's [`Quadric::spread`].
+    spread: Option<[[f64; 2]; 2]>,
 }
 
 impl Lid {
-    /// The surface of `face`, across the wall's `edge` through `on`, as a lid; `None` where it
-    /// is no plane or quadric that lies across the walls all over `ground`.
+    /// The surface of `face`, across the wall's `edge` through the points `on`, as a lid; `None`
+    /// where it is no plane or quadric that lies across the walls all over the section of
+    /// `ground`, and where the points do not tell one root of it.
     pub(super) fn read(
         body: &Brep,
         seat: &Seat,
         ground: &Ground,
         (edge, face): (EdgeId, FaceId),
-        on: Point3,
-    ) -> Option<Self> {
-        let by = body.face(face)?.surface();
-        let (form, normal_up) = Form::of(by, seat, Some(on))?;
-        if let Form::Round(q) = &form {
-            q.spread(&ground.over)?;
+        on: &[(Point3, f64)],
+        work: &mut Work<'_>,
+    ) -> Result<Option<Self>, BetweenError> {
+        let Some((by, (front, _))) = body.face(face).zip(material(body, face)) else {
+            return Ok(None);
+        };
+        let by = by.surface();
+        let Some((form, normal_up)) = Form::of(by, seat, Some(on)) else {
+            return Ok(None);
+        };
+        let fine = body.resolution().zone().mm() * FINE;
+        let spread = match &form {
+            Form::Flat { .. } => None,
+            Form::Round(q) => {
+                let Some(spread) = q.spread(ground, fine, work)? else {
+                    return Ok(None);
+                };
+                Some(spread)
+            }
+        };
+        let mut along = [[[0.0; 2]; 2]; 2];
+        for (pair, arcs) in along.iter_mut().zip(&ground.outline) {
+            for (out, arc) in pair.iter_mut().zip(arcs) {
+                *out = arc.range(&|p| form.value(p), fine, work)?;
+            }
         }
-        let (front, _) = material(body, face)?;
-        Some(Self {
+        Ok(Some(Self {
             edge,
             face,
             by: by.clone(),
             normal_up,
             faces_up: normal_up != front,
             form,
-        })
+            along,
+            spread,
+        }))
     }
 
     /// The same lid, from another wall's `edge` on the `face` across it.
@@ -488,12 +825,18 @@ impl Lid {
         self.form.height(p).unwrap_or(f64::NAN)
     }
 
-    /// The least and greatest height along `arc`.
-    pub(super) fn along(&self, arc: &Arc) -> [f64; 2] {
-        [
-            arc.least(|p| self.height(p)),
-            -arc.least(|p| -self.height(p)),
-        ]
+    /// The least and greatest height along the round in front, or along the one `behind`.
+    pub(super) const fn along_round(&self, behind: bool) -> [f64; 2] {
+        let [_, [front, back]] = self.along;
+        if behind { back } else { front }
+    }
+
+    /// The least and greatest height along the whole outline.
+    pub(super) fn over(&self) -> [f64; 2] {
+        let all = self.along.iter().flatten();
+        all.fold([f64::INFINITY, f64::NEG_INFINITY], |[l, h], [a, b]| {
+            [l.min(*a), h.max(*b)]
+        })
     }
 
     /// Whether the filling, below this lid where `upper` and above it otherwise, is in front of
@@ -505,19 +848,21 @@ impl Lid {
     /// How far to make the filling past this lid at its `upper` end or the lower one, `None`
     /// where the quadric comes back over the filling before it is all past it.
     pub(super) fn past(&self, ground: &Ground, upper: bool) -> Option<Past> {
-        let over = &ground.over;
+        let over = &ground.extent;
         let margin = over.max_dimension();
         let away = if upper { 1.0 } else { -1.0 };
         let q = match &self.form {
             Form::Flat { at, slope } => {
                 let (c, half) = (over.mid(), over.size() * 0.5);
+                let ([x, y], at) = (slope.map(Ivl::mid), at.mid());
+                let slope = Vec2::new(x, y);
                 let most = slope.x.abs() * half.x + slope.y.abs() * half.y;
                 let to = at + slope.x * c.x + slope.y * c.y + away * (most + margin);
                 return Some(Past { to, other: None });
             }
             Form::Round(q) => q,
         };
-        let [[low, high], [least, most]] = q.spread(over)?;
+        let [[low, high], [least, most]] = self.spread?;
         if q.one_root() {
             let to = if upper { high + most } else { low - most };
             return Some(Past {
@@ -542,9 +887,26 @@ impl Lid {
         }
     }
 
-    /// Whether `face` lies on this lid's surface, within the resolution over its extent, and
-    /// faces the same way along the axes.
-    pub(super) fn holds(&self, body: &Brep, face: FaceId, seat: &Seat, ground: &Ground) -> bool {
+    /// Whether each of the points `on` this lid's surface is proved to lie on its root: a ball
+    /// that ends both ends of a wall is one surface, and an end of it says nothing of the other.
+    pub(super) fn has(&self, seat: &Seat, on: &[(Point3, f64)]) -> bool {
+        match &self.form {
+            Form::Flat { .. } => true,
+            Form::Round(q) => {
+                !on.is_empty() && on.iter().all(|&p| q.holds_point(seat, p) == Some(true))
+            }
+        }
+    }
+
+    /// Whether `face` lies on this lid's surface, within the resolution over the ground, and
+    /// faces the same way along the axes. A quadric's face is read at the lid's own root: that
+    /// it is there is for [`Self::has`] to tell.
+    pub(super) fn holds(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        (seat, ground): (&Seat, &Ground),
+    ) -> bool {
         let zone = body.resolution().zone().mm();
         let Some(f) = body.face(face) else {
             return false;
@@ -553,36 +915,26 @@ impl Lid {
             return false;
         };
         // the root the lid is at; the surface's own normal is read there
-        let mut up = normal_up;
-        let same = match (&mut form, &self.form) {
-            (Form::Flat { at, slope }, Form::Flat { at: b, slope: s }) => {
-                let reach = f
-                    .uses()
-                    .map(|u| (u.edge().start().point() - seat.origin).length())
-                    .fold(1.0, f64::max);
-                (*slope - *s).length() * reach <= zone && (*at - b).abs() <= zone
-            }
+        let up = match (&mut form, &self.form) {
             (Form::Round(q), Form::Round(own)) => {
-                up = own.plus == normal_up;
                 q.plus = own.plus;
-                self.agrees(&form, ground, zone)
+                own.plus == normal_up
             }
-            _ => false,
+            _ => normal_up,
         };
-        same && material(body, face).is_some_and(|(front, _)| (up != front) == self.faces_up)
+        let faces = material(body, face).map(|(front, _)| up != front);
+        faces == Some(self.faces_up) && self.agrees((&form, Some(f.surface())), ground, zone)
     }
 
-    /// Whether `other` has this lid's heights over the ground, within `zone`.
-    fn agrees(&self, other: &Form, ground: &Ground, zone: f64) -> bool {
-        let kind = matches!(
-            (&self.form, other),
-            (Form::Flat { .. }, Form::Flat { .. }) | (Form::Round(_), Form::Round(_))
-        );
-        let off = |p: Point2| {
-            let h = other.height(p).unwrap_or(f64::NAN);
-            (h - self.height(p)).abs()
+    /// Whether `other` has this lid's heights over the ground, within `zone`, proved. One stored
+    /// surface agrees with itself, however far away it is stored.
+    fn agrees(&self, (other, by): (&Form, Option<&Surface>), ground: &Ground, zone: f64) -> bool {
+        let root = |form: &Form| match form {
+            Form::Flat { .. } => true,
+            Form::Round(q) => q.plus,
         };
-        kind && ground.arcs().all(|arc| arc.least(|p| -off(p)) >= -zone)
+        by == Some(&self.by) && root(other) == root(&self.form)
+            || self.form.off(other, ground) <= zone
     }
 
     /// The refusal of this end.
@@ -624,9 +976,9 @@ pub(super) fn leaves(
             ([radius, up], s.sense())
         }
         Surface::Cone(c) => {
-            let k = c.slope();
+            let k = c.slope_along_z();
             let along = Vec3::from(c.frame().z()).dot(seat.z);
-            // its radius grows along its own axis by `k`
+            // its radius grows by `k` along the frame's axis, whichever way its own runs
             ([1.0, -k * along], c.sense())
         }
         Surface::Torus(t) => {
@@ -718,7 +1070,7 @@ fn ending(read: &Read, from: f64, upper: bool, zone: f64) -> Vec<&Rim> {
 
 /// The heights an edge must keep clear of for the filling between the ends `heights` (at the
 /// ground's middle): as far as the lids there reach along the outline.
-pub(super) fn window(reads: [&Read; 2], heights: [f64; 2], ground: &Ground, zone: f64) -> [f64; 2] {
+pub(super) fn window(reads: [&Read; 2], heights: [f64; 2], zone: f64) -> [f64; 2] {
     let [mut lower, mut upper] = heights;
     for read in reads {
         for (h, top) in heights.into_iter().zip([false, true]) {
@@ -726,13 +1078,11 @@ pub(super) fn window(reads: [&Read; 2], heights: [f64; 2], ground: &Ground, zone
                 .iter()
                 .filter_map(|r| r.lid.as_ref())
             {
-                for arc in ground.arcs() {
-                    let [l, u] = lid.along(arc);
-                    if top {
-                        upper = upper.max(u);
-                    } else {
-                        lower = lower.min(l);
-                    }
+                let [l, u] = lid.over();
+                if top {
+                    upper = upper.max(u);
+                } else {
+                    lower = lower.min(l);
                 }
             }
         }
@@ -764,6 +1114,7 @@ pub(super) fn closing(
     ground: &Ground,
     (height, upper): (f64, bool),
     zone: f64,
+    work: &mut Work<'_>,
 ) -> Result<Closing, BetweenError> {
     let [a, b] = reads.map(|r| ending(r, height, upper, zone));
     let lean = |rims: &[&Rim]| rims.iter().find_map(|r| r.lid.clone());
@@ -775,108 +1126,412 @@ pub(super) fn closing(
         });
     };
     // each wall's end is one surface, all across its strip
-    let one = |rims: &[&Rim], strip: &Strip| -> Result<(f64, Option<Lid>), BetweenError> {
+    let one = |rims: &[&Rim], strip: &Strip| -> Result<Ending, BetweenError> {
         let Some(start) = rims.first() else {
             return Err(first.refused());
         };
         let lid = start.lid.clone();
-        let same = rims.iter().all(|r| match (&lid, &r.lid) {
-            (Some(l), Some(m)) => l.agrees(&m.form, ground, zone),
-            (None, None) => true,
-            _ => false,
-        });
+        let mut same = true;
+        for r in rims {
+            same = same
+                && match (&lid, &r.lid) {
+                    (Some(l), Some(m)) => l.agrees((&m.form, Some(&m.by)), ground, zone),
+                    (None, None) => true,
+                    _ => false,
+                };
+        }
         let [_, across] = strip.span();
         let covered: f64 = rims.iter().map(|r| r.within(strip)).sum();
-        if same && strip.length(across - covered) <= 4.0 * zone {
-            Ok((start.height, lid))
+        if same && strip.length(across - covered) <= 4.0 * zone + strip.unrimmed(zone) {
+            Ok(Ending {
+                height: start.height,
+                form: (lid.as_ref()).map_or_else(|| Form::level(start.level), |l| l.form),
+                lid,
+            })
         } else {
             Err(lean(rims).unwrap_or_else(|| first.clone()).refused())
         }
     };
     let [strip_a, strip_b] = strips;
     let (end_a, end_b) = (one(&a, strip_a)?, one(&b, strip_b)?);
-    let form = |(h, lid): &(f64, Option<Lid>)| {
-        lid.as_ref().map_or(
-            Form::Flat {
-                at: *h,
-                slope: Vec2::new(0.0, 0.0),
-            },
-            |l| l.form,
-        )
-    };
-    let (form_a, form_b) = (form(&end_a), form(&end_b));
+    let mut same = false;
+    for (one, two) in [(&end_a, &end_b), (&end_b, &end_a)] {
+        if let Some(lid) = &one.lid {
+            let by = two.lid.as_ref().map(|l| &l.by);
+            same = same || lid.agrees((&two.form, by), ground, zone);
+        }
+    }
     // whether the wall that ends on `wall` along `arc` stands wherever `lid` ends the filling
-    let stands = |lid: &Form, wall: &Form, arc: &Arc| {
-        let above = |p: Point2| {
-            let [l, w] = [lid, wall].map(|f| f.height(p).unwrap_or(f64::NAN));
-            if upper { w - l } else { l - w }
-        };
-        arc.least(above) >= -zone
+    let mut stands = |lid: &Ending, wall: &Ending, arc: &Arc| {
+        let [over, under] = if upper { [wall, lid] } else { [lid, wall] };
+        over.form.stays_over(&under.form, arc, zone, work)
     };
     let [[arc_a, arc_b], _] = &ground.outline;
-    let same = [&end_a, &end_b]
-        .into_iter()
-        .zip([&form_b, &form_a])
-        .any(|((_, lid), other)| lid.as_ref().is_some_and(|l| l.agrees(other, ground, zone)));
     let (a_closes, b_closes) = (
-        stands(&form_a, &form_b, arc_b),
-        stands(&form_b, &form_a, arc_a),
+        stands(&end_a, &end_b, arc_b)?,
+        stands(&end_b, &end_a, arc_a)?,
     );
-    let closing = |(height, lid): (f64, Option<Lid>), on: &[&[&Rim]]| Closing {
-        height,
-        lid,
-        on: on
+    let closing = |end: Ending, on: &[&[&Rim]]| {
+        // each is held to the surface that closes the filling, not to another rim beside it
+        let by = end.lid.as_ref().map(|l| &l.by);
+        let lids = on
             .iter()
             .flat_map(|rims| rims.iter())
-            .filter_map(|r| r.lid.as_ref())
+            .filter_map(|r| r.lid.as_ref());
+        let on = lids
+            .filter(|l| l.agrees((&end.form, by), ground, zone))
             .map(|l| l.face)
-            .collect(),
+            .collect();
+        Closing {
+            height: end.height,
+            lid: end.lid,
+            on,
+        }
     };
     match (a_closes, b_closes) {
         // a square end within the zone of a leaning one stays the plane it is
-        _ if same => Ok(closing(
-            if end_b.1.is_none() { end_b } else { end_a },
-            &[&a, &b],
-        )),
+        _ if same => {
+            let end = if end_b.lid.is_none() { end_b } else { end_a };
+            Ok(closing(end, &[&a, &b]))
+        }
         (true, false) => Ok(closing(end_a, &[&a])),
         (false, true) => Ok(closing(end_b, &[&b])),
         _ => Err(first.refused()),
     }
 }
 
-/// Whether the filling is thicker than `least` between the ends `lower` and `upper` (a height
-/// at the ground's middle, or a lid) all round its outline.
-pub(super) fn clear(ground: &Ground, [lower, upper]: [(f64, Option<&Lid>); 2], least: f64) -> bool {
-    let at = |(h, lid): (f64, Option<&Lid>), p: Point2| lid.map_or(h, |l| l.height(p));
-    let thick = |p: Point2| at(upper, p) - at(lower, p);
-    thick(ground.middle) > least && ground.arcs().all(|arc| arc.least(thick) > least)
+/// What one wall ends on across its strip.
+struct Ending {
+    /// The height at the ground's middle.
+    height: f64,
+    /// The height all over the ground.
+    form: Form,
+    /// The surface, `None` for a plane square to the axes.
+    lid: Option<Lid>,
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::trig::Ranged;
+    use scx_num::vector3d::UnitVec3;
+    use scx_surface::{Cone, Plane};
+
+    use super::super::section::Pair;
+    use super::super::strips;
     use super::*;
 
+    /// The resolution the tests compare heights at.
+    const ZONE: f64 = 1e-5;
+
+    /// The gap between walls of radius 15 about the z axis and the line 40 along x, balls 10,
+    /// read from the first wall and from the second.
+    fn orders() -> [(Seat, Ground); 2] {
+        let pair = Pair {
+            shapes: [Shape::Round(15.0); 2],
+            apart: 40.0,
+        };
+        let balls = [false, true].map(|behind| pair.ball(10.0, behind).unwrap());
+        let ground = Ground::new(&strips(pair.shapes, 40.0, &balls), &balls).unwrap();
+        [(0.0, 1.0), (40.0, -1.0)].map(|(at, way)| {
+            let seat = Seat {
+                origin: Point3::new(at, 0.0, 0.0),
+                x: Vec3::X * way,
+                y: Vec3::Y * way,
+                z: Vec3::Z,
+            };
+            (seat, ground)
+        })
+    }
+
+    /// Whether the end `lid` is told to close under the end `other` at both walls, a zone allowed.
+    fn closes(ground: &Ground, lid: &Form, other: &Form) -> bool {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let [walls, _] = &ground.outline;
+        walls
+            .iter()
+            .all(|arc| other.stays_over(lid, arc, ZONE, &mut work).unwrap())
+    }
+
+    fn unit(x: f64, y: f64, z: f64) -> UnitVec3 {
+        Vec3::new(x, y, z).normalized().unwrap()
+    }
+
+    /// Two planes of one normal stored 2^40 apart. The first one's height over the origin is
+    /// `10 + H (3/4 - 0.6/0.8)` in the stored doubles, 10.0000762939453125 and not the 10 of the
+    /// decimals: it closes under a second plane more than a zone higher, never the other way
+    /// round, and the two are one only within a zone.
+    #[test]
+    fn planes_stored_far_away_keep_their_order() {
+        let h = 1_099_511_627_776.0;
+        let plane = |x: f64, z: f64| {
+            let normal = Vec3::new(-0.6, 0.0, 0.8);
+            let p = Plane::new(Frame::new(Point3::new(x, 0.0, z), normal, Vec3::Y).unwrap());
+            assert_eq!(
+                Vec3::from(p.frame().z()),
+                normal,
+                "the normal as it is stored"
+            );
+            Surface::Plane(p)
+        };
+        let far = plane(h, 0.75 * h + 10.0);
+        let at = 10.000_076_293_945_312;
+        for (seat, ground) in orders() {
+            let of = |s: &Surface| Form::of(s, &seat, None).unwrap().0;
+            let far = of(&far);
+            for (height, one, first, second) in [
+                (10.0001, false, true, false),
+                (10.000_122_070_312_5, false, true, false),
+                (at + 5e-6, true, true, true),
+                (at - 5e-6, true, true, true),
+                (10.000_05, false, false, true),
+            ] {
+                let near = of(&plane(0.0, height));
+                assert_eq!(far.off(&near, &ground) <= ZONE, one, "{height}");
+                assert_eq!(near.off(&far, &ground) <= ZONE, one, "{height}");
+                assert_eq!(closes(&ground, &far, &near), first, "{height}");
+                assert_eq!(closes(&ground, &near, &far), second, "{height}");
+            }
+        }
+    }
+
+    /// Cones about an axis through the gap, stored at a level `h` under their apex, the second one
+    /// 2^-12 higher. Near by they are told apart; at 2^40, where that is the last digit, the
+    /// place of the apex is known to no better, so nothing is told, neither an order nor that
+    /// they are one.
+    #[test]
+    fn a_cone_whose_apex_is_far_from_its_origin_is_not_told_wrong() {
+        for (h, known) in [(8.0, true), (1024.0, true), (1_099_511_627_776.0, false)] {
+            let cone = |up: f64| {
+                let o = Point3::new(20.0, 0.0, 50.0 - h + up);
+                let frame = Frame::new(o, -Vec3::Z, Vec3::X).unwrap();
+                // it opens along its own axis, down: the radius `h` at the origin puts
+                // the apex as far above it
+                let radius = Length::from_mm(h);
+                Cone::new(frame, radius, core::f64::consts::FRAC_PI_4, Sense::Forward)
+                    .map(Surface::Cone)
+                    .unwrap()
+            };
+            for (seat, ground) in orders() {
+                let on = [(Point3::new(12.0, 9.0, 0.0), ZONE)];
+                let of = |s: &Surface| Form::of(s, &seat, Some(&on)).unwrap().0;
+                let (low, high) = (of(&cone(0.0)), of(&cone(1.0 / 4096.0)));
+                assert_eq!(closes(&ground, &low, &high), known, "{h}");
+                assert!(!closes(&ground, &high, &low), "{h}");
+                assert!(low.off(&high, &ground) > ZONE, "{h}");
+                assert_eq!(low.off(&low, &ground) <= ZONE, known, "{h}");
+            }
+        }
+    }
+
+    /// Two balls that end the gap: one a little larger about a lower centre meets the first in a
+    /// circle and leaves it between, so one bound covers the inside of the section too.
+    #[test]
+    fn balls_are_one_only_where_one_bound_holds_them() {
+        let ball = |z: f64, r: f64| {
+            let frame = Frame::new(Point3::new(20.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            Surface::Sphere(
+                scx_surface::Sphere::new(frame, Length::from_mm(r), Sense::Forward).unwrap(),
+            )
+        };
+        for (seat, ground) in orders() {
+            let of = |s: &Surface| {
+                let on = [(Point3::new(12.0, 9.0, 40.0), ZONE)];
+                Form::of(s, &seat, Some(&on)).unwrap().0
+            };
+            let one = of(&ball(0.0, 30.0));
+            for (z, r, same) in [
+                (0.0, 30.0, true),
+                (5e-6, 30.0, true),
+                (0.0, 30.0 + 5e-6, true),
+                (2e-5, 30.0, false),
+                (0.0, 30.0 + 2e-5, false),
+                (6e-6, 30.0 + 6e-6, false),
+                (-1e-3, 30.0 + 1e-3, false),
+            ] {
+                let two = of(&ball(z, r));
+                assert_eq!(one.off(&two, &ground) <= ZONE, same, "{z} {r}");
+                assert_eq!(two.off(&one, &ground) <= ZONE, same, "{z} {r}");
+            }
+        }
+    }
+
+    /// A point tells the root of a ball it lies on where it is farther from the middle of the two
+    /// than it is known, and otherwise neither.
+    #[test]
+    fn a_point_tells_its_root_or_none() {
+        let frame = Frame::new(Point3::new(20.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let ball = scx_surface::Sphere::new(frame, Length::from_mm(30.0), Sense::Forward);
+        let ball = Surface::Sphere(ball.unwrap());
+        let point = |z: f64| Point3::new(20.0 + (900.0 - z * z).sqrt(), 0.0, z);
+        for (seat, _) in orders() {
+            for z in [28.0, 1.0, 2e-5, -2e-5, -28.0] {
+                let on = [(point(z), ZONE)];
+                let (Form::Round(q), _) = Form::of(&ball, &seat, Some(&on)).unwrap() else {
+                    panic!("a ball")
+                };
+                assert_eq!(q.upper(), z > 0.0);
+                assert_eq!(q.holds_point(&seat, (point(-z), ZONE)), Some(false));
+                // two points on two roots tell none
+                let both = [on[0], (point(-z), ZONE)];
+                assert!(Form::of(&ball, &seat, Some(&both)).is_none());
+            }
+            for z in [5e-6, 0.0, -5e-6] {
+                let on = [(point(z), ZONE)];
+                assert!(Form::of(&ball, &seat, Some(&on)).is_none(), "{z}");
+            }
+        }
+    }
+
+    /// A face is on an end where the whole of what it is off, its height and its lean together,
+    /// is within the zone over the section: nine tenths of one alone pass, and both do not. A
+    /// round face with its one vertex near the axis is not told by that vertex.
+    #[test]
+    fn a_face_spends_the_zone_once() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        assert!((doc.resolution().zone().mm() - ZONE).abs() < 1e-20);
+        // the face up of a body whose top is the plane `z = 10 + up + (0.2 + lean) x`, a block or
+        // a disc of radius 28 whose vertex lies over the origin
+        let mut top = |up: f64, lean: f64, level: bool, disc: bool| {
+            let slope = lean + if level { 0.0 } else { 0.2 };
+            let n = unit(-slope, 0.0, 1.0);
+            let x = unit(1.0, 0.0, slope);
+            let (n, x) = (Vec3::from(n), Vec3::from(x));
+            let o = Point3::new(0.0, 0.0, 10.0 + up);
+            let body = if disc {
+                let frame = Frame::new(o + x * 28.0 - n * 5.0, n, -x).unwrap();
+                let [r, h] = [28.0, 5.0].map(Length::from_mm);
+                scx_make::cylinder(&frame, r, h, &mut cx).unwrap().body
+            } else {
+                let frame = Frame::new(o - n * 5.0 - x * 2.0 - Vec3::Y * 12.0, n, x).unwrap();
+                let size = [32.0, 24.0, 5.0].map(Length::from_mm);
+                block(&frame, size, &mut cx).unwrap().body
+            };
+            let up = |f: &scx_brep::Face<'_>| match f.surface() {
+                Surface::Plane(p) => {
+                    let to = Vec3::from(p.frame().z()).dot(n);
+                    let front = material(&body, f.id()).unwrap().0;
+                    (if front { -to } else { to }) > 0.9
+                }
+                _ => false,
+            };
+            let face = body.faces().find(up).unwrap().id();
+            (body, face)
+        };
+        let mut budget = Budget::unlimited();
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let part = 0.9 * ZONE;
+        // the contacts lie from x = 12 to 28 from either wall
+        let lean = part / 28.0;
+        for (seat, ground) in orders() {
+            // read from the second wall the lean is off by the most at its other end
+            for (up, lean, disc, on) in [
+                (0.0, 0.0, false, true),
+                (part, 0.0, false, true),
+                (0.0, lean, false, true),
+                (part, lean, false, false),
+                (-part, -lean, false, false),
+                (0.0, 0.0, true, true),
+                (part, 0.0, true, true),
+                (0.0, lean, true, true),
+                (part, lean, true, false),
+                (0.0, part, true, false),
+            ] {
+                let what = format!("{up} {lean} {disc}");
+                let (body, face) = top(up, lean, true, disc);
+                let told = on_level(&body, face, (10.0, true), (&seat, ground.feet()));
+                assert_eq!(told, on, "level: {what}");
+                assert!(!on_level(
+                    &body,
+                    face,
+                    (10.0, false),
+                    (&seat, ground.feet())
+                ));
+                let (own, by) = top(0.0, 0.0, false, false);
+                let edge = own.face(by).unwrap().uses().next().unwrap().edge().id();
+                let at = [(Point3::new(20.0, 0.0, 14.0), ZONE)];
+                let lid = Lid::read(&own, &seat, &ground, (edge, by), &at, &mut work);
+                let (body, face) = top(up, lean, false, disc);
+                let told = lid.unwrap().unwrap().holds(&body, face, (&seat, &ground));
+                assert_eq!(told, on, "slanting: {what}");
+            }
+        }
+    }
+
     /// The least of a height that rises one way lies where the arc is farthest the other way,
-    /// or at an end the arc stops at before.
+    /// or at an end the arc stops at before; a height with no value somewhere has none.
     #[test]
     fn the_least_along_an_arc() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
         let arc = |span| Arc::Round {
             centre: Point2::new(2.0, 1.0),
             radius: 5.0,
             span,
         };
         for (span, far) in [([2.0, 3.0], PI), ([-1.0, 2.5], 1.5), ([3.5, 1.0], 3.5)] {
-            let found = arc(span).least(|p| p.x);
-            assert!((found - (2.0 + 5.0 * fmath::cos(far))).abs() < 1e-14);
+            let want = 2.0 + 5.0 * fmath::cos(far);
+            let [least, some] = arc(span)
+                .least(&|[x, _]| x, Until::Within(1e-9), &mut work)
+                .unwrap();
+            assert!(least <= want && want <= some + 1e-14 && some - least <= 1e-9);
+            // a bar on either side of it is told
+            for (bar, over) in [(want - 1e-9, true), (want + 1e-9, false)] {
+                let told = arc(span).least(&|[x, _]| x, Until::Told(bar), &mut work);
+                assert_eq!(above(told.unwrap(), bar), over);
+            }
         }
+        // along a straight piece the same
         let straight = Arc::Straight {
             from: Point2::new(3.0, -4.0),
             along: Vec2::new(0.0, 1.0),
             length: 6.0,
         };
-        assert!((straight.least(|p| (p.y - 0.7).abs()) - 0.0).abs() < 1e-7);
-        assert_eq!(straight.least(|p| -p.y), -2.0);
-        let hole = arc([0.0, 1.0]).least(|p| if p.y > 3.0 { f64::NAN } else { p.y });
-        assert!(hole < f64::MIN);
+        for (f, want) in [
+            (
+                &(|[_, y]: [Jet2; 2]| -y) as &dyn Fn([Jet2; 2]) -> Jet2,
+                -2.0,
+            ),
+            (&|[_, y]: [Jet2; 2]| (y - Jet2::lift(0.7)).sqr(), 0.0),
+        ] {
+            let [least, some] = straight.least(f, Until::Within(1e-9), &mut work).unwrap();
+            assert!(least <= want && want <= some + 1e-14 && some - least <= 1e-9);
+        }
+        let root = |[_, y]: [Jet2; 2]| (Jet2::lift(3.0) - y).sqrt();
+        let hole = arc([0.0, 1.0]).least(&root, Until::Within(1e-9), &mut work);
+        assert!(hole.unwrap()[0] < f64::MIN);
+    }
+
+    /// Two equal heights are never told to lie above each other, and the search ends.
+    #[test]
+    fn a_comparison_left_open_ends() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let arc = Arc::Round {
+            centre: Point2::new(0.0, 0.0),
+            radius: 15.0,
+            span: [-1.0, 2.0],
+        };
+        let zero = |[x, y]: [Jet2; 2]| x.sqr() + y.sqr() - Jet2::lift(225.0);
+        let told = arc.least(&zero, Until::Told(0.0), &mut work).unwrap();
+        assert!(!above(told, 0.0));
+        assert!(budget.used() < 1 << 15);
     }
 }

@@ -236,6 +236,42 @@ impl<const D: usize> NurbsCurve<D> {
         &self.run_tree
     }
 
+    /// The curve moved by `by`. Along an axis with no move the points and the numerators `w P` stay
+    /// as they are stored, to the bit: a numerator made again from its point can differ by a
+    /// rounding, and where large numerators cancel that is any distance of the curve. Along the
+    /// others each is moved as it is stored, `P` by `by` and `w P` by `w by`, and rounded by itself.
+    ///
+    /// # Errors
+    ///
+    /// The curve's own cause where a moved point or its numerator is not finite.
+    pub fn moved(&self, by: [f64; D]) -> Result<Self> {
+        let mut points = self.points.clone();
+        for p in &mut points {
+            for (x, d) in p.iter_mut().zip(by) {
+                if d != 0.0 {
+                    *x += d;
+                }
+            }
+        }
+        check_finite(&points)?;
+        let rational = match &self.rational {
+            None => None,
+            Some(r) => {
+                let mut weighted = r.weighted.clone();
+                for (h, &w) in weighted.iter_mut().zip(&r.weights) {
+                    for (h, d) in h.iter_mut().zip(by) {
+                        if d != 0.0 {
+                            *h += d * w;
+                        }
+                    }
+                }
+                check_finite(&weighted)?;
+                Some((r.weights.clone(), weighted))
+            }
+        };
+        Ok(Self::from_valid_parts(self.knots.clone(), points, rational))
+    }
+
     /// The knot vector.
     #[must_use]
     pub const fn knot_vector(&self) -> &KnotVector {
@@ -317,6 +353,19 @@ impl<const D: usize> NurbsCurve<D> {
                 None,
             ))
         })
+    }
+
+    /// The two control points of a curve that is the straight segment between them at an even
+    /// pace, as it stands: degree 1, two points, polynomial. The curve is at the first where its
+    /// domain starts and at the second where it ends. `None` for any other curve, a straight one
+    /// of more points too, and every rational one: it is evaluated from its weighted points
+    /// divided by the weights, which even under one weight can round off the control points.
+    #[must_use]
+    pub fn segment(&self) -> Option<[[f64; D]; 2]> {
+        let &[a, b] = self.points() else {
+            return None;
+        };
+        (self.degree() == 1 && self.weights().is_none()).then_some([a, b])
     }
 
     /// The point `C(u)`, on the piece `side` picks at a knot ([`Approach`]).
@@ -1311,7 +1360,7 @@ pub fn weights_near_one(weights: &[f64]) -> Option<Cow<'_, [f64]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_testkit::nurbs as tk;
     use scx_testkit::sample::{self, Knots, Spec, Weights};
 

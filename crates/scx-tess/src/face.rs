@@ -29,7 +29,7 @@ use crate::cdt::{CdtError, Lenient, Refine};
 use crate::chart::Chart;
 pub(crate) use crate::curved::Written;
 use crate::curved::{
-    Capping, CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners,
+    Capping, CornerPole, Corners, Held, Lines, Miss, Points, Rules, SLACK, Split, TriCorners,
     curved_face, folds, gather, is_strip, refine, side_folds, side_key,
 };
 use crate::edge::{place_of, station_slack};
@@ -75,7 +75,11 @@ pub fn tessellate(
 ///
 /// On top of the wireframe, triangulation charges one unit of `budget` per point
 /// inserted and per flip, including each new triangulation during refinement.
-/// A cylinder strip instead charges one unit per initial triangle. Refining
+/// A cylinder strip, or a round to a point joined in whole sections, instead charges one
+/// unit per initial triangle. Preparing the sections of a round to a point charges a unit per
+/// boundary point, per point of its two long sides and per point of its end for each knot line
+/// down it. All its sections take at most 2^20 units a face, whatever `budget` allows: a round
+/// that needs more is refused ([`TessUnsupported::FaceKind`]). Refining
 /// an uncapped strip in place also charges one unit per
 /// triangle indexed, per queue entry taken, per neighbour examined while
 /// propagating a split and per triangle in the final scan. These scans cost
@@ -86,7 +90,7 @@ pub fn tessellate(
 /// [`TessRefusal::NoFace`] for an id that is not a live face; [`TessUnsupported::FaceKind`]
 /// for a listed NURBS or procedural face with no bound (no net over it, second partials
 /// that cannot be enclosed, or under an angle bound a pole's turn not proved or a C0 knot
-/// line not kept as triangle sides); [`TessRefusal::FaceTooFine`] when a curved face would need more
+/// line not kept as triangle sides) and for a round to a point past its 2^20 units; [`TessRefusal::FaceTooFine`] when a curved face would need more
 /// points than a mesh indexes; [`TessDefect::Crossing`] when two of a face's polyline
 /// segments cross: on a plane, two edges not proved apart, or still crossing after the most
 /// rounds of points put between; on a curved face, two edges closer than their chords
@@ -137,7 +141,7 @@ pub fn tessellate_faces(
         on.0.chord_bound.clear();
         on
     };
-    match mend_edges(body, spec, &ids, faulty(&first), on, stop)? {
+    match mend_edges(body, spec, &ids, faulty(&first), on, budget, stop)? {
         Some(mut on) => mesh_all(body, spec, &ids, &jobs, &mut on, budget, stop),
         None => Err(first),
     }
@@ -214,6 +218,7 @@ fn mend_edges(
     ids: &[FaceId],
     must: Option<FaceId>,
     mut on: Wire,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Wire>, TessError> {
     let line_of = lines_of(body, &on.0);
@@ -227,6 +232,7 @@ fn mend_edges(
         &mut on,
         &line_of,
         put,
+        budget,
         stop,
     )?
     .then_some(on))
@@ -457,12 +463,13 @@ pub(crate) fn plan_run(
                     refused.map(|r| face_id(r.face)),
                     &on_again,
                     &line_of,
+                    budget,
                     stop,
                 )?
             }
             Err(_) => true,
         };
-        if hope && let Some(mended) = mend_edges(body, spec, &ids, None, on_again, stop)? {
+        if hope && let Some(mended) = mend_edges(body, spec, &ids, None, on_again, budget, stop)? {
             on = mended;
             made = plan_all(
                 body,
@@ -896,7 +903,11 @@ fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work
     let surface = face.surface();
     if let Surface::Plane(plane) = surface {
         Some(Work::Plane(plane, grids.plane_fill()))
-    } else if let Some(rules) = Rules::of(surface, spec) {
+    } else if let Some(rules) = if grids.most().is_finite() {
+        Rules::of(surface, spec)
+    } else {
+        Rules::for_face(face, spec)
+    } {
         // perf: a display mesh spaces the lattice at the pin's size (PF2607): fewer triangles
         // and less work on most bodies, but the notched block's rounds
         // (`rails_run_along_each_other`) take +40% instructions for 774 triangles, not 1454.
@@ -1695,22 +1706,33 @@ fn flat(mesh: &Mesh, from: usize, face: FaceId) -> Result<bool, TessError> {
     Ok(found)
 }
 
+/// How many times [`meet`] mends the folds of a torus bounded apart in a display: one mended
+/// can leave the triangle beside it folded, where its edge runs along a face nearly tangent to
+/// the ring (PF8585), and cutting the edge there only makes more of them.
+const FOLD_ROUNDS: usize = 4;
+
 /// Checks that the meshed faces `ids` meet ([`cracks`]) and that no triangle folds back on
 /// another face's ([`folded`]), and mends them by meshing one face again, so only its own
-/// triangles change: the chords until none is shared, the folds once, then any chord that left
+/// triangles change: the chords until none is shared, the folds, then any chord that left
 /// shared.
 ///
 /// Where two faces each cut the same corner of the edge between them, both have the triangle on
 /// that corner's three points, one on the other, and the chord across it is a side of four
 /// triangles. One of the two, a curved one, gets a point of its surface at the chord's middle.
 /// Splitting one may lay the face on another shared chord, split in turn (a coarse mesh, whose
-/// corners are few, meets several); one still shared after `chord_rounds` rounds, or that comes
-/// back, is [`TessDefect::Doubled`]. A proved mesh has [`CUT_ROUNDS`] of them. A `display` has
-/// one, and its folds are mended without the chords split: on some tori of a narrow hole more
-/// took minutes and ended refused. A folded triangle's face gets the normal it folds back on
+/// corners are few, meets several); one still shared after its rounds, or that comes back, is
+/// [`TessDefect::Doubled`]. A folded triangle's face gets the normal it folds back on
 /// ([`Points::across`]); those still folded then are answered, for [`rounds`] to cut the edge
 /// segments they lean on. A face meshed again that refuses leaves the mesh ([`mend`]) and the
 /// faces met are those left.
+///
+/// A proved mesh has [`CUT_ROUNDS`] rounds for its chords, a face meshed again asked all its
+/// earlier ones too, and one round for its folds. In a `display` that holds for a chord with a
+/// torus bounded apart on it, which is held to the proved bound there too ([`Rules::with_most`]),
+/// and such a torus's folds have [`FOLD_ROUNDS`]. Any other chord or fold of a display, of the
+/// same body too, has the first round alone and is not asked again: on faces held by their sag
+/// at a few points more took minutes (a ring of hole 1.2 of its tube, less a block, over 100 s,
+/// for a refusal in 5 ms).
 #[allow(clippy::too_many_arguments)]
 fn meet<T>(
     body: &Brep,
@@ -1727,18 +1749,30 @@ fn meet<T>(
         let work = jobs.iter().find(|(f, _)| f.id() == *face);
         work.is_some_and(|(_, w)| !matches!(w, Work::Plane(..)))
     };
-    let chord_rounds = if display { 1 } else { CUT_ROUNDS };
-    // Every ask so far: a face meshed again starts afresh, so it is asked them all.
-    let mut asks: Vec<Again> = Vec::new();
-    let mut unfolded = false;
+    // A display's tori bounded apart.
+    let narrow = |(f, w): &(Face<'_>, Work<'_>)| {
+        let apart = matches!(w, Work::Curved(rules) if rules.is_apart());
+        (display && apart).then_some(f.id())
+    };
+    let rings: Vec<FaceId> = jobs.iter().filter_map(narrow).collect();
+    // Whether a chord is split over again and stays asked: any of a proved mesh, and in a
+    // display one with a triangle of such a torus on it.
+    let lasts = |mesh: &Mesh, side: [u32; 2]| {
+        !display || !rings.is_empty() && faces_on(mesh, side).any(|f| rings.contains(&f))
+    };
+    // Every ask so far, and whether it lasts: a face meshed again starts afresh, so it is asked
+    // those that do.
+    let mut asks: Vec<(Again, bool)> = Vec::new();
+    let mut unfolded = 0;
     for round in 1.. {
         let ids = kept(ids, &run.points.refused);
         let met = cracks(body, &run.mesh, &ids)?;
         run.pinched = met.pinched;
-        // A chord split before that comes back, or one left after `chord_rounds`, is refused.
+        // A chord split before that comes back, or one left after its rounds, is refused.
         let old = |side: &[u32; 2]| {
-            let split = |a: &Again| a.across.is_none() && a.side == *side;
-            round > chord_rounds || asks.iter().any(split)
+            let place = place_of_side(&run.mesh, *side);
+            let split = |(a, _): &(Again, bool)| a.across.is_none() && a.place == place;
+            round > CUT_ROUNDS || round > 1 && !lasts(&run.mesh, *side) || asks.iter().any(split)
         };
         if met.along.iter().any(|a| old(&a.side)) || met.doubled.iter().any(old) {
             run.pinched = meets(body, &run.mesh, &ids)?;
@@ -1750,14 +1784,17 @@ fn meet<T>(
             if !curved(&a.face) {
                 return Err(TessError::Defect(TessDefect::Crack { edge: a.edge }));
             }
-            asks.push(Again::split(a.face, a.side));
+            asks.push((
+                Again::split(&run.mesh, a.face, a.side),
+                lasts(&run.mesh, a.side),
+            ));
         }
         for &side in &met.doubled {
             // The first curved one held to its edges: a face filled leniently may have the side
             // too, and splitting it there would leave the two that share it.
             let held = |f: &FaceId| ids.binary_search(f).is_ok() && curved(f);
             if let Some(face) = faces_on(&run.mesh, side).find(held) {
-                asks.push(Again::split(face, side));
+                asks.push((Again::split(&run.mesh, face, side), lasts(&run.mesh, side)));
             }
         }
         if asks.len() == from {
@@ -1767,29 +1804,40 @@ fn meet<T>(
             }
             // After the chords: two triangles on one chord fold on each other too.
             let folds = folded(&run.mesh, &run.points);
-            if folds.is_empty() || unfolded {
+            // The first time all of them, then those of a display's tori bounded apart.
+            let on_ring = |a: &Again| rings.contains(&a.face);
+            let mended = |a: &&Again| unfolded == 0 || unfolded < FOLD_ROUNDS && on_ring(a);
+            asks.extend(
+                folds
+                    .iter()
+                    .filter(mended)
+                    .map(|a| (*a, !display || on_ring(a))),
+            );
+            if asks.len() == from {
                 return Ok(folds);
             }
-            unfolded = true;
-            asks.extend(folds);
+            unfolded += 1;
         }
         // perf: a face meshed again only where a chord lies on an edge, two faces share one, or
         // two fold on each other.
-        let again = if display {
-            asks.get(from..).unwrap_or_default().to_vec()
-        } else {
-            asked(&asks, from)
-        };
+        let again = asked(&asks, from);
         mend(body, spec, again, jobs, run, budget, stop)?;
     }
     Ok(Vec::new())
 }
 
-/// What the faces of `all`'s asks from `from` on are asked in all: those and the earlier ones.
-fn asked(all: &[Again], from: usize) -> Vec<Again> {
+/// What the faces of `all`'s asks from `from` on are asked in all: those and the earlier ones
+/// that last.
+fn asked(all: &[(Again, bool)], from: usize) -> Vec<Again> {
     let new = all.get(from..).unwrap_or_default();
-    let again = |a: &&Again| new.iter().any(|n| n.face == a.face);
-    all.iter().filter(again).copied().collect()
+    let again = |a: &Again| new.iter().any(|(n, _)| n.face == a.face);
+    let mut asks = Vec::new();
+    for (i, (a, lasts)) in all.iter().enumerate() {
+        if i >= from || *lasts && again(a) {
+            asks.push(*a);
+        }
+    }
+    asks
 }
 
 /// The faces of `ids` not among those whose mend refused (`refused`).
@@ -1822,19 +1870,33 @@ fn meets(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<PinchedSide>, T
 struct Again {
     face: FaceId,
     side: [u32; 2],
+    /// The side by its ends' places ([`side_key`]): a point inside the face has another index
+    /// once the face is meshed again.
+    place: [[u64; 3]; 2],
     /// The normal of the triangle across the side that the face's own folds back on; `None` to
     /// split the side.
     across: Option<Vec3>,
 }
 
 impl Again {
-    /// `face` meshed again with `side` split.
-    const fn split(face: FaceId, side: [u32; 2]) -> Self {
+    /// `face` meshed again with `side` of `mesh` split.
+    fn split(mesh: &Mesh, face: FaceId, side: [u32; 2]) -> Self {
         Self {
             face,
             side,
+            place: place_of_side(mesh, side),
             across: None,
         }
+    }
+}
+
+/// The places of the ends of `side` of `mesh` ([`side_key`]). The side is a triangle's of it.
+fn place_of_side(mesh: &Mesh, side: [u32; 2]) -> [[u64; 3]; 2] {
+    let [p, q] = side.map(|i| mesh.positions.get(i as usize).copied());
+    match (p, q) {
+        (Some(p), Some(q)) => side_key(p, q),
+        // No triangle has it, so no side is split for it.
+        _ => [[u64::MAX; 3]; 2],
     }
 }
 
@@ -1894,6 +1956,7 @@ fn folded(mesh: &Mesh, points: &Points) -> Vec<Again> {
                         found.push(Again {
                             face: lean.face,
                             side,
+                            place: place_of_side(mesh, side),
                             across: Some(n),
                         });
                     }
@@ -1971,9 +2034,15 @@ fn mend<T>(
         run.points.apart.clear();
         run.points.across.clear();
         let flip = flipped(*face);
-        for &Again { side, across, .. } in group {
+        for &Again {
+            side,
+            place,
+            across,
+            ..
+        } in group
+        {
             match across {
-                None => run.points.apart.push(side),
+                None => run.points.apart.push(place),
                 Some(n) => run.points.across.push((side, if flip { -n } else { n })),
             }
         }
@@ -2518,6 +2587,44 @@ enum Work<'b> {
     Grid(&'b Grid, Option<&'b FaceGuides>),
 }
 
+/// The whole sections of a round to a point with the `creases` down it held, and the stations
+/// its rails still ask of the wire; `None` where it has none. Refused by name where
+/// this or the pass it leads to goes past the face's own share of the work
+/// ([`crate::curved::Share`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one face's wire, creases and points, and the caller's budget and stop"
+)]
+fn whole_sections(
+    mesh: &Mesh,
+    lines: &Lines<'_>,
+    face: Face<'_>,
+    zone: f64,
+    creases: &[(f64, f64)],
+    s: &mut Points,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(crate::curved::Sections, Vec<Split>)>, TessError> {
+    let check = || Ok(stop.check()?);
+    let mut poll = crate::curved::Poll::new(&check);
+    s.on_share(face, budget, |s, share| {
+        let found = crate::curved::Sections::on_wire(face, mesh, lines, s, zone, share, &mut poll)?;
+        let Some((mut r, cuts)) = found else {
+            return Ok(None);
+        };
+        if !r.hold(s, creases, share, &mut poll)? {
+            return Ok(None);
+        }
+        let mut ends: Vec<_> = cuts
+            .iter()
+            .map(|c| [c.ends[0].min(c.ends[1]), c.ends[0].max(c.ends[1])])
+            .collect();
+        ends.sort_unstable();
+        share.allows(r.next_pass(s, &ends, &mut poll)?)?;
+        Ok(Some((r, cuts)))
+    })
+}
+
 /// Triangulates the NURBS (or procedural) `face` onto `mesh` under `grid`.
 #[allow(clippy::too_many_arguments)]
 fn grid_face(
@@ -2532,32 +2639,71 @@ fn grid_face(
 ) -> Result<(), TessError> {
     let id = face.id();
     let surface = face.surface();
-    let chord = gather(mesh, lines, face, s, grid.zone, &|a, b| {
-        grid.pole_steps(a, b)
-    })?;
+    let chord = gather(
+        mesh,
+        lines,
+        face,
+        s,
+        grid.zone,
+        &|a, b| grid.pole_steps(a, b),
+        budget,
+        stop,
+    )?;
     let first = s.uv.len();
     let on = grid.on_face(surface);
-    let plain = |c: &Corners| on.bound(c);
+    let plain = |c: &Corners| on.check(c);
     let sized = |c: &Corners| {
-        if grid.ask().long_corners(c.at, SLACK) {
-            None
+        if let Some(over) = grid.ask().long_corners(c.at, SLACK) {
+            Err(Miss::field(over))
         } else {
-            on.bound(c)
+            on.check(c)
         }
     };
-    let bound: &dyn Fn(&Corners) -> Option<Held> =
+    let bound: &dyn Fn(&Corners) -> Result<Held, Miss> =
         if grid.ask().is_set() { &sized } else { &plain };
     // perf: a wall swept along a line is its two rims joined, with no point inside (the pin's
     // `grid::strip`), where the lattice is refined all over a narrow bump (PF7808).
+    let chart = grid.chart(surface);
     let bare = guides.is_none() && grid.creases.is_empty();
-    if !(bare && is_strip(s, surface, &grid.chart(), bound)) {
+    let mut whole = false;
+    if guides.is_none()
+        && !grid.is_sampled()
+        && s.pole.contains(&true)
+        && crate::curved::flat_tip(surface)
+        && let Some(creases) = grid.creases_down()
+        && let Some((r, cuts)) =
+            whole_sections(mesh, lines, face, grid.zone, &creases, s, budget, stop)?
+    {
+        if cuts.is_empty() {
+            let needed = r.needed();
+            if needed > crate::grid::MAX_POINTS {
+                return Err(crate::grid::too_many(face_index(id), needed, budget));
+            }
+            s.sections = Some(Box::new(r));
+            s.sided = !creases.is_empty();
+            whole = true;
+        } else if s.cut_folds {
+            s.stations.extend(cuts);
+            s.awaiting.push(id);
+            return Ok(());
+        }
+    }
+    // Under a flat tip's turn bound only whole sections come to an end: the general fill adds
+    // points toward the tip until the budget is gone. So the face is refused here by name.
+    if !whole && grid.has_flat_tip() {
+        return Err(TessError::Unsupported(TessUnsupported::FaceKind {
+            face: face_index(id),
+            kind: SurfaceKind::of(surface),
+        }));
+    }
+    if !(whole || bare && is_strip(s, surface, &chart, &|c| bound(c).ok())) {
         grid.lattice(surface, s, budget)
             .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     }
     // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
     // form needs the surface C1 along a triangle, the angle its normal continuous. After the
     // lattice, so the lattice's points on a crease become its stops.
-    if grid.constrain(surface, s).is_err() {
+    if !whole && grid.constrain(surface, s).is_err() {
         return Err(TessError::Unsupported(TessUnsupported::FaceKind {
             face: face_index(id),
             kind: SurfaceKind::of(surface),
@@ -2584,13 +2730,14 @@ fn grid_face(
         mesh,
         face,
         s,
-        &grid.chart(),
+        &chart,
         chord,
         bound,
         &side,
         None,
         grid.is_sampled(),
         grid.zone,
+        None,
         None,
         cap.as_ref(),
         grid.folds().is_some(),
@@ -2743,15 +2890,15 @@ fn shaped_plane_face(
         &s.segments,
         loops.iter().map(Vec::as_slice),
     );
-    let plain = |_: &Corners| Some(Held::FLAT);
+    let plain = |_: &Corners| Ok(Held::FLAT);
     let sized = |t: &Corners| {
-        if ask.long_corners(t.at, SLACK) {
-            None
+        if let Some(over) = ask.long_corners(t.at, SLACK) {
+            Err(Miss::field(over))
         } else {
-            Some(Held::FLAT)
+            Ok(Held::FLAT)
         }
     };
-    let bound: &dyn Fn(&Corners) -> Option<Held> = if ask.is_set() { &sized } else { &plain };
+    let bound: &dyn Fn(&Corners) -> Result<Held, Miss> = if ask.is_set() { &sized } else { &plain };
     refine(
         mesh,
         face,
@@ -2765,6 +2912,7 @@ fn shaped_plane_face(
         None,
         false,
         zone,
+        None,
         None,
         None,
         false,
@@ -2877,7 +3025,7 @@ fn plane_face(
         }),
         CdtError::Exhausted(e) => e.into(),
         // The mesher's own points and segments are finite and in range: as before the
-        // entry was public, any other cause (`Lost`, `Parity`, `NotFinite`, `TooLarge`,
+        // entry was public, any other cause (`Lost`, `Parity`, `NotFinite`, `TooFar`, `TooLarge`,
         // `NoSuchPoint`) is the triangulation's fault.
         _ => defect(TessDefect::Triangulation {
             face: face_index(id),
@@ -3313,7 +3461,14 @@ mod tests {
         pick(&mut mesh.normals, &keep);
         pick(&mut mesh.face_of, &keep);
         mesh.chord_bound.retain(|c| c.0 != gone);
-        let reason = TessError::Defect(TessDefect::Refinement { face: gone });
+        let reason = TessError::Defect(TessDefect::Refinement {
+            face: gone,
+            cell: crate::RefinementCell {
+                uv: [[0., 0.], [1., 0.], [0., 1.]],
+                check: crate::RefinementCheck::Fold,
+                reading: None,
+            },
+        });
         let mut run = Run {
             mesh,
             params: Vec::new(),
@@ -3401,7 +3556,7 @@ mod tests {
             };
             for _ in 0..2 {
                 let [a, b, _] = run.mesh.triangles[0];
-                let ask = vec![Again::split(id, [a.min(b), a.max(b)])];
+                let ask = vec![Again::split(&run.mesh, id, [a.min(b), a.max(b)])];
                 mend(&body, &spec, ask, &jobs, &mut run, &mut budget, &stop).unwrap();
             }
             // Read off the mesh that stands: a triangle against its surface's normal, at its
@@ -3441,7 +3596,7 @@ mod tests {
                 assert_eq!(round.folds_held.contains(&own), folds, "{id:?} {stale}");
                 assert!(round.folds_held.contains(&other));
                 assert_eq!(round.over_chord, [over(other)], "{id:?} {stale}");
-                let ask = vec![Again::split(id, [0, 1])];
+                let ask = vec![Again::split(&run.mesh, id, [0, 1])];
                 mend(&body, &spec, ask, &jobs, &mut run, &mut budget, &stop).unwrap();
             }
         }
@@ -3502,6 +3657,11 @@ mod tests {
                 Does::Stuck if l.len() == 2 => {
                     return Err(TessError::Defect(TessDefect::Refinement {
                         face: face_index(id),
+                        cell: crate::RefinementCell {
+                            uv: [[0., 0.], [1., 0.], [0., 1.]],
+                            check: crate::RefinementCheck::Fold,
+                            reading: None,
+                        },
                     }));
                 }
                 Does::Asks | Does::Stuck => {}
@@ -3541,6 +3701,7 @@ mod tests {
                     vec![Again {
                         face: ids[0],
                         side: [l[0], l[1]],
+                        place: place_of_side(&run.mesh, [l[0], l[1]]),
                         across: None,
                     }]
                 } else {

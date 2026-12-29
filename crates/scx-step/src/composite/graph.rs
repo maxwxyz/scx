@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
-use super::TableKind;
+use super::{OrientationKind, TableKind};
 
 /// The tables of the practice.
 const TABLES: [TableKind; 4] = [
@@ -43,18 +43,31 @@ const DEFINITIONS: [&str; 2] = [
     "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
 ];
 
-/// The relationships of a ply's angle to its basis: `PLY_ORIENTATION_ANGLE` and its subtypes.
-const ORIENTED: [&str; 3] = [
-    "PLY_ORIENTATION_ANGLE",
-    "LAID_ORIENTATION_ANGLE",
-    "DRAPED_ORIENTATION_ANGLE",
-];
+/// The kinds of angle the relationship `e` to a basis states, with its parameters: the subtypes
+/// it is, both for a complex instance of both, else the general one.
+fn oriented(e: &Instance) -> Option<([Option<OrientationKind>; 2], &[Param])> {
+    let of = |kind: OrientationKind| record(e, kind.entity(), "REPRESENTATION_RELATIONSHIP");
+    let (laid, draped) = (of(OrientationKind::Laid), of(OrientationKind::Draped));
+    let kinds = [
+        laid.map(|_| OrientationKind::Laid),
+        draped.map(|_| OrientationKind::Draped),
+    ];
+    if let Some(p) = laid.or(draped) {
+        return Some((kinds, p));
+    }
+    let general = OrientationKind::Unspecified;
+    Some(([Some(general), None], of(general)?))
+}
 
-/// The kinds of occurrence an assembly is built of, as the product structure reads them.
-const OCCURRENCES: [&str; 3] = [
+/// The kinds of occurrence of a component, as the product structure reads them: what a
+/// `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` gives one is its place.
+const OCCURRENCES: [&str; 6] = [
     "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
     "ASSEMBLY_COMPONENT_USAGE",
+    "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE",
     "SPECIFIED_HIGHER_USAGE_OCCURRENCE",
+    "MULTI_LEVEL_REFERENCE_DESIGNATOR",
+    "PROMISSORY_USAGE_OCCURRENCE",
 ];
 
 const TRANSFORMED: &str = "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION";
@@ -147,8 +160,19 @@ pub(super) struct Usage<'a> {
 /// A representation a property gives, and the property's name.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Property<'a> {
+    /// The property (entity id), or the aspect that is given the representation itself.
+    pub entity: u64,
     pub name: &'a str,
     pub representation: u64,
+}
+
+/// The relationship of a ply angle representation to its basis.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AngleLink {
+    pub entity: u64,
+    /// The kinds it states: one, or both subtypes.
+    pub kinds: [Option<OrientationKind>; 2],
+    pub basis: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -173,9 +197,8 @@ pub(super) struct Graph<'a> {
     pub aspects: BTreeMap<u64, Vec<u64>>,
     /// The categories of each product.
     pub categories: BTreeMap<u64, Categories<'a>>,
-    /// The bases (`REINFORCEMENT_ORIENTATION_BASIS`) of each ply angle representation, each with
-    /// the relationship that says so (entity ids).
-    pub bases: BTreeMap<u64, Vec<(u64, u64)>>,
+    /// The links to the bases of each ply angle representation.
+    pub bases: BTreeMap<u64, Vec<AngleLink>>,
     /// The representations that list each `CURVE_11`.
     pub curve_11: BTreeMap<u64, Vec<u64>>,
     /// The relationships by a transformation, flat patterns apart, each with its two
@@ -357,6 +380,7 @@ impl<'a> Graph<'a> {
                 _ => of,
             };
             g.properties.entry(of).or_default().push(Property {
+                entity: p,
                 name,
                 representation,
             });
@@ -429,12 +453,13 @@ impl<'a> Graph<'a> {
                     of.add(name, &plain);
                 }
             }
-        } else if let Some(p) = ORIENTED
-            .iter()
-            .find_map(|n| record(e, n, "REPRESENTATION_RELATIONSHIP"))
-        {
-            if let (Some(basis), Some(angle)) = (reference(p, 2), reference(p, 3)) {
-                self.bases.entry(angle).or_default().push((basis, id));
+        } else if let Some((kinds, p)) = oriented(e) {
+            if let Some(angle) = reference(p, 3) {
+                self.bases.entry(angle).or_default().push(AngleLink {
+                    entity: id,
+                    kinds,
+                    basis: reference(p, 2),
+                });
             }
         } else if let Some(p) = aspect(ex, e) {
             if let Some(shape) = reference(p, 2) {
@@ -511,18 +536,18 @@ impl<'a> Graph<'a> {
         self.properties.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    /// The representations of the shape of definition `d`, each with the `SHAPE_ASPECT` it is of
-    /// (`None`: the whole shape).
-    pub fn shapes_of(&self, d: u64) -> impl Iterator<Item = (Option<u64>, u64)> + '_ {
+    /// The representations of the shape of definition `d` as properties give them, each with the
+    /// `SHAPE_ASPECT` it is of (`None`: the whole shape).
+    pub fn shapes_of(&self, d: u64) -> impl Iterator<Item = (Option<u64>, Property<'a>)> + '_ {
         let shapes = self.shapes.get(&d).map_or(&[][..], Vec::as_slice);
         shapes.iter().flat_map(move |shape| {
             let aspects = self.aspects.get(shape).map_or(&[][..], Vec::as_slice);
             let whole = self.properties_of(*shape).iter();
             whole
-                .map(|p| (None, p.representation))
+                .map(|p| (None, *p))
                 .chain(aspects.iter().flat_map(move |a| {
                     let of = self.properties_of(*a).iter();
-                    of.map(move |p| (Some(*a), p.representation))
+                    of.map(move |p| (Some(*a), *p))
                 }))
         })
     }

@@ -126,15 +126,60 @@ pub(in crate::direct::end) fn length([x, y, z]: V) -> Ivl {
 }
 
 /// A plane as stored: a point on it and its outward normal.
-pub(super) type Side = (Point3, Vec3);
+pub(in crate::direct::end) type Side = (Point3, Vec3);
 
 /// How far `x` stands over the plane `to`.
 pub(super) fn over(x: Point3, (q, m): Side) -> Ivl {
     dot(between(q, x), stored(m))
 }
 
+/// A point past both sides would be past any positive combination of
+/// them. Use the *same* weights at every end, so the bound holds on
+/// their whole convex hull, including a cap that moves between stations.
+pub(in crate::direct::end) fn separated<'a>(
+    disks: impl Iterator<Item = (&'a Wall, Side)> + Clone,
+    axis: Vec3,
+    first: Side,
+    other: Side,
+    clear: f64,
+) -> bool {
+    let mut candidates = disks.clone();
+    let proves = move |by| {
+        disks
+            .clone()
+            .all(|(wall, cap)| wall.apart(cap, first, other, by, clear))
+    };
+    if proves([1., 1.]) {
+        return true;
+    }
+    let (a, b) = (axis.cross(first.1), axis.cross(other.1));
+    if proves([b.length(), a.length()]) {
+        return true;
+    }
+    // With unequal chords the bisector can still cross the disk. Try
+    // the direction of their intersection from the centre instead.
+    // In the end section solve the two normal equations for the
+    // coefficients of that direction, dropping the common determinant.
+    // Rounding only chooses weights. The enclosure above decides.
+    candidates.any(|(wall, cap)| {
+        let chord = |(p, n): Side| {
+            let (centre, normal) = wall.end(cap, stored(n));
+            let h = sub(dot(between(wall.o, p), stored(n)), centre).mid();
+            (
+                h,
+                Vec3::new(normal[0].mid(), normal[1].mid(), normal[2].mid()),
+            )
+        };
+        let ((h, a), (k, b)) = (chord(first), chord(other));
+        let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
+        let (u, v) = (bb * h - ab * k, aa * k - ab * h);
+        let sum = u + v;
+        u > 0. && v > 0. && sum.is_finite() && proves([u / sum, v / sum])
+    })
+}
+
 /// The wall of a round bar.
-pub(super) struct Wall {
+pub(in crate::direct::end) struct Wall {
     o: Point3,
     x: V,
     y: V,
@@ -143,7 +188,7 @@ pub(super) struct Wall {
 }
 
 impl Wall {
-    pub(super) fn new(at: &Frame, r: f64) -> Self {
+    pub(in crate::direct::end) fn new(at: &Frame, r: f64) -> Self {
         Self {
             o: at.origin(),
             x: stored(at.x().as_vec()),
@@ -211,11 +256,26 @@ impl Wall {
 
     /// How far the end `cap` reaches past the plane `side`, and how far its rim reaches past
     /// its centre in that direction.
-    pub(super) fn height(&self, cap: Side, (p, n): Side) -> [Ivl; 2] {
+    pub(in crate::direct::end) fn height(&self, cap: Side, (p, n): Side) -> [Ivl; 2] {
         let n = stored(n);
         let [centre, rim] = self.top(cap, n);
         let h = add(add(centre, dot(between(p, self.o), n)), rim);
         [h, rim].map(|x| x.div_ulp(length(n)))
+    }
+
+    /// Whether what stands past the plane `side`, `left` high, is known to be thinner than
+    /// `zone`. What is exactly as high stays. `left` encloses the height of the numbers as
+    /// stored, and the plane asked for was rounded when it was stored: a height of `zone` can
+    /// read an ulp less. So a pad for the roundoff of the points the height is read from counts
+    /// for what stays. It is a cautious choice, six half ulps of each coordinate's share along
+    /// the normal, and no bound for any chain of moves: the final coordinates do not show what
+    /// was rounded before it cancelled. A shift in a coordinate the normal has no part in adds
+    /// nothing; on a turned plane a shift along the plane can widen the pad.
+    pub(super) fn thinner(&self, left: Ivl, (q, n): Side, caps: [Side; 2], zone: f64) -> bool {
+        let size = |x: Point3| (n.x * x.x).abs() + (n.y * x.y).abs() + (n.z * x.z).abs();
+        let points = [self.o, q, caps[0].0, caps[1].0];
+        let round = 3. * f64::EPSILON * (self.r.hi + points.map(size).iter().sum::<f64>());
+        left.hi + round < zone
     }
 
     /// As [`Self::height`], for the part of the end `cap` on the inner side of the plane
@@ -252,14 +312,7 @@ impl Wall {
 
     /// Whether nothing of the bar at `cap` lies past both planes, by more than `clear`. A
     /// point past both has `(y - p).n u + (y - q).m v >= 0` for any weights `u, v >= 0`.
-    pub(super) fn apart(
-        &self,
-        cap: Side,
-        (p, n): Side,
-        (q, m): Side,
-        [u, v]: [f64; 2],
-        clear: f64,
-    ) -> bool {
+    fn apart(&self, cap: Side, (p, n): Side, (q, m): Side, [u, v]: [f64; 2], clear: f64) -> bool {
         let (n, m) = (scaled(stored(n), u.into()), scaled(stored(m), v.into()));
         let [centre, rim] = self.top(cap, plus(n, m));
         let to = add(dot(between(p, self.o), n), dot(between(q, self.o), m));
@@ -298,7 +351,12 @@ impl Wall {
     /// `n`, from one end of the bar to the other: the area of its flat, and its volume. It
     /// lies in the rectangle of its deepest chord and its depth at every station. None where no
     /// bound is known.
-    pub(super) fn segment(&self, left: Ivl, n: Vec3, caps: [Side; 2]) -> Option<[f64; 2]> {
+    pub(in crate::direct::end) fn segment(
+        &self,
+        left: Ivl,
+        n: Vec3,
+        caps: [Side; 2],
+    ) -> Option<[f64; 2]> {
         let n = stored(n);
         let tilt = length(cross(self.z, n)).div_ulp(mul(length(self.z), length(n)));
         let depth = Ivl::new(left.lo.max(0.), left.hi).div_ulp(tilt);
@@ -389,6 +447,42 @@ fn known(bounds: [f64; 2]) -> Option<[f64; 2]> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn one_separator_must_hold_at_both_ends() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let wall = Wall::new(&frame, 10.);
+        let ends = [
+            (Point3::new(0., 0., -8.), -Vec3::Z),
+            (Point3::new(0., 0., 8.), Vec3::Z),
+        ];
+        let apart = |a, b| {
+            separated(
+                ends.into_iter().map(|end| (&wall, end)),
+                Vec3::Z,
+                a,
+                b,
+                1e-6,
+            )
+        };
+        let y = (Point3::new(0., 9.8, 0.), Vec3::Y);
+        for (x, clear) in [(2.1, true), (1.9, false)] {
+            let side = (Point3::new(x, 0., 0.), Vec3::X);
+            assert_eq!(apart(y, side), clear);
+            assert_eq!(apart(side, y), clear);
+        }
+        // At the ends these planes cut at (9.9, 1.9) and (1.9, 9.9),
+        // both outside the disk. In the middle they meet at (5.9, 5.9).
+        let a = (
+            Point3::new(5.9, 0., 0.),
+            Vec3::new(2., 0., 1.) / 5_f64.sqrt(),
+        );
+        let b = (
+            Point3::new(0., 5.9, 0.),
+            Vec3::new(0., 2., -1.) / 5_f64.sqrt(),
+        );
+        assert!(!apart(a, b));
+    }
 
     #[test]
     fn an_operation_that_does_not_round_leaves_one_double() {

@@ -559,28 +559,29 @@ fn named_box(w: &mut W, name: &str, lo: V, hi: V) -> u64 {
     w.add(format!("MANIFOLD_SOLID_BREP('{name}',#{shell})"))
 }
 
-/// A file under an AP242 identifier that names no edition (Edition 9 does not exist; ISO
-/// 10303-442 has editions 1 to 4) is read as AP242 with one warning saying so, and its body is
-/// built; under Edition 4's identifier there is no warning.
+/// An unknown module or two identifiers in one schema string give one warning
+/// and leave the body usable. A single Edition 4 identifier gives no warning.
 #[test]
 fn an_unknown_ap242_edition_is_read_with_a_warning() {
     const AP242: &str = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF";
-    for (id, doubt) in [
-        ("1 0 10303 442 9 1 4", true),
-        ("1 0 10303 442 7 1 4", false),
+    for (tail, doubt) in [
+        (
+            "{ 1 0 10303 442 9 1 4 }",
+            Some(Doubt::UnknownEdition("1 0 10303 442 9 1 4".into())),
+        ),
+        (
+            "{ 1 0 10303 442 7 1 4 } { 1 0 10303 442 9 1 4 }",
+            Some(Doubt::TextAfterIdentifier("{ 1 0 10303 442 9 1 4 }".into())),
+        ),
+        ("{ 1 0 10303 442 7 1 4 }", None),
     ] {
         let mut w = W::default();
         let solid = named_box(&mut w, "box", [0.0; 3], [10.0, 20.0, 30.0]);
         w.rep(&[solid], 1e-7, false);
-        let i = imported(&exchange_under(&format!("{AP242} {{ {id} }}"), &w.s));
-        let want = if doubt {
-            vec![ImportWarning::Protocol(Doubt::UnknownEdition(
-                id.to_owned(),
-            ))]
-        } else {
-            Vec::new()
-        };
-        assert_eq!(i.read.report.warnings, want, "{id}");
+        let i = imported(&exchange_under(&format!("{AP242} {tail}"), &w.s));
+        assert_eq!(i.read.report.declared.doubt, doubt, "{tail}");
+        let want: Vec<_> = doubt.into_iter().map(ImportWarning::Protocol).collect();
+        assert_eq!(i.read.report.warnings, want, "{tail}");
         assert!(i.unbuilt.is_empty(), "{:?}", i.unbuilt);
         assert_eq!(i.built.len(), 1);
         near(vol(&i.built[0]), 6000.0);
@@ -1355,7 +1356,9 @@ fn a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read() {
     assert!(plain.built.is_empty());
     let why = plain.unbuilt[0].why.clone();
     match why {
-        BuildError::GapPastBody { entity, gap, size } => {
+        BuildError::GapPastBody {
+            entity, gap, size, ..
+        } => {
             assert_eq!(entity, 35);
             assert!((gap - 1.5).abs() <= 1e-9, "{gap}");
             assert!(gap * scx_num::consts::MAX_ACCURACY_RATIO > size, "{size}");
@@ -1712,6 +1715,53 @@ fn a_vertex_far_off_its_edges_leaves_the_sign_undecided_in_little_work() {
 #[test]
 fn a_shell_folded_onto_itself_leaves_the_sign_undecided_in_little_work() {
     undecided_in_little_work(&bowed_sheets(1e-5), &bowed_sheets(0.0), 1);
+}
+
+/// Row PF9165: under Sample too that shell is refused by name, its sign undecided, where it came in
+/// as a solid of no volume with nothing found; so are two flat nets on each other. The same two sheets
+/// stood apart are built with their volume, `2 h (10 / 3)^2`, thinner than the resolution or not, the
+/// file's shell facing in or out, and a solid 0.01 mm thick at its middle is as good as any.
+#[test]
+fn two_sheets_on_each_other_are_no_solid_under_sample() {
+    use scx_num::cert::Proofs;
+    let under = |text: &str, proofs| {
+        let ex = parse(text).unwrap().exchange;
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        import(&ex, &ReadOptions::default(), &mut cx).unwrap()
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let got = under(&bowed_sheets(0.0), proofs);
+        assert!(got.built.is_empty(), "{proofs:?}");
+        assert!(
+            matches!(
+                &got.unbuilt[..],
+                [scx_step::Unbuilt {
+                    why: BuildError::Mass {
+                        cause: MassError::Unsupported(MassUnsupported::SignUndecided { .. }),
+                        ..
+                    },
+                    ..
+                }]
+            ),
+            "{proofs:?}: {:?}",
+            got.unbuilt
+        );
+        for h in [2e-6, 1e-5, 5e-3, -2e-6, -1e-5, -5e-3] {
+            let got = under(&bowed_sheets(h), proofs);
+            assert!(got.unbuilt.is_empty(), "{h} {proofs:?}: {:?}", got.unbuilt);
+            let (v, got) = (
+                2.0 * h.abs() * (SQUARE / 3.0) * (SQUARE / 3.0),
+                vol(&got.built[0]),
+            );
+            assert!(
+                (got - v).abs() <= 1e-6 * v,
+                "{h} {proofs:?}: {got} against {v}"
+            );
+        }
+    }
 }
 
 /// Two bowed sheets over one square of side [`SQUARE`], `2 h` apart at their middle control point: the

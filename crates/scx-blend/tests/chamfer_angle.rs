@@ -42,6 +42,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_make::{Span, cone, cylinder, extrude, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -533,6 +534,42 @@ fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
     }
 }
 
+/// Row `PF7444`: the rails of that chamfer stand within the bound each of their spans states. Where
+/// the pipes turn tangent a station is known to its rounding over the angle left between them, some
+/// 3e-10 at 1e-5 of it. The last spans before the end are 1e-7 long and their fit is far better than
+/// that, so three stations read a miss of 1e-11 and the span said so, with the rail 5e-10 off.
+#[test]
+fn a_chamfers_rails_stand_within_their_bound_up_to_a_tangent_end() {
+    let whole = crossing_pipes();
+    let on = |q: Point3| (q.x - q.z).abs() < 1e-9 && q.x > -1e-9;
+    // cut where the chamfer starts to narrow, as the blend cuts it: this far from the edge's middle
+    for (d, phi) in [(0.5, 1.5354), (1.0, 1.5001), (2.0, 1.4298)] {
+        let mut draft = whole.clone().into_draft();
+        for e in edges(&whole, on) {
+            let EdgeShape::Curve { curve, interval } = whole.edge(e).unwrap().shape() else {
+                panic!("{e:?}")
+            };
+            let [a, b] = [interval.min(), interval.max()];
+            let middle = |t: f64| curve.point(t).y.abs() < 1e-7;
+            draft
+                .split_edge(e, if middle(a) { a + phi } else { b - phi })
+                .unwrap();
+        }
+        let (body, _) = draft.finish(&Document::default()).unwrap();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let ask = equal(edges(&body, on), d);
+            let (read, past) = crate::roll_on::held_spans_past_their_bound(&body, &ask, proofs);
+            assert!(read > 0, "{d} {proofs:?}");
+            assert!(
+                past.is_empty(),
+                "{d} {proofs:?}: {} of {read}\n{}",
+                past.len(),
+                past.join("\n")
+            );
+        }
+    }
+}
+
 /// The same chamfer asked of the edge's half on one side of the pipe's seam (row `PF1992`): it
 /// runs on over the seam into the other half, whose far end is tangent too, so it is cut where it
 /// starts to narrow there as well and neither half keeps the crease inside a face. It is the
@@ -933,4 +970,63 @@ fn a_hemisphere_s_rim_chamfered_to_its_centre_is_a_cone_to_its_apex() {
         let _ = built(&body, &asks);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A rod of radius 1 half sunk in the side of a drum of radius 100, the edge between them
+/// chamfered 4 back along the rod: that is more than half way round the rod, so it is the rod the
+/// chamfer does not fit on, and the refusal names it, not the drum.
+#[test]
+fn a_distance_past_half_the_rod_is_refused_as_the_rod_s() {
+    let doc = Document::default();
+    let round = |x, r| {
+        cylinder(
+            &at(x, 0.0, 0.0),
+            mm(r),
+            mm(10.0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let b = op(&round(0.0, 100.0), &round(100.0, 1.0), BooleanOp::Union);
+    let of = |r: f64| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(r)))
+            .unwrap()
+            .id()
+    };
+    let (rod, drum) = (of(1.0), of(100.0));
+    let edge = b
+        .edges()
+        .find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let far = |x: f64| fmath::hypot(p.x - x, p.y);
+            (p.z - q.z).abs() > 5.0
+                && p.y > 0.0
+                && (far(0.0) - 100.0).abs() < 1e-6
+                && (far(100.0) - 1.0).abs() < 1e-6
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(Chamfer::DistanceAngle {
+            distance: mm(4.0),
+            angle: PI / 4.0,
+            along: rod,
+        }),
+        section: Section::Chord,
+    };
+    let options = BlendOptions::default();
+    let refused = blend_with(&b, &[ask], &options, &mut PlainCx::new().cx(&doc)).unwrap_err();
+    let said = format!("{refused:?}");
+    assert!(
+        said.contains(&format!(
+            "ChamferThroughFace {{ edge: {edge:?}, face: {rod:?}"
+        )),
+        "{said} (the drum is {drum:?})"
+    );
 }

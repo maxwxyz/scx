@@ -58,12 +58,12 @@ use scx_surface::blend::{
 
 use crate::corner::{CornerEvent, SetbackWhy, reflex_at};
 use crate::error::{PlanError, TraceError};
+use crate::flat_corner::two_faces;
 use crate::geom::{BlendFace, FaceEnd, FaceRail};
 use crate::plan::{CornerKind, EndKind, Plan};
 use crate::pole_fault::unfinished;
 use crate::runout::{leaving, outward};
 use crate::size::Lengthwise;
-use crate::tight::faces_of;
 use crate::{BlendAsk, Chamfer, InsertError, Size, SizeError};
 
 /// The body with the asked law edges cut at their laws' breaks.
@@ -663,7 +663,7 @@ pub(crate) fn apart_at_zeros(
                 }
                 // perf: PF8082: on rails not read apart only, the walls' reading at `v` and one
                 // overlap proved a pair of them
-                let pair = [f.sole(), g.sole()];
+                let pair = [f, g].map(|x| x.at_vertex(body, v));
                 let Some(face) = meet_along(body, asks, v, pair, budget, stop)? else {
                     return Err(not_apart(v));
                 };
@@ -716,7 +716,10 @@ fn rails_close<'f>(
         return Ok(None);
     };
     let least = body.resolution().approx().mm();
-    let (Some(a), Some(b)) = (leaving(body, f.sole(), v), leaving(body, g.sole(), v)) else {
+    let (Some(a), Some(b)) = (
+        leaving(body, f.at_vertex(body, v), v),
+        leaving(body, g.at_vertex(body, v), v),
+    ) else {
         return Ok(None);
     };
     // each face's end at a vertex, by its index ([`BlendFace::ends`]), where it ends there
@@ -746,15 +749,14 @@ fn rails_close<'f>(
     };
     // the other vertex both edges end at, where their rails may close in again: a contact
     // there is let pass only where both faces end there and it is a vanishing corner
-    let ends = |e: EdgeId| body.edge(e).map(|x| [x.start().id(), x.end().id()]);
-    let (Some(fe), Some(ge)) = (ends(f.sole()), ends(g.sole())) else {
+    let (Some(fe), Some(ge)) = (f.edges().ends(body), g.edges().ends(body)) else {
         return Ok(None);
     };
     let mut apexes = vec![here];
     for w in fe.into_iter().filter(|&w| w != v && ge.contains(&w)) {
         let (Some(a), Some(b), Some(at)) = (
-            leaving(body, f.sole(), w),
-            leaving(body, g.sole(), w),
+            leaving(body, f.at_vertex(body, w), w),
+            leaving(body, g.at_vertex(body, w), w),
             body.vertex(w).map(scx_brep::Vertex::point),
         ) else {
             continue;
@@ -1290,7 +1292,7 @@ fn leaves_at(body: &Brep, ask: &BlendAsk, v: VertexId) -> Option<f64> {
         return None;
     };
     let long = (edge.end().point() - edge.start().point()).length();
-    let [m, n] = faces_of(body, *e)?.map(|f| outward(body, f));
+    let [m, n] = two_faces(body, *e)?.map(|f| outward(body, f));
     let (m, n) = (m?, n?);
     // the law's value beside its zero end, over that piece's share of the edge
     let j = if v == law.from() { 0 } else { law.pieces() - 1 };
@@ -1314,8 +1316,8 @@ fn leaves_at(body: &Brep, ask: &BlendAsk, v: VertexId) -> Option<f64> {
 /// `v`, by the directions they leave `v` in: the angles they turn through from their edges
 /// are more than the face's angle there. [`apart_at_zeros`] could not prove these apart.
 fn cross_at(body: &Brep, v: VertexId, [f, g]: [(&BlendAsk, EdgeId); 2]) -> Option<bool> {
-    let beside = faces_of(body, g.1)?;
-    let shared = faces_of(body, f.1)?
+    let beside = two_faces(body, g.1)?;
+    let shared = two_faces(body, f.1)?
         .into_iter()
         .find(|a| beside.contains(a))?;
     if reflex_at(body, shared, v)? {

@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use scx_base::hash::Rng;
 use scx_brep::{Brep, Document, UseGeom};
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
@@ -23,7 +24,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
-use scx_num::hash::Rng;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -396,6 +396,45 @@ fn a_held_chamfer_keeps_the_ends_it_narrows_to() {
         assert_ne!(bytes, was, "{ends:?}");
         assert_eq!(from_bin::<Blend>(&bytes).unwrap().narrows(), ends);
         assert_eq!(from_txt::<Blend>(&txt(&b)).unwrap().narrows(), ends);
+    }
+}
+
+/// A chamfer's distance and angle held at every station (row `PF9077`) round-trips, on either
+/// support.
+#[test]
+fn a_held_angle_round_trips() {
+    for on in [0, 1] {
+        let size = Size::Angled {
+            distance: mm(1.25),
+            angle: 0.6,
+            on,
+        };
+        round_trip(&square(size, Section::Chord));
+    }
+}
+
+/// Only two held distances narrow (row `PF5703`): a held angle asked to narrow at either end or
+/// both names no end, so its record, which has no field for them, loses nothing in either form.
+#[test]
+fn a_held_angle_names_no_end_it_narrows_to() {
+    for on in [0, 1] {
+        let size = Size::Angled {
+            distance: mm(1.25),
+            angle: 0.6,
+            on,
+        };
+        let plain = square(size, Section::Chord);
+        for ends in [[true, false], [false, true], [true, true]] {
+            let b = plain.clone().narrowing_to(ends);
+            assert_eq!(b.narrows(), [false; 2], "on {on} {ends:?}");
+            assert_eq!(b, plain, "on {on} {ends:?}");
+            let binary = from_bin::<Blend>(&round_trip(&b)).unwrap();
+            let text = from_txt::<Blend>(&txt(&b)).unwrap();
+            for back in [binary, text] {
+                assert_eq!(back.narrows(), b.narrows(), "on {on} {ends:?}");
+                assert_eq!(back, b, "on {on} {ends:?}");
+            }
+        }
     }
 }
 
@@ -1458,6 +1497,50 @@ fn led_face(blend: &Blend) -> Surface {
     Surface::Procedural(Arc::new(Procedural::new(face).unwrap()))
 }
 
+/// A face lies inside others in a record as deep as its readers go and no deeper: rounds each on
+/// the one before round-trip in both encodings with the plane under them the thirty-second
+/// surface, and one more is refused by both writers (`WriteCause::TooDeep`), not written into a
+/// record whose readers refuse it (`ReadCause::TooDeep`). A refusal leaves nothing behind that
+/// counts: a face beside others, not inside them, is the first again.
+#[test]
+fn faces_on_faces_past_the_cap_are_not_written() {
+    let on = |face: Surface| {
+        let plain = held(None);
+        let [a, b] = plain.supports().clone();
+        let a = Support::new(Arc::new(face), a.side(), a.rail().clone());
+        Blend::new(
+            [a, b],
+            plain.spine().clone(),
+            plain.size().clone(),
+            plain.section(),
+        )
+        .unwrap()
+    };
+    let mut face = led_face(&held(None));
+    for _ in 1..31 {
+        face = led_face(&on(face));
+    }
+    let (b, t) = (bin(&face), txt(&face));
+    for back in [
+        from_bin::<Surface>(&b).unwrap(),
+        from_txt::<Surface>(&t).unwrap(),
+    ] {
+        assert!(back == face);
+        assert!(bin(&back) == b && txt(&back) == t);
+    }
+    let past = led_face(&on(face.clone()));
+    let refused = |e: WriteError| {
+        assert_eq!(e.cause, WriteCause::TooDeep { limit: 32 });
+        assert_eq!(e.cause.name(), "too_deep");
+    };
+    let (mut w, mut tw) = (Writer::new(), TextWriter::new());
+    refused(past.put(&mut w).unwrap_err());
+    refused(past.put(&mut tw).unwrap_err());
+    // as deep as before: the writers count from none again
+    face.put(&mut w).unwrap();
+    face.put(&mut tw).unwrap();
+}
+
 /// Row `PF6768`: who wrote the record holds for a definition inside another. A chamfer held on
 /// a led chamfer's own face, each support led past its far end or its start, in version 23's
 /// spelling: read whole where neither lead is past the start, else refused at the tag of the
@@ -2185,6 +2268,85 @@ fn a_blend_face_without_its_net_is_rebuilt() {
         matches!(e.cause, ReadCause::BadTag { found: 3, .. }),
         "{e:?}"
     );
+}
+
+/// Faces of revolution nets the builder before row `PF9133` wrote, over a run from 0 to a
+/// quarter and `3e-8`, and to a quarter and `8e-14`, with the spans each net has. The tolerance
+/// each was kept to is between that builder's bound and today's.
+const PAST_QUARTER_FACES: [(&str, usize); 2] = [
+    (include_str!("data/net_v35_past_quarter.txt"), 2),
+    (include_str!("data/net_v35_quarter_slack.txt"), 1),
+];
+
+/// Row `PF9133` (t2 1302P): a net the builder before it wrote reads back as it was where today's
+/// build refuses at its tolerance, in both encodings, and writes itself back. One with a
+/// control value moved is neither builder's and is refused.
+#[test]
+fn a_revolution_net_of_the_builder_before_reads_at_its_own_tolerance() {
+    for (text, spans) in PAST_QUARTER_FACES {
+        let face: Surface = from_txt(text).unwrap();
+        assert_eq!(txt(&face).trim_end(), text.trim_end());
+        face_round_trips(&face);
+        let Surface::Procedural(p) = &face else {
+            panic!("{face:?}")
+        };
+        let Definition::Blend(b) = p.definition() else {
+            panic!("{face:?}")
+        };
+        let net = b.base();
+        assert_eq!(net.spans().len(), spans);
+        assert!(net.bound().unwrap() <= net.tolerance());
+        // no new blend has that net
+        let now = net.blend().to_nurbs_revolved(net.along(), net.tolerance());
+        assert!(matches!(now, Err(NetError::Refused)), "{now:?}");
+        let moved = |by: &dyn Fn(f64) -> f64| {
+            let n = net.hermite();
+            let mut rows = n.points().clone();
+            rows.row_mut(0).unwrap()[1][0] = by(rows.points()[1][0]);
+            let net_moved = n.with_points(rows).unwrap();
+            BlendNet::from_parts(NetParts {
+                blend: net.blend().clone(),
+                tolerance: net.tolerance(),
+                fit: net.fit(),
+                joints: net.joints().to_vec(),
+                claims: net.spans().iter().map(|s| s.proof().into()).collect(),
+                net: net_moved,
+                revolved: net.revolved_run(),
+                reserve: net.reserve(),
+            })
+        };
+        assert!(moved(&|x| x).is_ok());
+        assert!(moved(&f64::next_up).is_err());
+    }
+}
+
+/// Row `PF9133`: a body whose round ends `1e-13` past a quarter turn, written by the main before
+/// it with the short span, reads and is written again as it was.
+#[test]
+fn a_body_with_a_span_past_a_quarter_reads_as_it_was() {
+    let text = include_str!("data/body_v35_past_quarter.txt");
+    let doc = Document::default();
+    let body = scx_record::read_text(text, &doc, Limits::default()).unwrap();
+    let spans: Vec<usize> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Blend(b) => Some(b.base().spans().len()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spans, [2]);
+    let now = scx_record::write_text(&body).unwrap();
+    let header = format!("SCXB {} ", scx_record::FORMAT_VERSION);
+    assert_eq!(
+        now.replacen(&header, "SCXB 35 ", 1).trim_end(),
+        text.trim_end()
+    );
+    let bytes = scx_record::encode(&body).unwrap();
+    let back = scx_record::decode(&bytes, &doc, Limits::default()).unwrap();
+    assert_eq!(now, scx_record::write_text(&back).unwrap());
 }
 
 /// A stored net that is not the blend's form, or whose certificates do not fit it, is refused
@@ -3069,6 +3231,62 @@ fn a_rail_is_off_a_claim_s_scope_where_rounding_may_put_it_there() {
     }
 }
 
+/// Row `PF9288`: the station a class is read at is one the claim holds at, wherever there is one,
+/// so a face main wrote is read. The sheet `z = 0` stands for its plane over part of a rail on
+/// `[1, 10]`; the other support's rail is shorter. The line's 0 is on neither.
+///
+/// - The other on `[4, 10]`: 5.5, the middle of the first rail, is on both and in the claim, and
+///   the middle of what they share, 7, is not in it.
+/// - On `[6, 10]`, claimed over `[6.2, 7.2]`: neither 5.5 nor the middle, 8, is; a quarter is.
+/// - On `[7, 10]`, claimed over `[4, 6]`: no station of both is in the claim, and 5.5 is.
+#[test]
+fn a_class_is_read_where_its_claim_holds() {
+    let k = || KnotVector::new(1, vec![-12.0, -12.0, 12.0, 12.0]).unwrap();
+    let points = vec![
+        [-12.0, -12.0, 0.0],
+        [-12.0, 12.0, 0.0],
+        [12.0, -12.0, 0.0],
+        [12.0, 12.0, 0.0],
+    ];
+    let sheet = NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap();
+    let sheet = Surface::Nurbs(Arc::new(sheet));
+    let rail = |[a, b]: [f64; 2], v: f64| {
+        let k = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        Curve2::Nurbs(Arc::new(
+            NurbsCurve::new(k, vec![[a, v], [b, v]], None).unwrap(),
+        ))
+    };
+    for (other, claim, face) in [
+        ([4.0, 10.0], [4.0, 6.0], Some([4.5, 5.5])),
+        ([6.0, 10.0], [6.2, 7.2], Some([6.4, 7.1])),
+        ([7.0, 10.0], [4.0, 6.0], None),
+    ] {
+        let over = [claim[0], -1.0, claim[1], 1.0];
+        let b = on_sheet(&sheet, 1.0, over, rail([1.0, 10.0], 0.3));
+        let [s0, s1] = b.supports().clone();
+        let s1 = s1.with_rail(rail(other, -0.3));
+        for supports in [[s0.clone(), s1.clone()], [s1, s0]] {
+            let b = Blend::new(supports, b.spine().clone(), b.size().clone(), b.section());
+            let b = b.unwrap();
+            assert_eq!(b.stand_ins_hold(None), Ok(()), "{other:?}");
+            assert!(b.exact().is_some(), "{other:?}");
+            assert_eq!(from_bin::<Blend>(&bin(&b)).unwrap(), b, "{other:?}");
+            assert_eq!(from_txt::<Blend>(&txt(&b)).unwrap(), b, "{other:?}");
+            let Some([lo, hi]) = face else { continue };
+            let net = b.to_nurbs(
+                Extent1d::new(lo, hi).unwrap(),
+                1e-6,
+                NetFit::Exact,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let s = face_of(net.unwrap(), &Affine::IDENTITY);
+            assert_eq!(from_bin::<Surface>(&bin(&s)).unwrap(), s, "{other:?}");
+            assert_eq!(from_txt::<Surface>(&txt(&s)).unwrap(), s, "{other:?}");
+        }
+    }
+}
+
 /// Row `PF6347`: a claim made in a coarser model holds in a finer one only where the support is
 /// that close. The bore's net claimed to be the cylinder wider by twice the default model's
 /// approximation tolerance, proved within four times it: read into the coarse model it is
@@ -3198,5 +3416,102 @@ fn a_procedural_support_s_claim_is_proved_from_its_definition() {
         Err(StandInError::NotWithin {
             accuracy: approx().length()
         })
+    );
+}
+
+/// Row `PF7215`: a stored blend net whose low u side is one point to rounding, in a record of format 35.
+/// The offset of the face reads its pole on that net, and what the face says its offset rests on is asked
+/// of the same net: both owe `LegacyPole`, moved too and saved again. Written in this format with no word of
+/// the side, the offset is refused by name and the face says nothing of an estimate.
+#[test]
+fn a_blend_net_of_an_older_format_owes_its_pole() {
+    let a = [31.7, -84.3, 12.9];
+    let to = [[1.0, 0.2, 0.0], [0.2, 1.0, 0.0]];
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..4_u8 {
+        for d in to {
+            points.push([0, 1, 2].map(|c| a[c] + f64::from(i) * d[c]));
+            weights.push(1.0);
+        }
+    }
+    points[1][0] = points[1][0].next_up();
+    let k = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+    let net = NurbsSurface::from_homogeneous(
+        k(3),
+        k(1),
+        Net::new(4, 2, points).unwrap(),
+        Net::new(4, 2, weights).unwrap(),
+    )
+    .unwrap();
+    // a sampled span claims nothing of the net, so any net of its form stands
+    let net = BlendNet::from_parts(NetParts {
+        blend: square(Size::Constant(mm(0.5)), Section::Chord),
+        tolerance: 1e-6,
+        fit: NetFit::Exact,
+        joints: Vec::new(),
+        claims: vec![SpanClaim::Unproven {
+            sampled: 0.0,
+            why: Undecided::Sampled,
+        }],
+        net,
+        revolved: None,
+        reserve: None,
+    })
+    .unwrap();
+    let face = BlendSurface::placed(net, &Affine::IDENTITY, [false, false]).unwrap();
+    let face = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
+    let offset = |s: &Surface| {
+        let Surface::Procedural(p) = s else {
+            panic!("{s:?}")
+        };
+        let over = p.exact_net().unwrap().domain();
+        scx_surface::Offset::implicit(s.clone(), mm(0.25), over)
+    };
+    let refused = offset(&face);
+    assert!(
+        matches!(refused, Err(ProceduralError::PoleUnstated { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(face.offset_rests_on(), None);
+    let bytes = bin(&face);
+    let mut r = Reader::new(&bytes);
+    r.set_version(35);
+    let old = Surface::take(&mut r).unwrap();
+    r.finish().unwrap();
+    let owed = Some(scx_num::cert::Owed::LegacyPole);
+    let shift = Affine::translation(Vec3::new(-7.1, 0.3, 40.0));
+    let moved = old.transformed(&shift).unwrap().0;
+    let saved: Surface = from_bin(&bin(&old)).unwrap();
+    for (what, s) in [("read", old), ("moved", moved), ("saved", saved)] {
+        assert_eq!(s.offset_rests_on(), owed, "{what}");
+        assert_eq!(s.rests_on(), None, "{what}: the face itself is its net");
+        let o = offset(&s).unwrap();
+        assert_eq!(o.rests_on(), owed, "{what}");
+        let o = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
+        assert_eq!((o.rests_on(), o.offset_rests_on()), (owed, owed), "{what}");
+    }
+}
+
+/// Row `PF10686`: faces and a body main 262a8142d7 wrote before a small round between a plane
+/// and a cylinder was bounded by its contact normals. Two rounds whose ball nearly fills the
+/// post (9.9 in 10), which the normals alone bound wider than main did and refused; a round
+/// with its spans merged; and a plate with two tapered bosses and the round of 14 between
+/// them, merged too. Each is read, its merged spans the ones that were saved, and written
+/// back to the character.
+#[test]
+fn rounds_written_before_the_contact_normals_read_back_the_same() {
+    for text in [
+        include_str!("data/face_v37_post_nearly_filled.txt"),
+        include_str!("data/face_v37_post_nearly_filled_lid_first.txt"),
+        include_str!("data/face_v37_post_coarse.txt"),
+    ] {
+        let face = Surface::take(&mut TextReader::new(text)).unwrap();
+        assert!(txt(&face) == text, "another face");
+    }
+    let text = include_str!("data/body_v37_between_cones.txt");
+    let body = scx_record::read_text(text, &Document::default(), Limits::default()).unwrap();
+    assert!(
+        scx_record::write_text(&body).unwrap() == text,
+        "another body"
     );
 }

@@ -36,6 +36,7 @@
 
 use std::sync::Arc;
 
+use scx_num::eft::two_sum_error;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -461,13 +462,6 @@ fn pow2_at_least(x: f64) -> f64 {
     if below < x { 2.0 * below } else { below }
 }
 
-/// The exact error `(x + d) - y` of `y = fl(x + d)` (Knuth's two-sum).
-fn two_sum_error(x: f64, d: f64, y: f64) -> f64 {
-    let dd = y - x;
-    let xx = y - dd;
-    (x - xx) + (d - dd)
-}
-
 #[cfg(test)]
 mod tests {
     use scx_curve::Curve2;
@@ -548,6 +542,7 @@ mod tests {
                 walls: Some(vec![(ends, 1e-9)].into()),
                 read: None,
                 displaced: false,
+                at_cut: false,
                 stretch: None,
             },
         };

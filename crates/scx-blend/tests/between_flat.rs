@@ -18,16 +18,18 @@ use core::f64::consts::PI;
 
 use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, MadeBetween, Size};
 use scx_brep::op::Outcome;
-use scx_brep::{Brep, FaceId, Located};
+use scx_brep::{Brep, Document, FaceId, Located};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
 
 use crate::between_lids::{
-    ball, beyond, common, moved, nodes, on_ball, plate, post, refused, run, tangent_to_both, walls,
+    ball, beyond, common, front_to_back, moved, nodes, on_ball, plate, post, refused, run,
+    tangent_to_both, walls,
 };
 use crate::sc::b3::{
     blend, block, chain, chamfer, close, cut, cylinder, extrude_on, faces, fillet, full_clean, mm,
@@ -132,6 +134,20 @@ fn flats(b: &Brep, d: f64) -> Vec<FaceId> {
         .filter(|f| {
             matches!(f.surface(), Surface::Plane(p)
                 if p.frame().z().x.abs() > 1.0 - 1e-12 && (p.frame().origin().x - d).abs() < 1e-9)
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// The faces of `b` near the plane `x = d` that face the boss, wherever their planes are stored.
+fn flats_near(b: &Brep, d: f64) -> Vec<FaceId> {
+    let at = |f: &scx_brep::Face<'_>| {
+        f.uses()
+            .all(|u| (u.edge().start().point().x - d).abs() < 1e-7)
+    };
+    b.faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Plane(p) if p.frame().z().x.abs() > 0.5) && at(f)
         })
         .map(scx_brep::Face::id)
         .collect()
@@ -577,6 +593,19 @@ fn rims_beside_a_flat_wall() {
     let foot = fillet(&b, &[p3(25.0, 0.0, 0.0)], 2.0).unwrap();
     let e = refused(&foot, &asks(&foot, STD), "a rounded foot");
     assert!(matches!(e, BetweenError::EndNotSquare { .. }), "{e:?}");
+    // the boss's cone spreads to the plate, whichever way its sense runs
+    let foot = chamfer(&b, &[p3(0.0, 15.0, 0.0)], 2.0).unwrap();
+    for (what, b) in [
+        ("a chamfered foot, mirrored", front_to_back(&foot)),
+        ("a chamfered foot", foot),
+    ] {
+        full_clean(&b, what);
+        let e = refused(&b, &asks(&b, STD), what);
+        assert!(
+            matches!(e, BetweenError::EndNotSquare { .. }),
+            "{what}: {e:?}"
+        );
+    }
 }
 
 /// A boss with flat sides and round ends beside a round one: an ordinary round goes on along
@@ -638,4 +667,123 @@ fn a_boss_between_two_flat_walls() {
         "too large for both",
     );
     assert!(!e.to_string().is_empty(), "{e:?}");
+}
+
+/// A flat wall that touches the boss, within eight zones apart or crossing, is refused by name;
+/// one that stands off by more is filled. Either side may be named first, and no wall is
+/// filled wrong between the two.
+#[test]
+fn a_flat_wall_that_touches_the_boss_is_refused() {
+    for r in [15.0, 3.0] {
+        for off in [-1e-3, -7e-5, 0.0, 7e-5, 1.2e-4, 3e-4, 1e-3, 1e-2] {
+            let g = (r, r + off, [4.0, 4.0]);
+            let what = format!("R {r}, {off} apart");
+            let b = stood(&pair(g, [[0.0, 30.0]; 2]));
+            let asked = one_ask(sides(&b, g), 4.0);
+            let mut turned = asked.clone();
+            turned[0].sides.reverse();
+            for asked in [asked, turned] {
+                if off > 8e-5 {
+                    built_by(&b, &asked, 30.0 * area(g), 1e-6, &what);
+                    continue;
+                }
+                let e = refused(&b, &asked, &what);
+                assert!(
+                    matches!(
+                        e,
+                        BetweenError::WallsCross | BetweenError::SharedEdge { .. }
+                    ),
+                    "{what}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The side a point is on is read from the axis and the flat wall as they are stored: far along
+/// the axis, for either side first, and refused within a zone of the plane between the rounds.
+#[test]
+fn a_point_near_the_middle_tells_the_side_beside_a_flat_wall() {
+    let g = (15.0, 25.0, [10.0, 8.0]);
+    let b = stood(&pair(g, [[0.0, 30.0]; 2]));
+    for swap in [false, true] {
+        for (y, told) in [(2e-5, true), (5e-6, false), (0.0, false)] {
+            for z in [3.0, 1e6] {
+                let mut asked = asks(&b, g);
+                for (a, y) in asked.iter_mut().zip([y, -y]) {
+                    a.near = Some(p3(20.0, y, z));
+                    if swap {
+                        a.sides.reverse();
+                    }
+                }
+                let what = format!("{y} {z} {swap}");
+                if told {
+                    let out = built_by(&b, &asked, 30.0 * area(g), 1e-9, &what);
+                    assert_eq!(out.made[0].ask(), usize::from(swap), "{what}");
+                } else {
+                    let e = refused(&b, &asked, &what);
+                    assert!(matches!(e, BetweenError::NearBoth { .. }), "{e:?}");
+                }
+            }
+        }
+    }
+}
+
+/// `b` with the flat wall `x = d` stored as the plane `x = d + z lean`, its origin `h` up on it.
+/// Over the wall's height that is no more than 2e-9 from its edges.
+fn restated(b: &Brep, d: f64, lean: f64, h: f64) -> Brep {
+    let wall = *flats(b, d).first().unwrap();
+    let doc = Document::default();
+    let mut draft = b.edit();
+    let face = b.face(wall).unwrap();
+    let Surface::Plane(was) = face.surface() else {
+        panic!("a flat wall is a plane")
+    };
+    let normal = Vec3::new(1.0, 0.0, -lean) * was.frame().z().x.signum();
+    let at = p3(d + lean * h, 0.0, h);
+    let frame = Frame::new(at, normal, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let surface = Surface::Plane(Plane::new(frame));
+    let loops: Vec<Vec<_>> = face
+        .loops()
+        .map(|l| l.uses().map(|u| (u.edge().id(), u.sense())).collect())
+        .collect();
+    let loops = draft.exact_loops(&surface, &loops, &doc).unwrap();
+    let record = draft.face_mut(wall).unwrap();
+    record.surface = surface;
+    record.loops = loops;
+    record.made_over = None;
+    draft.finish(&doc).unwrap().0
+}
+
+/// A flat wall that leans by 2^-34, 1.75e-9 over its height, or not at all: where on itself its
+/// plane is stored moves neither the rounds nor the line at which walls touch. Read across the
+/// axis alone, an origin 2^21 up or down moved the wall by twelve zones: a gap of twelve was
+/// refused as a touch, and a touch of six passed for a gap.
+#[test]
+fn where_a_flat_wall_s_plane_is_stored_does_not_move_it() {
+    let (lean, far) = (1.0 / 17_179_869_184.0, 2_097_152.0);
+    for (g, touches) in [
+        ((15.0, 15.0 + 1.0 / 8192.0, [3.0, 3.0]), false),
+        (STD, false),
+        ((15.0, 15.0 + 1.0 / 16_384.0, [3.0, 3.0]), true),
+    ] {
+        let b = stood(&pair(g, [[0.0, 30.0]; 2]));
+        for (lean, h) in [(lean, 0.0), (lean, far), (lean, -far), (0.0, far)] {
+            let what = format!("{g:?}, leaning {lean}, stored at {h}");
+            let b = restated(&b, g.1, lean, h);
+            full_clean(&b, &what);
+            let sides = [walls(&b, p3(0.0, 0.0, 0.0), g.0), flats_near(&b, g.1)];
+            let mut asked = one_ask(sides, g.2[0]);
+            for order in ["boss first", "wall first"] {
+                let what = format!("{what}, {order}");
+                if touches {
+                    let e = refused(&b, &asked, &what);
+                    assert!(matches!(e, BetweenError::WallsCross), "{what}: {e:?}");
+                } else {
+                    built_by(&b, &asked, 30.0 * area(g), 1e-8, &what);
+                }
+                asked[0].sides.reverse();
+            }
+        }
+    }
 }

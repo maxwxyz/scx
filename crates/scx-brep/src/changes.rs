@@ -368,11 +368,125 @@ impl<I: Tracked> EntityChanges<I> {
         out
     }
 
+    /// [`EntityChanges::kept`] for many entities: the records read once, where `kept` searches them
+    /// all for each. `charge` is asked for a unit before each entry is read, so that the caller's
+    /// budget and stop end it between any two.
+    ///
+    /// # Errors
+    ///
+    /// The first `charge` gives.
+    pub fn kept_index<E>(
+        &self,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<KeptIndex<I>, E> {
+        let mut index = KeptIndex {
+            gone: BTreeSet::new(),
+            to: BTreeMap::new(),
+        };
+        let mut seen: BTreeSet<(Origin, I)> = BTreeSet::new();
+        // In the order `kept` lists them.
+        let mut goes = |from: Origin, to: I| {
+            if seen.insert((from, to)) {
+                index.to.entry(from).or_default().push(to);
+            }
+        };
+        for &id in &self.removed {
+            charge(1)?;
+            index.gone.insert(id);
+        }
+        for m in &self.merged {
+            charge(1)?;
+            for &id in &m.absorbed {
+                charge(1)?;
+                index.gone.insert(id);
+                goes(id.origin(), m.survivor);
+            }
+        }
+        for s in &self.split {
+            charge(1)?;
+            for &piece in &s.pieces {
+                charge(1)?;
+                goes(s.from.origin(), piece);
+            }
+        }
+        for (made, origins) in &self.created {
+            for &from in origins {
+                charge(1)?;
+                goes(from, *made);
+            }
+        }
+        for m in &self.merged {
+            for &from in &m.taken {
+                charge(1)?;
+                goes(from, m.survivor);
+            }
+        }
+        Ok(index)
+    }
+
     /// The split of `from`.
     #[must_use]
     pub fn split_of(&self, from: I) -> Option<&Split<I>> {
         let at = self.split.binary_search_by(|s| s.from.cmp(&from)).ok()?;
         self.split.get(at)
+    }
+
+    /// Replace every origin in `created` and `merged` ([`Merge::taken`]) with what `map`
+    /// returns, maintaining canonical ordering and [`Merge::taken`] invariants, and clear
+    /// `coincident`. `replaced`, `removed` and `split` are left unchanged.
+    pub fn map_origins(&mut self, mut map: impl FnMut(Origin) -> Vec<Origin>) {
+        for (_, origins) in &mut self.created {
+            let mapped = origins.iter().copied().flat_map(&mut map).collect();
+            *origins = Origins::normal(mapped);
+        }
+        self.merged.retain_mut(|m| {
+            let mut taken: Vec<Origin> = m
+                .taken
+                .iter()
+                .copied()
+                .flat_map(&mut map)
+                .filter(|&o| o != Origin::Free && o != m.survivor.origin())
+                .collect();
+            taken.sort_unstable();
+            taken.dedup();
+            leave_out(&mut taken, m.absorbed.iter().map(|a| a.origin()));
+            m.taken = taken;
+            !m.absorbed.is_empty() || !m.taken.is_empty()
+        });
+        self.coincident.clear();
+    }
+}
+
+/// Take the values of `out` from `list`, both ascending: one pass over the two.
+fn leave_out<T: Ord>(list: &mut Vec<T>, out: impl IntoIterator<Item = T>) {
+    let mut out = out.into_iter().peekable();
+    list.retain(|x| {
+        loop {
+            match out.peek().map(|o| o.cmp(x)) {
+                Some(Ordering::Less) => out.next(),
+                Some(Ordering::Equal) => return false,
+                Some(Ordering::Greater) | None => return true,
+            };
+        }
+    });
+}
+
+/// Where the entities of one kind went in an edit ([`EntityChanges::kept_index`]).
+#[derive(Debug, Clone)]
+pub struct KeptIndex<I> {
+    /// Removed or absorbed.
+    gone: BTreeSet<I>,
+    /// What came of each origin, each once.
+    to: BTreeMap<Origin, Vec<I>>,
+}
+
+impl<I: Tracked> KeptIndex<I> {
+    /// What [`EntityChanges::kept`] gives for `id`, in its order.
+    pub fn of(&self, id: I) -> impl Iterator<Item = I> + '_ {
+        let live = (!self.gone.contains(&id)).then_some(id);
+        let to = self.to.get(&id.origin()).map_or(&[][..], Vec::as_slice);
+        let others = to.iter().copied().filter(move |&g| Some(g) != live);
+        live.into_iter().chain(others)
     }
 }
 
@@ -410,6 +524,24 @@ impl Changes {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.faces.is_empty() && self.edges.is_empty() && self.vertices.is_empty()
+    }
+
+    /// Replace every origin in `created` and `merged` ([`Merge::taken`]) across faces, edges
+    /// and vertices with what `map` returns, and clear `coincident`.
+    pub fn map_origins(&mut self, mut map: impl FnMut(Origin) -> Vec<Origin>) {
+        self.faces.map_origins(&mut map);
+        self.edges.map_origins(&mut map);
+        self.vertices.map_origins(&mut map);
+    }
+
+    /// Replace every [`Origin::Operand`] in `created` and `merged` ([`Merge::taken`]) across
+    /// faces, edges and vertices with what `map` says that operand entity stands for in the
+    /// edited body, and clear `coincident`. An empty return means the entity is new (`Free`).
+    pub fn map_operand_origins(&mut self, mut map: impl FnMut(Operand, Entity) -> Vec<Origin>) {
+        self.map_origins(|origin| match origin {
+            Origin::Operand(op, entity) => map(op, entity),
+            other => vec![other],
+        });
     }
 }
 

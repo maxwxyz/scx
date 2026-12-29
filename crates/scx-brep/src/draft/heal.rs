@@ -45,6 +45,7 @@ use core::ops::ControlFlow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use scx_base::union_find::Sets;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
@@ -162,7 +163,8 @@ pub enum Refusal {
     NotACandidate,
     /// The candidate was left, for this reason.
     Left(Why),
-    /// The budget ran out while a face's pcurves were fitted: no answer about the candidate.
+    /// The budget ran out before two curves were joined or while a face's pcurves were fitted: no
+    /// answer about the candidate.
     Exhausted(Exhausted),
     /// The stop flag was set while a face's pcurves were fitted: no answer either.
     Stopped,
@@ -228,6 +230,8 @@ enum Skip {
 /// The edges at each vertex, an edge twice at a vertex it starts and ends at.
 struct Stars {
     at: Vec<Vec<EdgeId>>,
+    /// The vertices read, sorted, where not all are: `at` has a star for each.
+    only: Option<Vec<VertexId>>,
 }
 
 impl Stars {
@@ -243,17 +247,50 @@ impl Stars {
                 }
             }
         }
-        Self { at }
+        Self { at, only: None }
+    }
+
+    /// The stars of `only` alone, for one join or merge: any other vertex has none here.
+    fn at(t: &Tables, mut only: Vec<VertexId>) -> Self {
+        only.sort_unstable();
+        only.dedup();
+        let mut at: Vec<Vec<EdgeId>> = vec![Vec::new(); only.len()];
+        for (id, geom) in t.edges.iter() {
+            for v in geom.ends {
+                if let Ok(i) = only.binary_search(&v)
+                    && let Some(star) = at.get_mut(i)
+                {
+                    star.push(id);
+                }
+            }
+        }
+        Self {
+            at,
+            only: Some(only),
+        }
+    }
+
+    /// Where `v`'s star is in `at`.
+    fn slot(&self, v: VertexId) -> Option<usize> {
+        match &self.only {
+            Some(only) => only.binary_search(&v).ok(),
+            None => Some(v.index()),
+        }
     }
 
     fn star(&self, v: VertexId) -> &[EdgeId] {
-        self.at.get(v.index()).map_or(&[], Vec::as_slice)
+        let star = self.slot(v).and_then(|i| self.at.get(i));
+        star.map_or(&[], Vec::as_slice)
+    }
+
+    fn star_mut(&mut self, v: VertexId) -> Option<&mut Vec<EdgeId>> {
+        self.slot(v).and_then(|i| self.at.get_mut(i))
     }
 
     /// `edge`, which ran between `ends`, is gone.
     fn drop_edge(&mut self, edge: EdgeId, ends: [VertexId; 2]) {
         for v in ends {
-            if let Some(star) = self.at.get_mut(v.index())
+            if let Some(star) = self.star_mut(v)
                 && let Some(i) = star.iter().position(|&e| e == edge)
             {
                 star.remove(i);
@@ -264,26 +301,13 @@ impl Stars {
     /// `gone` is `keep` at the vertices `ends`.
     fn rename(&mut self, gone: EdgeId, keep: EdgeId, ends: [VertexId; 2]) {
         for v in ends {
-            if let Some(star) = self.at.get_mut(v.index()) {
+            if let Some(star) = self.star_mut(v) {
                 for e in star.iter_mut().filter(|e| **e == gone) {
                     *e = keep;
                 }
             }
         }
     }
-}
-
-/// The root of `f`'s set in a union-find over faces, compressing the path.
-fn find(parent: &mut BTreeMap<FaceId, FaceId>, f: FaceId) -> FaceId {
-    let mut r = f;
-    while let Some(&p) = parent.get(&r) {
-        if p == r {
-            break;
-        }
-        r = p;
-    }
-    parent.insert(f, r);
-    r
 }
 
 /// A use, by face, loop and position.
@@ -770,15 +794,7 @@ fn moved(
         let acc = Accuracy::new(Length::from_mm(sum))?;
         let record = match owed {
             Some(basis) => restated(&Recorded { acc, basis }, acc),
-            None => Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
-                    claim,
-                    bound: acc.length(),
-                    method,
-                    reads: Reads::NONE,
-                }),
-            },
+            None => Recorded::certified(claim, method, acc.length())?,
         };
         return Some(Some(Arc::new(record)));
     };
@@ -841,7 +857,8 @@ impl Draft {
             .into());
         }
         let plan = self.plan_faces(edge, protected, *doc, true)?;
-        let mut stars = Stars::of(&self.t);
+        let ends = plan.twins.iter().filter_map(|&e| self.t.edges.get(e));
+        let mut stars = Stars::at(&self.t, ends.flat_map(|g| g.ends).collect());
         Ok(self.apply_faces(plan, &mut stars))
     }
 
@@ -921,31 +938,24 @@ impl Draft {
             }
         }
         cands.retain(|c| !blocked.contains_key(&(c.1, c.2)));
-        // Union-find over the faces the candidates join.
-        let mut parent: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+        // The faces in sets the candidates join.
+        let mut sets: Sets<FaceId> = Sets::default();
         for &(_, a, b) in &cands {
-            parent.entry(a).or_insert(a);
-            parent.entry(b).or_insert(b);
-            let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-            if ra != rb {
-                parent.insert(ra.max(rb), ra.min(rb));
-            }
+            sets.join(a, b);
         }
-        let faces_of: Vec<FaceId> = parent.keys().copied().collect();
         let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-        for f in faces_of {
-            let r = find(&mut parent, f);
-            groups.entry(r).or_default().push(f);
+        for f in sets.keys() {
+            groups.entry(sets.root(f)).or_default().push(f);
         }
         let mut twins_of: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
         for &(e, a, _) in &cands {
-            let r = find(&mut parent, a);
+            let r = sets.root(a);
             twins_of.entry(r).or_default().insert(e);
         }
         let mut dirty: BTreeSet<FaceId> = BTreeSet::new();
         for pair in blocked.keys() {
-            if parent.contains_key(&pair.0) && parent.contains_key(&pair.1) {
-                let (ra, rb) = (find(&mut parent, pair.0), find(&mut parent, pair.1));
+            if sets.contains(pair.0) && sets.contains(pair.1) {
+                let (ra, rb) = (sets.root(pair.0), sets.root(pair.1));
                 if ra == rb {
                     dirty.insert(ra);
                 }
@@ -972,15 +982,15 @@ impl Draft {
         // What a group cannot take goes pair by pair.
         let mut fallback: Vec<EdgeId> = Vec::new();
         for &(e, a, _) in &cands {
-            if dirty.contains(&find(&mut parent, a)) {
+            if dirty.contains(&sets.root(a)) {
                 fallback.push(e);
             }
         }
         for &(e, pair, _) in &blocked_edges {
-            let inside = parent.contains_key(&pair.0)
-                && parent.contains_key(&pair.1)
-                && dirty.contains(&find(&mut parent, pair.0))
-                && find(&mut parent, pair.0) == find(&mut parent, pair.1);
+            let inside = sets.contains(pair.0)
+                && sets.contains(pair.1)
+                && dirty.contains(&sets.root(pair.0))
+                && sets.root(pair.0) == sets.root(pair.1);
             if inside {
                 fallback.push(e);
             }
@@ -999,10 +1009,10 @@ impl Draft {
         // Pairs a protected, other-shell or one-sense edge holds apart, and not in a group
         // that went pair by pair (which listed them itself).
         for &(e, pair, why) in &blocked_edges {
-            let held = parent.contains_key(&pair.0)
-                && parent.contains_key(&pair.1)
-                && dirty.contains(&find(&mut parent, pair.0))
-                && find(&mut parent, pair.0) == find(&mut parent, pair.1);
+            let held = sets.contains(pair.0)
+                && sets.contains(pair.1)
+                && dirty.contains(&sets.root(pair.0))
+                && sets.root(pair.0) == sets.root(pair.1);
             if !held && self.t.edges.get(e).is_some() {
                 out.left.push(Left { at: e.into(), why });
             }
@@ -1119,7 +1129,7 @@ impl Draft {
                     continue;
                 };
                 let fins = adj.fins.iter().map(|x| {
-                    if absorbed.contains(&x.face) {
+                    if x.face != survivor && recs.contains_key(&x.face) {
                         Fin::new(survivor, x.sense)
                     } else {
                         *x
@@ -1146,21 +1156,17 @@ impl Draft {
             fixes,
         } = plan;
         // The twins each absorbed face's merge reports: those it bounds.
-        let bounded: Vec<Vec<EdgeId>> = absorbed
-            .iter()
-            .map(|&f| {
-                twins
-                    .iter()
-                    .copied()
-                    .filter(|e| {
-                        self.t
-                            .adjacency
-                            .get(*e)
-                            .is_some_and(|a| a.fins.iter().any(|x| x.face == f))
-                    })
-                    .collect()
-            })
-            .collect();
+        let mut bounded: BTreeMap<FaceId, Vec<EdgeId>> =
+            absorbed.iter().map(|&f| (f, Vec::new())).collect();
+        for &e in &twins {
+            for x in self.t.adjacency.get(e).iter().flat_map(|a| &a.fins) {
+                if let Some(of_face) = bounded.get_mut(&x.face)
+                    && of_face.last() != Some(&e)
+                {
+                    of_face.push(e);
+                }
+            }
+        }
         for &f in &absorbed {
             self.merge_face(f, survivor);
         }
@@ -1184,11 +1190,10 @@ impl Draft {
         }
         absorbed
             .into_iter()
-            .zip(bounded)
-            .map(|(absorbed, removed)| FaceMerge {
+            .map(|absorbed| FaceMerge {
                 absorbed,
                 survivor,
-                removed,
+                removed: bounded.remove(&absorbed).unwrap_or_default(),
             })
             .collect()
     }
@@ -1213,31 +1218,32 @@ impl Draft {
             }
             .into());
         }
-        let mut stars = Stars::of(&self.t);
+        let mut stars = Stars::at(&self.t, vec![vertex]);
         let plan = self.plan_join(vertex, protected, &stars, false, *doc)?;
         Ok(self.apply_join(plan, &mut stars))
     }
 
     /// [`Draft::join_edges_at`] with no edge protected for a caller that writes the faces'
     /// pcurves again: where two uses' pcurves are not one curve running on, the first's
-    /// stands in for the joined use. Returns the join and the faces whose pcurves the
-    /// caller must write (each face of the two edges); on the writer's refusal the caller
-    /// puts the draft back.
+    /// stands in for the joined use. Returns the join, the faces whose pcurves the
+    /// caller must write (each face of the two edges) and the draft as it was; on the writer's
+    /// refusal the caller puts that back.
     fn join_edges_at_rewriting(
         &mut self,
         vertex: VertexId,
         doc: Document,
-    ) -> Result<(EdgeJoin, Vec<FaceId>), Refusal> {
+    ) -> Result<(EdgeJoin, Vec<FaceId>, Self), Refusal> {
         if self.t.vertices.get(vertex).is_none() {
             return Err(Absent {
                 entity: vertex.into(),
             }
             .into());
         }
-        let mut stars = Stars::of(&self.t);
+        let mut stars = Stars::at(&self.t, vec![vertex]);
         let plan = self.plan_join(vertex, &BTreeSet::new(), &stars, true, doc)?;
         let faces = plan.faces.iter().map(|(f, _)| *f).collect();
-        Ok((self.apply_join(plan, &mut stars), faces))
+        let before = self.clone();
+        Ok((self.apply_join(plan, &mut stars), faces, before))
     }
 
     /// [`Draft::join_edges_at`] with no edge protected, where two uses' pcurves need not be
@@ -1254,8 +1260,7 @@ impl Draft {
         vertex: VertexId,
         doc: &Document,
     ) -> Result<EdgeJoin, Refusal> {
-        let backup = self.clone();
-        let (join, faces) = self.join_edges_at_rewriting(vertex, *doc)?;
+        let (join, faces, backup) = self.join_edges_at_rewriting(vertex, *doc)?;
         if faces.iter().all(|&f| self.write_pcurves(f, doc).is_ok()) {
             return Ok(join);
         }
@@ -1281,8 +1286,7 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<EdgeJoin, Refusal> {
-        let backup = self.clone();
-        let (join, faces) = self.join_edges_at_rewriting(vertex, *doc)?;
+        let (join, faces, backup) = self.join_edges_at_rewriting(vertex, *doc)?;
         for f in faces {
             let ok = match self.write_pcurves(f, doc) {
                 Ok(()) => true,
@@ -1332,7 +1336,9 @@ impl Draft {
         vertex: VertexId,
         doc: &Document,
     ) -> Result<EdgeJoin, Refusal> {
-        self.join_curves_at_kept(vertex, doc, Proofs::Prove, &mut BTreeMap::new())
+        // no budget to charge: the joint's few enclosures are a fixed number
+        let (kept, budget) = (&mut BTreeMap::new(), &mut Budget::unlimited());
+        self.join_curves_at_kept(vertex, doc, Proofs::Prove, kept, budget)
     }
 
     /// [`Draft::join_curves_at`], each face's uses resolved through `kept`
@@ -1348,16 +1354,19 @@ impl Draft {
     /// with certification off where that is well within the reach (bound site
     /// `PcurveEdgeGap`, recorded Sampled on the use), not searched to a proof; and so has a piece
     /// that states no accuracy, whose distance the joined edge's record counts and then owes.
+    /// `budget` pays for the enclosures of two splines' ends at their knots.
     ///
     /// # Errors
     ///
-    /// As [`Draft::join_curves_at`]. The draft is unchanged.
+    /// As [`Draft::join_curves_at`]; [`Refusal::Exhausted`] where `budget` does not cover them.
+    /// The draft is unchanged.
     pub fn join_curves_at_kept(
         &mut self,
         vertex: VertexId,
         doc: &Document,
         proofs: Proofs,
         kept: &mut BTreeMap<FaceId, KeptUses>,
+        budget: &mut Budget,
     ) -> Result<EdgeJoin, Refusal> {
         if self.t.vertices.get(vertex).is_none() {
             return Err(Absent {
@@ -1365,20 +1374,20 @@ impl Draft {
             }
             .into());
         }
-        let mut stars = Stars::of(&self.t);
+        let mut stars = Stars::at(&self.t, vec![vertex]);
         // the draft before a turn, put back if the join is refused after it
         let facing = self.facing_at(vertex, &stars);
         let before = facing.map(|_| self.clone());
         if let Some(e) = facing {
             self.turn_edge(e);
         }
-        let plan = match self.splice(vertex, &stars, *doc, proofs) {
+        let plan = match self.splice(vertex, &stars, *doc, proofs, budget) {
             Ok(plan) => plan,
             Err(skip) => {
                 if let Some(b) = before {
                     *self = b;
                 }
-                return Err(skip.into());
+                return Err(skip);
             }
         };
         let faces: Vec<FaceId> = plan.faces.iter().map(|(f, _)| *f).collect();
@@ -1430,19 +1439,24 @@ impl Draft {
             }
             .into());
         }
-        let backup = self.clone();
-        let mut stars = Stars::of(&self.t);
-        if let Some(e) = self.facing_at(vertex, &stars) {
+        let mut stars = Stars::at(&self.t, vec![vertex]);
+        // the draft before a turn, put back if the join is refused after it
+        let facing = self.facing_at(vertex, &stars);
+        let before = facing.map(|_| self.clone());
+        if let Some(e) = facing {
             self.turn_edge(e);
         }
-        let plan = match self.splice(vertex, &stars, *doc, proofs) {
+        let plan = match self.splice(vertex, &stars, *doc, proofs, budget) {
             Ok(plan) => plan,
             Err(skip) => {
-                *self = backup;
-                return Err(skip.into());
+                if let Some(b) = before {
+                    *self = b;
+                }
+                return Err(skip);
             }
         };
         let faces: Vec<FaceId> = plan.faces.iter().map(|(f, _)| *f).collect();
+        let backup = before.unwrap_or_else(|| self.clone());
         let join = self.apply_join(plan, &mut stars);
         for f in faces {
             let refused = match self.write_pcurves_under(f, doc, proofs) {
@@ -1549,25 +1563,45 @@ impl Draft {
     ) -> Result<Healed, Absent> {
         self.live_protected(protected)?;
         let mut stars = Stars::of(&self.t);
-        Ok(self.join_edges_with(protected, &mut stars, *doc))
+        Ok(self.join_edges_with(protected, &BTreeSet::new(), None, &mut stars, *doc))
     }
 
+    /// [`Draft::join_edges`] at the vertices `at` alone, those no longer live left out: every
+    /// other vertex stays, one between two such joins too. A run of them on one curve is
+    /// joined at once. A pair that is left is named with its [`Why`].
+    pub fn join_edges_among(&mut self, at: &BTreeSet<VertexId>, doc: &Document) -> Healed {
+        let mut stars = Stars::of(&self.t);
+        let none = BTreeSet::new();
+        self.join_edges_with(&none, &BTreeSet::new(), Some(at), &mut stars, *doc)
+    }
+
+    /// [`Self::join_edges`] at every vertex but those `kept`, and at none but `only`.
     fn join_edges_with(
         &mut self,
         protected: &BTreeSet<EdgeId>,
+        kept: &BTreeSet<VertexId>,
+        only: Option<&BTreeSet<VertexId>>,
         stars: &mut Stars,
         doc: Document,
     ) -> Healed {
         let mut out = Healed::default();
-        let ids: Vec<VertexId> = self.t.vertices.iter().map(|(id, _)| id).collect();
+        let ids: Vec<VertexId> = match only {
+            Some(only) => only.iter().copied().collect(),
+            None => self.t.vertices.iter().map(|(id, _)| id).collect(),
+        };
         let mut done: BTreeSet<VertexId> = BTreeSet::new();
         for v in ids {
-            if self.t.vertices.get(v).is_none() || done.contains(&v) {
+            if self.t.vertices.get(v).is_none() || done.contains(&v) || kept.contains(&v) {
+                continue;
+            }
+            // a chain could run through a vertex kept: pair by pair beside one
+            if !kept.is_empty() {
+                self.join_one(v, protected, stars, &mut out, doc);
                 continue;
             }
             // A chain is joined at once; one that is left for a reason, or a ring, goes pair
             // by pair, in the order of the vertices, which says why.
-            let Some(chain) = self.chain_at(v, protected, stars) else {
+            let Some(chain) = self.chain_at(v, protected, only, stars) else {
                 self.join_one(v, protected, stars, &mut out, doc);
                 continue;
             };
@@ -1614,13 +1648,28 @@ impl Draft {
     ///
     /// [`Absent`] for a protected id that is not a live edge; nothing is written.
     pub fn heal(&mut self, protected: &BTreeSet<EdgeId>, doc: &Document) -> Result<Healed, Absent> {
+        self.heal_but_at(protected, &BTreeSet::new(), doc)
+    }
+
+    /// [`Self::heal`], with no two edges joined at a vertex of `kept`: one the caller's body has
+    /// between two pieces of one curve.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::heal`].
+    pub fn heal_but_at(
+        &mut self,
+        protected: &BTreeSet<EdgeId>,
+        kept: &BTreeSet<VertexId>,
+        doc: &Document,
+    ) -> Result<Healed, Absent> {
         self.live_protected(protected)?;
         let mut protected = protected.clone();
         let mut stars = Stars::of(&self.t);
         let mut all = Healed::default();
         loop {
             let faces = self.merge_faces_with(&protected, *doc, &mut stars);
-            let edges = self.join_edges_with(&protected, &mut stars, *doc);
+            let edges = self.join_edges_with(&protected, kept, None, &mut stars, *doc);
             for j in &edges.edges {
                 protected.remove(&j.absorbed);
             }
@@ -2016,7 +2065,8 @@ impl Draft {
         stars: &Stars,
         doc: Document,
         proofs: Proofs,
-    ) -> Result<JoinPlan, Skip> {
+        budget: &mut Budget,
+    ) -> Result<JoinPlan, Refusal> {
         let Pair {
             first: (first, g_first),
             second: (second, g_second),
@@ -2024,7 +2074,7 @@ impl Draft {
             faces,
         } = self.pair_at(v, stars)?;
         if !same_fins {
-            return Err(Skip::Left(Why::Fins));
+            return Err(Refusal::Left(Why::Fins));
         }
         let (
             EdgeShape::Curve {
@@ -2037,7 +2087,7 @@ impl Draft {
             },
         ) = (&g_first.shape, &g_second.shape)
         else {
-            return Err(Skip::Silent);
+            return Err(Refusal::NotACandidate);
         };
         let recorded = [
             g_first.accuracy.as_ref(),
@@ -2051,41 +2101,34 @@ impl Draft {
             .fold(doc.resolution().zone().mm(), f64::max);
         let kept = larger(g_first.accuracy.as_ref(), g_second.accuracy.as_ref());
         // one curve value running on: the pin's coincidence branch, the interval extended
-        let joined = match (whole0 == whole1)
+        let joined = if let Some(interval) = (whole0 == whole1)
             .then(|| run_on(whole0, *i0, *i1))
             .flatten()
         {
-            Some(interval) => {
-                let moved = curve_join::run_on_gap(whole0, *i0, *i1);
-                if moved > gap || moved.is_nan() {
-                    return Err(Skip::Left(Why::Interval));
-                }
-                curve_join::Joined {
-                    curve: whole0.clone(),
-                    interval,
-                    grown: moved,
-                    removed: moved,
-                    method: Method::Interval,
-                }
+            let moved = curve_join::run_on_gap(whole0, *i0, *i1);
+            if moved > gap || moved.is_nan() {
+                return Err(Refusal::Left(Why::Interval));
             }
-            None => curve_join::join(
-                curve_join::Piece {
-                    curve: whole0,
-                    interval: *i0,
-                },
-                curve_join::Piece {
-                    curve: whole1,
-                    interval: *i1,
-                },
-                gap,
-                kept.is_some(),
-                g_first.ends[0] == g_second.ends[1],
-            )
-            .map_err(Skip::Left)?,
+            curve_join::Joined {
+                curve: whole0.clone(),
+                interval,
+                grown: moved,
+                removed: moved,
+                method: Method::Interval,
+            }
+        } else {
+            let [one, other] = [(whole0, i0), (whole1, i1)].map(|(curve, i)| curve_join::Piece {
+                curve,
+                interval: *i,
+            });
+            let units = curve_join::knot_units(one, other);
+            budget.charge(units).map_err(Refusal::Exhausted)?;
+            let closes = g_first.ends[0] == g_second.ends[1];
+            curve_join::join(one, other, gap, kept.is_some(), closes).map_err(Refusal::Left)?
         };
         // an exact pair may be moved by a certified joint's share of the gap, no more
         if kept.is_none() && joined.grown > curve_join::JOINT * gap {
-            return Err(Skip::Left(Why::Interval));
+            return Err(Refusal::Left(Why::Interval));
         }
         // of each face alone, as in a run-on: no search reads where two of them meet
         let certified =
@@ -2110,7 +2153,7 @@ impl Draft {
                 .map(Some),
             k => Some(k),
         }
-        .ok_or(Skip::Left(Why::Interval))?;
+        .ok_or(Refusal::Left(Why::Interval))?;
         let interval = joined.interval;
         let keep = first.min(second);
         let gone = first.max(second);
@@ -2119,11 +2162,11 @@ impl Draft {
             if planned.iter().any(|(g, _)| *g == f) {
                 continue;
             }
-            let rec = self.t.faces.get(f).ok_or(Skip::Left(Why::Uses))?;
+            let rec = self.t.faces.get(f).ok_or(Refusal::Left(Why::Uses))?;
             let mut loops = Vec::with_capacity(rec.loops.len());
             for lp in &rec.loops {
                 let uses = join_uses(&lp.uses, first, second, keep, interval, true)
-                    .ok_or(Skip::Left(Why::Uses))?;
+                    .ok_or(Refusal::Left(Why::Uses))?;
                 loops.push(LoopRecord::new(uses));
             }
             planned.push((f, loops));
@@ -2436,15 +2479,23 @@ impl Draft {
 
     /// The maximal chain of joinable pairs through `v`, `None` when `v` is not between
     /// joinable edges, the chain is a closed ring or it is one join (the single join does
-    /// that).
-    fn chain_at(&self, v: VertexId, protected: &BTreeSet<EdgeId>, stars: &Stars) -> Option<Chain> {
+    /// that). It ends at a vertex that is not among `only`.
+    fn chain_at(
+        &self,
+        v: VertexId,
+        protected: &BTreeSet<EdgeId>,
+        only: Option<&BTreeSet<VertexId>>,
+        stars: &Stars,
+    ) -> Option<Chain> {
+        let open = |v: &VertexId| only.is_none_or(|o| o.contains(v));
         let start = self.link(v, protected, stars).ok()?;
         let mut edges: VecDeque<EdgeId> = VecDeque::from([start.first, start.second]);
         let mut verts: VecDeque<VertexId> = VecDeque::from([v]);
         let mut seen: BTreeSet<VertexId> = BTreeSet::from([v]);
         let mut at = start.ends[1];
         let mut last = start.second;
-        while let Ok(l) = self.link(at, protected, stars)
+        while open(&at)
+            && let Ok(l) = self.link(at, protected, stars)
             && l.first == last
         {
             if !seen.insert(at) {
@@ -2457,7 +2508,8 @@ impl Draft {
         }
         let mut at = start.ends[0];
         let mut head = start.first;
-        while let Ok(l) = self.link(at, protected, stars)
+        while open(&at)
+            && let Ok(l) = self.link(at, protected, stars)
             && l.second == head
         {
             if !seen.insert(at) {
@@ -2631,7 +2683,7 @@ impl Draft {
         self.remove_vertex(vertex);
         stars.rename(gone, keep, gone_ends);
         stars.rename(gone, keep, ends);
-        if let Some(star) = stars.at.get_mut(vertex.index()) {
+        if let Some(star) = stars.star_mut(vertex) {
             star.clear();
         }
         EdgeJoin {

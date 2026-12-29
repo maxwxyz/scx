@@ -42,8 +42,6 @@ use crate::geom::offset_distance;
 
 /// The nearest place of a stretch of a curve to a ray.
 pub(super) struct Least {
-    /// Its parameter.
-    pub(super) s: f64,
     pub(super) place: Place,
     /// Where the place's own distance and the least of the whole stretch lie.
     pub(super) within: Ivl,
@@ -295,11 +293,7 @@ impl Tied {
         self.last = self.last.max(place.depth);
         let before = |f: &Least| place.along(&f.place).is_lt();
         if self.first.as_ref().is_none_or(before) {
-            self.first = Some(Least {
-                s: m.s,
-                place,
-                within,
-            });
+            self.first = Some(Least { place, within });
         }
     }
 
@@ -313,7 +307,7 @@ impl Tied {
             if gap.lo <= self.level && self.first.as_ref().is_some_and(as_deep) {
                 let within = Ivl::new(self.low.min(gap.lo), gap.hi);
                 self.loose |= width(within) > self.zone;
-                self.first = Some(Least { s, place, within });
+                self.first = Some(Least { place, within });
                 return;
             }
         }
@@ -346,9 +340,10 @@ struct Search<'a> {
     /// The ends of the stretch.
     ends: [f64; 2],
     zone: f64,
-    /// How far at most the curve as stored, which a place is read from, lies from the curve of
-    /// its control points, which the slopes and the pieces' jets are of
-    /// ([`scx_nurbs::NurbsCurve::numerators_off`]); zero but for a rational curve.
+    /// How far at most the curve as stored lies from the curve of its control points
+    /// ([`scx_nurbs::NurbsCurve::numerators_off`]); zero but for a rational curve. The slopes and
+    /// the pieces' jets were of the latter before PF9132. They are of the stored curve now, and
+    /// this only widens their bounds.
     off: f64,
     /// The place met whose distance has the least upper end.
     top: Met,

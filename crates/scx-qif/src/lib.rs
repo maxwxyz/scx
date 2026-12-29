@@ -4,6 +4,19 @@
 //!
 //! - [`write`](write()): a header, the units (mm or inches, and radians) and one part with its
 //!   surfaces, curves, vertices, edges, loops, faces, shells and bodies.
+//! - [`Requirements`]: the part's PMI ([`scx_step::pmi`]) as features, datums,
+//!   datum targets and characteristics with their designators and identifiers.
+//! - [`read::model`]: the bodies, checked by `scx-step`'s build, their identifiers and the part's
+//!   PMI from a document of any system.
+//! - [`read::results`]: measured characteristics, each with its value in mm or radians, its
+//!   verdict and the requirement it answers. The devices permitted by the item, those
+//!   used by the reading and its manufacturing process are separate local links.
+//! - [`read::item_document`]: supply documents to [`read::Results::resolve_external_items`]
+//!   to check each external characteristic item's kind against its measurement.
+//! - [`read::plan_document`]: supply documents to [`read::PlanReference::resolve`] to check
+//!   which ones carry the plan a result set names.
+//! - [`read::plan_file`]: read the rule roles, methods and resource choices of a plan.
+//!   Change a method's fixture and write the document or select the plan's dependencies.
 //! - [`Uuid`]: the persistent identifiers (`QPId`) of the document, the part and its entities.
 //!   The kernel makes none: the caller hands them in ([`Identified`]).
 //!
@@ -22,18 +35,24 @@
 //! xmllint --noout --schema QIFApplications/QIFDocument.xsd <folder>/*.qif
 //! ```
 //!
-//! Modules, bottom to top: `uuid`, `time`, `error`, `write`.
+//! Modules, bottom to top: `uuid`, `time`, `error`, `write`, `read`.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod error;
+pub mod read;
 mod time;
 mod uuid;
 mod write;
 
-pub use error::{LeftOut, LostIdentifier, NoElement, QifError};
+pub use error::{
+    LeftOut, LostIdentifier, LostRequirement, NoElement, Omission, QifError, RequirementCause,
+    Unsaid,
+};
 pub use uuid::Uuid;
-pub use write::{Body, EntityId, Header, Identified, LengthUnit, Part, Written, write};
+pub use write::{
+    Body, EntityId, Header, Identified, LengthUnit, Mark, Part, Requirements, Written, write,
+};
 
 /// The namespace of every QIF 3 element.
 pub const NAMESPACE: &str = "http://qifstandards.org/xsd/qif3";

@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, CreaseError, EdgeOverflow, InsertError, RollWhy, Size, blend,
+    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, RollWhy, Size, blend,
     blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
@@ -317,7 +317,9 @@ fn a_net_not_told_from_its_plane_is_named_and_owed() {
 }
 
 /// A net proved off its plane, bowed either way, never gives another size with nothing said: the
-/// round rolls past and names the edge, or is refused by name.
+/// round rolls past and names the edge, or is refused by name. An end face bowed in is a hollow end, as
+/// a bite's is, whose normals all still point out along the edge: there the edge is kept (row
+/// PF9129).
 #[test]
 fn a_net_bowed_past_half_the_zone_is_never_silent() {
     let mut built = 0;
@@ -329,7 +331,21 @@ fn a_net_bowed_past_half_the_zone_is_never_silent() {
                 match rounded(&body, 5.0, &s) {
                     Ok(b) => {
                         built += 1;
-                        let (v, want) = (vol(&b.done.body), volume_less(past_section(5.0)));
+                        let v = vol(&b.done.body);
+                        if face == "end" && bow < 0.0 {
+                            // the section's prism, its one end short by the bow at most
+                            let took = vol(&body) - v;
+                            let (area, most) = (kept_section(5.0), kept_section(5.0) * H + 1e-6);
+                            assert!(
+                                (most - 1e-5 + bow * area..=most).contains(&took),
+                                "{what}: {took} != {most}"
+                            );
+                            sound(&what, &b.done.body);
+                            assert!(!says_past(&b), "{what}: {:?}", b.done.report);
+                            assert_eq!(owes(&b), [false; 2], "{what}: {:?}", b.done.report);
+                            continue;
+                        }
+                        let want = volume_less(past_section(5.0));
                         // the bow over the end face
                         let room = bow.abs() * T * DEPTH + 1e-6;
                         assert!((v - want).abs() <= room, "{what}: {v} != {want}");
@@ -445,10 +461,11 @@ fn corners_unread(body: &Brep, at: [[f64; 3]; 2]) -> Brep {
     draft.finish(&Document::default()).unwrap().0
 }
 
-/// Row PF9250, review 1299Z: a side whose normal is not read at the edge's end is not taken as turned
-/// out. Its two edges there and the face beside them tell: out by 5 degrees the kept round ends square,
-/// in by 5 it is what it is beside the side as read. With that face not read either, neither is shown,
-/// and the round kept is refused by name; rolled past it does not ask.
+/// Row PF9250, review 1299Z: a round kept on its top's far edge ends square at the end of the edge picked
+/// (Brett D166), so it needs no reading of the side there: out or in by 5 degrees, with the side's normal
+/// not read, and with the face beside it not read either, it takes the kept section times the edge's 10.
+/// (The kept round was refused by name where neither was read, and went on along the side turned in,
+/// 393.05.)
 #[test]
 fn a_side_not_read_at_the_edges_end_is_never_taken_as_turned_out() {
     let r = 11.0_f64;
@@ -473,21 +490,22 @@ fn a_side_not_read_at_the_edges_end_is_never_taken_as_turned_out() {
         for (how, s) in settings() {
             let what = format!("{leave} out, {how}");
             let want = round(&read, EdgeOverflow::KeepEdges, &s).unwrap();
-            // 254.9616 square, 393.05 carried on along the side turned in
-            assert_eq!(want < 260.0, leave > 0.0, "{what}: {want}");
-            let gone = round(&side, EdgeOverflow::KeepEdges, &s).unwrap();
-            assert!((gone - want).abs() < 1e-3, "{what}: {gone} for {want}");
-            let said = round(&both, EdgeOverflow::KeepEdges, &s);
+            // the ball on the wall and on the far edge, its centre 1 past that edge: the section over the
+            // top is the centre's height times 10 less the area under the arc
+            let level = (r * r - 1.0).sqrt();
+            let under =
+                0.5 * (r * r * (core::f64::consts::FRAC_PI_2 - fmath::asin(1.0 / r)) - level);
             assert!(
-                matches!(
-                    said,
-                    Err(InsertError::KeptEdge {
-                        cause: CreaseError::SideUnread { .. },
-                        ..
-                    })
-                ),
-                "{what}: {said:?}"
+                (want - 10.0 * (10.0 * level - under)).abs() < 1e-5,
+                "{what}: {want}"
             );
+            for (unread, body) in [("side", &side), ("side and front", &both)] {
+                let gone = round(body, EdgeOverflow::KeepEdges, &s).unwrap();
+                assert!(
+                    (gone - want).abs() < 1e-3,
+                    "{what}, {unread}: {gone} for {want}"
+                );
+            }
             // with promotion off a round rolled past on nets is refused, read or not (`TracedWall`)
             let want = round(&read, EdgeOverflow::RollPast, &s);
             let gone = round(&both, EdgeOverflow::RollPast, &s);
@@ -510,4 +528,91 @@ fn a_side_not_read_at_the_edges_end_is_never_taken_as_turned_out() {
             }
         }
     }
+}
+
+/// Row `PF9187`: nets, promotion off, a side turned in by up to 10 degrees past the edge's end. A blend wider than
+/// one face beside the edge, or than both, ends square at the edge's end and takes its section times the
+/// edge's 10, chamfer and round alike, from a hair past the width on. A chamfer of 10.1 took 752.531667 for
+/// 509.95 with a clean check, over the side; rounds did too, or were refused.
+#[test]
+fn a_blend_on_nets_as_they_are_ends_square_beside_a_side_turned_in() {
+    let mut wrong = Vec::new();
+    for (w, h) in [(10.0, 10.0), (20.0, 10.0), (10.0, 20.0)] {
+        let mut sides: Vec<(String, Vec<scx_planar::Segment>)> = Vec::new();
+        for turned in [0.5, 0.8, 5.0 * fmath::tan(9.9_f64.to_radians())] {
+            let corners = [[0.0, 0.0], [w, 0.0], [w, 15.0], [turned, 15.0], [0.0, 10.0]];
+            sides.push((format!("in {turned}"), polygon(&corners)));
+        }
+        // a side that turns by so many degrees and goes on in an arc of 30
+        for deg in [9.0_f64, -5.0].into_iter().filter(|_| w > h) {
+            let turned = deg.to_radians();
+            let c = [30.0 * fmath::cos(turned), 10.0 - 30.0 * fmath::sin(turned)];
+            let far = [c[0] - (900.0 - (15.0 - c[1]) * (15.0 - c[1])).sqrt(), 15.0];
+            let from = fmath::atan2(far[1] - c[1], far[0] - c[0]);
+            let run = core::f64::consts::PI - turned - from;
+            let outline = vec![
+                crate::sc::line([0.0, 0.0], [w, 0.0]),
+                crate::sc::line([w, 0.0], [w, 15.0]),
+                crate::sc::line([w, 15.0], far),
+                crate::sc::arc(c, 30.0, from, run),
+                crate::sc::line([0.0, 10.0], [0.0, 0.0]),
+            ];
+            sides.push((format!("an arc in {deg} degrees"), outline));
+        }
+        for (side, outer) in sides {
+            let body = scx_bodyq::nurbs_twin(&extrude_xy(outer, Vec::new(), 0.0, h), &[])
+                .unwrap()
+                .body;
+            for d in [10.0 + 1e-9, 10.00002, 10.0001, 10.1, 11.0_f64] {
+                let past = d - 10.0;
+                let both = w == h;
+                // under the ball's circle out to `u` from its centre
+                let under =
+                    |u: f64| 0.5 * (u * (d * d - u * u).sqrt() + d * d * fmath::asin(u / d));
+                let level = (d * d - past * past).sqrt();
+                let round = if both {
+                    let from = d - level;
+                    10.0 * from + d * (10.0 - from) - (under(level) - under(past))
+                } else {
+                    10.0 * d - (0.25 * core::f64::consts::PI * d * d - under(past))
+                };
+                let chamfer = 0.5 * d * d - past * past * if both { 1.0 } else { 0.5 };
+                for (kind, size, section, took) in [
+                    (
+                        "chamfer",
+                        Size::Chamfer(Chamfer::Equal(mm(d))),
+                        Section::Chord,
+                        chamfer,
+                    ),
+                    ("round", Size::Radius(mm(d)), Section::Circle, round),
+                ] {
+                    let asks = [BlendAsk {
+                        edges: vec![edge_at(&body, [0.0, 5.0, h])],
+                        size,
+                        section,
+                    }];
+                    let options = BlendOptions {
+                        edge_overflow: EdgeOverflow::RollPast,
+                        ..BlendOptions::default()
+                    };
+                    let s = Settings::new()
+                        .with_proofs(Proofs::Sample)
+                        .with_geometry_promotion_disabled(true);
+                    let made = with_cx(&s, |cx| {
+                        let b = blend_with(&body, &asks, &options, cx)
+                            .map_err(|e| format!("{e:.200}"))?;
+                        let clean = scx_check::check(&b.done.body, cx, Scope::Full);
+                        Ok::<_, String>((vol(&body) - vol(&b.done.body), clean.unwrap().is_clean()))
+                    });
+                    let want = 10.0 * took;
+                    if !matches!(made, Ok((got, true)) if (got - want).abs() < 2e-6) {
+                        wrong.push(format!(
+                            "{w} by {h}, {side}, {kind} {d}: {made:?}, not {want}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

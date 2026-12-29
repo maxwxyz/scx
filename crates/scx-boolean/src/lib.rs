@@ -61,6 +61,7 @@ mod corner_crossing;
 mod covered;
 mod crescent;
 pub mod curve_sweep;
+mod enclosed;
 mod error;
 mod faceface;
 mod filled;
@@ -99,9 +100,11 @@ mod points;
 mod pole_join;
 mod proof;
 mod quadric;
+mod read_touch;
 mod reading;
 mod rejoin;
 mod removed;
+mod returning;
 mod rim_crossings;
 mod rim_touch;
 mod sampled;
@@ -115,6 +118,7 @@ mod strip_crossing;
 mod tangent_along;
 mod tangent_ball;
 mod tangent_wall;
+mod three_spindles;
 mod together;
 mod trim;
 mod trim_dropped;
@@ -129,11 +133,11 @@ pub use analytics::{
 };
 pub use boolean::{
     BooleanOp, Failed, NoItems, boolean, boolean_marked, boolean_proved, boolean_with, combine,
-    combine_with, manifold,
+    combine_with, manifold, uncontacted,
 };
 pub use cells::{Faces, Membership, Rule};
 pub use error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported, NurbsSite};
-pub use given::{Fact, Incidences, Standing, boolean_given};
+pub use given::{Fact, Incidences, Standing, boolean_given, boolean_given_with};
 pub use imprint_curves::{Cut, CutRefusal, CutRegion, CutUnsupported, Imprinted, imprint_curves};
 pub use imprint_op::{Imprint, imprint};
 pub use interference::{

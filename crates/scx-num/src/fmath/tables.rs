@@ -6,6 +6,73 @@
 //!
 //! Written as bit patterns so the values are exact and no literal is re-parsed.
 
+/// `2^(i/4096)` for `i` in `0..64`, as (high, low) pairs (`T1` of Fushimi's `exp`).
+pub(super) const EXP2_I: [(f64, f64); 64] = [
+    (f64::from_bits(0x3ff0000000000000), f64::from_bits(0x0000000000000000)),
+    (f64::from_bits(0x3ff000b175effdc7), f64::from_bits(0x3c9ae8e38c59c72a)),
+    (f64::from_bits(0x3ff00162f3904052), f64::from_bits(0xbc57b5d0d58ea8f4)),
+    (f64::from_bits(0x3ff0021478e11ce6), f64::from_bits(0x3c94115cb6b16a8e)),
+    (f64::from_bits(0x3ff002c605e2e8cf), f64::from_bits(0xbc8d7c96f201bb2f)),
+    (f64::from_bits(0x3ff003779a95f959), f64::from_bits(0x3c984711d4c35e9f)),
+    (f64::from_bits(0x3ff0042936faa3d8), f64::from_bits(0xbc80484245243777)),
+    (f64::from_bits(0x3ff004dadb113da0), f64::from_bits(0xbc94b237da2025f9)),
+    (f64::from_bits(0x3ff0058c86da1c0a), f64::from_bits(0xbc75e00e62d6b30d)),
+    (f64::from_bits(0x3ff0063e3a559473), f64::from_bits(0x3c9a1d6cedbb9481)),
+    (f64::from_bits(0x3ff006eff583fc3d), f64::from_bits(0xbc94acf197a00142)),
+    (f64::from_bits(0x3ff007a1b865a8ca), f64::from_bits(0xbc6eaf2ea42391a5)),
+    (f64::from_bits(0x3ff0085382faef83), f64::from_bits(0x3c7da93f90835f75)),
+    (f64::from_bits(0x3ff00905554425d4), f64::from_bits(0xbc86a79084ab093c)),
+    (f64::from_bits(0x3ff009b72f41a12b), f64::from_bits(0x3c986364f8fbe8f8)),
+    (f64::from_bits(0x3ff00a6910f3b6fd), f64::from_bits(0xbc882e8e14e3110e)),
+    (f64::from_bits(0x3ff00b1afa5abcbf), f64::from_bits(0xbc84f6b2a7609f71)),
+    (f64::from_bits(0x3ff00bcceb7707ec), f64::from_bits(0xbc7e1a258ea8f71b)),
+    (f64::from_bits(0x3ff00c7ee448ee02), f64::from_bits(0x3c74362ca5bc26f1)),
+    (f64::from_bits(0x3ff00d30e4d0c483), f64::from_bits(0x3c9095a56c919d02)),
+    (f64::from_bits(0x3ff00de2ed0ee0f5), f64::from_bits(0xbc6406ac4e81a645)),
+    (f64::from_bits(0x3ff00e94fd0398e0), f64::from_bits(0x3c9b5a6902767e09)),
+    (f64::from_bits(0x3ff00f4714af41d3), f64::from_bits(0xbc991b2060859321)),
+    (f64::from_bits(0x3ff00ff93412315c), f64::from_bits(0x3c8427068ab22306)),
+    (f64::from_bits(0x3ff010ab5b2cbd11), f64::from_bits(0x3c9c1d0660524e08)),
+    (f64::from_bits(0x3ff0115d89ff3a8b), f64::from_bits(0xbc9e7bdfb3204be8)),
+    (f64::from_bits(0x3ff0120fc089ff63), f64::from_bits(0x3c8843aa8b9cbbc6)),
+    (f64::from_bits(0x3ff012c1fecd613b), f64::from_bits(0xbc734104ee7edae9)),
+    (f64::from_bits(0x3ff0137444c9b5b5), f64::from_bits(0xbc72b6aeb6176892)),
+    (f64::from_bits(0x3ff01426927f5278), f64::from_bits(0x3c7a8cd33b8a1bb3)),
+    (f64::from_bits(0x3ff014d8e7ee8d2f), f64::from_bits(0x3c72edc08e5da99a)),
+    (f64::from_bits(0x3ff0158b4517bb88), f64::from_bits(0x3c857ba2dc7e0c73)),
+    (f64::from_bits(0x3ff0163da9fb3335), f64::from_bits(0x3c9b61299ab8cdb7)),
+    (f64::from_bits(0x3ff016f0169949ed), f64::from_bits(0xbc990565902c5f44)),
+    (f64::from_bits(0x3ff017a28af25567), f64::from_bits(0x3c870fc41c5c2d53)),
+    (f64::from_bits(0x3ff018550706ab62), f64::from_bits(0x3c94b9a6e145d76c)),
+    (f64::from_bits(0x3ff019078ad6a19f), f64::from_bits(0xbc7008eff5142bf9)),
+    (f64::from_bits(0x3ff019ba16628de2), f64::from_bits(0xbc977669f033c7de)),
+    (f64::from_bits(0x3ff01a6ca9aac5f3), f64::from_bits(0xbc909bb78eeead0a)),
+    (f64::from_bits(0x3ff01b1f44af9f9e), f64::from_bits(0x3c9371231477ece5)),
+    (f64::from_bits(0x3ff01bd1e77170b4), f64::from_bits(0x3c75e7626621eb5b)),
+    (f64::from_bits(0x3ff01c8491f08f08), f64::from_bits(0xbc9bc72b100828a5)),
+    (f64::from_bits(0x3ff01d37442d5070), f64::from_bits(0xbc6ce39cbbab8bbe)),
+    (f64::from_bits(0x3ff01de9fe280ac8), f64::from_bits(0x3c816996709da2e2)),
+    (f64::from_bits(0x3ff01e9cbfe113ef), f64::from_bits(0xbc8c11f5239bf535)),
+    (f64::from_bits(0x3ff01f4f8958c1c6), f64::from_bits(0x3c8e1d4eb5edc6b3)),
+    (f64::from_bits(0x3ff020025a8f6a35), f64::from_bits(0xbc9afb99946ee3f0)),
+    (f64::from_bits(0x3ff020b533856324), f64::from_bits(0xbc98f06d8a148a32)),
+    (f64::from_bits(0x3ff02168143b0281), f64::from_bits(0xbc82bf310fc54eb6)),
+    (f64::from_bits(0x3ff0221afcb09e3e), f64::from_bits(0xbc9c95a035eb4175)),
+    (f64::from_bits(0x3ff022cdece68c4f), f64::from_bits(0xbc9491793e46834d)),
+    (f64::from_bits(0x3ff02380e4dd22ad), f64::from_bits(0xbc73e8d0d9c49091)),
+    (f64::from_bits(0x3ff02433e494b755), f64::from_bits(0xbc9314aa16278aa3)),
+    (f64::from_bits(0x3ff024e6ec0da046), f64::from_bits(0x3c848daf888e9651)),
+    (f64::from_bits(0x3ff02599fb483385), f64::from_bits(0x3c856dc8046821f4)),
+    (f64::from_bits(0x3ff0264d1244c719), f64::from_bits(0x3c945b42356b9d47)),
+    (f64::from_bits(0x3ff027003103b10e), f64::from_bits(0xbc7082ef51b61d7e)),
+    (f64::from_bits(0x3ff027b357854772), f64::from_bits(0x3c72106ed0920a34)),
+    (f64::from_bits(0x3ff0286685c9e059), f64::from_bits(0xbc9fd4cf26ea5d0f)),
+    (f64::from_bits(0x3ff02919bbd1d1d8), f64::from_bits(0xbc909f8775e78084)),
+    (f64::from_bits(0x3ff029ccf99d720a), f64::from_bits(0x3c564cbba902ca27)),
+    (f64::from_bits(0x3ff02a803f2d170d), f64::from_bits(0x3c94383ef231d207)),
+    (f64::from_bits(0x3ff02b338c811703), f64::from_bits(0x3c94a47a505b3a47)),
+    (f64::from_bits(0x3ff02be6e199c811), f64::from_bits(0x3c9e47120223467f)),
+];
 /// `2^(j/128)` for `j` in `0..128`, as (high, low) pairs.
 pub(super) const EXP2_J: [(f64, f64); 128] = [
     (f64::from_bits(0x3ff0000000000000), f64::from_bits(0x0000000000000000)),
@@ -143,8 +210,6 @@ pub(super) const LN2_128_HI: f64 = f64::from_bits(0x3f762e42fef80000);
 pub(super) const LN2_128_LO: f64 = f64::from_bits(0x3d41cf79abc9e3b4);
 /// `128/ln(2)`.
 pub(super) const INV_LN2_128: f64 = f64::from_bits(0x40671547652b82fe);
-/// `ln(2)` as (high, low).
-pub(super) const LN2: (f64, f64) = (f64::from_bits(0x3fe62e42fefa39ef), f64::from_bits(0x3c7abc9e3b39803f));
 /// `ln(2)`, high part (42 bits, so `e * LN2_HI42` is exact for `|e| < 2^11`).
 pub(super) const LN2_HI42: f64 = f64::from_bits(0x3fe62e42fefa3800);
 /// `ln(2) - LN2_HI42`.
@@ -459,10 +524,6 @@ pub(super) const TWO_OVER_PI: [u64; 21] = [
     0x56033046fc7b6bab,
     0xf0cfbc209af4361d,
 ];
-/// `2^(1/3)`, `2^(2/3)` as (high, low).
-pub(super) const CBRT2: (f64, f64) = (f64::from_bits(0x3ff428a2f98d728b), f64::from_bits(0xbc7ddc22548ea41e));
-/// `2^(2/3)` as (high, low).
-pub(super) const CBRT4: (f64, f64) = (f64::from_bits(0x3ff965fea53d6e3d), f64::from_bits(0xbc9f53e999952f09));
 
 // The accurate phase's constants (`big`, `accurate`), by the same methods at 1200 digits,
 // truncated rather than rounded.
@@ -652,33 +713,33 @@ pub(super) const LN_GAMMA_2: [(f64, f64); 9] = [
     (f64::from_bits(0x3f40b36af86396e9), f64::from_bits(0xbbe0698d6c892967)),
     (f64::from_bits(0xbf2d3fd4c76d2fc8), f64::from_bits(0x3bbc7c55cfccbb83)),
 ];
-/// `b_9` to `b_33` of [`LN_GAMMA_2`].
-pub(super) const LN_GAMMA_2_TAIL: [f64; 25] = [
-    f64::from_bits(0x3f1a127b0f17d65a),
-    f64::from_bits(0xbf078de5bd7c81ef),
-    f64::from_bits(0x3ef580dcee66eb02),
-    f64::from_bits(0xbee3cbc963ce2243),
-    f64::from_bits(0x3ed2597a39f34aac),
-    f64::from_bits(0xbec11b2eb7679541),
-    f64::from_bits(0x3eb0064cdeb22f0f),
-    f64::from_bits(0xbe9e2600d93cfd2f),
-    f64::from_bits(0x3e8c76bbb3f07a4d),
-    f64::from_bits(0xbe7af5a6cbbf8a97),
-    f64::from_bits(0x3e699b93c2070b0f),
-    f64::from_bits(0xbe5862c734df3eac),
-    f64::from_bits(0x3e47469daccfadcd),
-    f64::from_bits(0xbe36434a8447aead),
-    f64::from_bits(0x3e2555a877ffd2c3),
-    f64::from_bits(0xbe147b1679258d0e),
-    f64::from_bits(0x3e03b15d2b2fc10c),
-    f64::from_bits(0xbdf2f69a9fabe3e0),
-    f64::from_bits(0x3de24932a337434c),
-    f64::from_bits(0xbdd1a7c26ec2523c),
-    f64::from_bits(0x3dc11116e693ed98),
-    f64::from_bits(0xbdb08424cbc543d8),
-    f64::from_bits(0x3da000026e3f644f),
-    f64::from_bits(0xbd8f07c514fc9f0a),
-    f64::from_bits(0x3d7e1e2026aafcd8),
+/// The bits of `b_9` to `b_33` of [`LN_GAMMA_2`].
+pub(super) const LN_GAMMA_2_TAIL: [u64; 25] = [
+    0x3f1a127b0f17d65a,
+    0xbf078de5bd7c81ef,
+    0x3ef580dcee66eb02,
+    0xbee3cbc963ce2243,
+    0x3ed2597a39f34aac,
+    0xbec11b2eb7679541,
+    0x3eb0064cdeb22f0f,
+    0xbe9e2600d93cfd2f,
+    0x3e8c76bbb3f07a4d,
+    0xbe7af5a6cbbf8a97,
+    0x3e699b93c2070b0f,
+    0xbe5862c734df3eac,
+    0x3e47469daccfadcd,
+    0xbe36434a8447aead,
+    0x3e2555a877ffd2c3,
+    0xbe147b1679258d0e,
+    0x3e03b15d2b2fc10c,
+    0xbdf2f69a9fabe3e0,
+    0x3de24932a337434c,
+    0xbdd1a7c26ec2523c,
+    0x3dc11116e693ed98,
+    0xbdb08424cbc543d8,
+    0x3da000026e3f644f,
+    0xbd8f07c514fc9f0a,
+    0x3d7e1e2026aafcd8,
 ];
 /// `ln(2 pi)/2 - 1/2` as (high, low).
 pub(super) const HALF_LN_2PI_LESS_HALF: (f64, f64) = (f64::from_bits(0x3fdacfe390c97d69), f64::from_bits(0x3c73494bc9001442));

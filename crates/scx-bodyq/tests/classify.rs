@@ -13,8 +13,13 @@ use crate::common;
 use scx_bodyq::{BodyqError, BodyqRefusal, PointClass, classify_point};
 use scx_brep::{Brep, Document, Entity, FaceSide, RegionId, UvSide};
 use scx_num::budget::{Budget, Stop};
-use scx_num::vector3d::Point3;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_testkit::bodies::made::{block, cylinder};
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::csg::{Csg, FeatureKind, ProbeSpec, Side, box_points};
 
@@ -251,7 +256,7 @@ fn a_face_is_met_within_its_own_accuracy_not_its_edges_record() {
     let Some(g) = d.edge_mut(edge.id()) else {
         panic!("edge")
     };
-    let Some(acc) = scx_num::units::Accuracy::new(scx_num::units::Length::from_mm(1e-3)) else {
+    let Some(acc) = scx_num::units::Accuracy::new(Length::from_mm(1e-3)) else {
         panic!("accuracy")
     };
     g.accuracy = Some(std::sync::Arc::new(scx_num::cert::Recorded {
@@ -281,6 +286,109 @@ fn a_face_is_met_within_its_own_accuracy_not_its_edges_record() {
     );
 }
 
+/// A corner's record can reach a point that none of its incident curves' boxes reach.
+#[test]
+fn a_vertex_can_reach_past_the_boxes_of_its_edges() {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::{Accuracy, Length};
+    use std::sync::Arc;
+
+    let cube = common::unit_cube();
+    let corner = cube
+        .vertices()
+        .find(|v| v.point() == pt([0.; 3]))
+        .unwrap()
+        .id();
+    let mut draft = cube.edit();
+    draft.vertex_mut(corner).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(4. * C)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let (body, _) = draft.finish(&Document::default()).unwrap();
+    let p = [-2. * C; 3];
+    assert!(
+        body.edges()
+            .all(|e| !e.bounding_box().unwrap().contains_point(pt(p), 0.))
+    );
+    let vertex = Entity::Vertex(corner);
+    assert_eq!(class(&body, p), PointClass::On(vertex));
+    assert_eq!(
+        scx_bodyq::edge_or_vertex_at(&body, pt(p), &mut Budget::new(0), &Stop::new()),
+        Ok(Some(vertex))
+    );
+    for shell in body.shells() {
+        assert_eq!(
+            scx_bodyq::shell_side(
+                &body,
+                shell.id(),
+                pt(p),
+                &mut Budget::unlimited(),
+                &Stop::new()
+            ),
+            Ok(None)
+        );
+    }
+    assert_eq!(
+        class(&body, [-4.5 * C, p[1], p[2]]),
+        PointClass::In(RegionId::OUTSIDE)
+    );
+    // A stretch or a piece that passes there is where its own points are: never on the vertex.
+    for (p, want) in [
+        ([-2. * C; 3], PointClass::In(RegionId::OUTSIDE)),
+        (
+            [2. * C; 3],
+            PointClass::In(body.regions().find(|r| r.is_solid()).unwrap().id()),
+        ),
+        ([2. * C, 2. * C, 0.], class(&cube, [2. * C, 2. * C, 0.])),
+        ([3. * C, 0., 0.], class(&cube, [3. * C, 0., 0.])),
+    ] {
+        let got = scx_bodyq::classify_witness_under(
+            &body,
+            pt(p),
+            scx_num::cert::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(got, Ok(want), "{p:?}");
+        assert_eq!(class(&body, p), PointClass::On(vertex), "{p:?}");
+    }
+}
+
+/// Where the records of several corners reach a point, the lowest id wins, whichever edge holds
+/// it, and a corner wins over the face the point lies on. The four corners of a unit cube's
+/// bottom record 0.6: each reaches the bottom's middle, which no edge's box holds; then one after
+/// another, from the lowest id, records 0.4 and falls short of it.
+#[test]
+fn the_lowest_of_the_corners_that_reach_a_point_wins() {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::{Accuracy, Length};
+    use std::sync::Arc;
+
+    let cube = common::unit_cube();
+    let bottom: Vec<_> = cube
+        .vertices()
+        .filter(|v| v.point().z == 0.)
+        .map(scx_brep::Vertex::id)
+        .collect();
+    assert_eq!(bottom.len(), 4);
+    let mut records = [0.6; 4];
+    for best in 0..bottom.len() {
+        let mut draft = cube.edit();
+        for (&id, mm) in bottom.iter().zip(records) {
+            draft.vertex_mut(id).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+                basis: Basis::Measured,
+            }));
+        }
+        let (body, _) = draft.finish(&Document::default()).unwrap();
+        assert_eq!(
+            class(&body, [0.5, 0.5, 0.]),
+            PointClass::On(Entity::Vertex(bottom[best]))
+        );
+        records[best] = 0.4;
+    }
+}
+
 /// A point off a corner by up to a coincidence along each axis at once is on its vertex, as
 /// the pin's boundary solve takes it (its vertex box grown by the zone, `vertex-box-band` in
 /// docs/12): `0.7` coincidence along every axis is `1.21` away. Past the band on one axis it
@@ -288,11 +396,8 @@ fn a_face_is_met_within_its_own_accuracy_not_its_edges_record() {
 /// (points 16 and 17) asks this of a tube's outer and inner corners.
 #[test]
 fn a_point_within_the_zone_of_a_corner_along_each_axis_is_on_its_vertex() {
-    use scx_num::frame::Frame;
-    use scx_num::units::Length;
     let mm = Length::from_mm(10.0);
-    let made = scx_testkit::bodies::made::block(&Frame::WORLD, [mm, mm, mm], &Document::default())
-        .unwrap();
+    let made = block(&Frame::WORLD, [mm, mm, mm], &Document::default()).unwrap();
     let body = &made.body;
     let off = 0.7 * C;
     for corner in [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0], [10.0, 0.0, 0.0]] {
@@ -311,4 +416,54 @@ fn a_point_within_the_zone_of_a_corner_along_each_axis_is_on_its_vertex() {
     let mut p = [-off, -off, -off];
     p[0] = -1.2 * C;
     assert_eq!(class(body, p), PointClass::In(RegionId::OUTSIDE));
+}
+
+/// The body turned by `map`, its accuracies the turn's.
+fn turned(body: &Brep, map: &Affine) -> Brep {
+    let doc = Document::default();
+    let mut d = body.edit();
+    d.transform(map, &doc).unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+/// A point above a turned rod's flat top is outside, though a ray from it along x passes the
+/// rim within tolerance (solidcore's #36483 read it as inside). The rod has radius 2 and height
+/// 1 and is turned 1.1 about (2, -1, 3). In its own frame the ray runs along `d`, x turned
+/// back, falling by 0.004 a unit; each point is 3.5 back along `d` from a point `over` above
+/// the rim where `d` leaves the wall radially, so it is `over + 3.5 |d.z|` above the top.
+#[test]
+fn a_point_above_a_turned_top_is_outside_though_its_ray_passes_the_rim() {
+    let turn = |angle| Affine::rotation(Point3::ORIGIN, Vec3::new(2.0, -1.0, 3.0), angle).unwrap();
+    let (there, back) = (turn(1.1), turn(-1.1));
+    let d = back.apply_vec(Vec3::X);
+    assert!(d.z < -0.004 && d.z > -0.0041, "{d:?}");
+    let k = 2.0 / fmath::hypot(d.x, d.y);
+    let mm = Length::from_mm;
+    let rod = cylinder(&Frame::WORLD, mm(2.0), mm(1.0), &Document::default()).unwrap();
+    let rod = turned(&rod.body, &there);
+    for over in [5e-6, 1.2e-5, 1.8e-5, 1e-3] {
+        let p = Point3::new(k * d.x, k * d.y, 1.0 + over) - d * 3.5;
+        let p = there.apply(p);
+        let got = class(&rod, [p.x, p.y, p.z]);
+        assert_eq!(got, PointClass::In(RegionId::OUTSIDE), "{over}");
+    }
+}
+
+/// A point under a block's lowest edge is outside, though a ray from it along x passes that
+/// edge within tolerance. The block, 16 x 14 x 9, is turned 0.35 about y, so its edge at
+/// x = 8, z = -4.5 is its lowest line; each point lies `under` that line, `before` it.
+#[test]
+fn a_point_below_a_turned_block_is_outside_though_its_ray_passes_an_edge() {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::Y, 0.35).unwrap();
+    let low = turn.apply(Point3::new(8.0, 1.25, -4.5));
+    let at = Frame::new(Point3::new(-8.0, -7.0, -4.5), Vec3::Z, Vec3::X).unwrap();
+    let size = [16.0, 14.0, 9.0].map(Length::from_mm);
+    let slab = block(&at, size, &Document::default()).unwrap();
+    let slab = turned(&slab.body, &turn);
+    for before in [0.7, 24.0] {
+        for under in [5e-6, 1.1e-5, 1.7e-5, 1e-3] {
+            let got = class(&slab, [low.x - before, low.y, low.z - under]);
+            assert_eq!(got, PointClass::In(RegionId::OUTSIDE), "{under} {before}");
+        }
+    }
 }

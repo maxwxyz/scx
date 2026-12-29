@@ -23,11 +23,13 @@ use scx_blend::{
 };
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_boolean::BooleanOp;
-use scx_brep::op::Outcome;
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::frame::Sense;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -39,10 +41,10 @@ use crate::sc::b3::{
 };
 
 /// Radii of the walls, distance of their axes, ball in front and behind.
-type Gap = ([f64; 2], f64, [f64; 2]);
+pub type Gap = ([f64; 2], f64, [f64; 2]);
 
 /// The issue's gap, whose section measures 124.965457 square mm.
-const STD: Gap = ([15.0, 15.0], 40.0, [10.0, 10.0]);
+pub const STD: Gap = ([15.0, 15.0], 40.0, [10.0, 10.0]);
 /// Two other gaps, one of unequal rounds and one of unequal walls.
 const OTHERS: [Gap; 2] = [
     ([15.0, 15.0], 40.0, [10.0, 8.0]),
@@ -50,7 +52,7 @@ const OTHERS: [Gap; 2] = [
 ];
 
 /// The nodes and weights of Gauss's rule of five points on `[0, 1]`, over eight equal parts.
-pub(crate) fn nodes() -> Vec<[f64; 2]> {
+pub fn nodes() -> Vec<[f64; 2]> {
     let (a, b) = (
         (5.0 - 2.0 * (10.0_f64 / 7.0).sqrt()).sqrt() / 3.0,
         (5.0 + 2.0 * (10.0_f64 / 7.0).sqrt()).sqrt() / 3.0,
@@ -67,7 +69,7 @@ pub(crate) fn nodes() -> Vec<[f64; 2]> {
 
 /// `f` added up over the filling's section, the first wall's axis at the origin and the
 /// second's at `(d, 0)`.
-fn over_section(([a, b], d, balls): Gap, f: impl Fn(f64, f64) -> f64) -> f64 {
+pub fn over_section(([a, b], d, balls): Gap, f: impl Fn(f64, f64) -> f64) -> f64 {
     let nodes = nodes();
     let twice = |g: &dyn Fn(f64, f64) -> f64| -> f64 {
         nodes
@@ -99,13 +101,13 @@ fn over_section(([a, b], d, balls): Gap, f: impl Fn(f64, f64) -> f64) -> f64 {
     sum
 }
 
-fn area(g: Gap) -> f64 {
+pub fn area(g: Gap) -> f64 {
     over_section(g, |_, _| 1.0)
 }
 
 /// A post of radius `r` over `z` about the vertical line through `(x, 0)`, its seam turned
 /// `seam` past the x axis.
-pub(crate) fn post(x: f64, r: f64, [lo, hi]: [f64; 2], seam: f64) -> Brep {
+pub fn post(x: f64, r: f64, [lo, hi]: [f64; 2], seam: f64) -> Brep {
     let way = Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0);
     let f = frame(p3(x, 0.0, lo), Vec3::new(0.0, 0.0, 1.0), way);
     with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(hi - lo), cx))
@@ -114,17 +116,17 @@ pub(crate) fn post(x: f64, r: f64, [lo, hi]: [f64; 2], seam: f64) -> Brep {
 }
 
 /// The two posts of a gap over `z`, their seams on the far sides.
-fn posts(([a, b], d, _): Gap, z: [f64; 2]) -> [Brep; 2] {
+pub fn posts(([a, b], d, _): Gap, z: [f64; 2]) -> [Brep; 2] {
     [post(0.0, a, z, PI), post(d, b, z, 0.0)]
 }
 
 /// A plate with its top at z = 0.
-pub(crate) fn plate() -> Brep {
+pub fn plate() -> Brep {
     block([-60.0, -60.0, -10.0], [100.0, 60.0, 0.0])
 }
 
 /// The posts on the plate.
-fn stood([a, b]: &[Brep; 2]) -> Brep {
+pub fn stood([a, b]: &[Brep; 2]) -> Brep {
     union(&union(&plate(), a), b)
 }
 
@@ -145,7 +147,7 @@ fn bowed(([a, b], d, _): Gap, [one, two]: &[Brep; 2]) -> Brep {
 }
 
 /// What lies above the plane `z = at + slope . (x, y)`, or below it.
-pub(crate) fn beyond(at: f64, [sx, sy]: [f64; 2], above: bool) -> Brep {
+pub fn beyond(at: f64, [sx, sy]: [f64; 2], above: bool) -> Brep {
     let up = if above { 1.0 } else { -1.0 };
     let z = Vec3::new(-sx * up, -sy * up, up);
     let f = frame(p3(0.0, 0.0, at), z, Vec3::new(0.0, up, sy * up));
@@ -154,7 +156,7 @@ pub(crate) fn beyond(at: f64, [sx, sy]: [f64; 2], above: bool) -> Brep {
     extrude_on(&f, square, Vec::new(), 0.0, 200.0)
 }
 
-pub(crate) fn ball(at: [f64; 3], r: f64, pole: [f64; 3]) -> Brep {
+pub fn ball(at: [f64; 3], r: f64, pole: [f64; 3]) -> Brep {
     let z = Vec3::new(pole[0], pole[1], pole[2]);
     let x = if pole[0].abs() < 0.5 {
         Vec3::new(1.0, 0.0, 0.0)
@@ -165,12 +167,12 @@ pub(crate) fn ball(at: [f64; 3], r: f64, pole: [f64; 3]) -> Brep {
     with_cx(|cx| scx_make::sphere(&f, mm(r), cx)).unwrap().body
 }
 
-pub(crate) fn common(a: &Brep, b: &Brep) -> Brep {
+pub fn common(a: &Brep, b: &Brep) -> Brep {
     op(a, b, BooleanOp::Intersect)
 }
 
 /// The cylinder faces of radius `r` whose axis runs through `p`.
-pub(crate) fn walls(b: &Brep, p: Point3, r: f64) -> Vec<FaceId> {
+pub fn walls(b: &Brep, p: Point3, r: f64) -> Vec<FaceId> {
     b.faces()
         .filter(|f| {
             let Surface::Cylinder(c) = f.surface() else {
@@ -183,12 +185,12 @@ pub(crate) fn walls(b: &Brep, p: Point3, r: f64) -> Vec<FaceId> {
         .collect()
 }
 
-fn sides(b: &Brep, ([r, s], d, _): Gap) -> [Vec<FaceId>; 2] {
+pub fn sides(b: &Brep, ([r, s], d, _): Gap) -> [Vec<FaceId>; 2] {
     [walls(b, p3(0.0, 0.0, 0.0), r), walls(b, p3(d, 0.0, 0.0), s)]
 }
 
 /// The asks for the gap's rounds, each by a point on its side.
-fn asks(b: &Brep, g: Gap) -> Vec<BetweenAsk> {
+pub fn asks(b: &Brep, g: Gap) -> Vec<BetweenAsk> {
     let near = |i: usize, y: f64| BetweenAsk {
         sides: sides(b, g),
         size: Size::Radius(mm(g.2[i])),
@@ -198,12 +200,19 @@ fn asks(b: &Brep, g: Gap) -> Vec<BetweenAsk> {
     vec![near(0, 5.0), near(1, -5.0)]
 }
 
-pub(crate) fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
+pub fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
     with_cx(|cx| blend_between(b, asks, cx))
 }
 
+fn run_in(b: &Brep, asks: &[BetweenAsk], proofs: Proofs) -> Result<BlendedBetween, BetweenError> {
+    let settings = Settings::new().with_proofs(proofs);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_between(b, asks, &mut cx)
+}
+
 /// The refusal of `asks` on `b`, which is left as it was.
-pub(crate) fn refused(b: &Brep, asks: &[BetweenAsk], what: &str) -> BetweenError {
+pub fn refused(b: &Brep, asks: &[BetweenAsk], what: &str) -> BetweenError {
     let before = scx_record::write_text(b).unwrap();
     let e = match run(b, asks) {
         Err(e) => e,
@@ -215,7 +224,7 @@ pub(crate) fn refused(b: &Brep, asks: &[BetweenAsk], what: &str) -> BetweenError
 
 /// The round `m` is one face, a cylinder of the ball's radius, tangent to a wall of each side
 /// along a whole edge that runs along the axes.
-pub(crate) fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
+pub fn tangent_to_both(b: &Brep, m: &MadeBetween, r: f64, what: &str) {
     let face = b.face(m.face()).unwrap();
     let Surface::Cylinder(c) = face.surface() else {
         panic!("{what}: {:?}", face.surface());
@@ -245,7 +254,7 @@ fn built(b: &Brep, g: Gap, added: f64, rel: f64, what: &str) -> BlendedBetween {
     built_by(b, &asks(b, g), g, added, rel, what)
 }
 
-fn built_by(
+pub fn built_by(
     b: &Brep,
     asks: &[BetweenAsk],
     g: Gap,
@@ -265,7 +274,7 @@ fn built_by(
 }
 
 /// `b` moved by `map`, its entities under their names.
-pub(crate) fn moved(b: &Brep, map: &Affine) -> Brep {
+pub fn moved(b: &Brep, map: &Affine) -> Brep {
     let (doc, mut draft) = (Document::default(), b.clone().into_draft());
     draft.transform(map, &doc).unwrap();
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0
@@ -520,7 +529,7 @@ fn seams_anywhere() {
 }
 
 /// The height of the ball of radius `r` about `at` over `(x, y)`: its upper half or its lower.
-pub(crate) fn on_ball(at: [f64; 3], r: f64, upper: bool) -> impl Fn(f64, f64) -> f64 {
+pub fn on_ball(at: [f64; 3], r: f64, upper: bool) -> impl Fn(f64, f64) -> f64 {
     move |x, y| {
         let h = (r * r - fmath::powi(x - at[0], 2) - fmath::powi(y - at[1], 2)).sqrt();
         at[2] + if upper { h } else { -h }
@@ -544,6 +553,42 @@ fn tops_on_a_ball() {
         assert_eq!(faces(out.body()), faces(&b) + 2 - 1, "{what}");
         if g == STD {
             assert!((added - 6_222.436).abs() < 2e-3, "{what}: {added}");
+        }
+    }
+}
+
+/// A ball and a cylinder across that end short of the walls' far sides, or of a box round both
+/// walls alone: they close the gap where they cover it.
+#[test]
+fn tops_on_a_ball_or_cylinder_no_wider_than_the_gap_needs() {
+    for (g, r) in [
+        (STD, 36.0),
+        (STD, 30.0),
+        (OTHERS[0], 36.0),
+        (OTHERS[1], 32.0),
+    ] {
+        let x = g.1 / 2.0;
+        let ball = ball([x, 0.0, 0.0], r, [0.0, 0.0, 1.0]);
+        let f = frame(
+            p3(x, -80.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let bar = with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(160.0), cx))
+            .unwrap()
+            .body;
+        let over_bar = |at: f64, _: f64| (r * r - fmath::powi(at - x, 2)).sqrt();
+        for (what, tool, added) in [
+            (
+                "ball",
+                &ball,
+                over_section(g, on_ball([x, 0.0, 0.0], r, true)),
+            ),
+            ("cylinder", &bar, over_section(g, over_bar)),
+        ] {
+            let what = format!("{g:?} {what} {r}");
+            let b = stood(&posts(g, [-5.0, 80.0]).map(|p| common(&p, tool)));
+            built_by(&b, &asks(&b, g), g, added, 1e-8, &what);
         }
     }
 }
@@ -577,6 +622,44 @@ fn both_ends_on_one_ball() {
         let (top, bottom) = (on_ball(mid, 60.0, true), on_ball(mid, 60.0, false));
         let added = over_section(g, |x, y| top(x, y) - bottom(x, y));
         built_by(&b, &asks(&b, g), g, added, 1e-8, &what);
+    }
+}
+
+/// One ball about the first wall's axis ends both posts at both ends, so that the first wall has
+/// two square rims, and each belongs to the ball's own side it lies on. The filling stands from
+/// the lower side to the upper, whichever wall is named first and whichever way an axis runs,
+/// which turns the order the ends are met in.
+#[test]
+fn a_ball_about_one_axis_caps_both_ends() {
+    // about the first wall's axis or the second's, and which way each axis runs
+    for (g, second, [up_a, up_b]) in [
+        (STD, false, [true, true]),
+        (STD, true, [false, false]),
+        (OTHERS[0], true, [true, false]),
+        (OTHERS[1], false, [false, true]),
+    ] {
+        let ([a, b], d, _) = g;
+        let what = format!("{g:?}, about the second {second}, axes {up_a} {up_b}");
+        let post = |x: f64, r: f64, up: bool| {
+            let (from, way) = if up { (-80.0, 1.0) } else { (80.0, -1.0) };
+            cylinder([x, 0.0, from], [0.0, 0.0, way], r, 160.0)
+        };
+        let mid = [if second { d } else { 0.0 }, 0.0, 0.0];
+        let pole = if second {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let two = [post(0.0, a, up_a), post(d, b, up_b)];
+        let body = bowed(g, &two.map(|p| common(&p, &ball(mid, 60.0, pole))));
+        let (top, bottom) = (on_ball(mid, 60.0, true), on_ball(mid, 60.0, false));
+        let added = over_section(g, |x, y| top(x, y) - bottom(x, y));
+        let mut asked = asks(&body, g);
+        built_by(&body, &asked, g, added, 1e-8, &what);
+        for ask in &mut asked {
+            ask.sides.reverse();
+        }
+        built_by(&body, &asked, g, added, 1e-8, &format!("{what}, swapped"));
     }
 }
 
@@ -617,23 +700,61 @@ fn turning(lo: f64, hi: f64, inside: impl Fn(f64) -> bool) -> f64 {
 /// Both tops on one cone, its apex over the gap.
 #[test]
 fn tops_on_a_cone() {
-    on_a_cone(STD, [20.0, 0.0, 45.0], [0.0, 0.0, -1.0]);
+    on_a_cone(STD, [20.0, 0.0, 45.0], [0.0, 0.0, -1.0], 5_358.346_905);
 }
 
 /// The cone leans, and stands beside the gap.
 #[test]
 fn tops_on_a_leaning_cone() {
-    on_a_cone(OTHERS[1], [60.0, 30.0, 60.0], [0.1, -0.2, -1.0]);
+    on_a_cone(
+        OTHERS[1],
+        [60.0, 30.0, 60.0],
+        [0.1, -0.2, -1.0],
+        3_884.969_237,
+    );
 }
 
 /// The cone stands about the first wall's own axis: its rim is square, and yet the cone is
 /// what both walls end on.
 #[test]
 fn tops_on_a_cone_about_one_axis() {
-    on_a_cone(OTHERS[1], [0.0, 0.0, 45.0], [0.0, 0.0, -1.0]);
+    on_a_cone(OTHERS[1], [0.0, 0.0, 45.0], [0.0, 0.0, -1.0], 3_615.278_891);
 }
 
-fn on_a_cone(g: Gap, apex: [f64; 3], axis: [f64; 3]) {
+/// `b` mirrored in the plane through both posts' axes, its cones reversed.
+pub fn front_to_back(b: &Brep) -> Brep {
+    let mirror = Affine::reflection(p3(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let b = moved(b, &mirror);
+    let mut cones = 0;
+    for f in b.faces() {
+        if let Surface::Cone(c) = f.surface() {
+            assert_eq!(c.sense(), Sense::Reversed);
+            cones += 1;
+        }
+    }
+    assert!(cones > 0, "nothing reversed");
+    b
+}
+
+/// The gap's rounds, of one size, on `b` mirrored front to back are those `out` has: proved and
+/// sampled, as many faces and the volume `added`.
+fn mirrored_alike(b: &Brep, out: &BlendedBetween, g: Gap, added: f64, what: &str) {
+    let b = front_to_back(b);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let what = format!("{what}, mirrored, {proofs:?}");
+        let twin = run_in(&b, &asks(&b, g), proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        full_clean(twin.body(), &what);
+        close(vol(twin.body()) - vol(&b), added, 1e-9, &what);
+        close(vol(twin.body()), vol(out.body()), 1e-12, &what);
+        assert_eq!(faces(twin.body()), faces(out.body()), "{what}");
+        for m in &twin.made {
+            tangent_to_both(twin.body(), m, g.2[m.ask()], &what);
+        }
+    }
+}
+
+/// `added` is worked out apart from this file, column by column to the cone.
+fn on_a_cone(g: Gap, apex: [f64; 3], axis: [f64; 3], added: f64) {
     let half = 65.0_f64.to_radians();
     {
         let what = format!("{g:?} a cone from {apex:?} along {axis:?}");
@@ -646,7 +767,9 @@ fn on_a_cone(g: Gap, apex: [f64; 3], axis: [f64; 3]) {
         };
         let top = |x: f64, y: f64| turning(-20.0, 80.0, |h| within(x, y, h));
         // the height has a corner at the apex: the sum converges slowly there
-        built_by(&b, &asks(&b, g), g, over_section(g, top), 2e-4, &what);
+        let out = built_by(&b, &asks(&b, g), g, over_section(g, top), 2e-4, &what);
+        close(vol(out.body()) - vol(&b), added, 1e-9, &what);
+        mirrored_alike(&b, &out, g, added, &what);
     }
 }
 
@@ -725,6 +848,16 @@ fn rounded_and_chamfered_rims() {
             let b = b.unwrap();
             let out = built(&b, g, over * area(g), 1e-9, &what);
             assert!(faces(out.body()) >= faces(&b) + 2, "{what}");
+            if what.contains("chamfered") {
+                // the height left between the rims times the section, 124.965457443 square mm or
+                // 101.458054111
+                let section = if g == STD {
+                    124.965_457_443
+                } else {
+                    101.458_054_111
+                };
+                mirrored_alike(&b, &out, g, over * section, &what);
+            }
             if g == STD && what.contains("four rounded") {
                 assert!((vol(out.body()) - vol(&b) - 3_249.101_894).abs() < 1e-6);
             }
@@ -753,18 +886,25 @@ fn ends_that_no_one_surface_closes_are_refused() {
         stood(&[union(&low, &top), b])
     };
     let foot = fillet(&stood(&posts(STD, [0.0, 30.0])), &[p3(0.0, 15.0, 0.0)], 2.0).unwrap();
+    // the filling would stop flat above the plate
+    let feet = [p3(0.0, 15.0, 0.0), p3(40.0, 15.0, 0.0)];
+    let spread = chamfer(&stood(&posts(STD, [0.0, 30.0])), &feet, 2.0).unwrap();
     for (what, b) in [
         ("two planes that cross", crossed),
         ("a slanting and a square end", level),
         ("a roof", roof),
         ("a ball over one boss alone", small),
         ("a rounded foot", foot),
+        ("chamfered feet, mirrored", front_to_back(&spread)),
+        ("chamfered feet", spread),
     ] {
         full_clean(&b, what);
         let e = refused(&b, &asks(&b, STD), what);
         let BetweenError::EndNotSquare { edge, face } = e else {
             panic!("{what}: {e:?}");
         };
+        let sampled = run_in(&b, &asks(&b, STD), Proofs::Sample).map(|out| vol(out.body()));
+        assert_eq!(sampled.unwrap_err(), e, "{what}");
         let fins = b.edge(edge).unwrap().fins();
         assert!(fins.map(|f| f.face).any(|f| f == face), "{what}");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{what}");

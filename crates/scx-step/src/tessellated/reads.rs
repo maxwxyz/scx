@@ -33,7 +33,7 @@ pub fn read(
     if listed.is_empty() {
         return Vec::new();
     }
-    Reads::new(ex, doc, stop).of(listed)
+    Reads::new(ex, doc, stop, &presentation(ex), None).of(listed)
 }
 
 /// The items of a file read so far, with one budget.
@@ -44,22 +44,29 @@ pub(crate) struct Reads<'a> {
     reader: Reader<'a>,
     /// The names of the layers each item is on, in the order of the layers.
     layers: BTreeMap<u64, Vec<Arc<str>>>,
-    invisible: BTreeSet<u64>,
+    invisible: &'a BTreeSet<u64>,
     /// Those kept, by entity id, each as it was listed.
     kept: BTreeMap<u64, (ListedMesh, ImportedMesh)>,
 }
 
 impl<'a> Reads<'a> {
-    pub(crate) fn new(ex: &'a Exchange, doc: &'a Document, stop: &'a Stop) -> Self {
+    pub(crate) fn new(
+        ex: &'a Exchange,
+        doc: &'a Document,
+        stop: &'a Stop,
+        look: &'a Presentation,
+        max_scan_points: Option<usize>,
+    ) -> Self {
         let Presentation {
             styles,
             layers,
             invisible,
-        } = presentation(ex);
+            ..
+        } = look;
         let mut on: BTreeMap<u64, Vec<Arc<str>>> = BTreeMap::new();
         for layer in layers {
-            let name: Arc<str> = layer.name.into();
-            for item in layer.items {
+            let name: Arc<str> = layer.name.as_str().into();
+            for &item in &layer.items {
                 if !ex.get(item).is_some_and(is_item) {
                     continue;
                 }
@@ -69,12 +76,12 @@ impl<'a> Reads<'a> {
                 }
             }
         }
-        let styles = styles.into_iter().map(|(id, s)| (id, Arc::new(s)));
+        let styles = styles.iter().map(|(&id, s)| (id, Arc::new(s.clone())));
         Self {
             ex,
             doc,
             stop,
-            reader: Reader::styled(ex, styles.collect()),
+            reader: Reader::styled(ex, styles.collect(), max_scan_points),
             layers: on,
             invisible,
             kept: BTreeMap::new(),
@@ -103,6 +110,7 @@ impl<'a> Reads<'a> {
             style: self.reader.style(&[Some(m.entity), link]),
             layers: self.layers.get(&m.entity).cloned().unwrap_or_default(),
             invisible: self.invisible.contains(&m.entity),
+            scanners: Arc::clone(&m.scanners),
             mesh,
         }
     }
@@ -143,7 +151,11 @@ impl<'a> Reads<'a> {
     /// Each of `listed`: as it was kept, else read now.
     pub(crate) fn of(mut self, listed: &[ListedMesh]) -> Vec<ImportedMesh> {
         let each = |m: &ListedMesh| match self.kept.remove(&m.entity) {
-            Some((_, read)) => read,
+            Some((_, mut read)) => {
+                // A holder can be read before the final list assigns its scanner records.
+                read.scanners = Arc::clone(&m.scanners);
+                read
+            }
             None => self.one(m),
         };
         listed.iter().map(each).collect()

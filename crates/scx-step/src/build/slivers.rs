@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
@@ -305,33 +306,22 @@ impl Left {
         self.at.insert(now, long);
     }
 
-    /// Whether the collapse of the edges `short`, their vertices made one as `parent` says,
+    /// Whether the collapse of the edges `short`, their vertices made one as `sets` says,
     /// leaves another edge of the body running from a vertex to itself; true as well where an
     /// edge's ends cannot be read. `ends` gives an edge's vertices as the joins have them, and
-    /// is asked of the edges at `parent`'s only: no other can come to run so.
+    /// is asked of the edges at `sets`' only: no other can come to run so.
     fn broken_by(
         &self,
         short: &BTreeSet<u64>,
-        parent: &BTreeMap<u64, u64>,
+        sets: &Sets<u64>,
         collapsed: &BTreeSet<u64>,
         mut ends: impl FnMut(u64) -> Option<[u64; 2]>,
     ) -> bool {
         self.unread
-            || (parent.keys().filter_map(|v| self.at.get(v)).flatten())
+            || (sets.keys().filter_map(|v| self.at.get(&v)).flatten())
                 .filter(|e| !short.contains(e) && !collapsed.contains(e))
-                .any(|&e| ends(e).is_none_or(|[a, z]| a != z && root(parent, a) == root(parent, z)))
+                .any(|&e| ends(e).is_none_or(|[a, z]| a != z && sets.root(a) == sets.root(z)))
     }
-}
-
-/// Union-find root of `v` in `parent` (a vertex not in it is its own).
-fn root(parent: &BTreeMap<u64, u64>, mut v: u64) -> u64 {
-    while let Some(&p) = parent.get(&v) {
-        if p == v {
-            break;
-        }
-        v = p;
-    }
-    v
 }
 
 impl Reading<'_> {
@@ -419,23 +409,27 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<(Curve, Extent1d)> {
-        let (curve, [s, t]) = self.edge_feet(edge, budget, stop)?;
+        let (curve, [s, t], _) = self.edge_feet(edge, budget, stop)?;
         Some((curve, Extent1d::new(s.min(t), s.max(t))?))
     }
 
-    /// [`Self::edge_span`]'s curve and the feet of its first and last point.
+    /// [`Self::edge_span`]'s curve, the feet of the edge's first and last point along it, and
+    /// whether the edge runs the curve's way.
     fn edge_feet(
         &mut self,
         edge: u64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Option<(Curve, [f64; 2])> {
+    ) -> Option<(Curve, [f64; 2], bool)> {
         let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
         let (a, z) = (p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?);
         let same = p.get(4)?.as_bool()?;
         let read = self.reader.curve(p.get(3)?.as_ref_id()?).ok()?;
         let (curve, _) = crate::geom::edge_curve(&read).ok()?;
         let [pa, pz] = [self.vertex_at(a)?, self.vertex_at(z)?];
+        let near = self.asm.allowance();
+        let run = crate::geom::trims::run(&read, &curve, [pa, pz], same, near, budget, stop);
+        let same = run.ok()?.same;
         let (from, to) = if same { (pa, pz) } else { (pz, pa) };
         let foot = |q: Point3, budget: &mut Budget| {
             curve
@@ -467,7 +461,7 @@ impl Reading<'_> {
                 return None;
             }
         }
-        Some((curve, [s, t]))
+        Some((curve, [s, t], same))
     }
 
     /// Whether `edge`, whose two `VERTEX_POINT`s are written at one point, is a line from that
@@ -476,7 +470,7 @@ impl Reading<'_> {
     /// excursion between samples), so its feet prove nothing.
     fn zero_length(&mut self, edge: u64, budget: &mut Budget, stop: &Stop) -> bool {
         self.edge_feet(edge, budget, stop)
-            .is_some_and(|(c, [s, t])| matches!(c, Curve::Line(_)) && s == t)
+            .is_some_and(|(c, [s, t], _)| matches!(c, Curve::Line(_)) && s == t)
     }
 
     /// How `face` collapses, where it is a sliver: one loop of edges, the long ones in pairs,
@@ -519,19 +513,18 @@ impl Reading<'_> {
             }
         }
         // The short edges' vertices, one class each.
-        let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut sets: Sets<u64> = Sets::default();
         let mut joined = Vec::new();
         for &e in &short {
             let [p, q] = self.ends_of(e)?;
-            let (rp, rq) = (root(&parent, p), root(&parent, q));
-            if rp != rq {
-                let (lo, hi) = (rp.min(rq), rp.max(rq));
-                parent.insert(hi, lo);
-                parent.entry(lo).or_insert(lo);
-                joined.push([lo, hi]);
+            let (rp, rq) = (sets.root(p), sets.root(q));
+            // An edge from a vertex to itself joins nothing, and its vertex stays out of the
+            // sets' keys: `broken_by` reads every edge at those.
+            if rp != rq && sets.join(p, q) {
+                joined.push([rp.min(rq), rp.max(rq)]);
             }
         }
-        let class = |v: u64| root(&parent, v);
+        let class = |v: u64| sets.root(v);
         // The long edges run in pairs between the same two vertices, once those are made one,
         // and not round to where they start: two edges to each pair of vertices, no more.
         let mut ends: Vec<([u64; 2], u64, usize)> = Vec::new();
@@ -606,7 +599,7 @@ impl Reading<'_> {
         let ends = |e: u64| self.ends_of(e);
         let collapsed = &self.joins.collapsed;
         let left = left.get_or_insert_with(|| Left::new(body, collapsed, ends));
-        if left.broken_by(&short_set, &parent, collapsed, ends) {
+        if left.broken_by(&short_set, &sets, collapsed, ends) {
             return None;
         }
         // The two long edges of a pair lie within the zone of each other, both ways: certified
@@ -677,8 +670,7 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<bool> {
-        let same = self.ex.get(a)?.record("EDGE_CURVE")?.get(4)?.as_bool()?;
-        let (curve, [s, t]) = self.edge_feet(a, budget, stop)?;
+        let (curve, [s, t], same) = self.edge_feet(a, budget, stop)?;
         // The curve runs from the edge's start to its end where `same`; the loop runs the
         // edge's way where `forward`, and its bound's where the bound's sense is true.
         let along = (same == forward) == *face.loop_senses.first()?;
@@ -688,6 +680,7 @@ impl Reading<'_> {
         let (basis, turned) = crate::geom::untrimmed(&read);
         let mut rec = crate::geom::Recognize {
             accuracy: scx_num::units::Accuracy::ZERO,
+            hull: None,
             budget,
             stop,
         };
@@ -704,7 +697,7 @@ impl Reading<'_> {
         } else {
             run.cross(*normal)
         };
-        let (cb, [sb, tb]) = self.edge_feet(b, budget, stop)?;
+        let (cb, [sb, tb], _) = self.edge_feet(b, budget, stop)?;
         let over = Extent1d::new(sb.min(tb), sb.max(tb))?;
         let q = match cb.invert_within(m, Some(&over), budget, stop).ok()? {
             scx_num::invert::Inversion::Inside(f) => cb.point(f.at),
@@ -858,8 +851,7 @@ impl Reading<'_> {
 
     /// The `EDGE_CURVE` as it runs ([`Run`]).
     fn run(&mut self, edge: u64, budget: &mut Budget, stop: &Stop) -> Option<Run> {
-        let same = self.ex.get(edge)?.record("EDGE_CURVE")?.get(4)?.as_bool()?;
-        let (curve, [s, t]) = self.edge_feet(edge, budget, stop)?;
+        let (curve, [s, t], same) = self.edge_feet(edge, budget, stop)?;
         Run::new(curve, [s, t], same)
     }
 
@@ -879,6 +871,7 @@ impl Reading<'_> {
         let (basis, _) = crate::geom::untrimmed(&read);
         let mut rec = crate::geom::Recognize {
             accuracy: scx_num::units::Accuracy::ZERO,
+            hull: None,
             budget,
             stop,
         };

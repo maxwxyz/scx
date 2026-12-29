@@ -6,21 +6,27 @@
 use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide, RegionId};
+use scx_bodyq::closest_to_point;
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, FaceSide, RegionId};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
 use scx_surface::{Cylinder, Surface};
 
-use super::BetweenError;
-use super::lid::{self, Ground, Leaves, Lid};
+use super::lid::{self, Ground, Leaves, Lid, Work};
 use super::section::Shape;
+use super::{BetweenError, LEAST_ZONES};
+use crate::asked_rail::{ivl_cross, ivl_dot, ivl_length};
 
 /// The share of the resolution two walls' axes may stray from parallel over their height, and
 /// the faces of one side from one cylinder: below it the walls are exact at the resolution.
-const STRAY: f64 = 1e-3;
+pub(super) const STRAY: f64 = 1e-3;
 
 /// The surface a wall's faces are on, as the first of them has it.
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +63,26 @@ impl Seat {
         self.origin + self.x * p.x + self.y * p.y + self.z * h
     }
 
+    /// Its directions, enclosed, each a unit and square to the others: `z` as it is stored, and
+    /// `x` where it is square to that. So lengths and heights read along them are true ones.
+    pub(super) fn axes(&self) -> [[Ivl; 3]; 3] {
+        let unit = |v: [Ivl; 3]| {
+            let long = ivl_length(&v);
+            v.map(|c| c / long)
+        };
+        let z = unit(enclosed(self.z));
+        let [a, b, c] = enclosed(self.x);
+        let lean = ivl_dot(&[a, b, c], &z);
+        let [i, j, k] = z;
+        let x = unit([a - i * lean, b - j * lean, c - k * lean]);
+        [x, ivl_cross(&z, &x), z]
+    }
+
+    /// The point at `p` of the seat's coordinates.
+    pub(super) fn place(&self, p: Vec3) -> Point3 {
+        self.at(Point2::new(p.x, p.y), p.z)
+    }
+
     /// The height of `p` along the axes.
     pub(super) fn height(&self, p: Point3) -> f64 {
         (p - self.origin).dot(self.z)
@@ -75,6 +101,30 @@ pub(super) struct Strip {
     pub(super) contacts: [Point2; 2],
     /// `1` where the other wall lies along x, `-1` where it lies against it.
     pub(super) toward: f64,
+    /// Where the walls touch: how the filling passes the touch.
+    pub(super) through: Option<Through>,
+}
+
+/// How a filling passes the line two walls touch in. Beside it the space between the walls
+/// narrows to nothing, at no angle; the filling leaves the walls before that and runs straight
+/// through the material behind them. It holds the touch inside, and adds the same.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Through {
+    /// The angle about the wall's axis, either way of the touch, at which it leaves the wall.
+    turn: f64,
+    /// The least such angle: the filling must still hold the touch and all that belongs to it.
+    least_turn: f64,
+    /// How far across the touch, either way, an edge may belong to it: there the walls are one to
+    /// the resolution, and what edges a union left between them is chance.
+    half: f64,
+}
+
+/// The material behind a touch the filling may run through.
+pub(super) struct Behind {
+    /// Its outline, counter-clockwise, the wall's own arc first.
+    pub(super) outline: Vec<Segment>,
+    /// The deepest it lies under the wall.
+    pub(super) depth: f64,
 }
 
 /// What a wall ends on across a strip.
@@ -90,32 +140,34 @@ pub(super) enum End {
 #[derive(Debug, Clone)]
 pub(super) struct Rim {
     pub(super) edge: EdgeId,
-    /// The wall's face it bounds.
-    face: FaceId,
     /// The face across it.
-    across: FaceId,
+    pub(super) across: FaceId,
     /// The height, a lid's at the ground's middle.
     pub(super) height: f64,
+    /// The height of an arc square to the axes, enclosed.
+    pub(super) level: Ivl,
+    /// Points of it, within the strip where any was found, each with how near it is known.
+    pub(super) on: Vec<(Point3, f64)>,
     /// The surface it lies on, where that is no plane square to the axes.
     pub(super) lid: Option<Lid>,
     /// Its span along the wall as a [`Strip`] is measured: where it starts and how far it goes,
     /// round a circle up to `2 pi`.
-    span: [f64; 2],
+    pub(super) span: [f64; 2],
 }
 
 /// Another edge of a wall that reaches into the strip's angle, over heights `span`.
 #[derive(Debug, Clone, Copy)]
-struct Cut {
-    edge: EdgeId,
+pub(super) struct Cut {
+    pub(super) edge: EdgeId,
     /// The face across it.
-    across: Option<FaceId>,
-    kind: CutKind,
-    span: [f64; 2],
+    pub(super) across: Option<FaceId>,
+    pub(super) kind: CutKind,
+    pub(super) span: [f64; 2],
 }
 
 /// What a [`Cut`] is to the wall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CutKind {
+pub(super) enum CutKind {
     /// The wall goes on past it, along its own cylinder.
     Join,
     /// It runs along the axis: something stands on the wall, or is cut into it.
@@ -129,8 +181,11 @@ enum CutKind {
 /// A wall over its strip: its rims there, lowest first, and what else reaches into it.
 #[derive(Debug, Clone)]
 pub(super) struct Read {
-    rims: Vec<Rim>,
-    cuts: Vec<Cut>,
+    pub(super) rims: Vec<Rim>,
+    /// Rims on a lid that lie within a touch: of the end the other wall has there, or of
+    /// something else ([`together`]).
+    pub(super) beside: Vec<Rim>,
+    pub(super) cuts: Vec<Cut>,
 }
 
 /// One end of the filling along the axes.
@@ -156,11 +211,15 @@ impl Level {
         self.upper == (self.end == End::Cap)
     }
 
-    /// The least and greatest height along `arc`.
-    pub(super) fn along(&self, arc: &lid::Arc) -> [f64; 2] {
-        self.lid
-            .as_ref()
-            .map_or([self.height; 2], |lid| lid.along(arc))
+    /// The least and greatest height along the round in front, or along the one `behind`.
+    pub(super) fn along_round(&self, behind: bool) -> [f64; 2] {
+        let lid = self.lid.as_ref();
+        lid.map_or([self.height; 2], |lid| lid.along_round(behind))
+    }
+
+    /// The least and greatest height along the filling's whole outline.
+    pub(super) fn over(&self) -> [f64; 2] {
+        self.lid.as_ref().map_or([self.height; 2], Lid::over)
     }
 }
 
@@ -179,7 +238,7 @@ pub(super) fn turned_out(cylinder: &Cylinder) -> bool {
 
 /// Whether `face`'s material is on its surface's front, and the solid it is, or `None` where
 /// it bounds no solid or has solids on both sides.
-pub(super) fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
+pub(crate) fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
     let f = body.face(face)?;
     let [front, back] = [FaceSide::Front, FaceSide::Back].map(|side| f.shell(side).region());
     match (front.is_solid(), back.is_solid()) {
@@ -228,7 +287,7 @@ impl Kind {
             (Self::Flat { at, out }, Self::Flat { at: to, out: n }) => {
                 let far = extent(body, &[face], *to);
                 out.dot(*n) > 0.0
-                    && out.cross(*n).length() * far + (*to - *at).dot(*out).abs() <= tol
+                    && out.cross(*n).length() * far + lid::along(*out, *at, *to).mag() <= tol
             }
             _ => false,
         }
@@ -270,18 +329,40 @@ impl<'a> Wall<'a> {
             .map_or(BetweenError::NoFaces, |&face| BetweenError::Wall { face })
     }
 
-    /// The wall over `strip` ([`Read`]).
+    /// How it stands, as its faces are stored.
+    pub(super) fn stands(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Stands, BetweenError> {
+        if self.shape() != Shape::Flat {
+            return axes(body, self.faces, budget, stop).map(Stands::Along);
+        }
+        let mut seen = BTreeSet::new();
+        let outs = self.faces.iter().filter_map(|&f| match kind(body, f) {
+            Ok((Kind::Flat { out, .. }, _)) => Some(out),
+            _ => None,
+        });
+        let new = |v: &Vec3| seen.insert([v.x, v.y, v.z].map(f64::to_bits));
+        Ok(Stands::Facing(outs.filter(new).collect()))
+    }
+
+    /// The wall over `strip` ([`Read`]), without the edges it only shares with the
+    /// `other_wall` it touches.
     pub(super) fn over(
         &self,
         body: &Brep,
         seat: &Seat,
-        (strip, ground): (&Strip, &Ground),
+        (strip, other_wall): (&Strip, &[FaceId]),
+        ground: &Ground,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Read, BetweenError> {
         let zone = body.resolution().zone().mm();
         let mut out = Read {
             rims: Vec::new(),
+            beside: Vec::new(),
             cuts: Vec::new(),
         };
         let mut seen = BTreeSet::new();
@@ -303,26 +384,56 @@ impl<'a> Wall<'a> {
                     continue;
                 };
                 let (lo, hi) = (interval.min(), interval.max());
-                let at = curve.point(interval.mid());
-                if let (Some(across), Some((height, span))) =
+                let known = scx_brep::need::reach(edge.accuracy(), body.resolution());
+                let on = strip.points(
+                    seat,
+                    [interval.mid(), lo, hi].map(|t| curve.point(t)),
+                    known,
+                );
+                if let (Some(across), Some((level, span))) =
                     (other, rim(&edge, seat, strip, zone * STRAY))
                 {
+                    // beside a flat wall such a plane is a chamfer, or a top that slants away
+                    // from a level edge: the wall ends flat there as a boss does
+                    let lid = if strip.shape != Shape::Flat && tilted(body, across, seat) {
+                        let mut work = Work { budget, stop };
+                        Lid::read(body, seat, ground, (edge.id(), across), &on, &mut work)?
+                    } else {
+                        None
+                    };
                     let rim = Rim {
                         edge: edge.id(),
-                        face,
                         across,
-                        height,
-                        // beside a flat wall such a plane is a chamfer, or a top that slants
-                        // away from a level edge: the wall ends flat there as a boss does
-                        lid: (strip.shape != Shape::Flat && tilted(body, across, seat))
-                            .then(|| Lid::read(body, seat, ground, (edge.id(), across), at))
-                            .flatten(),
+                        height: level.mid(),
+                        level,
+                        on,
+                        lid,
                         span,
                     };
                     if strip.length(rim.within(strip)) > zone {
                         out.rims.push(rim);
                     }
                     continue;
+                }
+                // what a union left of the touch itself: edges of the two walls and of the level
+                // tops and floors they end on. Whatever else is there has a side that stands up,
+                // and is in the way as elsewhere
+                let of_touch = |f: FaceId| {
+                    self.faces.binary_search(&f).is_ok()
+                        || other_wall.binary_search(&f).is_ok()
+                        || level_face(body, f, seat).is_some()
+                };
+                if let Some(through) = strip.through
+                    && edge.fins().all(|x| of_touch(x.face))
+                {
+                    let across = curve
+                        .ends_along_within(lo, hi, seat.y, budget, stop)
+                        .map_err(BetweenError::curve)?;
+                    let near = (curve.point(lo) - seat.at(strip.centre, 0.0)).dot(seat.x);
+                    let within = |p: &Point3| in_touch(seat, through.half, *p);
+                    if near * strip.toward > 0.0 && across.is_some_and(|e| e.iter().all(within)) {
+                        continue;
+                    }
                 }
                 // the strip is the part of the circle past the chord between its contacts, and of
                 // a flat wall the one between them
@@ -355,24 +466,51 @@ impl<'a> Wall<'a> {
                         to - from <= (end - start).abs() + zone * STRAY,
                     ),
                 };
+                // how far it runs across a touch
+                let across_touch = if strip.through.is_some() {
+                    curve
+                        .ends_along_within(lo, hi, seat.y, budget, stop)
+                        .map_err(BetweenError::curve)?
+                } else {
+                    None
+                };
                 if let Some(across) = other.filter(|&g| !own(g))
                     && !upright
                     && graph
-                    && let Some(lid) = Lid::read(body, seat, ground, (edge.id(), across), at)
+                    && let Some(lid) = Lid::read(
+                        body,
+                        seat,
+                        ground,
+                        (edge.id(), across),
+                        &on,
+                        &mut Work { budget, stop },
+                    )?
                 {
                     let rim = Rim {
                         edge: edge.id(),
-                        face,
                         across,
                         height: lid.height(ground.middle),
+                        level: Ivl::whole(),
+                        on,
                         lid: Some(lid),
                         span: match strip.shape {
-                            Shape::Round(_) => turned([start, strip.along(seat, at), end]),
+                            Shape::Round(_) => {
+                                turned([start, strip.along(seat, curve.point(interval.mid())), end])
+                            }
                             Shape::Flat => [start.min(end), (end - start).abs()],
                         },
                     };
                     if strip.length(rim.within(strip)) > zone {
-                        out.rims.push(rim);
+                        let in_touch = strip.through.is_some_and(|through| {
+                            across_touch.is_some_and(|e: [Point3; 2]| {
+                                e.iter().all(|p| in_touch(seat, through.half, *p))
+                            })
+                        });
+                        if in_touch {
+                            out.beside.push(rim);
+                        } else {
+                            out.rims.push(rim);
+                        }
                     }
                     continue;
                 }
@@ -399,34 +537,147 @@ impl<'a> Wall<'a> {
         Ok(out)
     }
 
-    /// The face of this wall the contact line at `contact` starts on at the height `from`: the
-    /// one of the highest rim at or below it that the line meets.
+    /// The face of this wall the contact line at `contact` starts on at the filling's `lower`
+    /// end ([`first_face`]), whichever faces the wall is parted into.
     pub(super) fn face_at(
         &self,
-        read: &Read,
-        (seat, strip): (&Seat, &Strip),
-        (contact, from): (Point2, f64),
-        zone: f64,
-    ) -> FaceId {
-        let at = strip.along(seat, seat.at(contact, from));
-        read.rims
-            .iter()
-            .rev()
-            .find(|r| r.height <= from + zone && r.covers(strip, at))
-            .map(|r| r.face)
-            .or_else(|| self.faces.first().copied())
-            .unwrap_or_else(|| unreachable!("a side has a face"))
+        body: &Brep,
+        seat: &Seat,
+        (contact, lower): (Point2, &Level),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<FaceId, BetweenError> {
+        let from = (lower.lid.as_ref()).map_or(lower.height, |lid| lid.height(contact));
+        let above = from + body.resolution().zone().mm() * LEAST_ZONES;
+        let line = [from, above].map(|h| seat.at(contact, h));
+        first_face(body, self.faces, line, budget, stop)
+    }
+
+    /// Its first face.
+    pub(super) fn first(&self) -> FaceId {
+        let first = self.faces.first().copied();
+        first.unwrap_or_else(|| unreachable!("a side has a face"))
     }
 }
 
-/// The farthest a vertex of `faces` lies from `at`.
+/// The axes the round `faces` of one wall are stored with, each once, the first face's first,
+/// with the stretch of each the wall stands over.
+pub(super) fn axes(
+    body: &Brep,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Axis>, BetweenError> {
+    let zone = Ivl::from(body.resolution().zone().mm());
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for f in faces.iter().filter_map(|&f| body.face(f)) {
+        let frame = match f.surface() {
+            Surface::Cylinder(c) => c.frame(),
+            Surface::Cone(c) => c.frame(),
+            _ => continue,
+        };
+        let (origin, z) = (frame.origin(), Vec3::from(frame.z()));
+        if !seen.insert([origin.x, origin.y, origin.z, z.x, z.y, z.z].map(f64::to_bits)) {
+            continue;
+        }
+        let along = enclosed(z);
+        let mut stations = [f64::INFINITY, f64::NEG_INFINITY];
+        // the height of a cylinder or a cone has no extreme inside a face, only on its edges
+        for p in ends_along(body, faces, z, budget, stop)? {
+            let s = ivl_dot(&between(origin, p), &along) / ivl_dot(&along, &along);
+            stations = [
+                stations[0].min((s - zone).lo),
+                stations[1].max((s + zone).hi),
+            ];
+        }
+        out.push(Axis {
+            origin,
+            z,
+            stations,
+        });
+    }
+    Ok(out)
+}
+
+/// The points of the edges of `faces` farthest along `z`, both ways.
+fn ends_along(
+    body: &Brep,
+    faces: &[FaceId],
+    z: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, BetweenError> {
+    let mut out = Vec::new();
+    for f in faces.iter().filter_map(|&f| body.face(f)) {
+        stop.check()?;
+        for edge in f.uses().map(scx_brep::Use::edge) {
+            budget.charge(1).map_err(BetweenError::Exhausted)?;
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                out.push(edge.start().point());
+                continue;
+            };
+            out.extend(
+                curve
+                    .ends_along_within(interval.min(), interval.max(), z, budget, stop)
+                    .map_err(BetweenError::curve)?
+                    .ok_or_else(|| BetweenError::WallCut { edge: edge.id() })?,
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The face of `faces`, those of one wall, that a contact line starts on at `start` and runs on
+/// along: of the faces that reach the start to a zone, the one nearest to `above`, a point of
+/// the line farther up. So an edge at the start itself, which may lie a zone off it, is passed,
+/// and a face that starts above the start is not taken, however near it is.
+pub(super) fn first_face(
+    body: &Brep,
+    faces: &[FaceId],
+    [start, above]: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FaceId, BetweenError> {
+    if let [one] = faces {
+        return Ok(*one);
+    }
+    let mut nearest = |of: &[FaceId], p: Point3| {
+        closest_to_point(body, of, &[], p, budget, stop)
+            .map_err(|e| match e.kind() {
+                ErrorKind::Cancelled => BetweenError::Stopped,
+                ErrorKind::Exhausted => BetweenError::Exhausted(Exhausted {
+                    limit: budget.limit(),
+                }),
+                _ => BetweenError::Definition,
+            })?
+            .ok_or(BetweenError::Definition)
+    };
+    let start = nearest(faces, start)?.point;
+    let mut reach = Vec::with_capacity(faces.len());
+    for face in faces {
+        if nearest(&[*face], start)?.distance <= body.resolution().zone() {
+            reach.push(*face);
+        }
+    }
+    match nearest(&reach, above)?.member {
+        Entity::Face(face) => Ok(face),
+        _ => Err(BetweenError::Definition),
+    }
+}
+
+/// No point of `faces` lies farther from `at`: read at the corners of their boxes, since a round
+/// edge has one vertex, which may lie at `at` itself.
 fn extent(body: &Brep, faces: &[FaceId], at: Point3) -> f64 {
-    faces
-        .iter()
-        .filter_map(|&f| body.face(f))
-        .flat_map(scx_brep::Face::uses)
-        .map(|u| (u.edge().start().point() - at).length())
-        .fold(0.0, f64::max)
+    let boxes = faces.iter().map(|&f| body.face(f)?.bounding_box());
+    boxes
+        .map(|b| {
+            let (lo, hi) = b.map(|b| (b.min() - at, b.max() - at))?;
+            let far = |a: f64, b: f64| a.abs().max(b.abs());
+            Some(Vec3::new(far(lo.x, hi.x), far(lo.y, hi.y), far(lo.z, hi.z)).length())
+        })
+        .try_fold(0.0, |most: f64, far| far.map(|far| most.max(far)))
+        .unwrap_or(f64::INFINITY)
 }
 
 /// The farthest a vertex of `faces` lies along `c`'s axis from its frame's origin.
@@ -452,9 +703,11 @@ fn strays(wall: &Cylinder, c: &Cylinder, length: f64) -> f64 {
     off + z.cross(c.frame().z().into()).length() * length
 }
 
-/// Why two walls, one of them flat, leave no ball to roll along an axis: both are flat, or the
-/// flat one does not stand along the other's axis.
-pub(super) fn faces_an_axis(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(), BetweenError> {
+/// The most a flat wall leaves the plane along the other's axis that it is read as ([`seat`]),
+/// over both walls: it may lean by a rounding. Nothing for two round walls. Or why two walls, one
+/// of them flat, leave no ball to roll along an axis: both are flat, or the flat one leans to the
+/// other's axis by more than [`STRAY`] of the resolution over the walls.
+pub(super) fn faces_an_axis(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<f64, BetweenError> {
     let tol = body.resolution().zone().mm() * STRAY;
     let [a, b] = walls;
     for (wall, other) in [(a, b), (b, a)] {
@@ -464,12 +717,28 @@ pub(super) fn faces_an_axis(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(), Be
         let Kind::Round(c) = &other.kind else {
             return Err(wall.refused());
         };
-        let along = [wall, other].map(|w| reach_along(body, w.faces, c));
-        if out.dot(c.frame().z().into()).abs() * (along[0] + along[1]) > tol {
+        let far = [wall, other].map(|w| extent(body, w.faces, c.frame().origin()));
+        let (zero, z) = (Point3::new(0.0, 0.0, 0.0), c.frame().z());
+        let lean = lid::along(out, zero, Point3::new(z.x, z.y, z.z)).mag();
+        let drift = lean * (far[0] + far[1]);
+        if drift > tol {
             return Err(wall.refused());
         }
+        return Ok(drift);
     }
-    Ok(())
+    Ok(0.0)
+}
+
+/// How far the point `from` stands in front of the plane through `at` with the normal `out`,
+/// square to the axis `z`, and the unit way out of the plane there: where the plane cuts the
+/// section at `from`. A plane that leans to the axis is met there whichever of its points `at`
+/// is. `None` for a plane square to the axis.
+fn in_section(from: Point3, z: Vec3, (at, out): (Point3, Vec3)) -> Option<(f64, Vec3)> {
+    let (_, way) = (out - z * out.dot(z)).length_and_unit()?;
+    let across = ivl_cross(&enclosed(z), &enclosed(out));
+    let share = ivl_length(&across) / ivl_length(&enclosed(z));
+    let off = lid::along(out, at, from) / share;
+    off.mid().is_finite().then(|| (off.mid(), way.into()))
 }
 
 /// The seat of two walls and how far apart they are ([`super::section::Pair::apart`]), or why
@@ -483,9 +752,8 @@ pub(super) fn seat(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(Seat, f64), Be
     // square to the axis, and how far `axis` stands in front of the flat wall
     let before = |(at, out): (Point3, Vec3), axis: &Cylinder| {
         let (origin, z) = (axis.frame().origin(), Vec3::from(axis.frame().z()));
-        let (_, out) = (out - z * out.dot(z)).length_and_unit()?;
-        let out = Vec3::from(out);
-        Some((origin, z, out, (origin - at).dot(out)))
+        let (d, out) = in_section(origin, z, (at, out))?;
+        Some((origin, z, out, d))
     };
     let (a, b) = match walls.map(|w| &w.kind) {
         [Kind::Round(a), Kind::Round(b)] => (a, b),
@@ -516,7 +784,278 @@ pub(super) fn seat(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(Seat, f64), Be
     seated(origin, x.into(), z, apart)
 }
 
+/// Whether `p` lies within `half` across the line two walls touch in.
+fn in_touch(seat: &Seat, half: f64, p: Point3) -> bool {
+    (p - seat.origin).dot(seat.y).abs() <= half
+}
+
+/// `strips` of two walls that touch, `gap` apart, with the filling passing the touch
+/// ([`Through`]) as deep behind it as it may ([`Strip::leaves`]), or why it does not: the walls
+/// are too flat there for the resolution `zone`, or one of the edges they `share` lies beyond the
+/// touch.
+pub(super) fn through_touch(
+    body: &Brep,
+    seat: &Seat,
+    mut strips: [Strip; 2],
+    (gap, share): (f64, &[EdgeId]),
+    zone: f64,
+) -> Result<[Strip; 2], BetweenError> {
+    let least = LEAST_ZONES * zone;
+    // the walls stand `gap + y^2 (1 / R1 + 1 / R2) / 2` apart, `y` across from the touch
+    let bend: f64 = strips.iter().map(|s| 0.5 / s.shape.radius()).sum();
+    let half = ((least - gap).max(0.0) / bend).sqrt();
+    for strip in &mut strips {
+        let [least_turn, turn] = strip
+            .leaves(least, half + zone)
+            .ok_or(BetweenError::WallsCross)?;
+        strip.through = Some(Through {
+            turn,
+            least_turn,
+            half,
+        });
+    }
+    let passed = |edge: &Edge<'_>| {
+        let ends = [edge.start().point(), edge.end().point()];
+        let within = |p: &Point3| in_touch(seat, half, *p);
+        let line = matches!(
+            edge.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        line && ends.iter().all(within)
+    };
+    match share
+        .iter()
+        .find(|&&e| !body.edge(e).is_some_and(|e| passed(&e)))
+    {
+        Some(&edge) => Err(BetweenError::SharedEdge { edge }),
+        None => Ok(strips),
+    }
+}
+
+/// How a wall stands, as its faces are stored, to tell the side a point is on.
+pub(super) enum Stands {
+    /// Round, about these axes ([`Wall::axes`]).
+    Along(Vec<Axis>),
+    /// Flat, facing these ways out of the material.
+    Facing(Vec<Vec3>),
+}
+
+/// Whether `near` is in front of the plane through both walls' axes ([`in_front`]), or of the
+/// plane through the one axis and square to the flat wall, the side of `z x (B - A)` with `z`
+/// that axis; `None` where that is not proved.
+pub(super) fn is_in_front(
+    walls: &[Stands; 2],
+    near: Point3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, BetweenError> {
+    // the way from A to B, against the flat wall's own where that is B
+    let (axes, outs, way) = match walls {
+        [Stands::Along(a), Stands::Along(b)] => return in_front([a, b], near, zone, budget, stop),
+        [Stands::Along(axes), Stands::Facing(outs)] => (axes, outs, -1.0),
+        [Stands::Facing(outs), Stands::Along(axes)] => (axes, outs, 1.0),
+        [Stands::Facing(_), Stands::Facing(_)] => return Ok(None),
+    };
+    let mut told = None;
+    for axis in axes {
+        for &out in outs {
+            stop.check()?;
+            budget.charge(1).map_err(BetweenError::Exhausted)?;
+            let turned = axes.first().is_some_and(|lead| lead.z.dot(axis.z) < 0.0);
+            let normal = ivl_cross(&enclosed(axis.z), &enclosed(out * way));
+            let off = ivl_dot(&between(axis.origin, near), &normal);
+            let bar = Ivl::from(zone) * ivl_length(&normal);
+            let here = (off.mig() > bar.hi).then_some((off.lo > 0.0) != turned);
+            if here.is_none() || told.is_some_and(|t| Some(t) != here) {
+                return Ok(None);
+            }
+            told = here;
+        }
+    }
+    Ok(told)
+}
+
+/// One axis of a wall: a cylinder's or a cone's of its faces, and the stretch of it the wall stands over.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Axis {
+    origin: Point3,
+    z: Vec3,
+    /// The wall's lowest and highest station, in lengths of `z` from `origin`, rounded outward
+    /// and out by the zone the wall's edges are held to.
+    stations: [f64; 2],
+}
+
+impl Axis {
+    /// The side of the plane along this axis and across to the axis `other` that `near` is on:
+    /// whether it is that of `z x (other - self)`; `None` unless it is proved to lie farther
+    /// than `zone` from that plane, on one side, at every station of the wall.
+    ///
+    /// For axes that lean the plane turns with the station it is read at, so it is read where
+    /// the wall is, not at the stored origins, which may lie anywhere on their lines. With `D`
+    /// the way from the station at `s` square to the other axis, `n = z x D = z x (B - A) -
+    /// t (z x w)`, where `t` is the other axis's own station there. `t` is linear in `s`, so
+    /// `(near - A) . n` is too, and `zone |n|` is convex: what holds on one side at both ends
+    /// holds between them.
+    fn side(&self, other: &Self, near: Point3, zone: f64) -> Option<bool> {
+        let (z, w) = (enclosed(self.z), enclosed(other.z));
+        let across = between(self.origin, other.origin);
+        let (level, lean) = (ivl_cross(&z, &across), ivl_cross(&z, &w));
+        let to = between(self.origin, near);
+        let at = |s: f64| {
+            let t = (ivl_dot(&across, &w) - Ivl::from(s) * ivl_dot(&z, &w)) / ivl_dot(&w, &w);
+            let ([a, b, c], [i, j, k]) = (level, lean);
+            let n = [a - i * t, b - j * t, c - k * t];
+            let (off, bar) = (ivl_dot(&to, &n), Ivl::from(zone) * ivl_length(&n));
+            (off.mig() > bar.hi).then_some(off.lo > 0.0)
+        };
+        let [low, high] = self.stations.map(at);
+        low.filter(|_| low == high)
+    }
+}
+
+pub(super) fn enclosed(v: Vec3) -> [Ivl; 3] {
+    [v.x, v.y, v.z].map(Ivl::from)
+}
+
+/// The way from `p` to `q`, enclosed.
+pub(super) fn between(p: Point3, q: Point3) -> [Ivl; 3] {
+    [
+        Ivl::difference(q.x, p.x),
+        Ivl::difference(q.y, p.y),
+        Ivl::difference(q.z, p.z),
+    ]
+}
+
+/// Whether `near` is in front of the plane through the axes of two walls, the side of
+/// `z x (B - A)` with `z` the first one's axis; `None` where that is not proved
+/// ([`Axis::side`]).
+///
+/// It is read from each wall and from every axis its faces are stored with, over all its
+/// height, and all must tell the same side. So the answer depends neither on which wall is
+/// named first, nor on which face of a wall comes first, nor on where along its line an axis
+/// is stored, also for axes that lean by the little [`seat`] lets pass.
+pub(super) fn in_front(
+    [a, b]: [&[Axis]; 2],
+    near: Point3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, BetweenError> {
+    let mut told = None;
+    for one in a {
+        for two in b {
+            stop.check()?;
+            budget.charge(1).map_err(BetweenError::Exhausted)?;
+            let along = one.z.dot(two.z) > 0.0;
+            let first = one.side(two, near, zone);
+            // from the second wall the first lies the other way: with axes that run alike its
+            // front is the first's back
+            let second = two.side(one, near, zone).map(|s| s != along);
+            // the front is the first axis's: another of its wall may run the other way
+            let turned = a.first().is_some_and(|lead| lead.z.dot(one.z) < 0.0);
+            let here = first.filter(|_| first == second).map(|s| s != turned);
+            if here.is_none() || told.is_some_and(|t| Some(t) != here) {
+                return Ok(None);
+            }
+            told = here;
+        }
+    }
+    Ok(told)
+}
+
 impl Strip {
+    /// The least and the greatest angle at which the filling may leave this wall beside a touch
+    /// ([`Through`]). At the least it runs `least` deep, and leaves the wall `half` across from
+    /// the touch or farther. At the greatest it runs a hundredth of the radius into the wall,
+    /// but leaves it nearer to the touch than to the contacts; on a flat wall that may be no more
+    /// than the least. `None` where the least is over three quarters of the way to the nearer
+    /// contact.
+    fn leaves(&self, least: f64, half: f64) -> Option<[f64; 2]> {
+        let turns = self.contacts.map(|p| {
+            let d = p - self.centre;
+            fmath::atan2(d.y.abs(), d.x * self.toward)
+        });
+        let contact = turns[0].min(turns[1]);
+        let near = self
+            .turn_of(least)
+            .max(fmath::asin((half / self.shape.radius()).min(1.0)));
+        let far = (contact / 4.0).min(self.turn_of(0.01 * self.shape.radius()));
+        (near <= contact * 0.75).then_some([near, far.max(near)])
+    }
+
+    /// The angle either way of the touch between whose ends a straight line runs `depth` under
+    /// the wall: `2 R sin^2(t / 2) = depth`.
+    fn turn_of(&self, depth: f64) -> f64 {
+        2.0 * fmath::asin((depth / (2.0 * self.shape.radius())).sqrt().min(1.0))
+    }
+
+    /// This strip with the filling no more than `depth` under the wall behind a touch, but as
+    /// deep as it must be ([`Through::least_turn`]).
+    pub(super) fn no_deeper(mut self, depth: f64) -> Self {
+        let turn = self.turn_of(depth);
+        if let Some(through) = &mut self.through {
+            through.turn = through.turn.min(turn).max(through.least_turn);
+        }
+        self
+    }
+
+    /// Where the filling leaves this wall and meets it again, front to behind on the first wall
+    /// and behind to front on the second.
+    fn passes(&self, turn: f64) -> [Point2; 2] {
+        let off =
+            Vec2::new(fmath::cos(turn), fmath::sin(turn)) * (self.shape.radius() * self.toward);
+        [self.centre + off, self.centre + Vec2::new(off.x, -off.y)]
+    }
+
+    /// The part of the filling under this wall behind a touch, `None` where the walls stand
+    /// apart.
+    pub(super) fn behind(&self) -> Option<Behind> {
+        let turn = self.through?.turn;
+        let [leaves, meets] = self.passes(turn);
+        let half = fmath::sin(turn / 2.0);
+        Some(Behind {
+            outline: vec![
+                Segment::arc(self.centre, meets, leaves, Sense::Forward),
+                Segment::line(leaves, meets),
+            ],
+            depth: 2.0 * self.shape.radius() * half * half,
+        })
+    }
+
+    /// The filling's side on this wall, counter-clockwise about the filling: along the circle or
+    /// the flat wall, and past a touch straight through the material behind it.
+    pub(super) fn outline(&self) -> Vec<Segment> {
+        let arc = |s: Point2, e: Point2| match self.shape {
+            Shape::Round(_) => Segment::arc(self.centre, s, e, Sense::Reversed),
+            Shape::Flat => Segment::line(s, e),
+        };
+        let [front, behind] = self.contacts;
+        let (from, to) = if self.toward > 0.0 {
+            (front, behind)
+        } else {
+            (behind, front)
+        };
+        let Some(Through { turn, .. }) = self.through else {
+            return vec![arc(from, to)];
+        };
+        let [leaves, meets] = self.passes(turn);
+        vec![
+            arc(from, leaves),
+            Segment::line(leaves, meets),
+            arc(meets, to),
+        ]
+    }
+
+    /// How much of the strip may have no rim: where walls that touch cross by a hair, one has no
+    /// end of its own between the lines they cross in.
+    pub(super) fn unrimmed(&self, zone: f64) -> f64 {
+        self.through.map_or(0.0, |t| 2.0 * (t.half + zone))
+    }
+
     /// A unit direction and the bounds along it, from the centre, between which an edge of the
     /// wall reaches into the strip: past the chord between the contacts of a circle, square to
     /// it and with `zone` to spare, and by `zone` between them along a flat wall.
@@ -531,6 +1070,19 @@ impl Strip {
             }
             Shape::Flat => (Vec2::new(0.0, 1.0), [b.y + zone, f.y - zone]),
         }
+    }
+
+    /// Those of the three points of an edge that lie within the strip, or the first where none
+    /// does, each known to `known`.
+    fn points(&self, seat: &Seat, points: [Point3; 3], known: f64) -> Vec<(Point3, f64)> {
+        let [from, over] = self.span();
+        let within = |p: &Point3| (0.0..=over).contains(&self.turn(from, self.along(seat, *p)));
+        let [first, _, _] = points;
+        let mut out: Vec<_> = points.into_iter().filter(within).collect();
+        if out.is_empty() {
+            out.push(first);
+        }
+        out.into_iter().map(|p| (p, known)).collect()
     }
 
     /// Where the strip starts, counter-clockwise about a circle's axis and up along `y`, and how
@@ -564,6 +1116,14 @@ impl Strip {
         match self.shape {
             Shape::Round(_) => turn(from, to),
             Shape::Flat => to - from,
+        }
+    }
+
+    /// How far `p` of the seat's plane lies out of the wall's material.
+    pub(super) fn before(&self, p: Point2) -> f64 {
+        match self.shape {
+            Shape::Round(radius) => (p - self.centre).length() - radius,
+            Shape::Flat => (p.x - self.centre.x) * self.toward,
         }
     }
 
@@ -603,7 +1163,12 @@ fn tilted(body: &Brep, face: FaceId, seat: &Seat) -> bool {
 
 /// `edge` as an arc of the strip's circle, or a line of its flat wall, square to the axes within
 /// `tol`: its height, and where it starts along the wall and how far it goes.
-fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f64; 2])> {
+pub(super) fn rim(
+    edge: &Edge<'_>,
+    seat: &Seat,
+    strip: &Strip,
+    tol: f64,
+) -> Option<(Ivl, [f64; 2])> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
@@ -613,8 +1178,10 @@ fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f
             let ends = [interval.min(), interval.max()].map(|t| line.point(t));
             let [low, high] = ends.map(|p| seat.height(p));
             let [from, to] = ends.map(|p| strip.along(seat, p));
+            let [_, _, up] = seat.axes();
+            let [one, two] = ends.map(|p| ivl_dot(&between(seat.origin, p), &up));
             return ((high - low).abs() <= tol)
-                .then(|| (f64::midpoint(low, high), [from.min(to), (to - from).abs()]));
+                .then(|| (one.hull(two), [from.min(to), (to - from).abs()]));
         }
         _ => return None,
     };
@@ -633,8 +1200,9 @@ fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f
         interval.max()
     };
     let from = circle.point(start) - seat.at(strip.centre, height);
+    let [_, _, up] = seat.axes();
     Some((
-        height,
+        ivl_dot(&between(seat.origin, circle.frame().origin()), &up),
         [
             fmath::atan2(from.dot(seat.y), from.dot(seat.x)),
             interval.length().min(TAU),
@@ -643,14 +1211,11 @@ fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(f64, [f
 }
 
 impl Rim {
-    /// Whether the rim passes `at`, along `strip`'s wall.
-    fn covers(&self, strip: &Strip, at: f64) -> bool {
-        let (to, over) = (strip.turn(self.span[0], at), self.span[1]);
-        // one that ends there may start a rounding past it
-        match strip.shape {
-            Shape::Round(_) => to <= over + 1e-12 || to >= TAU - 1e-12,
-            Shape::Flat => (-1e-9..=over + 1e-9).contains(&to),
-        }
+    /// Whether the arc passes the angle `at`.
+    pub(super) fn covers(&self, at: f64) -> bool {
+        let to = turn(self.span[0], at);
+        // an arc that ends at the angle may start a rounding past it
+        to <= self.span[1] + 1e-12 || to >= TAU - 1e-12
     }
 
     /// How far the rim runs within `strip`.
@@ -691,7 +1256,7 @@ impl Read {
     }
 
     /// The first edge that reaches into the strip over `heights`, as the refusal it is.
-    fn cut_over(&self, heights: [f64; 2], zone: f64) -> Option<BetweenError> {
+    pub(super) fn cut_over(&self, heights: [f64; 2], zone: f64) -> Option<BetweenError> {
         self.cuts
             .iter()
             .filter(|c| c.span[1] >= heights[0] - zone && c.span[0] <= heights[1] + zone)
@@ -705,7 +1270,7 @@ impl Read {
     }
 
     /// What the wall ends on at `height`, `None` where it goes on past it.
-    fn end(
+    pub(super) fn end(
         &self,
         body: &Brep,
         seat: &Seat,
@@ -753,7 +1318,10 @@ impl Read {
 /// Whether the face across the square rim `r`, at the `upper` end of its wall or the lower one,
 /// draws in from the wall: nothing of it stands beside the gap there.
 fn draws_in(body: &Brep, r: &Rim, seat: &Seat, upper: bool) -> bool {
-    let leaves = match body.edge(r.edge).map(Edge::shape) {
+    let edge = body.edge(r.edge);
+    // the wall's own face there
+    let wall = edge.and_then(|e| e.fins().map(|x| x.face).find(|f| *f != r.across));
+    let leaves = match edge.map(Edge::shape) {
         Some(EdgeShape::Curve {
             curve: Curve::Circle(circle),
             ..
@@ -766,8 +1334,8 @@ fn draws_in(body: &Brep, r: &Rim, seat: &Seat, upper: bool) -> bool {
         Some(EdgeShape::Curve {
             curve: Curve::Line(line),
             interval,
-        }) => match kind(body, r.face) {
-            Ok((Kind::Flat { out, .. }, _)) => {
+        }) => match wall.and_then(|f| kind(body, f).ok()) {
+            Some((Kind::Flat { out, .. }, _)) => {
                 lid::leaves_flat(body, r.across, seat, (line.point(interval.mid()), out))
             }
             _ => None,
@@ -782,19 +1350,42 @@ fn draws_in(body: &Brep, r: &Rim, seat: &Seat, upper: bool) -> bool {
 }
 
 /// Whether `face`, a plane square to the axes, faces up along them (away from its material);
-/// `None` for any other face.
+/// `None` for any other face, and for one that leans by more than the zone over its reach from
+/// the axis: a bound over the boxes of its whole boundary, which a long round edge may be farthest
+/// out on between its ends.
 pub(super) fn level_face(body: &Brep, face: FaceId, seat: &Seat) -> Option<bool> {
     let f = body.face(face)?;
     let Surface::Plane(plane) = f.surface() else {
         return None;
     };
     let n = Vec3::from(plane.frame().z());
+    let z = enclosed(seat.z);
+    let out = |p: Point3<Ivl>| {
+        let o = seat.origin;
+        let from = [p.x - o.x.into(), p.y - o.y.into(), p.z - o.z.into()];
+        ivl_length(&ivl_cross(&from, &z)).hi
+    };
     let reach = f
         .uses()
-        .map(|u| (u.edge().start().point() - seat.origin).length())
-        .fold(1.0, f64::max);
-    // it lies along the rim's own circle, so what is left is its lean over its extent
-    if n.cross(seat.z).length() * reach > body.resolution().zone().mm() {
+        .map(|u| {
+            if let EdgeShape::Curve { curve, interval } = u.edge().shape() {
+                out(curve.enclose_over(interval.min(), interval.max()))
+            } else {
+                let p = u.edge().start().point();
+                out(Point3::new(p.x.into(), p.y.into(), p.z.into()))
+            }
+        })
+        .fold(1.0, |far: f64, r| {
+            if r.is_nan() {
+                f64::INFINITY
+            } else {
+                far.max(r)
+            }
+        });
+    // it lies along the rim's own circle, so what is left is its lean over its extent about the
+    // axis, however far along that the seat's origin is
+    let lean = ivl_length(&ivl_cross(&enclosed(n), &z));
+    if (lean * Ivl::from(reach)).hi > body.resolution().zone().mm() {
         return None;
     }
     let up = n.dot(seat.z) > 0.0;
@@ -809,6 +1400,15 @@ pub(super) fn together(
     ground: &Ground,
     [mut a, mut b]: [Read; 2],
 ) -> [Read; 2] {
+    // where walls that touch cross by a hair, the end of the lower one also meets the other
+    // wall, within the touch: that is no end of the other wall. Anything else there is
+    let across = |r: &Read| r.rims.iter().map(|r| r.across).collect::<Vec<_>>();
+    let [of_a, of_b] = [across(&a), across(&b)];
+    for (read, other) in [(&mut a, of_b), (&mut b, of_a)] {
+        let ends = |r: &Rim| other.contains(&r.across);
+        let beside = core::mem::take(&mut read.beside);
+        read.rims.extend(beside.into_iter().filter(|r| !ends(r)));
+    }
     let lids = [&b, &a].map(|r| {
         r.rims
             .iter()
@@ -817,15 +1417,34 @@ pub(super) fn together(
     });
     for (read, lids) in [&mut a, &mut b].into_iter().zip(lids) {
         for rim in read.rims.iter_mut().filter(|r| r.lid.is_none()) {
-            let on = |l: &&Lid| l.holds(body, rim.across, seat, ground);
-            if let Some(lid) = lids.iter().find(on) {
-                rim.height = lid.height(ground.middle);
-                rim.lid = Some(lid.at((rim.edge, rim.across)));
+            for lid in &lids {
+                if lid.has(seat, &rim.on) && lid.holds(body, rim.across, (seat, ground)) {
+                    rim.height = lid.height(ground.middle);
+                    rim.lid = Some(lid.at((rim.edge, rim.across)));
+                    break;
+                }
             }
         }
         read.sort();
     }
     [a, b]
+}
+
+/// The faces that draw in from the walls' rims at `height` ([`Level::drawn_in`]).
+pub(super) fn drawn_in<const N: usize>(
+    body: &Brep,
+    seat: &Seat,
+    reads: [&Read; N],
+    height: f64,
+) -> Vec<FaceId> {
+    let zone = body.resolution().zone().mm();
+    reads
+        .iter()
+        .flat_map(|r| &r.rims)
+        .filter(|r| r.lid.is_none() && (r.height - height).abs() <= zone)
+        .map(|r| r.across)
+        .filter(|&f| level_face(body, f, seat).is_none())
+        .collect()
 }
 
 /// The heights both walls stand over, and what closes each end.
@@ -835,6 +1454,7 @@ pub(super) fn reach(
     reads: [&Read; 2],
     (strips, ground): (&[Strip; 2], &Ground),
     zone: f64,
+    work: &mut Work<'_>,
 ) -> Result<Reach, BetweenError> {
     let [a, b] = reads.map(|r| r.stretches(zone));
     // every stretch counts, one too low to fill as well: none is passed over
@@ -847,7 +1467,7 @@ pub(super) fn reach(
             }
         }
     }
-    let least = crate::between::LEAST_ZONES * zone;
+    let least = LEAST_ZONES * zone;
     let fills = |[lo, hi]: &&[f64; 2]| common.len() > 1 || hi - lo > least;
     let Some(&heights) = common.first().filter(fills) else {
         // an edge that parts a wall is named before the walls are called apart
@@ -857,7 +1477,7 @@ pub(super) fn reach(
             .find_map(|r| r.cut_over(all, zone))
             .unwrap_or(BetweenError::Apart));
     };
-    let window = lid::window(reads, heights, ground, zone);
+    let window = lid::window(reads, heights, zone);
     for r in reads {
         if let Some(cut) = r.cut_over(window, zone) {
             return Err(cut);
@@ -872,8 +1492,8 @@ pub(super) fn reach(
             .map(|r| r.edge);
         return Err(edge.map_or(BetweenError::Apart, |edge| BetweenError::WallCut { edge }));
     }
-    let level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
-        let closing = lid::closing(reads, strips, ground, (height, upper), zone)?;
+    let mut level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
+        let closing = lid::closing(reads, strips, ground, (height, upper), zone, work)?;
         let height = closing.height;
         let mut end = End::Cap;
         for r in reads {
@@ -881,13 +1501,7 @@ pub(super) fn reach(
                 end = End::Floor;
             }
         }
-        let drawn_in = reads
-            .iter()
-            .flat_map(|r| &r.rims)
-            .filter(|r| r.lid.is_none() && (r.height - height).abs() <= zone)
-            .map(|r| r.across)
-            .filter(|&f| level_face(body, f, seat).is_none())
-            .collect();
+        let drawn_in = drawn_in(body, seat, reads, height);
         Ok(Level {
             height,
             upper,
@@ -898,16 +1512,210 @@ pub(super) fn reach(
         })
     };
     let [lower, upper] = heights;
-    let reach = Reach {
+    Ok(Reach {
         lower: level(lower, false)?,
         upper: level(upper, true)?,
-    };
-    // two ends that close in on each other leave no filling all across the gap
-    let ends = [&reach.lower, &reach.upper].map(|l| (l.height, l.lid.as_ref()));
-    if let Some(lid) = ends.iter().find_map(|(_, lid)| *lid)
-        && !lid::clear(ground, ends, super::LEAST_ZONES * zone)
-    {
-        return Err(lid.refused());
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_boolean::{Tool, split_faces};
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_surface::Plane;
+
+    use super::*;
+
+    /// A wall parted at heights near the start, 10: just above it, a zone and a half, where the
+    /// line starts below the edge; at it, or half a zone off, where it starts above; and at it
+    /// and again just above, where it starts between the two.
+    #[test]
+    fn the_first_face_reaches_the_start_and_runs_on_from_it() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let unit = |x: f64, y: f64, z: f64| Vec3::new(x, y, z).normalized().unwrap();
+        for (o, up, x) in [
+            ([0.0; 3], unit(0.0, 0.0, 1.0), unit(1.0, 0.0, 0.0)),
+            ([1e5, 0.0, 0.0], unit(1.0, 2.0, 2.0), unit(2.0, 1.0, -2.0)),
+            ([0.0, -1e5, 0.0], unit(-3.0, 1.0, 0.5), unit(1.0, 3.0, 0.0)),
+            ([0.0, 0.0, 1e5], unit(0.0, 1.0, 0.0), unit(1.0, 0.0, 1.0)),
+        ] {
+            let (up, x) = (Vec3::from(up), Vec3::from(x));
+            let o = Point3::new(o[0], o[1], o[2]);
+            let level = |z: f64| Frame::new(o + up * z, up, x).unwrap();
+            let [r, h] = [15.0, 40.0].map(Length::from_mm);
+            let whole = (scx_make::cylinder(&level(0.0), r, h, &mut cx).unwrap()).body;
+            let zone = whole.resolution().zone().mm();
+            let start = 10.0;
+            for (cuts, first) in [
+                (vec![1.5], 0),
+                (vec![6.0], 0),
+                (vec![0.0], 1),
+                (vec![0.5], 1),
+                (vec![-0.5], 1),
+                (vec![0.0, 6.0], 1),
+            ] {
+                let walls = |b: &Brep| -> Vec<FaceId> {
+                    b.faces()
+                        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                        .map(scx_brep::Face::id)
+                        .collect()
+                };
+                let mut b = whole.clone();
+                for z in &cuts {
+                    let plane = Surface::Plane(Plane::new(level(start + z * zone)));
+                    let tools = [Tool::Surface(&plane)];
+                    b = split_faces(&b, &walls(&b), &tools, &mut cx).unwrap().body;
+                }
+                let faces = walls(&b);
+                assert_eq!(faces.len(), cuts.len() + 1, "{cuts:?}");
+                let line = [start, start + LEAST_ZONES * zone]
+                    .map(|z| o + up * z + x * 12.0 + up.cross(x) * 9.0);
+                let on = first_face(&b, &faces, line, &mut Budget::unlimited(), &stop).unwrap();
+                // how many of the faces lie below it
+                let foot = |f: FaceId| {
+                    let uses = b.face(f).unwrap().uses();
+                    uses.map(|u| (u.edge().start().point() - o).dot(up))
+                        .fold(f64::INFINITY, f64::min)
+                };
+                let below = faces.iter().filter(|f| foot(**f) < foot(on)).count();
+                assert_eq!(below, first, "{cuts:?} at {o:?}");
+            }
+        }
     }
-    Ok(reach)
+
+    /// A flat side's second face, a disc whose one vertex lies where its plane is stored, on the
+    /// first face's plane: it is of that plane only where it does not lean away from there.
+    #[test]
+    fn a_disc_is_not_told_flush_by_its_one_vertex() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for (lean, one) in [(0.0, true), (1e-3, false), (1e-6, false)] {
+            let out = Vec3::from(Vec3::new(-1.0, 0.0, lean).normalized().unwrap());
+            let along = Vec3::from(Vec3::new(lean, 0.0, 1.0).normalized().unwrap());
+            let vertex = Point3::new(25.0, 0.0, 23.0);
+            let centre = vertex - along * 8.0;
+            let frame = Frame::new(centre - out * 2.0, out, along).unwrap();
+            let [r, h] = [8.0, 2.0].map(Length::from_mm);
+            let pin = scx_make::cylinder(&frame, r, h, &mut cx).unwrap().body;
+            let cap = |f: &scx_brep::Face<'_>| {
+                kind(&pin, f.id()).is_ok_and(|(k, _)| match k {
+                    Kind::Flat { out: n, .. } => n.dot(out) > 0.5,
+                    Kind::Round(_) => false,
+                })
+            };
+            let face = pin.faces().find(cap).unwrap();
+            let start = face.uses().next().unwrap().edge().start().point();
+            assert!((start - vertex).length() < 1e-9 && face.uses().count() == 1);
+            let wall = Kind::Flat {
+                at: Point3::new(25.0, 0.0, 0.0),
+                out: Vec3::new(-1.0, 0.0, 0.0),
+            };
+            let of_cap = Kind::Flat { at: vertex, out };
+            assert_eq!(wall.holds(&pin, face.id(), &of_cap), one, "{lean}");
+        }
+    }
+
+    /// The flat wall `x = d + z 2^-34` before an axis up through the origin, and one that runs
+    /// along it: the distance is the one at the axis's own origin, wherever on itself the plane is
+    /// stored. The product with the way across alone read `d + h 2^-34`.
+    #[test]
+    fn where_a_plane_is_stored_on_itself_does_not_move_it() {
+        let l = 1.0 / 17_179_869_184.0;
+        for lean in [0.0, l, -l] {
+            for d in [15.0 + 1.0 / 8192.0, 25.0] {
+                for h in [0.0, 30.0, 65_536.0, 2_097_152.0, 1_099_511_627_776.0] {
+                    for (h, up) in [(h, 1.0), (-h, 1.0), (h, -1.0), (-h, -1.0)] {
+                        let at = Point3::new(d + lean * h, 0.0, h);
+                        let out = Vec3::new(-1.0, 0.0, lean);
+                        let (from, z) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, up));
+                        let (off, way) = in_section(from, z, (at, out)).unwrap();
+                        assert!((off - d).abs() < 1e-12, "{off} for {d}, {lean}, {h}, {up}");
+                        assert_eq!(way, Vec3::new(-1.0, 0.0, 0.0));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two planes with one stored normal, `(-8, -15, 0) / 17` rounded, the second's origin
+    /// 17 2^38 along the first: as stored they lie 3.05e-5 apart, which the rounded product read as
+    /// nothing. Far along an exact direction they are one.
+    #[test]
+    fn two_planes_stored_far_apart_are_compared_exactly() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let one = Length::from_mm(1.0);
+        let pin = scx_make::cylinder(&Frame::WORLD, one, one, &mut cx).unwrap();
+        let face = pin.body.faces().next().unwrap().id();
+        let far = 274_877_906_944.0;
+        let zero = Point3::new(0.0, 0.0, 0.0);
+        for (out, to, same) in [
+            ((-8.0 / 17.0, -15.0 / 17.0), (-15.0, 8.0), false),
+            ((-1.0, 0.0), (0.0, 5.0), true),
+        ] {
+            let out = Vec3::new(out.0, out.1, 0.0);
+            let to = Point3::new(to.0 * far, to.1 * far, 0.0);
+            assert_eq!(
+                (to - zero).dot(out),
+                0.0,
+                "the rounded product tells them apart"
+            );
+            let [wall, other] = [zero, to].map(|at| Kind::Flat { at, out });
+            assert_eq!(wall.holds(&pin.body, face, &other), same, "{out:?}");
+        }
+    }
+
+    /// Walls 40 apart from height 0 to 32 whose axes lean by 2^-34, the second's line being
+    /// `y = z 2^-34`. Where along its line each origin is stored says nothing: a point the
+    /// plane sweeps over between the walls' ends is on neither side, one past both is on its
+    /// side, for either wall first and either way an axis runs.
+    #[test]
+    fn where_an_origin_is_stored_on_its_axis_does_not_pick_the_side() {
+        // 2^-34
+        let l = 1.0 / 17_179_869_184.0;
+        let zone = 1e-5;
+        let axis = |x: f64, lean: f64, h: f64, way: f64| {
+            let ends = [-h * way, (32.0 - h) * way];
+            Axis {
+                origin: Point3::new(x, h * lean, h),
+                z: Vec3::new(0.0, lean, 1.0) * way,
+                stations: [ends[0].min(ends[1]), ends[0].max(ends[1])],
+            }
+        };
+        let told = |a: &[Axis], b: &[Axis], y: f64| {
+            let near = Point3::new(1_048_576.0, y, 16.0);
+            in_front([a, b], near, zone, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        // at the point the plane runs from y = 0 to 2^-34 32 2^20 / 40 = 4.88e-5
+        for (y, front) in [
+            (1.0 / 65_536.0, None),
+            (1.0 / 16_384.0, Some(true)),
+            (-1.0 / 65_536.0, Some(false)),
+        ] {
+            for (h, k) in [(0.0, 0.0), (32.0, 32.0), (0.0, 32.0), (32.0, 0.0)] {
+                for (up, vp) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                    let a = [axis(0.0, 0.0, h, up)];
+                    let b = [axis(40.0, l, k, vp)];
+                    // the front of the pair turns with the first axis and with the order
+                    let what = format!("{y}, origins at {h} and {k}, ways {up} and {vp}");
+                    let of_a = front.map(|f| f == (up > 0.0));
+                    assert_eq!(told(&a, &b, y), of_a, "{what}");
+                    let of_b = front.map(|f| f != (vp > 0.0));
+                    assert_eq!(told(&b, &a, y), of_b, "{what}");
+                    // a wall stored with several axes, whichever comes first
+                    let split = [b[0], axis(40.0, l, 16.0, 1.0), axis(40.0, l, 32.0, -1.0)];
+                    assert_eq!(told(&a, &split, y), of_a, "{what}");
+                    assert_eq!(told(&split, &a, y), of_b, "{what}");
+                }
+            }
+        }
+    }
 }

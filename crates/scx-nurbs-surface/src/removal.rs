@@ -231,7 +231,13 @@ impl<const D: usize> NurbsSurface<D> {
                     ParamAxis::U => keep[0],
                     ParamAxis::V => keep[1],
                 };
-                for k in interior_knots(cells.current.knot_vector(axis)) {
+                let knots: Vec<f64> = cells
+                    .current
+                    .knot_vector(axis)
+                    .interior_breakpoints()
+                    .map(|(k, _)| k)
+                    .collect();
+                for k in knots {
                     if kept.contains(&k) {
                         continue;
                     }
@@ -377,6 +383,10 @@ impl<const D: usize> NurbsSurface<D> {
         let v = a.knot_vector(ParamAxis::V).clone();
         // The joint line, the average of the two boundary lines (homogeneous when rational).
         let last = a.points().nrows().saturating_sub(1);
+        // the low end is this surface's, the high end the other's, and the two run on beside each other;
+        // the two moved nets are only measured
+        let ([a0, _, a2, a3], [_, b1, b2, b3]) = (*a.side_origins(), *b.side_origins());
+        let sides = [a0, b1, a2.joined(b2), a3.joined(b3)];
         let (joined, a_moved, b_moved) = if let (Some(ap), Some(aw), Some(bp), Some(bw)) = (
             a.weighted_points(),
             a.weights(),
@@ -397,11 +407,12 @@ impl<const D: usize> NurbsSurface<D> {
                 row_replaced(bp, 0, &jp)?,
                 row_replaced(bw, 0, &jw)?,
             )?;
-            let joined = Self::from_homogeneous(
+            let joined = Self::remade_homogeneous(
                 kv,
                 v,
                 rows_joined(ap, bp, &jp)?,
                 rows_joined(aw, bw, &jw)?,
+                sides,
             )?;
             (joined, a_moved, b_moved)
         } else {
@@ -420,7 +431,7 @@ impl<const D: usize> NurbsSurface<D> {
                 None,
             )?;
             (
-                Self::new(kv, v, rows_joined(ap, bp, &jp)?, None)?,
+                Self::remade(kv, v, rows_joined(ap, bp, &jp)?, None, sides)?,
                 a_moved,
                 b_moved,
             )
@@ -527,18 +538,6 @@ fn check_tolerance(tolerance: f64) -> Result<()> {
     }
 }
 
-/// The distinct interior knots of `kv`, in order.
-fn interior_knots(kv: &KnotVector) -> Vec<f64> {
-    let (lo, hi) = kv.ends();
-    let mut out: Vec<f64> = Vec::new();
-    for &k in kv.knots() {
-        if k > lo && k < hi && out.last() != Some(&k) {
-            out.push(k);
-        }
-    }
-    out
-}
-
 /// One removal tried: the surface after it, the knot's direction, the range of that
 /// direction it changes, and its certified bound there.
 struct Step<const D: usize> {
@@ -588,7 +587,7 @@ impl<const D: usize> Cells<D> {
         let hi = *knots.get((r + p).min(knots.len() - 1))?;
         let [surface] = self
             .current
-            .edit_lines(axis, |c| Ok([c.without_knot(u)?]))
+            .edit_lines(axis, [[true; 2]], |c| Ok([c.without_knot(u)?]))
             .ok()?;
         let bound = self.current.lines_bound(&surface, axis, [lo, hi]).ok()?;
         Some(Step {

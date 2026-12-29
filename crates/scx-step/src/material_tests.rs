@@ -492,6 +492,7 @@ fn what_is_in_an_assembly_is_not_listed_as_a_material() {
     for usage in [
         "#73=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#70,#84,$);\n",
         "#73=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#84,#70,$);\n",
+        "#73=QUANTIFIED_ASSEMBLY_COMPONENT_USAGE('1','','',#70,#84,$,$);\n",
         "#73=( ASSEMBLY_COMPONENT_USAGE($) NEXT_ASSEMBLY_USAGE_OCCURRENCE() \
          PRODUCT_DEFINITION_RELATIONSHIP('1','','',#84,#70) PRODUCT_DEFINITION_USAGE() );\n",
     ] {
@@ -717,7 +718,7 @@ fn a_name_past_the_limit_is_said_and_not_given() {
         let ex = part(&by_property("#12"));
         assert_eq!(read(&ex), vec![expected]);
         // The attribute reader lists the property, unless all of it is here.
-        assert_eq!(super::given(&ex).contains(&100), given);
+        assert_eq!(super::Given::new(&ex).whole(100), given);
         let ex = part(&(by_property("#73") + ASSEMBLY));
         let on = OnOccurrence {
             occurrence: 73,

@@ -34,34 +34,52 @@
 //! top is one face, as the pin's; the chamfer stays cut at the rim's vertices, three faces
 //! where the pin has three too. A chord past the band is put back outside it.
 //!
+//! **A floor in pieces** (row `PF9587`). A flat face beside a whole asked circle, square to its
+//! axis, cut into pieces by lines drawn on it, where the blend's band crosses a split
+//! ([`floor_splits`]): a boss's foot rounded over the sides of a square drawn round it. The rail
+//! leaves the piece it starts on and comes back to it at each line, and the solid has no edge
+//! there. Every split the band crosses is merged out, and every edge that went is put back at
+//! once, so lines that end on each other still do. The blend may leave the floor in several pieces: each takes the curves that
+//! cut it.
+//!
+//! **Any other foot in pieces** (row `PF10768`). The same beside a foot asked whole that is no circle: a
+//! square, a triangle, an oval. Its rounds are traced edge by edge and run on past the corners before
+//! those are trimmed, so a line beyond the band stops them too. What is merged out is every split
+//! within that reach ([`zone`]), told before any blend, on every floor at once ([`mod@floor`]). A
+//! split that goes comes back as new edges, on the same line; one out of reach stays the edge it was,
+//! but where it parts the same two pieces as one that goes: a merge takes all the two share. The size a
+//! refusal names is read on the body without the lines, which are no part of the solid, and named only
+//! where the blend builds at it with them ([`crate::insert::blend_run_parted`]).
+//!
 //! **Nothing to put back.** Where the split's curve cuts nothing of that face (the imprint's
 //! certified [`CutRefusal::Misses`]: the whole split lay in what the blend took, or along its
 //! rail), the blend stands as built, with no split, as [`crate::split_support`] leaves none.
 //!
-//! **Refused.** Where what the merged face became is not one face, or the imprint refuses
+//! **Refused.** Where nothing is left of the merged face of a corner's split or a lens, or the imprint refuses
 //! otherwise, as [`InsertError::SplitBack`] with the cause. Nothing falls back to the split
 //! body.
 
-use scx_boolean::{BooleanError, BooleanRefusal, Cut, CutRefusal, imprint_curves};
-use scx_brep::op::{Cx, Done};
+use scx_boolean::{BooleanError, BooleanRefusal, Cut, CutRefusal, NoItems, imprint_curves};
+use scx_brep::op::{Cx, Done, Warning, carried, marked};
 use scx_brep::seam::seam_frame;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Entity, FaceId, VertexId};
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::error::ErrorKind;
-use scx_num::extent1d::Extent1d;
+use scx_num::vector3d::Point3;
 
 use crate::corner::BlendOptions;
-use crate::insert::{blend_placed, reported};
+use crate::insert::{blend_placed, blend_run_out, reported};
 use crate::plan::BlendAsk;
 use crate::split_support::{Crossed, Merged, merged, splits_at};
 use crate::{Blended, InsertError};
 
-/// The body with a split taken out, and the split's curve to put back.
+/// The body with splits taken out, and their curves to put back.
 pub(crate) struct PutBack {
     on: Merged,
-    curve: Curve,
-    interval: Extent1d,
+    /// Each face pieces became, with the curves drawn on it.
+    floors: Vec<(FaceId, Vec<Cut>)>,
+    /// Whether they are a floor's ([`floor_splits`]), which the blend may take the whole of.
+    may_go: bool,
 }
 
 /// Why a split taken out for the blend was not put back ([`InsertError::SplitBack`]).
@@ -143,7 +161,7 @@ pub(crate) fn on_seam_of(body: &Brep, s: Edge<'_>, f: FaceId) -> bool {
     let within =
         |acc: Option<&scx_num::cert::Recorded>| acc.map_or(zone, |a| a.acc.length().mm().max(zone));
     let (ruling, across) = (frame.x().as_vec(), frame.y().as_vec());
-    let on = |p: scx_num::vector3d::Point3, w: f64| {
+    let on = |p: Point3, w: f64| {
         let d = p - frame.origin();
         d.dot(ruling) >= -w && d.dot(across).abs() <= w
     };
@@ -223,9 +241,9 @@ pub(crate) fn ahead(
                     let crossed = [Crossed { split, joins }];
                     if let Some(on) = merged(body, asks, &crossed, asked, cx) {
                         return Some(PutBack {
+                            floors: vec![(on.face, vec![Cut::over(curve.clone(), *interval)])],
                             on,
-                            curve: curve.clone(),
-                            interval: *interval,
+                            may_go: false,
                         });
                     }
                 }
@@ -251,9 +269,9 @@ pub(crate) fn ahead(
             }];
             if let Some(on) = merged(body, asks, &crossed, asked, cx) {
                 return Some(PutBack {
+                    floors: vec![(on.face, vec![Cut::over(curve.clone(), *interval)])],
                     on,
-                    curve: curve.clone(),
-                    interval: *interval,
+                    may_go: false,
                 });
             }
         }
@@ -308,50 +326,175 @@ pub(crate) fn blend_put_back(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let PutBack {
-        on,
-        curve,
-        interval,
-    } = back;
-    let face = on.face;
+    let PutBack { on, floors, may_go } = back;
+    restore(on.changes, &floors, may_go, budget, cx, |cx| {
+        // a floor's lines go out before the blend's other steps, so it goes through them all; a
+        // corner's split goes out past them
+        if may_go {
+            return blend_run_out(&on.body, &on.asks, opts, cx);
+        }
+        let earlier = crate::plan::Earlier::default();
+        blend_placed(&on.body, &on.asks, opts, earlier, cx)
+    })
+}
+
+/// Build on the joined faces and restore any surviving pieces of the splits.
+/// Charge the imprints and report the changes from the body before the joins.
+///
+/// # Errors
+///
+/// The blend's own, a failed imprint, a spent budget or a stop.
+pub(crate) fn restore(
+    changes: Changes,
+    floors: &[(FaceId, Vec<Cut>)],
+    may_go: bool,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    build: impl FnOnce(&mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Blended, InsertError> {
+    let before = cx.scratch.charged();
+    let built = cx.metered(budget, build).and_then(|mut blended| {
+        for (face, cuts) in floors.iter().rev() {
+            blended = drawn_back(blended, *face, (cuts, may_go), budget, cx)?;
+        }
+        let Blended {
+            done,
+            made,
+            corners,
+            ends: _,
+        } = blended;
+        let corners = crate::made_corner::traced(corners, &changes);
+        let changes = changes.then(done.changes, &done.body, |o| o);
+        Ok(Blended::new(
+            Done::new(done.body, changes, done.report),
+            made,
+            corners,
+        ))
+    });
+    // the blend's work is in the scratch already; the reads before it and the imprints are not
+    let blend = cx.scratch.charged().saturating_sub(before);
+    let own = budget.used().saturating_sub(blend);
+    match built {
+        Ok(_) => cx.scratch.note_charged(own),
+        Err(_) => cx.scratch.note_unreported(own),
+    }
+    built
+}
+
+/// `blended` with those of `cuts` that cut what its face `face` became drawn on it again, all it
+/// said kept. The face may be gone where `may_go`.
+///
+/// # Errors
+///
+/// [`InsertError::SplitBack`], a spent `budget` and a stop.
+fn drawn_back(
+    blended: Blended,
+    face: FaceId,
+    (cuts, may_go): (&[Cut], bool),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let Blended {
         done,
         made,
         corners,
-    } = cx.metered(budget, |cx| blend_placed(&on.body, &on.asks, opts, cx))?;
-    // what the merged face became: itself, or its pieces
+        ends: _,
+    } = blended;
     let became: Vec<FaceId> = match done.changes.faces.split_of(face) {
         Some(s) => s.pieces.clone(),
         None if done.body.face(face).is_some() => vec![face],
         None => Vec::new(),
     };
-    let refused = |cause| InsertError::SplitBack { face, cause };
-    let &[onto] = became.as_slice() else {
-        return Err(refused(BackError::Pieces(became.len())));
-    };
-    let cut = Cut::over(curve, interval);
-    let corners = crate::made_corner::traced(corners, &on.changes);
-    let changes = on.changes.then(done.changes, &done.body, |o| o);
-    // the split's curve, certified against the face's boundary, cuts nothing of it: the
-    // whole split lay in what the blend took (or along its rail), and nothing is put back,
-    // as `crate::split_support` leaves none (not a second try: the blend is the one built)
-    let (body, changes) =
-        match cx.metered(budget, |cx| imprint_curves(&done.body, onto, &[cut], cx)) {
-            Ok(imprinted) => {
-                let changes = changes.then(imprinted.done.changes, &imprinted.done.body, |o| o);
-                (imprinted.done.body, changes)
-            }
-            Err(BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Misses(_)))) => {
-                (done.body, changes)
-            }
-            Err(e) => return Err(refused(BackError::Imprint(e))),
-        };
-    let report = reported(&body, budget.used());
+    if became.is_empty() && !may_go {
+        let cause = BackError::Pieces(0);
+        return Err(InsertError::SplitBack { face, cause });
+    }
+    let mut changes = done.changes;
+    let mut body = done.body;
+    // what the blend says of an entity it used up (a pick) stands; the rest goes on to what the
+    // imprints make of it
+    let (mut said, mut of_body): (Vec<Warning>, Vec<Warning>) = done
+        .report
+        .warnings
+        .into_iter()
+        .partition(|w| gone(&body, w.entity));
+    for onto in became {
+        let imprinted =
+            imprint_met(&body, onto, cuts.to_vec(), budget, cx).map_err(|e| match e {
+                BooleanError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
+                BooleanError::Cancelled => InsertError::Stopped,
+                e => InsertError::SplitBack {
+                    face,
+                    cause: BackError::Imprint(e),
+                },
+            })?;
+        let Some(next) = imprinted else { continue };
+        of_body = carried(&of_body, None, &next.changes, &next.body);
+        of_body.extend(next.report.warnings);
+        changes = changes.then(next.changes, &next.body, |o| o);
+        body = next.body;
+    }
+    let mut report = reported(&body, budget.used());
+    said.append(&mut of_body);
+    said.append(&mut report.warnings);
+    said.sort();
+    report.warnings = marked(said, &body);
+    report.warnings.dedup();
     Ok(Blended::new(
         Done::new(body, changes, report),
         made,
         corners,
     ))
+}
+
+/// Whether `body` no longer has the face, edge or vertex `entity`.
+pub(crate) fn gone(body: &Brep, entity: Entity) -> bool {
+    match entity {
+        Entity::Face(f) => body.face(f).is_none(),
+        Entity::Edge(e) => body.edge(e).is_none(),
+        Entity::Vertex(v) => body.vertex(v).is_none(),
+        Entity::Region(_) | Entity::Shell(_) => false,
+    }
+}
+
+/// Those of `cuts` that cut the face `onto` of `body`, imprinted on it at once; `None` where none
+/// does. One the imprint certifies cuts nothing of the face ([`CutRefusal::Misses`]) is left out: the
+/// whole split lay in what the blend took (or along its rail) or on another piece, and nothing is
+/// put back, as `crate::split_support` leaves none (not a second try: the blend is the one built).
+/// Every reading comes off `budget`, one that ends at such a curve too.
+///
+/// # Errors
+///
+/// The imprint's other refusals, a spent `budget` and a stop.
+// perf: PF9587: each curve left out costs the reading of the curves again
+fn imprint_met(
+    body: &Brep,
+    onto: FaceId,
+    mut cuts: Vec<Cut>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<NoItems>>, BooleanError> {
+    while !cuts.is_empty() {
+        let since = cx.scratch.unreported();
+        let made = cx.metered(budget, |cx| imprint_curves(body, onto, &cuts, cx));
+        let work = match &made {
+            Ok(i) => i.done.report.work,
+            Err(_) => cx.scratch.take_unreported(since),
+        };
+        budget
+            .charge(work)
+            .map_err(|e| BooleanError::Exhausted { limit: e.limit })?;
+        match made {
+            Ok(i) => return Ok(Some(i.done)),
+            Err(BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Misses(i))))
+                if i < cuts.len() =>
+            {
+                cuts.remove(i);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
 }
 
 impl scx_brep::Located for BackError {
@@ -362,3 +505,12 @@ impl scx_brep::Located for BackError {
         }
     }
 }
+
+mod floor;
+mod nets;
+mod zone;
+
+pub(crate) use floor::floor_splits;
+
+#[cfg(test)]
+mod tests;

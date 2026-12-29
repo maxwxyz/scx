@@ -756,6 +756,66 @@ fn a_split_edge_is_two_edges_and_joins_back() {
     checked(&d);
 }
 
+/// Several cuts in one pass (`Draft::split_edge_at`, row PF11236) are the cuts made one after the
+/// other, in the loops that run along the edge and against it; out of order they change nothing.
+#[test]
+fn an_edge_cut_at_several_places_is_the_same_as_cut_at_each() {
+    let l = lattice([1.0; 3], [1, 1, 1]);
+    let a = l.edges[&(0, [0, 0, 0])];
+    let mut all = l.draft;
+    let mut each = all.clone();
+    let before = (counts(&all), totals(&all));
+    let EdgeShape::Curve { interval, .. } = all.edge(a).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    let at = [0.2, 0.5, 0.7].map(|k| interval.min() + k * interval.length());
+    for bad in [[at[1], at[0]], [at[0], at[0]], [at[0], interval.max()]] {
+        let err = all.split_edge_at(a, &bad).unwrap_err();
+        assert_eq!(err.name(), "split_edge_not_inside");
+    }
+    assert!(all.split_edge_at(a, &[]).unwrap().is_empty());
+    assert_eq!(counts(&all), before.0);
+
+    let cuts = all.split_edge_at(a, &at).unwrap();
+    // one after the other, from the start: each cuts the piece the last one made
+    let mut last = a;
+    let mut one = Vec::new();
+    for t in at {
+        let (v, new) = each.split_edge(last, t).unwrap();
+        one.push((v, new));
+        last = new;
+    }
+    let (f, e, n) = before.0;
+    assert_eq!(counts(&all), (f, e + 3, n + 3));
+    near(totals(&all).area, before.1.area);
+    near(totals(&all).volume, before.1.volume);
+    checked(&all);
+    let place = |d: &Draft, pieces: &[(VertexId, EdgeId)]| -> Vec<_> {
+        core::iter::once(a)
+            .chain(pieces.iter().map(|x| x.1))
+            .map(|x| {
+                let ends = d.edge(x).unwrap().ends();
+                ends.map(|v| d.vertex(v).unwrap().point())
+            })
+            .collect()
+    };
+    assert_eq!(place(&all, &cuts), place(&each, &one));
+    let runs = |d: &Draft, pieces: &[(VertexId, EdgeId)]| -> Vec<Vec<Option<usize>>> {
+        let known: Vec<EdgeId> = core::iter::once(a)
+            .chain(pieces.iter().map(|x| x.1))
+            .collect();
+        d.faces()
+            .flat_map(|f| f.record().loops.clone())
+            .map(|l| {
+                (l.uses.iter())
+                    .map(|u| known.iter().position(|x| *x == u.edge))
+                    .collect()
+            })
+            .collect()
+    };
+    assert_eq!(runs(&all, &cuts), runs(&each, &one));
+}
+
 #[test]
 fn faces_on_other_shells_are_left_and_listed() {
     // Two faces on one surface whose sides are not the same shells are not one face.
@@ -929,6 +989,41 @@ fn joining_a_chain_at_once_equals_the_single_joins() {
 }
 
 #[test]
+fn joins_among_some_vertices_leave_every_other() {
+    // `join_edges_among` equals the single joins at its vertices, a run of them cut short at
+    // one that is not among them, and nothing else goes: every vertex, all but each third,
+    // each third, none
+    for (len, n) in [([30.0, 5.0, 4.0], [30, 1, 2]), ([6.0, 5.0, 4.0], [6, 5, 4])] {
+        let mut start = lattice(len, n).draft;
+        start.merge_faces(&none(), &doc()).unwrap();
+        let ids = vertex_ids(&start);
+        for some in [
+            |_: usize| true,
+            |i: usize| !i.is_multiple_of(3),
+            |i: usize| i.is_multiple_of(3),
+            |_: usize| false,
+        ] {
+            let pick = ids.iter().enumerate().filter(|(i, _)| some(*i));
+            let at: BTreeSet<VertexId> = pick.map(|(_, v)| *v).collect();
+            let (mut a, mut b) = (start.clone(), start.clone());
+            let joined = a.join_edges_among(&at, &doc());
+            let mut gone = BTreeSet::new();
+            for &v in &at {
+                if b.join_edges_at(v, &none(), &doc()).is_ok() {
+                    gone.insert(v);
+                }
+            }
+            assert_eq!(joined.edges.len(), gone.len(), "{n:?}");
+            assert_eq!(dump(&a), dump(&b), "{n:?} {}", at.len());
+            let left: BTreeSet<_> = vertex_ids(&a).into_iter().collect();
+            let stay = ids.iter().filter(|v| !gone.contains(v)).copied();
+            assert_eq!(left, stay.collect(), "{n:?}");
+            checked(&a);
+        }
+    }
+}
+
+#[test]
 fn joins_through_one_kept_equal_the_joins_written_anew() {
     // `join_curves_at_kept` with one `kept` over a run of joins (row PF3842: a merged face's
     // uses resolved once, not again at each join) leaves the same body as each join written
@@ -944,7 +1039,13 @@ fn joins_through_one_kept_equal_the_joins_written_anew() {
         let mut joins = 0;
         for v in vertex_ids(&a) {
             let one = a.join_curves_at(v, &doc());
-            let two = b.join_curves_at_kept(v, &doc(), Proofs::Prove, &mut kept);
+            let two = b.join_curves_at_kept(
+                v,
+                &doc(),
+                Proofs::Prove,
+                &mut kept,
+                &mut Budget::unlimited(),
+            );
             assert_eq!(one, two, "draft {i}");
             joins += usize::from(one.is_ok());
         }
@@ -1188,6 +1289,55 @@ fn a_join_refused_after_a_turn_leaves_the_draft_as_it_was() {
     checked(&d);
 }
 
+/// A join asked by name at every vertex of a cut box and of the plate, one side of it run either
+/// way, by each of the five that join at one vertex: refused, the draft is as it was, its
+/// records to the last one; done, the vertex and one edge are gone.
+#[test]
+fn every_refused_join_leaves_the_draft_as_it_was() {
+    let mut drafts = vec![lattice([4.0, 2.0, 1.0], [2, 2, 1]).draft];
+    let mut merged = lattice([4.0, 2.0, 1.0], [2, 2, 1]).draft;
+    merged.merge_faces(&none(), &doc()).unwrap();
+    drafts.push(merged);
+    for backward in [None, Some(0), Some(1), Some(2), Some(3)] {
+        drafts.push(plate_with_one_backward(true, backward).0);
+        drafts.push(plate_with_one_backward(false, backward).0);
+    }
+    let whole = |d: &Draft| {
+        let points: Vec<_> = d.vertices().map(|v| v.record().clone()).collect();
+        format!("{}{points:?}", dump(d))
+    };
+    let (mut refused, mut done) = ([0; 5], [0; 5]);
+    for d in &drafts {
+        let before = whole(d);
+        for v in vertex_ids(d) {
+            for way in 0..5 {
+                let mut d = d.clone();
+                let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                let got = match way {
+                    0 => d.join_edges_at(v, &none(), &doc()),
+                    1 => d.join_edges_at_anew(v, &doc()),
+                    2 => d.join_edges_at_fitting(v, &doc(), budget, stop),
+                    3 => d.join_curves_at(v, &doc()),
+                    _ => d.join_curves_at_fitting(v, &doc(), Proofs::Prove, budget, stop),
+                };
+                match got {
+                    Ok(j) => {
+                        done[way] += 1;
+                        assert_eq!(j.vertex, v);
+                        assert!(d.vertex(v).is_none() && d.edge(j.absorbed).is_none());
+                    }
+                    Err(e) => {
+                        refused[way] += 1;
+                        assert_eq!(whole(&d), before, "{way} {v:?} {e:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused.iter().all(|&n| n >= 20), "{refused:?}");
+    assert!(done.iter().all(|&n| n >= 4), "{done:?}");
+}
+
 /// The pin's `a_corner_where_the_edges_turn_is_not_joined` and `a_point_on_the_face_is_no_join`
 /// (#31294) on a sheet: the plate's corner at (0, 0), where its two edges turn, is the
 /// vertex of exactly two edges but no join; a lone vertex inside the plate (a point marked on
@@ -1290,6 +1440,204 @@ fn an_edge_split_into_pieces_on_their_own_parameters() {
 }
 
 #[test]
+fn split_edge_into_with_zero_length_piece_leaves_draft_unchanged() {
+    let (mut d, _, ids) = line_and_arc_plate(true);
+    let line = ids[0];
+    let EdgeShape::Curve { interval, .. } = d.edge(line).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let mid = 0.5 * (lo + hi);
+    let before = (counts(&d), dump(&d));
+    let none = scx_curve::ParamShift::NONE;
+    let bad = [
+        (Extent1d::new(lo, mid).unwrap(), none),
+        (Extent1d::point(mid).unwrap(), none),
+        (Extent1d::new(mid, hi).unwrap(), none),
+    ];
+    let err = d.split_edge_into(line, &bad).unwrap_err();
+    assert_eq!(err.name(), "split_edge_not_inside");
+    assert_eq!(counts(&d), before.0);
+    assert_eq!(dump(&d), before.1);
+}
+
+#[test]
+fn split_edge_into_refuses_pending_edge_for_one_piece() {
+    use scx_brep::{Draft, VertexRecord};
+    use scx_curve::Line;
+    let mut d = Draft::new();
+    let v0 = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let v1 = d
+        .add_vertex(VertexRecord::new(Point3::new(1.0, 0.0, 0.0)))
+        .unwrap();
+    let e = d.add_edge_pending([v0, v1]).unwrap();
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let interval = Extent1d::new(0.0, 1.0).unwrap();
+    d.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+        curve: line,
+        interval,
+    };
+    let err = d
+        .split_edge_into(e, &[(interval, scx_curve::ParamShift::NONE)])
+        .unwrap_err();
+    assert_eq!(err.name(), "split_edge_no_curve");
+}
+
+#[test]
+fn split_edge_on_wire_keeps_both_pieces_in_shell() {
+    use scx_brep::{Draft, RegionId, ShellRecord, VertexRecord};
+    use scx_curve::Line;
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let v0 = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let v1 = d
+        .add_vertex(VertexRecord::new(Point3::new(2.0, 0.0, 0.0)))
+        .unwrap();
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let wire = d
+        .add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: line,
+                interval: Extent1d::new(0.0, 2.0).unwrap(),
+            },
+            [v0, v1],
+        ))
+        .unwrap();
+    let mut shell_rec = ShellRecord::new(RegionId::OUTSIDE);
+    shell_rec.wires.push(wire);
+    let shell = d.add_shell(shell_rec).unwrap();
+    let (_, new_wire) = d.split_edge(wire, 1.0).unwrap();
+    let (body, _) = d.finish(&doc).expect("split wire body finishes cleanly");
+    let wires: Vec<_> = body
+        .shell(shell)
+        .unwrap()
+        .wires()
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(wires, vec![wire, new_wire]);
+}
+
+/// A draft of wires: a straight one from x = 0 to 4 between two others that run on from its ends,
+/// all in one shell, and a second shell of a closed circle and a straight one from its vertex. The
+/// first edge is the one between the others, then the circle, then the one beside it.
+fn wires_in_two_shells() -> (Draft, [ShellId; 2], [EdgeId; 3], [EdgeId; 2]) {
+    let mut d = Draft::new();
+    let at = |x: f64| VertexRecord::new(Point3::new(x, 0.0, 0.0));
+    let vs = [-4.0, 0.0, 4.0, 8.0, 22.0, 26.0].map(|x| d.add_vertex(at(x)).unwrap());
+    // the edge from `vs[i]` to the next vertex, on the x axis from there
+    let mut line = |i: usize| {
+        let from = d.vertex(vs[i]).unwrap().point();
+        let shape = EdgeShape::Curve {
+            curve: Line::new(from, Vec3::X).unwrap().into(),
+            interval: Extent1d::new(0.0, 4.0).unwrap(),
+        };
+        d.add_edge(EdgeGeom::new(shape, [vs[i], vs[i + 1]]))
+            .unwrap()
+    };
+    let [first, cut, last, other] = [0, 1, 2, 4].map(&mut line);
+    let frame = Frame::new(Point3::new(20.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let circle = Circle::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap();
+    let shape = EdgeShape::Curve {
+        curve: circle.into(),
+        interval: Extent1d::new(0.0, TAU).unwrap(),
+    };
+    let ring = d.add_edge(EdgeGeom::new(shape, [vs[4], vs[4]])).unwrap();
+    let mut shell = |wires: Vec<EdgeId>| {
+        let mut rec = ShellRecord::new(RegionId::OUTSIDE);
+        rec.wires = wires;
+        d.add_shell(rec).unwrap()
+    };
+    let shells = [shell(vec![first, cut, last]), shell(vec![other, ring])];
+    (d, shells, [cut, ring, other], [first, last])
+}
+
+/// Wires cut more than once, by `split_edge` and by `split_edge_into`, a closed one among them:
+/// each piece follows the one before it in its own shell's list, the others stay where they
+/// are, and the body finishes.
+#[test]
+fn wires_cut_again_stay_in_order_in_their_own_shells() {
+    let none = scx_curve::ParamShift::NONE;
+    let over = |a: f64, b: f64| (Extent1d::new(a, b).unwrap(), none);
+    let (mut d, shells, [cut, ring, other], [first, last]) = wires_in_two_shells();
+    let list = |d: &Draft, i: usize| d.shell(shells[i]).unwrap().record().wires.clone();
+    // the wire at 2, then its first half at 1 and its second at 3
+    let (_, far) = d.split_edge(cut, 2.0).unwrap();
+    let (_, near) = d.split_edge(cut, 1.0).unwrap();
+    let (_, end) = d.split_edge(far, 3.0).unwrap();
+    assert_eq!(list(&d, 0), [first, cut, near, far, end, last]);
+    assert_eq!(list(&d, 1), [other, ring]);
+    let arcs = d
+        .split_edge_into(ring, &[over(0.0, 1.0), over(1.0, 5.0), over(5.0, TAU)])
+        .unwrap();
+    assert_eq!((arcs.len(), arcs[0]), (3, ring));
+    assert_eq!(list(&d, 1), [other, arcs[0], arcs[1], arcs[2]]);
+    assert_eq!(list(&d, 0).len(), 6);
+    let (body, _) = d.finish(&doc()).map_err(|u| u.cause).unwrap();
+    // the pieces of each wire run end to end, the ring's back to its start
+    let ends = |e: EdgeId| body.edge(e).unwrap().ends();
+    for run in [&[cut, near, far, end][..], &arcs] {
+        for w in run.windows(2) {
+            assert_eq!(ends(w[0])[1], ends(w[1])[0]);
+        }
+    }
+    assert_eq!(ends(arcs[2])[1], ends(arcs[0])[0]);
+}
+
+/// Every refusal of `split_edge_into` that comes after its pieces are read leaves the wires and
+/// the plate's records as they were: an empty piece first, in the middle and last, pieces that
+/// part, overlap, run backwards or fall short, none at all, and a curve that takes no shift.
+#[test]
+fn a_refused_split_into_pieces_changes_nothing() {
+    let none = scx_curve::ParamShift::NONE;
+    let by = scx_curve::ParamShift::try_affine(1.0, 1.0).unwrap();
+    let over = |a: f64, b: f64| (Extent1d::new(a, b).unwrap(), none);
+    let whole = |d: &Draft| {
+        let shells: Vec<_> = d.shells().map(|s| s.record().clone()).collect();
+        let points: Vec<_> = d.vertices().map(scx_brep::Vertex::point).collect();
+        format!("{} {shells:?} {points:?}", dump(d))
+    };
+    let try_all = |d: &mut Draft, edge: EdgeId, lo: f64, hi: f64| {
+        let mid = 0.5 * (lo + hi);
+        let shifted = (Extent1d::new(mid, hi).unwrap(), by);
+        let bad = [
+            (vec![over(lo, lo), over(lo, hi)], Some(lo)),
+            (
+                vec![over(lo, mid), over(mid, mid), over(mid, hi)],
+                Some(mid),
+            ),
+            (vec![over(lo, mid), over(mid, hi), over(hi, hi)], Some(hi)),
+            (vec![over(lo, mid), over(0.5 * (mid + hi), hi)], Some(lo)),
+            (vec![over(lo, mid), over(0.5 * (lo + mid), hi)], Some(lo)),
+            (vec![over(mid, hi), over(lo, mid)], Some(lo)),
+            (vec![over(lo, mid)], Some(lo)),
+            (vec![], Some(lo)),
+            (vec![over(lo, mid), shifted], None),
+        ];
+        for (pieces, at) in bad {
+            let before = whole(d);
+            let err = d.split_edge_into(edge, &pieces).unwrap_err();
+            match at {
+                Some(t) => assert_eq!(err, scx_brep::SplitError::NotInside { edge, t }),
+                None => assert_eq!(err, scx_brep::SplitError::Piece { edge }),
+            }
+            assert_eq!(whole(d), before, "{pieces:?}");
+        }
+    };
+    let (mut d, _, [cut, ring, _], _) = wires_in_two_shells();
+    try_all(&mut d, cut, 0.0, 4.0);
+    try_all(&mut d, ring, 0.0, TAU);
+    let (mut d, _, ids) = line_and_arc_plate(true);
+    let EdgeShape::Curve { interval, .. } = d.edge(ids[0]).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    try_all(&mut d, ids[0], interval.min(), interval.max());
+}
+
+#[test]
 fn a_split_spline_arc_joins_back_as_a_circle() {
     // The plate's NURBS quarter arc split in two, its second piece on its own record, and
     // joined back (row PF1025): both pieces are B-splines, so the pin joins their B-spline
@@ -1379,6 +1727,28 @@ fn nudged_pair() -> (Draft, VertexId, [VertexId; 2], [EdgeId; 2]) {
         curve: Curve::Nurbs(Arc::new(nudged)),
     };
     (d, v, ends, [ids[1], b])
+}
+
+/// Row PF11522: a join of two splines pays for its ends' enclosures at their knots before it, one
+/// unit an end at degree 2, and one the budget does not cover leaves the draft as it was.
+#[test]
+fn a_join_of_two_splines_pays_for_its_ends_first() {
+    let (mut d, v, _, pieces) = nudged_pair();
+    let mut join = |units: u64| {
+        let (mut budget, mut kept) = (Budget::new(units), BTreeMap::new());
+        let got = d.join_curves_at_kept(v, &doc(), Proofs::Prove, &mut kept, &mut budget);
+        let live = pieces.iter().filter(|&&e| d.edge(e).is_some()).count();
+        (got, budget.used(), live)
+    };
+    let (got, _, live) = join(3);
+    assert!(
+        matches!(got, Err(Refusal::Exhausted(x)) if x.limit == 3),
+        "{got:?}"
+    );
+    assert_eq!(live, 2);
+    let (got, used, live) = join(4);
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!((used, live), (4, 1));
 }
 
 #[test]
@@ -1486,7 +1856,13 @@ fn a_joint_knot_s_removal_counts_how_far_pieces_that_state_nothing_stand_off() {
                 let mut budget = Budget::new(1 << 20);
                 d.join_curves_at_fitting(v, &doc(), proofs, &mut budget, &Stop::new())
             } else {
-                d.join_curves_at_kept(v, &doc(), proofs, &mut BTreeMap::new())
+                d.join_curves_at_kept(
+                    v,
+                    &doc(),
+                    proofs,
+                    &mut BTreeMap::new(),
+                    &mut Budget::unlimited(),
+                )
             };
             let kept = joined.unwrap().survivor;
             let rec = *d.edge(kept).unwrap().accuracy().unwrap();
@@ -2571,7 +2947,13 @@ fn a_joined_edge_owes_what_every_use_of_its_pieces_owes() {
                     d.edge_mut(ids[0]).unwrap().accuracy = record.map(|b| says(1e-9, b));
                     let joined = match join {
                         None => d.join_edges_at(v, &none(), &doc()),
-                        Some(p) => d.join_curves_at_kept(v, &doc(), p, &mut BTreeMap::new()),
+                        Some(p) => d.join_curves_at_kept(
+                            v,
+                            &doc(),
+                            p,
+                            &mut BTreeMap::new(),
+                            &mut Budget::unlimited(),
+                        ),
                     };
                     let e = joined.unwrap().survivor;
                     let rec = *d.edge(e).unwrap().accuracy().unwrap();

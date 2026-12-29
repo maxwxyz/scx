@@ -158,7 +158,14 @@ use crate::tag::{SlotKind, Tag};
 ///   differs. An earlier body does not say, and an amount in it may be short or its area sampled:
 ///   its features read with their figures and `legacy_removed`, but one taken whole by a round, which
 ///   is exact.
-pub const FORMAT_VERSION: u16 = 35;
+/// - 36: a net may state which of its sides are points (the `pole_points` head, row PF7215): for each
+///   side nothing, the point, or that it is one to rounding in a net first saved earlier. Earlier versions
+///   wrote none, so their layout is the same; their nets keep every number, and such sides are read as
+///   the kernel of that time read them, as an estimate.
+/// - 37: adds the blend size tag 11, `angled` (row PF9077: a chamfer's distance and angle held at
+///   every station, `Size::Angled`): the distance, the angle and which support they are held at.
+///   Earlier versions wrote none, so their layout is the same.
+pub const FORMAT_VERSION: u16 = 37;
 
 /// Versions below [`FORMAT_VERSION`] this reader does not know, none of them ever written: 29 (set
 /// aside for row PF1992, whose format is 34) and 32 (row PF7730) stay unused, and 30 is reserved for
@@ -260,6 +267,9 @@ pub trait Sink {
     fn f64(&mut self, v: f64) -> Result<(), WriteError>;
     /// Write an enum's tag.
     fn tag<T: Tag>(&mut self, t: T);
+    /// How many surfaces the next field lies inside, kept by [`Surface`](scx_surface::Surface)'s
+    /// record alone; 0 in a new sink.
+    fn depth(&mut self) -> &mut u32;
     /// Start the next field on a new line. Layout only: binary writes nothing, and the
     /// reader states the same breaks with [`Source::line`].
     fn line(&mut self);
@@ -384,6 +394,9 @@ pub trait Source {
     fn f64(&mut self) -> Result<f64, ReadError>;
     /// Read an enum's tag, refusing one that names no variant.
     fn tag<T: Tag>(&mut self) -> Result<T, ReadError>;
+    /// How many surfaces the next field lies inside, kept by [`Surface`](scx_surface::Surface)'s
+    /// record alone; 0 in a new source.
+    fn depth(&mut self) -> &mut u32;
     /// The next field starts on a new line, as the writer's [`Sink::line`].
     fn line(&mut self);
     /// The record is over: refuse anything after it ([`ReadCause::Trailing`]).
@@ -406,6 +419,19 @@ pub trait Source {
     /// Read a flag.
     fn bool(&mut self) -> Result<bool, ReadError> {
         self.tag()
+    }
+
+    /// Read an `f64` that says nothing: a field the value has no number for (one left out, or
+    /// one its kind does not have), which the writer writes as `+0.0`. Anything else there is
+    /// not the writer's ([`ReadCause::NonCanonical`] of `record`), so that the value has one
+    /// spelling.
+    fn unused_f64(&mut self, record: &'static str) -> Result<(), ReadError> {
+        let at = self.at();
+        if self.f64()?.to_bits() == 0 {
+            Ok(())
+        } else {
+            Err(ReadError::new(at, ReadCause::NonCanonical { record }))
+        }
     }
 
     /// Read a count of entries that each take at least one byte: refused as

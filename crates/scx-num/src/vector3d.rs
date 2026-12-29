@@ -208,6 +208,27 @@ pub enum Axis {
 impl Axis {
     /// Every axis, in x, y, z order.
     pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+
+    /// Put this axis last by a cyclic permutation. The first two components
+    /// span the transverse plane in right-handed order (YZ, ZX or XY).
+    #[must_use]
+    pub fn cyclic_to_last<T>(self, [x, y, z]: [T; 3]) -> [T; 3] {
+        match self {
+            Self::X => [y, z, x],
+            Self::Y => [z, x, y],
+            Self::Z => [x, y, z],
+        }
+    }
+
+    /// Restore XYZ order after [`Self::cyclic_to_last`].
+    #[must_use]
+    pub fn cyclic_from_last<T>(self, [u, v, h]: [T; 3]) -> [T; 3] {
+        match self {
+            Self::X => [h, u, v],
+            Self::Y => [v, h, u],
+            Self::Z => [u, v, h],
+        }
+    }
 }
 
 /// How two directions lie ([`Vec3::alignment`]).
@@ -1115,15 +1136,15 @@ impl Vec3 {
         Some([x_axis, y_axis, z_axis])
     }
 
-    /// The vector rotated by `ang_rad` about `axis` (right-handed; `axis` need not be
-    /// unit length) (`RotateVecAboutAxis`).
+    /// The vector rotated by `ang_rad` about `axis`, right-handed (`RotateVecAboutAxis`).
+    /// A vector whose part square to `axis` is shorter than [`EFF_ZERO`] comes back unchanged.
     #[must_use]
-    pub fn rotate_vec_about_axis(self, axis: Self, ang_rad: f64) -> Self {
+    pub fn rotate_vec_about_axis(self, axis: UnitVec3, ang_rad: f64) -> Self {
         let cos = crate::fmath::cos(ang_rad);
         let sin = crate::fmath::sin(ang_rad);
 
-        // avoid errors - unitize the input (status ignored)
-        let z = axis.unit_or_z();
+        // a stored unit vector may be some roundings off unit length
+        let z = axis.unitize_nonzero(axis.length_squared());
 
         // Get the component perp to the rotation axis
         let dot = self.dot(z);
@@ -1760,7 +1781,7 @@ mod tests {
         let half_pi = core::f64::consts::FRAC_PI_2;
         tmp1 = Vec3::new(0.0, 0.0, 1.0);
         assert!(close3(
-            tmp0.rotate_vec_about_axis(tmp1, half_pi),
+            tmp0.rotate_vec_about_axis(UnitVec3::Z, half_pi),
             -1.0,
             0.0,
             0.0
@@ -1853,6 +1874,18 @@ mod tests {
     }
 
     #[test]
+    fn cyclic_axis_coordinates_preserve_orientation_and_bits() {
+        let xyz = [1, 2, 3];
+        let p = [-0.0_f64, f64::from_bits(1), f64::MAX];
+        for (axis, local) in Axis::ALL.into_iter().zip([[2, 3, 1], [3, 1, 2], xyz]) {
+            assert_eq!(axis.cyclic_to_last(xyz), local);
+            assert_eq!(axis.cyclic_from_last(local), xyz);
+            let restored = axis.cyclic_from_last(axis.cyclic_to_last(p));
+            assert_eq!(restored.map(f64::to_bits), p.map(f64::to_bits));
+        }
+    }
+
+    #[test]
     fn a_canonical_axis_direction_is_one_orientation_at_any_scale() {
         let half = core::f64::consts::FRAC_1_SQRT_2;
         // unit vectors: the largest component turns positive, the first of equal ones decides
@@ -1931,7 +1964,7 @@ mod tests {
                 .is_err()
         );
         // Rotation about the vector itself is the identity.
-        assert_eq!(Vec3::Z.rotate_vec_about_axis(Vec3::Z, 1.0), Vec3::Z);
+        assert_eq!(Vec3::Z.rotate_vec_about_axis(UnitVec3::Z, 1.0), Vec3::Z);
         assert!(Vec3::X.is_colinear_with(
             Vec3::Y,
             Point3::new(1.0, 0.0, 0.0),

@@ -39,7 +39,7 @@ pub(super) struct Ball {
 
 impl Shape {
     /// How far the wall reaches from its centre towards the other: a flat one not at all.
-    const fn radius(self) -> f64 {
+    pub(super) const fn radius(self) -> f64 {
         match self {
             Self::Round(r) => r,
             Self::Flat => 0.0,
@@ -52,6 +52,16 @@ impl Pair {
     pub(super) fn gap(&self) -> f64 {
         let [a, b] = self.shapes.map(Shape::radius);
         self.apart - a - b
+    }
+
+    /// Whether two round walls touch, within `least` of standing apart or of crossing.
+    pub(super) fn touch(&self, least: f64) -> bool {
+        self.round() && self.gap().abs() <= least
+    }
+
+    /// Whether both walls are round.
+    pub(super) fn round(&self) -> bool {
+        !self.shapes.contains(&Shape::Flat)
     }
 
     /// Whether one circle holds the other, or lies all behind the flat wall, so no ball touches
@@ -109,15 +119,15 @@ impl Pair {
     /// holds at every larger one too; `None` where it holds at none. A larger ball's arc lies
     /// farther out from the gap, so whether two arcs stay apart is such a question of either.
     pub(super) fn least(&self, most: f64, open: impl Fn(f64) -> bool) -> Option<f64> {
-        // below half the gap no ball reaches
-        let mut closed = self.gap() / 2.0;
-        let mut at = closed * 2.0;
+        // below half the gap no ball reaches; where there is none any size may do
+        let mut closed = (self.gap() / 2.0).max(most * f64::EPSILON);
+        let mut at = (closed * 2.0).min(most);
         while !open(at) {
-            closed = at;
-            at *= 2.0;
-            if at > most {
+            if at >= most {
                 return None;
             }
+            closed = at;
+            at = (at * 2.0).min(most);
         }
         loop {
             let mid = f64::midpoint(closed, at);
@@ -225,6 +235,28 @@ mod tests {
         assert!((bridging(&p) - 175.0 / 30.0).abs() < 1e-14);
         assert!(p.ball(5.0, false).is_none(), "touches at the line itself");
         assert!(p.ball(4.0, true).is_none());
+    }
+
+    /// The search tries every radius up to `most` itself, though doubling steps past it.
+    #[test]
+    fn the_least_radius_may_lie_just_below_the_most() {
+        // the gap is 10 wide: 10, 20 and 40 are tried first
+        let p = Pair {
+            shapes: [Shape::Round(15.0), Shape::Round(15.0)],
+            apart: 40.0,
+        };
+        for (least, most, found) in [
+            (30.0, 35.0, true),
+            (35.0, 35.0, true),
+            (36.0, 35.0, false),
+            (30.0, 40.0, true),
+            (7.0, 35.0, true),
+            (7.0, 8.0, true),
+            (9.0, 8.0, false),
+        ] {
+            let got = p.least(most, |r| r >= least);
+            assert_eq!(got, found.then_some(least), "{least} {most}");
+        }
     }
 
     /// The feet lie on their circles, a radius from the centre, and the least bridging radius

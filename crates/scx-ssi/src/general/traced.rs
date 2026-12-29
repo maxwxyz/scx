@@ -11,9 +11,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
+use scx_surface::Surface;
 
 use super::net::up;
-use super::touch_end::AtRim;
+use super::touch_end::{AtRim, TouchEnd};
 use crate::analytic::{Contact, Overlap};
 
 /// Where two surfaces meet within their extents, traced by the general method: curves,
@@ -398,11 +399,33 @@ impl Branch {
                 }
             }
         }
+        let t = 0.5 * (pieces.first()?.0 + pieces.last()?.1);
         let mut points = Vec::new();
         for (lo, hi) in pieces {
             points.extend(self.about(sphere.at, lo, hi)?);
         }
-        AtRim::within(&points)
+        AtRim::within(&points).map(|rim| rim.at(t))
+    }
+
+    /// Where the curve crosses the rim of the stated end `end`'s proved disc on the sheets the end is
+    /// proved on ([`Self::crosses`]), and none of where it crosses that ball on another sheet that comes
+    /// back there: that is no arm's. `swapped` where the branch is written for the surfaces the other
+    /// way round.
+    pub(super) fn crosses_rim(
+        &self,
+        surfaces: [&Surface; 2],
+        end: &TouchEnd,
+        swapped: bool,
+    ) -> Option<Vec<AtRim>> {
+        let mut rims = self.crosses(end.point, end.held)?;
+        rims.retain(|rim| end.is_over(surfaces, self.uv_at(rim.t, swapped)));
+        Some(rims)
+    }
+
+    /// The parameters on the two surfaces at the curve's `t`; `swapped` as in [`Self::crosses_rim`].
+    pub(super) fn uv_at(&self, t: f64, swapped: bool) -> [Point2; 2] {
+        let [a, b] = [&self.pcurves[0], &self.pcurves[1]].map(|c| c.point(t));
+        if swapped { [b, a] } else { [a, b] }
     }
 }
 
@@ -615,6 +638,7 @@ impl Branch {
         match (c.curve, &c.walls) {
             (CurveBound::ToIntersection(_), _) | (_, None) => None,
             _ if c.displaced => Some(Withheld::Displaced),
+            _ if c.at_cut => Some(Withheld::Cut),
             _ => Some(Withheld::Strip),
         }
     }
@@ -622,7 +646,8 @@ impl Branch {
     /// How the surfaces meet along it: what its certificate claims. A branch through a
     /// crossing strip ([`Certificate::walls`]) claims only [`CurveBound::ToSurfaces`] (its
     /// spans proved against the walls are bound by their distance to both, PF3776), but the
-    /// surfaces cross there: it is [`Contact::Transversal`].
+    /// surfaces cross there: it is [`Contact::Transversal`]. So is one over the cut of a net whose
+    /// rows are apart ([`Withheld::Cut`]).
     #[must_use]
     pub const fn contact(&self) -> Contact {
         match self.certificate.curve {
@@ -765,6 +790,9 @@ pub struct Certificate {
     /// The surfaces traced stood off the stored ones, and where the stored ones cross along this
     /// branch is not proved ([`Withheld::Displaced`]).
     pub displaced: bool,
+    /// It meets a cut of a closed net whose two rows are apart ([`Withheld::Cut`], row PF9189).
+    /// `curve` is then [`CurveBound::ToSurfaces`], and `walls` empty.
+    pub at_cut: bool,
 }
 
 /// Why a branch the surfaces cross along claims its distance from both alone
@@ -777,6 +805,10 @@ pub enum Withheld {
     /// The surfaces were moved to be traced and stand off their stored places there, and beside a
     /// near tangency the crossing of the stored ones may lie any way off (row PF7605).
     Displaced,
+    /// It meets the cut of a closed net whose first and last rows are apart, where the surface jumps
+    /// (row PF9189). The curve runs on through the step, and on the plane across it there the
+    /// surfaces may have no point in common.
+    Cut,
 }
 
 /// What the pin's span test read of a branch whose spans the march's sampled arm took
@@ -1052,6 +1084,7 @@ mod tests {
             walls: None,
             read,
             displaced: false,
+            at_cut: false,
             stretch: None,
         };
         let read = Reading {

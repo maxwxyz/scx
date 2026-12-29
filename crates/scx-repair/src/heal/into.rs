@@ -30,13 +30,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, EdgeShape, VertexId};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
-use super::{Cluster, Grid, State, cluster, distance, enclosed_distance, reach, root};
+use super::{Cluster, PointGrid, State, cluster, distance, enclosed_distance, reach};
 use crate::error::{HealCause, RepairCause, RepairError};
 
 /// `body` with each edge that lies wholly within a vertex accuracy of `other` squeezed into
@@ -78,7 +79,7 @@ pub fn squeezed_into(
     budget
         .charge((balls.len() + body.edges().len()) as u64)
         .map_err(|_| RepairError::Exhausted { item: 0, work: 0 })?;
-    let grid = Grid::new(balls.iter().map(|b| b.0), widest);
+    let grid = PointGrid::new(balls.iter().map(|b| b.0), widest);
     // Each held edge with the least reach of a ball holding it.
     let mut held: BTreeMap<scx_brep::EdgeId, f64> = BTreeMap::new();
     for e in body.edges() {
@@ -135,10 +136,7 @@ pub fn squeezed_into(
         let (Some(&ia), Some(&ib)) = (index.get(&a), index.get(&b)) else {
             continue;
         };
-        let (ra, rb) = (root(&mut parent, ia), root(&mut parent, ib));
-        if let Some(slot) = parent.get_mut(ra.max(rb)) {
-            *slot = ra.min(rb);
-        }
+        union_find::join(&mut parent, ia, ib);
     }
     let mut groups: BTreeMap<usize, Vec<VertexId>> = BTreeMap::new();
     for &e in held.keys() {
@@ -146,11 +144,11 @@ pub fn squeezed_into(
             continue;
         };
         let Some(&ia) = index.get(&a) else { continue };
-        groups.entry(root(&mut parent, ia)).or_default();
+        groups.entry(union_find::root(&mut parent, ia)).or_default();
     }
     let mut clusters: Vec<Cluster> = Vec::new();
     for (i, &v) in ids.iter().enumerate() {
-        let r = root(&mut parent, i);
+        let r = union_find::root(&mut parent, i);
         if let Some(g) = groups.get_mut(&r) {
             g.push(v);
         }

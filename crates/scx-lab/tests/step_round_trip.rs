@@ -354,12 +354,14 @@ const TRIPS: &[Trip] = &[
     trip("six_edge_vertex/unblended", &[]),
     // The seams of a cone, a cylinder and a sphere.
     trip("acid_6_needle_ball/ball", &[]),
+    // The same ball beside a thin ring: two bodies in one file.
+    trip("acid_6_needle_ball/final", &[]),
     // A torus with its seam; two shells.
     trip("acid_1_half_torus/bare", &[]),
     // A cone's apex; ellipses.
     trip("variable_fillets/ratio_step_closed", &[]),
     // A sphere's pole.
-    trip("acid_10_grazing_union/joined", &[]),
+    trip("acid_10_grazing_union/final", &[]),
     // Three loops on a face.
     trip("acid_3_padded_block/pads_shell_rounds", &[]),
     // A hyperbola.
@@ -378,7 +380,7 @@ const TRIPS: &[Trip] = &[
         &[
             "note Recognition",
             "note Recognized",
-            "surfaces {\"nurbs\": 14} -> {\"plane\": 14}",
+            "surfaces {\"nurbs\": 12} -> {\"plane\": 12}",
             OTHER,
         ],
     ),
@@ -392,9 +394,8 @@ const TRIPS: &[Trip] = &[
         "wedge_dimple_notch/wedge_only",
         &["edges 26 -> 27", "vertices 17 -> 18", OTHER],
     ),
-    // Two solids that touch at a point, a `VERTEX_LOOP` on the flat face. Each is a body of its
-    // own when read, with a vertex of its own there.
-    trip("acid_4_bored_cube/pair", &["vertices 6 -> 7", OTHER]),
+    // A ball joined to a flat face through a circle of 0.01, the zone deep (PF7694).
+    trip("acid_4_bored_cube/pair", &[]),
 ];
 
 const fn trip(of: &'static str, known: &'static [&'static str]) -> Trip {

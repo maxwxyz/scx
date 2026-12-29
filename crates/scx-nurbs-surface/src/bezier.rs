@@ -9,18 +9,17 @@
 //! The patches feed the certified hulls ([`crate::hull`]) and, in `scx-surface`, the point
 //! inversion's branch and bound and the certificates.
 
-use core::cmp::Ordering;
-
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
-use crate::{NurbsSurface, ParamAxis};
+// The spans of a curve, a net's row or column, are `scx-nurbs`'s own, shared with the curves.
+use scx_nurbs::bezier_net::blossoms;
+pub use scx_nurbs::bezier_net::{H, Hb, SMALL_SHARE, at, lerp, mid, spans, up};
 
-/// A homogeneous point `(w x, w y, w z, w)`.
-pub type H = [f64; 4];
+use crate::{NurbsSurface, ParamAxis};
 
 /// One Bezier patch: its uv rectangle, its homogeneous points with their error bounds
 /// (`(p + 1) x (q + 1)`, row `i` along `u`).
@@ -34,154 +33,6 @@ pub struct Patch {
     pub degrees: (usize, usize),
     /// The homogeneous points with their error bounds, index `i (q + 1) + j`.
     pub net: Vec<Hb>,
-}
-
-/// A homogeneous point as computed, with a bound of each coordinate's error.
-pub type Hb = (H, H);
-
-/// `x (1 + 4 eps)` and a little more: an error bound rounded up, underflow included.
-pub fn up(x: f64) -> f64 {
-    x * (1.0 + 4.0 * f64::EPSILON) + 4.0 * f64::MIN_POSITIVE
-}
-
-fn knot(t: &[f64], i: usize) -> f64 {
-    t.get(i).copied().unwrap_or(f64::NAN)
-}
-
-/// The coordinate `k` of a homogeneous point.
-pub fn at(h: &H, k: usize) -> f64 {
-    h.get(k).copied().unwrap_or(f64::NAN)
-}
-
-/// How far a fraction computed below the least normal number, nought included, can be from its
-/// own value, which is then no more than that number and its rounding.
-pub const SMALL_SHARE: f64 = 2.0 * f64::MIN_POSITIVE;
-
-/// The blossom step at `x` between the knots `tj < tk`: `(1 - s) a + s b` with
-/// `s = (x - tj) / (tk - tj)`, and its error.
-///
-/// It is computed from the nearer end, `a + s (b - a)` or `b + r (a - b)` with
-/// `r = (tk - x) / (tk - tj)` taken from the knots itself, so the small fraction carries its
-/// own `3 eps` relative error and the result stays accurate where it is tiny beside a large
-/// end (a tiny weight beside a clustered knot). The error is the inputs' errors mixed as the
-/// values are (`r e_a + s e_b`, with `8 eps` to spare for the rounding of `r` and `s`) and
-/// the rounding of the fraction, the difference, the product and the sum, under
-/// `5 eps t |b - a| + eps |out|` for the fraction `t` used, taken as
-/// `6 eps (t |b - a| + |out|)`; rounded up. `x` lies in `[tj, tk]`, so `r` and `s` are in
-/// `[0, 1]`.
-///
-/// Those relative errors are of normal numbers (t2 1264T). Knots further apart than the
-/// largest number are read halved, which leaves the fractions as they are. A fraction below
-/// the least normal number, or gone to nought, for an `x` between the knots is within
-/// [`SMALL_SHARE`] of its own value, and what that much of the step and of the inputs' errors
-/// comes to is added: nothing beside like ends, and past a tiny weight beside a huge one, so
-/// that such a cut certifies nothing.
-pub fn lerp(a: &Hb, b: &Hb, x: f64, tj: f64, tk: f64) -> Hb {
-    let shares = |x: f64, tj: f64, tk: f64| ((x - tj) / (tk - tj), (tk - x) / (tk - tj));
-    let (s, r) = if (tk - tj).is_finite() {
-        shares(x, tj, tk)
-    } else {
-        shares(0.5 * x, 0.5 * tj, 0.5 * tk)
-    };
-    let small = tj < x && x < tk && s.min(r) < f64::MIN_POSITIVE;
-    let mut out = ([0.0; 4], [0.0; 4]);
-    for k in 0..4 {
-        let (va, vb) = (at(&a.0, k), at(&b.0, k));
-        let (v, t) = if s <= r {
-            (va + s * (vb - va), s)
-        } else {
-            (vb + r * (va - vb), r)
-        };
-        let mixed = r * at(&a.1, k) + s * at(&b.1, k);
-        let mut e = mixed * (1.0 + 8.0 * f64::EPSILON)
-            + 6.0 * f64::EPSILON * (t * (vb - va).abs() + v.abs());
-        if small {
-            e += SMALL_SHARE * ((vb - va).abs() + at(&a.1, k) + at(&b.1, k));
-        }
-        if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
-            *slot = v;
-            *err = up(e);
-        }
-    }
-    out
-}
-
-/// The midpoint `(a + b) / 2` and its error: the mean of the errors and one rounding of
-/// the sum (the halving is exact), as `eps |m|`, rounded up.
-pub fn mid(a: &Hb, b: &Hb) -> Hb {
-    let mut out = ([0.0; 4], [0.0; 4]);
-    for k in 0..4 {
-        let m = 0.5 * (at(&a.0, k) + at(&b.0, k));
-        let e = 0.5 * (at(&a.1, k) + at(&b.1, k)) + f64::EPSILON * m.abs();
-        if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
-            *slot = m;
-            *err = up(e);
-        }
-    }
-    out
-}
-
-/// The Bezier points of each span of the B-spline of degree `p` on knots `t` with points
-/// `c`: `(a, b, points)` for every span `[a, b]` of positive length, in order.
-pub fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
-    let mut out = Vec::new();
-    // De Boor's levels, one buffer for every blossom.
-    let mut d: Vec<Hb> = Vec::with_capacity(p + 1);
-    for s in p..c.len() {
-        let (a, b) = (knot(t, s), knot(t, s + 1));
-        if a.partial_cmp(&b) != Some(Ordering::Less) {
-            continue;
-        }
-        let Some(window) = c.get(s - p..=s) else {
-            continue;
-        };
-        out.push((a, b, blossoms(t, p, window, s, (a, b), &mut d)));
-    }
-    out
-}
-
-/// The Bezier points over `[a, b]` of the span `s` (`t[s] <= a < b <= t[s + 1]`) of the
-/// B-spline of degree `p` on knots `t`, its points `window` (`c[s - p..=s]`): the blossoms
-/// `f(a^(p - k), b^k)`, by de Boor's levels in the buffer `d`. Each step is [`lerp`]'s, its
-/// fraction's rounding counted, so the points are those of the exact polynomial over the
-/// exact `[a, b]`, each within its bound.
-fn blossoms(
-    t: &[f64],
-    p: usize,
-    window: &[Hb],
-    s: usize,
-    (a, b): (f64, f64),
-    d: &mut Vec<Hb>,
-) -> Vec<Hb> {
-    (0..=p)
-        .map(|k| {
-            // The blossom f(a^(p - k), b^k): de Boor's levels, level r at its argument.
-            d.clear();
-            d.extend_from_slice(window);
-            for r in 1..=p {
-                let x = if r <= p - k { a } else { b };
-                for j in (s - p + r..=s).rev() {
-                    let i = j - (s - p);
-                    let (tj, tk) = (knot(t, j), knot(t, j + p + 1 - r));
-                    let (Some(&prev), Some(&cur)) = (d.get(i - 1), d.get(i)) else {
-                        continue;
-                    };
-                    // At a knot the blossom is a point itself: exact, so a tiny
-                    // weight keeps its own relative error.
-                    if let Some(slot) = d.get_mut(i) {
-                        *slot = if x == tj || tk <= tj {
-                            prev
-                        } else if x == tk {
-                            cur
-                        } else {
-                            lerp(&prev, &cur, x, tj, tk)
-                        };
-                    }
-                }
-            }
-            d.get(p).copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-        })
-        .collect()
 }
 
 /// Every Bezier patch of `n`, `u` spans outer.
@@ -390,20 +241,13 @@ pub fn patch_deriv_on(
     } else {
         (tv, tu, (lo.y, hi.y), (lo.x, hi.x))
     };
+    let knot = |i: usize| t.get(i).copied().unwrap_or(f64::NAN);
     let mut buf: Vec<Hb> = Vec::with_capacity(p.max(q) + 1);
     // Along `axis`, each line of the window: its hodograph, then blossomed at a and b.
     let lines: Vec<Vec<Hb>> = (0..=other)
         .map(|l| {
             let hodo: Vec<Hb> = (1..=deg)
-                .map(|k| {
-                    hodograph(
-                        &point(k - 1, l),
-                        &point(k, l),
-                        deg,
-                        knot(t, k),
-                        knot(t, k + deg),
-                    )
-                })
+                .map(|k| hodograph(&point(k - 1, l), &point(k, l), deg, knot(k), knot(k + deg)))
                 .collect();
             blossoms(t, deg - 1, &hodo, deg, (a, b), &mut buf)
         })
@@ -557,6 +401,34 @@ pub fn patches_within(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<Vec<Patch>> 
         .flat_map(|u| vs.iter().map(move |v| (u, v)))
         .map(|(&(su, a, b), &(sv, c, d))| patch_on(n, su, sv, Point2::new(a, c), Point2::new(b, d)))
         .collect()
+}
+
+/// Each span of `n` along `axis` with a part of `lo..hi` of some width, and that part, in order, as
+/// [`patches_within`] reads them: what [`patch_on`] is asked with. `None` where there are more than
+/// `most`: the walk looks up that many knots and one more, however many the net has.
+#[must_use]
+pub fn spans_within(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    lo: f64,
+    hi: f64,
+    most: usize,
+) -> Option<Vec<(usize, f64, f64)>> {
+    let t = n.knots(axis);
+    let (first, last) = n.knot_vector(axis).ends();
+    let (hi, mut from) = (hi.min(last), lo.max(first));
+    let mut out = Vec::new();
+    while from < hi {
+        if out.len() >= most {
+            return None;
+        }
+        // the first knot past `from`: a repeated knot is stepped over whole
+        let next = t.partition_point(|&k| k <= from);
+        let to = t.get(next)?.min(hi);
+        out.push((next.checked_sub(1)?, from, to));
+        from = to;
+    }
+    Some(out)
 }
 
 /// How far at most a point of `part`, a net taken for `n` over `uv` alone (its restriction there,

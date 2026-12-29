@@ -38,6 +38,7 @@ use crate::imprint_op::finish_target;
 use crate::planar::{Reads, dist, face_region_reading, local};
 use crate::points::Point;
 
+mod joins;
 pub(crate) mod uv;
 
 /// A curve to imprint on a face, with the part of it that counts.
@@ -189,10 +190,25 @@ struct Read {
 ///   ([`CutUnsupported::Undecided`]), and as [`planar`](crate::planar) crossings the
 ///   certified arithmetic cannot settle;
 /// - [`BooleanRefusal::OtherDocument`], exhaustion and stop as the other entries.
+///
+/// The work of a call that fails is noted in the scratch
+/// ([`Scratch::unreported`](scx_brep::op::Scratch::unreported)): a caller that drops the curve a
+/// refusal names and asks again charges it to its own budget.
 pub fn imprint_curves(
     body: &Brep,
     face: FaceId,
     curves: &[Cut],
+    cx: &mut Cx<'_>,
+) -> Result<Imprinted, BooleanError> {
+    cx.own_budget(|budget, cx| imprinted_on(body, face, curves, budget, cx))
+}
+
+/// [`imprint_curves`] on `budget`.
+fn imprinted_on(
+    body: &Brep,
+    face: FaceId,
+    curves: &[Cut],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Imprinted, BooleanError> {
     let res = cx.doc.resolution();
@@ -209,30 +225,45 @@ pub fn imprint_curves(
         .face(face)
         .ok_or_else(|| refuse(CutRefusal::NoFace(face)))?;
     let Surface::Plane(plane) = view.surface() else {
-        return uv::imprint_uv(body, view, curves, cx);
+        return uv::imprint_uv(body, view, curves, budget, cx);
     };
     // A spline lying on the plane has no line or arc atoms to cross here: the curves go to
     // the uv route, as the pin's `merge_curves_on_surface` reads every face in its uv (a
     // round's rail on a planar wall, row PF101).
     if curves.iter().any(|c| matches!(c.curve(), Curve::Nurbs(_))) {
         let clipped = clipped_lines(view, curves);
-        return uv::imprint_uv(body, view, &clipped, cx);
+        return uv::imprint_uv(body, view, &clipped, budget, cx);
     }
     let frame = *plane.frame();
-    let mut budget = cx.budget();
     let stop = cx.stop;
     // The boundary read once, cubics too: a plane face with a free-form stretch goes to the
     // uv route, as the pin's `merge_curves_on_surface` classifies every face in its uv (the
-    // plane's meets below have no cubic atoms, PF1181).
+    // plane's meets below have no cubic atoms, PF1181), and so does one with an edge the region
+    // has no segment for at all (a spline of several spans: a round's rail beside an oval foot,
+    // PF10769).
     // `WithCubics` reads no edge span by span: nothing is owed
-    let region = face_region_reading(view, Side::A, &frame, res, Reads::WithCubics)?;
-    if core::iter::once(region.outer())
-        .chain(region.holes())
-        .any(|lp| lp.segments().iter().any(Segment::is_general))
-    {
+    // A face whose boundary passes a vertex twice, a round's ring that touches the side's edge there
+    // (row PF11409), is no region of the plane's kind, which has every loop clear of itself: the uv
+    // route reads its edges one by one.
+    let region = match face_region_reading(view, Side::A, &frame, res, Reads::WithCubics) {
+        Ok(region) => Some(region),
+        Err(BooleanError::Unsupported(BooleanUnsupported::PlanarEdge { .. })) => None,
+        Err(e @ BooleanError::Refused(BooleanRefusal::BadProfile { .. })) => {
+            if !pinched(view, budget, stop)? {
+                return Err(e);
+            }
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(region) = region.filter(|r| {
+        !core::iter::once(r.outer())
+            .chain(r.holes())
+            .any(|lp| lp.segments().iter().any(Segment::is_general))
+    }) else {
         let clipped = clipped_lines(view, curves);
-        return uv::imprint_uv(body, view, &clipped, cx);
-    }
+        return uv::imprint_uv(body, view, &clipped, budget, cx);
+    };
     let mut boundary: Vec<Atom> = Vec::new();
     for lp in core::iter::once(region.outer()).chain(region.holes()) {
         for s in lp.segments() {
@@ -240,7 +271,7 @@ pub fn imprint_curves(
         }
     }
     let reach = reach_of(&boundary);
-    let cuts = read(body, view, curves, &frame, reach, res, &mut budget, stop)?;
+    let cuts = read(body, view, curves, &frame, reach, res, budget, stop)?;
     let coin = coincidence(body, res);
     let mut pts: Vec<Point2> = Vec::new();
     let mut marks: Vec<Vec<(usize, Point2)>> = vec![Vec::new(); cuts.len()];
@@ -254,11 +285,16 @@ pub fn imprint_curves(
         note(&mut marks, &mut pts, i, at, coin);
         note(&mut marks, &mut pts, j, at, coin);
     }
+    // Where one goes on as another, which no crossing tells.
+    let joins = joins::joined(&cuts, &frame, res.zone().mm(), &mut || {
+        stop.check().map_err(|_| BooleanError::Cancelled)?;
+        budget.charge(1).map_err(BooleanError::of_budget)
+    })?;
     // Each cut against the boundary, then the later cuts.
     for (i, c) in cuts.iter().enumerate() {
         for p in &c.atoms {
             for q in &boundary {
-                for at in meets(p, q, res, &mut budget, stop, None)? {
+                for at in meets(p, q, res, budget, stop, &mut 0.0)? {
                     note(&mut marks, &mut pts, i, at, coin);
                 }
             }
@@ -267,11 +303,25 @@ pub fn imprint_curves(
             if touching.iter().any(|&(pair, _)| pair == [i, j]) {
                 continue;
             }
+            let join = joins.binary_search_by_key(&[i, j], |x| x.pair).ok();
+            let join = join.and_then(|k| joins.get(k));
+            for &at in join.iter().flat_map(|x| &x.at) {
+                note(&mut marks, &mut pts, i, at, coin);
+                note(&mut marks, &mut pts, j, at, coin);
+            }
+            // What the two run along together, as seen from above, is told over all their atoms: a stretch over an
+            // atom's end is in parts.
+            let told = join.is_some_and(|x| x.told);
+            let least = joins::seen(c, &frame).min(joins::seen(d, &frame));
+            let mut along = 0.0;
             for p in &c.atoms {
                 for q in &d.atoms {
-                    for at in meets(p, q, res, &mut budget, stop, Some([i, j]))? {
+                    for at in meets(p, q, res, budget, stop, &mut along)? {
                         note(&mut marks, &mut pts, i, at, coin);
                         note(&mut marks, &mut pts, j, at, coin);
+                    }
+                    if !told && along > res.zone().mm() * least {
+                        return Err(refuse(CutRefusal::Overlap([i, j])));
                     }
                 }
             }
@@ -289,8 +339,29 @@ pub fn imprint_curves(
         }
     }
     // Merged points for stage 5: each with what of the face passes through it.
-    let (points, feet) = merged(body, view, &pts, &frame, &mut budget, stop)?;
+    let (points, feet) = merged(body, view, &pts, &frame, budget, stop)?;
     imprint_kept(body, face, (points, feet), &kept, cx, budget)
+}
+
+/// Whether the boundary of `view` passes one of its vertices more than once.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn pinched(
+    view: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for u in view.uses() {
+        stop.check()?;
+        budget.charge(1).map_err(BooleanError::of_budget)?;
+        if !seen.insert(u.start().id()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `curves` with each whole line bounded to the plane face's uv box (widened by its own
@@ -341,7 +412,7 @@ pub(crate) fn imprint_kept(
     (points, feet): (Vec<Point>, std::collections::BTreeSet<(Side, EdgeId)>),
     kept: &[Piece],
     cx: &mut Cx<'_>,
-    mut budget: scx_brep::op::StepBudget,
+    budget: &mut Budget,
 ) -> Result<Imprinted, BooleanError> {
     let refuse = |c| BooleanError::Refused(BooleanRefusal::Cut(c));
     let mut degree: BTreeMap<usize, usize> = BTreeMap::new();
@@ -368,6 +439,7 @@ pub(crate) fn imprint_kept(
         .0;
     let ops = Operands { a: body, b: &empty };
     let found = Interference {
+        cuts: Vec::new(),
         pairs: Vec::new(),
         points,
         spans: Vec::new(),
@@ -410,11 +482,11 @@ pub(crate) fn imprint_kept(
         *cx.doc,
         cx.settings.proofs,
         Dangling::Dropped,
-        &mut budget,
+        budget,
         cx.stop,
     )?;
     let ids = m.pieces.get(&(Side::A, face)).cloned().unwrap_or_default();
-    let done = finish_target(m, cx, &budget)?;
+    let done = finish_target(m, cx, budget)?;
     let mut regions = Vec::with_capacity(ids.len());
     for id in ids {
         let f = done
@@ -625,14 +697,15 @@ pub(crate) fn segment(curve: &Curve, span: &Extent1d, closed: bool, frame: &Fram
 
 /// The places atoms `p` and `q` meet, on both: a meet moved onto both curves (or to an end
 /// of either within the resolution), a shared stretch's two ends, and an end of either
-/// within the resolution of the other. A shared stretch of two cuts (`cuts`) is refused.
+/// within the resolution of the other. The length they share is added to `along`, no less than it
+/// is.
 fn meets(
     p: &Atom,
     q: &Atom,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-    cuts: Option<[usize; 2]>,
+    along: &mut f64,
 ) -> Result<Vec<Point2>, BooleanError> {
     if p.bbox().apart(&q.bbox(), res.zone().mm()) {
         return Ok(Vec::new());
@@ -642,12 +715,23 @@ fn meets(
         CrossError::Stopped(_) => BooleanError::Cancelled,
         _ => BooleanError::Unsupported(BooleanUnsupported::PlanarUndecided),
     })?;
-    if let (Some(pair), false) = (cuts, found.overlaps.is_empty()) {
-        return Err(BooleanError::Refused(BooleanRefusal::Cut(
-            CutRefusal::Overlap(pair),
-        )));
-    }
     let zone = res.zone().mm();
+    // By its middle: a stretch near a whole turn ends where it starts. An atom is a quarter at
+    // most, so an arc is no longer than its two chords by `(pi / 8) / sin(pi / 8)`.
+    let bent = if matches!(p.conic(), scx_planar::Curve2::Line { .. }) {
+        1.0
+    } else {
+        1.027
+    };
+    *along += found
+        .overlaps
+        .iter()
+        .map(|o| {
+            let [s, t] = o.a;
+            let [a, m, b] = [s, 0.5 * (s + t), t].map(|t| point_on(p.conic(), t));
+            bent * (dist(a, m) + dist(m, b))
+        })
+        .sum::<f64>();
     let ends = found
         .overlaps
         .iter()
@@ -698,12 +782,15 @@ pub(crate) struct Piece {
     pub(crate) pcurve: Option<Curve2>,
 }
 
-/// The parameter of the curve at `p`, inside `span`'s turn when it is a circle.
+/// The parameter of the curve at `p`; on a circle in the turn that starts where `span` does, or for an
+/// arc the turn about its middle, so that an arc over the angle 0 keeps the order of its points.
 fn param(c: &Read, p: Point2, frame: &Frame) -> f64 {
     let inv = c.curve.invert(place(frame, p), None);
     let at = inv.map_or_else(|_| c.span.min(), |i| i.foot().at);
     if matches!(c.curve, Curve::Circle(_)) && c.span.length() >= TAU - 1e-9 {
         c.span.min() + (at - c.span.min()).rem_euclid(TAU)
+    } else if matches!(c.curve, Curve::Circle(_)) {
+        at + TAU * ((c.span.mid() - at) / TAU).round()
     } else {
         at
     }

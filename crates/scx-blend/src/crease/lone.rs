@@ -171,6 +171,16 @@ impl Lone {
         })
     }
 
+    /// The unit direction in from the edge along the plane face `face`, at the place along the edge where
+    /// `p` stands.
+    pub(crate) fn inward(&self, face: FaceId, p: Point3) -> Option<Vec3> {
+        let into = unit(self.toward(face)?)?;
+        let Some(t) = &self.0.turned else {
+            return Some(into);
+        };
+        Some(t.turn(into, self.place(face, p)?.along))
+    }
+
     /// Whether the edge is an arc.
     pub(crate) const fn is_turned(&self) -> bool {
         self.0.turned.is_some()
@@ -263,7 +273,9 @@ impl Lone {
                 beside: None,
                 end_wall: None,
                 touches: false,
+                against: None,
                 ledge: false,
+                owed: None,
             };
             let cuts = [cut(from, r.dir), cut(to, -r.dir)];
             region(r, &cuts, &[], None, body, budget, cx)?

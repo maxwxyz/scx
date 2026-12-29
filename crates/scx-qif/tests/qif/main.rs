@@ -14,7 +14,12 @@
 )]
 
 mod bodies;
+mod covers;
 mod measure;
 mod model;
+mod named;
+mod read;
 mod readback;
+mod requirements;
+mod results;
 mod tree;
