@@ -32,6 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
+use scx_base::union_find;
 use scx_brep::op::Cx;
 use scx_brep::{Entity, FaceId, ShellId};
 use scx_num::interval::Ivl;
@@ -464,6 +465,19 @@ fn is_sheet(form: Option<&str>) -> R<bool> {
     }
 }
 
+/// Keep the oriented uses until all the body's loop corners are known. An edge already
+/// written to STEP cannot change its vertices when a later face connects two groups.
+struct CoEdge<'t, 'a> {
+    edge: At<'t, 'a>,
+    turned: bool,
+    along: [At<'t, 'a>; 2],
+}
+
+struct Face<'t, 'a> {
+    element: At<'t, 'a>,
+    loops: Vec<Vec<CoEdge<'t, 'a>>>,
+}
+
 /// A body restated: its exchange, and the STEP ids of its faces, edges and vertices by number.
 struct Restated<'t, 'a> {
     w: Writer,
@@ -477,8 +491,10 @@ struct Restated<'t, 'a> {
     marked: Vec<At<'t, 'a>>,
     /// The product's distance for distinguishing coordinates, separate from build accuracy.
     accuracy: R<LoopAccuracy>,
-    joins: Vec<LoopGap>,
-    uncovered: Option<LoopGap>,
+    /// Candidate joins, with whether the ends are exactly coincident.
+    corners: Vec<(LoopGap, bool)>,
+    /// Breaks not covered by the file, with the QIF face and its loop index.
+    uncovered: Vec<(u32, usize, LoopGap)>,
     /// The greatest tolerance stated, mm.
     tolerance: f64,
 }
@@ -511,43 +527,44 @@ fn body<'t, 'a>(
         marked: vec![b],
         tolerance: 0.0,
         accuracy: accuracy.clone(),
-        joins: Vec::new(),
-        uncovered: None,
+        corners: Vec::new(),
+        uncovered: Vec::new(),
     };
     let form = b.given("form");
     let sheet = is_sheet(form)?;
-    // Each shell: its number, whether it is closed, what it is, and its STEP id.
-    let mut shells: Vec<(Option<u32>, bool, Role, u64)> = Vec::new();
+    let mut pending = Vec::new();
     for s in d.list(b, "ShellIds")? {
         let shell = own(d, s, "Shell", used)?;
         x.mark(shell);
         let turned = flag(shell, "turned", false)?;
-        let faces = d.list(shell, "FaceIds")?;
-        let mut ids = Vec::with_capacity(faces.len());
-        for f in faces {
-            ids.push(x.face(d, f, turned, used)?);
-        }
+        let faces = x.faces_of(d, shell, used)?;
         let role = Role::of(shell)?;
-        if ids.is_empty() {
+        if faces.is_empty() {
             d.note(shell, "FaceIds", Unread::NoItems);
             continue;
         }
         // A body that says it is solid says so of a shell that does not say.
         let closed = flag(shell, "closed", form == Some("SOLID"))?;
-        let kind = if closed { "CLOSED_SHELL" } else { "OPEN_SHELL" };
-        let step = x.simple(kind, vec![text(""), refs(&ids)])?;
-        shells.push((Some(s), closed, role, step));
+        pending.push((Some(s), closed, role, turned, faces));
     }
-    if shells.is_empty() {
-        let mut ids = Vec::new();
-        for f in d.list(b, "FaceIds")? {
-            ids.push(x.face(d, f, false, used)?);
-        }
-        if ids.is_empty() {
+    if pending.is_empty() {
+        let faces = x.faces_of(d, b, used)?;
+        if faces.is_empty() {
             return Err(form.map_or(Unread::NoItems, Unread::word));
         }
-        let step = x.simple("OPEN_SHELL", vec![text(""), refs(&ids)])?;
-        shells.push((None, false, Role::Unsaid, step));
+        pending.push((None, false, Role::Unsaid, false, faces));
+    }
+    let joins = x.join_vertices(d)?;
+    // Each shell: its number, whether it is closed, what it is, and its STEP id.
+    let mut shells = Vec::with_capacity(pending.len());
+    for (number, closed, role, turned, faces) in pending {
+        let mut ids = Vec::with_capacity(faces.len());
+        for f in faces {
+            ids.push(x.face(d, f, turned)?);
+        }
+        let kind = if closed { "CLOSED_SHELL" } else { "OPEN_SHELL" };
+        let step = x.simple(kind, vec![text(""), refs(&ids)])?;
+        shells.push((number, closed, role, step));
     }
     // Before anything can fail that this bears on.
     let accuracy = x.tolerance.clamp(ACCURACY, MAX_ACCURACY);
@@ -633,16 +650,23 @@ fn body<'t, 'a>(
         return Err(Unread::Dropped(Box::new(s.why)));
     }
     if let Some(u) = import.unbuilt.pop() {
-        // Leave the builder its own joins (for instance at a pole) and all other failures.
-        if let Some(gap) = x.uncovered
-            && matches!(
-                u.why,
-                scx_step::BuildError::Unfinished(scx_brep::FinishCause::Structure(
-                    scx_brep::StructureCause::LoopNotConnected { .. }
-                ))
-            )
-        {
-            return Err(Unread::FileLoopGap(gap));
+        // An open loop can stop the pcurve writer before the structure check. Only
+        // report a break on that loop, in file coordinates: the writer's gap is in UV.
+        let open = match &u.why {
+            scx_step::BuildError::Pcurve {
+                face,
+                cause: scx_brep::PcurveWriteError::LoopOpen { lp, .. },
+            } => x
+                .uncovered
+                .iter()
+                .find(|(f, i, _)| x.faces.get(f) == Some(face) && i == lp),
+            scx_step::BuildError::Unfinished(scx_brep::FinishCause::Structure(
+                scx_brep::StructureCause::LoopNotConnected { .. },
+            )) => x.uncovered.first(),
+            _ => None,
+        };
+        if let Some((_, _, gap)) = open {
+            return Err(Unread::FileLoopGap(*gap));
         }
         return Err(Unread::Unbuilt(Box::new(u.why)));
     }
@@ -659,7 +683,7 @@ fn body<'t, 'a>(
             Ok(finish((id, index + k), name, built, &known))
         })
         .collect::<R<_>>()?;
-    out.loop_joins.extend(x.joins);
+    out.loop_joins.extend(joins);
     Ok(pieces)
 }
 
@@ -731,14 +755,27 @@ impl<'t, 'a> Restated<'t, 'a> {
         }
     }
 
-    fn face(
+    fn faces_of(
         &mut self,
         d: &mut Document<'t, 'a>,
-        id: u32,
-        shell_turned: bool,
+        of: At<'t, 'a>,
         used: &mut BTreeSet<u32>,
-    ) -> R<u64> {
-        let f = own(d, id, "Face", used)?;
+    ) -> R<Vec<Face<'t, 'a>>> {
+        let mut faces = Vec::new();
+        for id in d.list(of, "FaceIds")? {
+            let element = own(d, id, "Face", used)?;
+            let mut loops = Vec::new();
+            for (i, l) in d.list(element, "LoopIds")?.into_iter().enumerate() {
+                loops.push(self.coedges(d, id, i, l, used)?);
+            }
+            faces.push(Face { element, loops });
+        }
+        Ok(faces)
+    }
+
+    fn face(&mut self, d: &mut Document<'t, 'a>, face: Face<'t, 'a>, shell_turned: bool) -> R<u64> {
+        let f = face.element;
+        let id = f.number().ok_or(Unread::Id)?;
         self.mark(f);
         // Looked up before it is looked through: many faces may lie on one large surface.
         let sid = reference(need(need(f, "Surface")?, "Id")?)?;
@@ -758,8 +795,8 @@ impl<'t, 'a> Restated<'t, 'a> {
         let same_sense = turned == back;
         let has_outer = flag(f, "hasOuter", true)?;
         let mut bounds = Vec::new();
-        for (k, l) in d.list(f, "LoopIds")?.into_iter().enumerate() {
-            let edges = self.edge_loop(d, l, used)?;
+        for (k, uses) in face.loops.into_iter().enumerate() {
+            let edges = self.edge_loop(d, uses)?;
             let kind = if k == 0 && has_outer {
                 "FACE_OUTER_BOUND"
             } else {
@@ -800,7 +837,14 @@ impl<'t, 'a> Restated<'t, 'a> {
         Ok(step)
     }
 
-    fn edge_loop(&mut self, d: &mut Document<'t, 'a>, id: u32, used: &mut BTreeSet<u32>) -> R<u64> {
+    fn coedges(
+        &mut self,
+        d: &mut Document<'t, 'a>,
+        face: u32,
+        index: usize,
+        id: u32,
+        used: &mut BTreeSet<u32>,
+    ) -> R<Vec<CoEdge<'t, 'a>>> {
         let l = own(d, id, "Loop", used)?;
         let mut uses = Vec::new();
         for c in need(l, "CoEdges")?.children() {
@@ -814,21 +858,34 @@ impl<'t, 'a> Restated<'t, 'a> {
             let begin = d.named(e, "VertexBeg")?;
             let end = d.named(e, "VertexEnd")?;
             let along = if turned { [end, begin] } else { [begin, end] };
-            uses.push((e, turned, along));
+            uses.push(CoEdge {
+                edge: e,
+                turned,
+                along,
+            });
         }
-        // Some sheets give each edge its own vertices. Decide which meet before writing
-        // any edge of the loop, including the join from the last use to the first.
-        let Some(&(_, _, [_, mut previous])) = uses.last() else {
-            return Err(Unread::Missing("CoEdge"));
-        };
-        for &(_, _, [start, end]) in &uses {
-            if previous.number() != start.number() {
-                self.join(d, id, previous, start)?;
+        let last = uses.last().ok_or(Unread::Missing("CoEdge"))?;
+        let mut previous = last.along[1];
+        for u in &uses {
+            let [start, end] = u.along;
+            if previous.number() != start.number()
+                && let Some(gap) = self.corner(d, id, previous, start)?
+            {
+                self.uncovered.push((face, index, gap));
             }
             previous = end;
         }
+        Ok(uses)
+    }
+
+    fn edge_loop(&mut self, d: &mut Document<'t, 'a>, uses: Vec<CoEdge<'t, 'a>>) -> R<u64> {
         let mut oriented = Vec::with_capacity(uses.len());
-        for (e, turned, [start, end]) in uses {
+        for CoEdge {
+            edge: e,
+            turned,
+            along: [start, end],
+        } in uses
+        {
             let ends = if turned { [end, start] } else { [start, end] };
             let edge = self.edge(d, e, ends)?;
             oriented.push(self.simple(
@@ -845,15 +902,14 @@ impl<'t, 'a> Restated<'t, 'a> {
         self.simple("EDGE_LOOP", vec![text(""), refs(&oriented)])
     }
 
-    /// Look only at the two ends that meet in the loop. Never redirect an earlier edge,
-    /// or let a series of short gaps carry a vertex farther than one gap.
-    fn join(
+    /// Record a candidate join or return a break not covered by the file.
+    fn corner(
         &mut self,
         d: &mut Document<'t, 'a>,
         loop_id: u32,
         a: At<'t, 'a>,
         b: At<'t, 'a>,
-    ) -> R<()> {
+    ) -> R<Option<LoopGap>> {
         let vertices = [a.number().ok_or(Unread::Id)?, b.number().ok_or(Unread::Id)?];
         for (v, id) in [a, b].into_iter().zip(vertices) {
             if v.name() != "Vertex" {
@@ -887,22 +943,59 @@ impl<'t, 'a> Restated<'t, 'a> {
             // At the stated distance the coordinates are already distinct (QIF 3.0
             // ProductHeaderType). The build's default tolerance grants no such join.
             if accuracy.distinct.is_none_or(|t| distance.hi >= known(t).lo) {
-                self.uncovered.get_or_insert(gap);
-                return Ok(());
+                return Ok(Some(gap));
             }
             if distance.hi > MAX_ACCURACY || gap.distance_mm.hi > MAX_ACCURACY {
-                return Ok(());
+                return Ok(None);
             }
         }
-        let [used_a, used_b] = vertices.map(|id| self.vertices.contains_key(&id));
-        if (used_a && used_b) || (!same && (used_a || used_b)) {
-            return Ok(());
+        self.corners.push((gap, same));
+        Ok(None)
+    }
+
+    /// Only exact coincidence is transitive. A group can take part in at most one
+    /// nonzero join, even if several of its numbers meet other groups.
+    fn join_vertices(&mut self, d: &mut Document<'t, 'a>) -> R<Vec<LoopGap>> {
+        let mut index = BTreeMap::new();
+        let mut parent = Vec::new();
+        for (gap, same) in &self.corners {
+            let [a, b] = gap.vertices.map(|id| {
+                *index.entry(id).or_insert_with(|| {
+                    let i = parent.len();
+                    parent.push(i);
+                    i
+                })
+            });
+            if *same {
+                union_find::join(&mut parent, a, b);
+            }
         }
-        let (first, next) = if used_b { (b, a) } else { (a, b) };
-        let step = self.vertex(d, first, None)?;
-        self.vertex(d, next, Some(step))?;
-        self.joins.push(gap);
-        Ok(())
+        for i in index.values_mut() {
+            *i = union_find::root(&mut parent, *i);
+        }
+        let mut steps = BTreeMap::new();
+        let mut joins = Vec::new();
+        for (gap, same) in std::mem::take(&mut self.corners) {
+            if !same {
+                let [a, b] = gap.vertices;
+                let first = *index.get(&a).ok_or(Unread::Id)?;
+                let next = *index.get(&b).ok_or(Unread::Id)?;
+                if steps.contains_key(&first) || steps.contains_key(&next) {
+                    continue;
+                }
+                let v = d.at(a)?;
+                let step = self.vertex(d, v, None)?;
+                steps.insert(first, step);
+                steps.insert(next, step);
+            }
+            joins.push(gap);
+        }
+        for (id, group) in index {
+            let v = d.at(id)?;
+            let step = self.vertex(d, v, steps.get(&group).copied())?;
+            steps.insert(group, step);
+        }
+        Ok(joins)
     }
 
     fn edge(
