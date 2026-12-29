@@ -632,6 +632,194 @@ fn a_surface_turned_by_its_parameters_is_the_same_solid() {
     assert!((v - truth("cylinder")).abs() < 1e-7 * v, "{v}");
 }
 
+/// A square sheet with a separate point and vertex for each end of each edge, as on
+/// the reference planes of the NIST files in #1436. Edge 40 can run against its use.
+fn separate_ends(turned: bool) -> String {
+    let places = ["0 0 0", "10 0 0", "10 10 0", "0 10 0"];
+    let mut points = String::new();
+    let mut vertices = String::new();
+    let mut curves = String::new();
+    let mut edges = String::new();
+    let mut uses = String::new();
+    for i in 0..4 {
+        let back = i == 0 && turned;
+        let (a, b) = (2 * i, 2 * i + 1);
+        let (p, q) = (places[i], places[(i + 1) % 4]);
+        for (k, xyz) in [(a, p), (b, q)] {
+            points += &format!(r#"<Point id="1{k}"><XYZ>{xyz}</XYZ></Point>"#);
+            vertices += &format!(
+                r#"<Vertex id="2{k}"><Attributes n="1"><AttributeQPId name="PersistentId">
+                <Value>{}</Value></AttributeQPId></Attributes><Point><Id>1{k}</Id></Point></Vertex>"#,
+                uuid(k)
+            );
+        }
+        let (a, b, p, q) = if back { (b, a, q, p) } else { (a, b, p, q) };
+        curves += &format!(
+            r#"<Segment13 id="3{i}"><Segment13Core domain="0 1"><StartPoint>{p}</StartPoint>
+            <EndPoint>{q}</EndPoint></Segment13Core></Segment13>"#
+        );
+        edges += &format!(
+            r#"<Edge id="4{i}"><Curve><Id>3{i}</Id></Curve><VertexBeg><Id>2{a}</Id></VertexBeg>
+            <VertexEnd><Id>2{b}</Id></VertexEnd></Edge>"#
+        );
+        uses += &format!(
+            r#"<CoEdge><EdgeOriented turned="{back}"><Id>4{i}</Id></EdgeOriented></CoEdge>"#
+        );
+    }
+    format!(
+        r#"<QIFDocument xmlns="{}" versionQIF="3.0.0" idMax="54"><QPId>{}</QPId>
+        <FileUnits><PrimaryUnits><LinearUnit><SIUnitName>meter</SIUnitName><UnitName>mm</UnitName>
+        <UnitConversion><Factor>0.001</Factor></UnitConversion></LinearUnit></PrimaryUnits></FileUnits>
+        <Product><GeometrySet><PointSet n="8">{points}</PointSet><Curve13Set n="4">{curves}</Curve13Set>
+        <SurfaceSet n="1"><Plane23 id="50"><Plane23Core domainU="0 10" domainV="0 10">
+        <Origin>0 0 0</Origin><DirU>1 0 0</DirU><DirV>0 1 0</DirV></Plane23Core></Plane23></SurfaceSet>
+        </GeometrySet><TopologySet><VertexSet n="8">{vertices}</VertexSet><EdgeSet n="4">{edges}</EdgeSet>
+        <LoopSet n="1"><Loop id="51" form="OUTER"><CoEdges n="4">{uses}</CoEdges></Loop></LoopSet>
+        <FaceSet n="1"><Face id="52"><Surface><Id>50</Id></Surface><LoopIds n="1"><Id>51</Id></LoopIds>
+        </Face></FaceSet><BodySet n="1"><Body id="53" form="SHEET"><FaceIds n="1"><Id>52</Id></FaceIds>
+        </Body></BodySet></TopologySet><PartSet n="1"><Part id="54"><BodyIds n="1"><Id>53</Id></BodyIds>
+        </Part></PartSet><RootPart><Id>54</Id></RootPart></Product></QIFDocument>"#,
+        scx_qif::NAMESPACE,
+        document()
+    )
+}
+
+#[test]
+fn both_numbers_and_identifiers_at_each_corner_survive() {
+    for turned in [false, true] {
+        let mut text = separate_ends(turned);
+        if turned {
+            text = text
+                .replace(">mm<", ">inch<")
+                .replace(">0.001<", ">0.0254<");
+            text = put(&text, r#"<Point id="12">"#, "<XYZ>10 ", "<XYZ>1.0E1 ");
+            text = text.replace(
+                "<Product>",
+                "<Product><Header><ScaleCoefficient>2</ScaleCoefficient>\
+                <ModelTolerance>0.00072</ModelTolerance></Header>",
+            );
+        }
+        let m = read(&text);
+        assert_eq!(m.skipped, []);
+        assert_eq!(m.bodies.len(), 1);
+        let b = &m.bodies[0];
+        as_written("square", &b.built);
+        assert_eq!(b.built.kind, SolidOrSheet::Sheet);
+        assert_eq!(b.built.body.vertices().count(), 4);
+        assert_eq!(b.built.body.edges().count(), 4);
+        let vertex = |id| {
+            let at = b.entities.iter().find(|e| e.id == id).unwrap().entity;
+            assert!(matches!(at, Entity::Vertex(_)));
+            assert!(
+                b.identifiers
+                    .iter()
+                    .any(|e| e.entity == at && e.uuid == uuid((id - 20) as usize))
+            );
+            at
+        };
+        assert_eq!(b.identifiers.len(), 8);
+        assert_eq!(m.loop_joins.len(), 4);
+        for gap in &m.loop_joins {
+            assert_eq!(gap.loop_id, 51);
+            assert_eq!(gap.distance_mm, 0.0.into());
+            if turned {
+                assert!((gap.model_tolerance_mm.unwrap() - 0.009144).abs() < 1e-16);
+            } else {
+                assert_eq!(gap.model_tolerance_mm, None);
+            }
+        }
+        for (a, b) in [(27, 20), (21, 22), (23, 24), (25, 26)] {
+            assert_eq!(vertex(a), vertex(b));
+        }
+    }
+}
+
+#[test]
+fn the_second_vertex_at_a_join_still_counts_towards_accuracy() {
+    let text = separate_ends(false);
+    let stated = text.replace(r#"<Vertex id="20">"#, r#"<Vertex id="20" tolerance="0.1">"#);
+    let m = read(&stated);
+    assert_eq!(m.bodies.len(), 1);
+    assert_eq!(m.skipped.len(), 1);
+    assert_eq!(
+        m.skipped[0].why,
+        Unread::Accuracy {
+            stated: 0.1,
+            applied: 0.05
+        }
+    );
+}
+
+/// The first edge runs backwards. Put a gap at the last-to-first join. Its 3D curve
+/// still meets the last edge exactly. The coordinate tolerance is in the product header.
+fn at_closure(gap: &str, tolerance: &str) -> String {
+    let header = format!(
+        "<Product><Header><ScaleCoefficient>2</ScaleCoefficient>\
+        <ModelTolerance>{tolerance}</ModelTolerance></Header>"
+    );
+    let text = separate_ends(true).replace("<Product>", &header);
+    put(
+        &text,
+        r#"<Point id="10">"#,
+        "<XYZ>0 ",
+        &format!("<XYZ>{gap} "),
+    )
+}
+
+#[test]
+fn the_file_must_cover_the_gap_strictly_and_the_reader_reports_its_size() {
+    // All three gaps are below the default build tolerance. Only the first is below
+    // the distance at which the file says two coordinates are distinct.
+    let m = read(&at_closure("0.000001", "0.000002"));
+    assert_eq!(m.skipped, []);
+    assert_eq!(m.bodies.len(), 1);
+    assert_eq!(m.loop_joins.len(), 4);
+    let joined = m.loop_joins[0];
+    assert_eq!(joined.vertices, [27, 20]);
+    assert!(joined.distance_mm.lo > 0.0);
+    assert!(joined.distance_mm.lo <= 5e-7 && 5e-7 <= joined.distance_mm.hi);
+    assert!(joined.distance_mm.hi < 1e-6);
+    assert_eq!(joined.model_tolerance_mm, Some(1e-6));
+    for gap in ["0.000002", "0.000003"] {
+        let m = read(&at_closure(gap, "0.000002"));
+        assert!(m.bodies.is_empty());
+        assert!(m.loop_joins.is_empty());
+        let Unread::FileLoopGap(why) = m.skipped[0].why else {
+            panic!("{:?}", m.skipped)
+        };
+        assert_eq!(why.loop_id, 51);
+        assert_eq!(why.vertices, [27, 20]);
+        assert_eq!(why.model_tolerance_mm, Some(1e-6));
+        let mm = gap.parse::<f64>().unwrap() / 2.0;
+        assert!(why.distance_mm.lo <= mm && mm <= why.distance_mm.hi);
+    }
+}
+
+#[test]
+fn a_gap_or_a_wrong_direction_does_not_close_a_loop() {
+    let text = separate_ends(true);
+    let gap = put(&text, r#"<Point id="10">"#, "<XYZ>0 ", "<XYZ>0.000001 ");
+    // These coordinates round to the same double as the preceding end.
+    let rounded = put(
+        &text,
+        r#"<Point id="12">"#,
+        "<XYZ>10 ",
+        "<XYZ>10.0000000000000001 ",
+    );
+    let wrong = put(&text, "<EdgeOriented", "true", "false");
+    for (open, pair) in [(gap, [27, 20]), (rounded, [21, 22]), (wrong, [27, 21])] {
+        let m = read(&open);
+        assert!(m.bodies.is_empty());
+        assert!(m.loop_joins.is_empty());
+        assert_eq!(m.skipped.len(), 1);
+        let Unread::FileLoopGap(why) = m.skipped[0].why else {
+            panic!("{:?}", m.skipped)
+        };
+        assert_eq!(why.vertices, pair);
+        assert_eq!(why.model_tolerance_mm, None);
+    }
+}
+
 /// What a body or requirement refers to in vain is named, and the rest is read.
 #[test]
 fn what_cannot_be_read_is_named_and_the_rest_is_read() {

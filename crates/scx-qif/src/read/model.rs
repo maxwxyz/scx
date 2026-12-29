@@ -22,6 +22,9 @@
 //!   0.05 mm, so that the build does not join what does not belong together. A document that
 //!   states more has that named ([`Unread::Accuracy`]), and its body is read. The tolerances of
 //!   its requirements have no part in this.
+//! - **Loop ends.** Consecutive edges may number the same corner twice. Only there can
+//!   distinct vertices stand for one another, at the same place or strictly closer than
+//!   the product's `ModelTolerance`. That distance never raises the body's accuracy.
 //! - **Sides.** QIF's loops run counter-clockwise about the surface's own normal, STEP's about
 //!   the face's: a turned face has its bounds turned.
 //! - **Curves in a surface's parameters** (`Curve12`) are passed over; the build makes its own.
@@ -31,6 +34,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use scx_brep::op::Cx;
 use scx_brep::{Entity, FaceId, ShellId};
+use scx_num::interval::Ivl;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
@@ -39,7 +43,7 @@ use scx_step::{Built, ClosedModels, ImportWarning, StepError};
 use super::ReadOptions;
 use super::agree::{Fit, Off, judge, known};
 use super::document::{
-    Document, NotRead, R, Unread, flag, identifier, may, moved, need, reference,
+    Document, LoopGap, NotRead, R, Unread, flag, identifier, may, moved, need, reference,
 };
 use super::error::{Malformed, ReadError};
 use super::geometry;
@@ -78,6 +82,8 @@ pub struct Model {
     /// What the STEP reader says of the bodies beside each one's own notes, with the numbers of
     /// their `Body` elements.
     pub warnings: Vec<(u32, ImportWarning)>,
+    /// Where two vertex numbers at a loop corner were taken as one, with their distance.
+    pub loop_joins: Vec<LoopGap>,
     /// What is not read, and why.
     pub skipped: Vec<NotRead>,
     /// The parts of the document that a model reader passes over, by their elements' names, such
@@ -100,9 +106,11 @@ pub struct ModelBody {
     /// What the STEP reader built: the body, its accuracies and its findings.
     pub built: Built,
     /// The document's number of each of its entities. A number may stand for several entities,
-    /// where the build cut one or closed gaps.
+    /// where the build cut one or closed gaps. Two numbers can name one vertex where
+    /// consecutive edges of a loop give it different numbers at the same point.
     pub entities: Vec<EntityId>,
-    /// The persistent identifiers of its entities.
+    /// The persistent identifiers of its entities, including both at such a vertex.
+    /// For writing, choose at most one identifier per entity.
     pub identifiers: Vec<Identified>,
 }
 
@@ -172,7 +180,10 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
                     | "FeatureZones"
                     | "Characteristics"
             ),
-            "Product" => matches!(name, "GeometrySet" | "TopologySet" | "PartSet" | "RootPart"),
+            "Product" => matches!(
+                name,
+                "Header" | "GeometrySet" | "TopologySet" | "PartSet" | "RootPart"
+            ),
             "GeometrySet" => matches!(name, "PointSet" | "Curve13Set" | "SurfaceSet"),
             "TopologySet" => name != "PointCloudSet",
             "Features" => name == "FeatureNominals",
@@ -244,6 +255,7 @@ fn parts(
         requirements: Requirements::new(),
         numbers: Vec::new(),
         warnings: Vec::new(),
+        loop_joins: Vec::new(),
         skipped: Vec::new(),
         passed_over,
     };
@@ -261,6 +273,7 @@ fn parts(
             None => None,
         };
     }
+    let accuracy = LoopAccuracy::read(&d, root);
     for b in at.into_iter().flat_map(At::children) {
         let index = out.bodies.len();
         let id = b.number();
@@ -273,7 +286,7 @@ fn parts(
             .as_ref()
             .is_none_or(|l| id.is_some_and(|id| l.contains(&id)));
         let read = if owned {
-            body(&mut d, b, index, &mut used, opts, cx, &mut out.warnings)
+            body(&mut d, b, index, &mut used, opts, cx, &accuracy, &mut out)
         } else {
             Err(Unread::Unowned)
         };
@@ -462,6 +475,10 @@ struct Restated<'t, 'a> {
     curves: BTreeMap<u32, u64>,
     /// The elements with an identifier, by number.
     marked: Vec<At<'t, 'a>>,
+    /// The product's distance for distinguishing coordinates, separate from build accuracy.
+    accuracy: R<LoopAccuracy>,
+    joins: Vec<LoopGap>,
+    uncovered: Option<LoopGap>,
     /// The greatest tolerance stated, mm.
     tolerance: f64,
 }
@@ -474,7 +491,8 @@ fn body<'t, 'a>(
     used: &mut BTreeSet<u32>,
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
-    warnings: &mut Vec<(u32, ImportWarning)>,
+    accuracy: &R<LoopAccuracy>,
+    out: &mut Model,
 ) -> R<Vec<ModelBody>> {
     let id = b.number().ok_or(Unread::Id)?;
     if b.name() != "Body" {
@@ -492,6 +510,9 @@ fn body<'t, 'a>(
         curves: BTreeMap::new(),
         marked: vec![b],
         tolerance: 0.0,
+        accuracy: accuracy.clone(),
+        joins: Vec::new(),
+        uncovered: None,
     };
     let form = b.given("form");
     let sheet = is_sheet(form)?;
@@ -607,18 +628,29 @@ fn body<'t, 'a>(
     let mut import =
         scx_step::import(&exchange, &opts, cx).map_err(|e| Unread::Refused(e.into()))?;
     let said = std::mem::take(&mut import.read.report.warnings);
-    warnings.extend(said.into_iter().map(|w| (id, w)));
+    out.warnings.extend(said.into_iter().map(|w| (id, w)));
     if let Some(s) = import.read.skipped.pop() {
         return Err(Unread::Dropped(Box::new(s.why)));
     }
     if let Some(u) = import.unbuilt.pop() {
+        // Leave the builder its own joins (for instance at a pole) and all other failures.
+        if let Some(gap) = x.uncovered
+            && matches!(
+                u.why,
+                scx_step::BuildError::Unfinished(scx_brep::FinishCause::Structure(
+                    scx_brep::StructureCause::LoopNotConnected { .. }
+                ))
+            )
+        {
+            return Err(Unread::FileLoopGap(gap));
+        }
         return Err(Unread::Unbuilt(Box::new(u.why)));
     }
     if import.built.is_empty() {
         return Err(Unread::NoItems);
     }
     let known = x.known(d, shells.iter().filter_map(|s| s.0))?;
-    import
+    let pieces = import
         .built
         .into_iter()
         .enumerate()
@@ -626,7 +658,9 @@ fn body<'t, 'a>(
             let name = d.copy(&name)?;
             Ok(finish((id, index + k), name, built, &known))
         })
-        .collect()
+        .collect::<R<_>>()?;
+    out.loop_joins.extend(x.joins);
+    Ok(pieces)
 }
 
 /// The element `id` of the kind `kind`, which no other uses.
@@ -768,12 +802,35 @@ impl<'t, 'a> Restated<'t, 'a> {
 
     fn edge_loop(&mut self, d: &mut Document<'t, 'a>, id: u32, used: &mut BTreeSet<u32>) -> R<u64> {
         let l = own(d, id, "Loop", used)?;
-        let mut oriented = Vec::new();
+        let mut uses = Vec::new();
         for c in need(l, "CoEdges")?.children() {
             d.spend(1)?;
             let o = need(c, "EdgeOriented")?;
             let e = d.follow(need(o, "Id")?)?;
-            let edge = self.edge(d, e)?;
+            if e.name() != "Edge" {
+                return Err(Unread::Reference(e.number().ok_or(Unread::Id)?));
+            }
+            let turned = flag(o, "turned", false)?;
+            let begin = d.named(e, "VertexBeg")?;
+            let end = d.named(e, "VertexEnd")?;
+            let along = if turned { [end, begin] } else { [begin, end] };
+            uses.push((e, turned, along));
+        }
+        // Some sheets give each edge its own vertices. Decide which meet before writing
+        // any edge of the loop, including the join from the last use to the first.
+        let Some(&(_, _, [_, mut previous])) = uses.last() else {
+            return Err(Unread::Missing("CoEdge"));
+        };
+        for &(_, _, [start, end]) in &uses {
+            if previous.number() != start.number() {
+                self.join(d, id, previous, start)?;
+            }
+            previous = end;
+        }
+        let mut oriented = Vec::with_capacity(uses.len());
+        for (e, turned, [start, end]) in uses {
+            let ends = if turned { [end, start] } else { [start, end] };
+            let edge = self.edge(d, e, ends)?;
             oriented.push(self.simple(
                 "ORIENTED_EDGE",
                 vec![
@@ -781,29 +838,86 @@ impl<'t, 'a> Restated<'t, 'a> {
                     Param::Derived,
                     Param::Derived,
                     Param::Ref(edge),
-                    boolean(!flag(o, "turned", false)?),
+                    boolean(!turned),
                 ],
             )?);
-        }
-        if oriented.is_empty() {
-            return Err(Unread::Missing("CoEdge"));
         }
         self.simple("EDGE_LOOP", vec![text(""), refs(&oriented)])
     }
 
-    fn edge(&mut self, d: &mut Document<'t, 'a>, e: At<'t, 'a>) -> R<u64> {
+    /// Look only at the two ends that meet in the loop. Never redirect an earlier edge,
+    /// or let a series of short gaps carry a vertex farther than one gap.
+    fn join(
+        &mut self,
+        d: &mut Document<'t, 'a>,
+        loop_id: u32,
+        a: At<'t, 'a>,
+        b: At<'t, 'a>,
+    ) -> R<()> {
+        let vertices = [a.number().ok_or(Unread::Id)?, b.number().ok_or(Unread::Id)?];
+        for (v, id) in [a, b].into_iter().zip(vertices) {
+            if v.name() != "Vertex" {
+                return Err(Unread::Reference(id));
+            }
+        }
+        let x = need(d.named(a, "Point")?, "XYZ")?;
+        let y = need(d.named(b, "Point")?, "XYZ")?;
+        let [p, q] = [d.point(x)?, d.point(y)?];
+        let accuracy = self.accuracy.as_ref().map_err(Clone::clone)?;
+        let same = same_place(x, y);
+        let distance = if same {
+            Ivl::from(0.0)
+        } else {
+            super::agree::size(super::agree::between(p, q))
+        };
+        let gap = LoopGap {
+            loop_id,
+            vertices,
+            distance_mm: if same {
+                distance
+            } else {
+                distance / known(accuracy.scale)
+            },
+            model_tolerance_mm: accuracy.distinct.map(|t| t / accuracy.scale),
+        };
+        if !gap.distance_mm.is_finite() {
+            return Err(Unread::Number);
+        }
+        if !same {
+            // At the stated distance the coordinates are already distinct (QIF 3.0
+            // ProductHeaderType). The build's default tolerance grants no such join.
+            if accuracy.distinct.is_none_or(|t| distance.hi >= known(t).lo) {
+                self.uncovered.get_or_insert(gap);
+                return Ok(());
+            }
+            if distance.hi > MAX_ACCURACY || gap.distance_mm.hi > MAX_ACCURACY {
+                return Ok(());
+            }
+        }
+        let [used_a, used_b] = vertices.map(|id| self.vertices.contains_key(&id));
+        if (used_a && used_b) || (!same && (used_a || used_b)) {
+            return Ok(());
+        }
+        let (first, next) = if used_b { (b, a) } else { (a, b) };
+        let step = self.vertex(d, first, None)?;
+        self.vertex(d, next, Some(step))?;
+        self.joins.push(gap);
+        Ok(())
+    }
+
+    fn edge(
+        &mut self,
+        d: &mut Document<'t, 'a>,
+        e: At<'t, 'a>,
+        [begin, end]: [At<'t, 'a>; 2],
+    ) -> R<u64> {
         let id = e.number().ok_or(Unread::Id)?;
         if let Some(k) = self.edges.get(&id) {
             return Ok(*k);
         }
-        if e.name() != "Edge" {
-            return Err(Unread::Reference(id));
-        }
         self.mark(e);
         self.tolerate(d, e)?;
-        let begin = d.named(e, "VertexBeg")?;
-        let end = d.named(e, "VertexEnd")?;
-        let ends = [self.vertex(d, begin)?, self.vertex(d, end)?];
+        let ends = [self.vertex(d, begin, None)?, self.vertex(d, end, None)?];
         let c = d.named(e, "Curve")?;
         let cid = c.number().ok_or(Unread::Id)?;
         let curve = if let Some(k) = self.curves.get(&cid) {
@@ -828,7 +942,12 @@ impl<'t, 'a> Restated<'t, 'a> {
         Ok(step)
     }
 
-    fn vertex(&mut self, d: &mut Document<'t, 'a>, v: At<'t, 'a>) -> R<u64> {
+    fn vertex(
+        &mut self,
+        d: &mut Document<'t, 'a>,
+        v: At<'t, 'a>,
+        neighbour: Option<u64>,
+    ) -> R<u64> {
         let id = v.number().ok_or(Unread::Id)?;
         if let Some(k) = self.vertices.get(&id) {
             return Ok(*k);
@@ -838,10 +957,14 @@ impl<'t, 'a> Restated<'t, 'a> {
         }
         self.mark(v);
         self.tolerate(d, v)?;
-        let p = d.named(v, "Point")?;
-        let p = d.point(need(p, "XYZ")?)?;
-        let p = p42::point(&mut self.w, p).map_err(refused)?;
-        let step = self.simple("VERTEX_POINT", vec![text(""), Param::Ref(p)])?;
+        let step = if let Some(step) = neighbour {
+            step
+        } else {
+            let xyz = need(d.named(v, "Point")?, "XYZ")?;
+            let p = d.point(xyz)?;
+            let point = p42::point(&mut self.w, p).map_err(refused)?;
+            self.simple("VERTEX_POINT", vec![text(""), Param::Ref(point)])?
+        };
         self.vertices.insert(id, step);
         Ok(step)
     }
@@ -875,11 +998,57 @@ impl<'t, 'a> Restated<'t, 'a> {
         Ok(Known {
             faces: numbers(&self.faces),
             edges: numbers(&self.edges),
-            vertices: numbers(&self.vertices),
+            vertices: self.vertices.iter().map(|(&n, &step)| (step, n)).collect(),
             shells,
             uuids,
         })
     }
+}
+
+/// Coordinate differences and `ModelTolerance` have the same scale. Compare in stored
+/// units converted to mm and take the scale out of the distances reported to the caller.
+#[derive(Clone, Copy)]
+struct LoopAccuracy {
+    distinct: Option<f64>,
+    scale: f64,
+}
+
+impl LoopAccuracy {
+    fn read(d: &Document<'_, '_>, root: At<'_, '_>) -> R<Self> {
+        let mut accuracy = Self {
+            distinct: None,
+            scale: 1.0,
+        };
+        if let Some(product) = may(root, "Product")?
+            && let Some(h) = may(product, "Header")?
+        {
+            if let Some(scale) = may(h, "ScaleCoefficient")? {
+                accuracy.scale = super::units::exact(scale.text())
+                    .filter(|s| *s > 0.0)
+                    .ok_or(Unread::Number)?;
+            }
+            if let Some(t) = may(h, "ModelTolerance")? {
+                let value = d.length(t)?;
+                if value < 0.0 || !(value / accuracy.scale).is_finite() {
+                    return Err(Unread::Number);
+                }
+                accuracy.distinct = Some(value);
+            }
+        }
+        Ok(accuracy)
+    }
+}
+
+/// Both XYZ triples have passed the point reader. Compare them as written in one unit:
+/// different coordinates can round to the same double, even before conversion to mm.
+fn same_place(a: At<'_, '_>, b: At<'_, '_>) -> bool {
+    a.given("linearUnit") == b.given("linearUnit")
+        && a.text()
+            .split_ascii_whitespace()
+            .zip(b.text().split_ascii_whitespace())
+            .all(|(x, y)| {
+                x == y || super::units::order(x, y).is_some_and(std::cmp::Ordering::is_eq)
+            })
 }
 
 /// Whether the sweep of a sphere of this `radius` (mm) is all of it: from pole to pole, and once
@@ -911,7 +1080,7 @@ struct Known {
     /// The document's numbers of faces, edges and vertices, by their STEP ids.
     faces: BTreeMap<u64, u32>,
     edges: BTreeMap<u64, u32>,
-    vertices: BTreeMap<u64, u32>,
+    vertices: BTreeSet<(u64, u32)>,
     /// Each shell by its first face.
     shells: BTreeMap<u32, u32>,
     /// The identifiers of the elements that have one.
@@ -942,8 +1111,8 @@ fn finish((id, body): (u32, usize), name: String, built: Built, known: &Known) -
         }
     }
     for (step, v) in &built.vertices {
-        if let Some(n) = vertices.get(step) {
-            add(Entity::Vertex(*v), *n);
+        for &(_, n) in vertices.range((*step, 0)..=(*step, u32::MAX)) {
+            add(Entity::Vertex(*v), n);
         }
     }
     // A shell is the kernel's shell of its first face, on the side of the material.
