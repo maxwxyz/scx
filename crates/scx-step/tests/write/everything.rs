@@ -121,7 +121,10 @@ fn write_with(parts: &[OwnPart], ids: Ids) -> String {
                 })
                 .collect(),
             pmi: p.pmi.clone(),
+            construction: Vec::new(),
+            curves: Vec::new(),
             attributes: p.attributes.iter().map(OwnAttribute::given).collect(),
+            ..Part::default()
         })
         .collect();
     let opts = WriteOptions::default()
@@ -332,7 +335,10 @@ fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
             assert_eq!(q.left, []);
             let (own, _) = q.pmi.map(|o: &On| -> Result<Vec<On>, ()> {
                 let body = built.iter().position(|i| *i == o.body).unwrap();
-                Ok(vec![On { body, item: o.item }])
+                Ok(vec![On {
+                    body,
+                    item: o.item.clone(),
+                }])
             });
             own
         });
@@ -465,7 +471,7 @@ fn read_ids(ex: &Exchange, imp: &Import) -> Ids {
             Stands::Body { part, body }
         }
         FileTarget::Face(_) | FileTarget::Edge(_) => {
-            let [on] = on_bodies.target(t)[..] else {
+            let [on] = on_bodies.target(t) else {
                 panic!("{t:?}")
             };
             let (part, body) = built[&on.body];
@@ -473,11 +479,11 @@ fn read_ids(ex: &Exchange, imp: &Import) -> Ids {
                 part,
                 on: On {
                     body,
-                    item: on.item,
+                    item: on.item.clone(),
                 },
             }
         }
-        FileTarget::Pmi(e) => records[&e],
+        FileTarget::Pmi(e) => records[&e].clone(),
         _ => panic!("{t:?}"),
     };
     Ids {
@@ -562,7 +568,7 @@ fn an_assembly_with_an_identifier_on_everything_writes_the_same_records_again() 
     // The faces and edges of a body read back have ids of their own; the second file compares
     // those by what they are.
     for (f, g) in found.identifiers.iter().zip(&given.identifiers) {
-        match (f.on[0], g.on[0]) {
+        match (&f.on[0], &g.on[0]) {
             (Stands::Item { part: p, on: a }, Stands::Item { part: q, on: b }) => {
                 assert_eq!((p, a.body), (q, b.body));
             }

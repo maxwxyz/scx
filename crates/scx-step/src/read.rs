@@ -10,14 +10,17 @@ use scx_p21::product::{self, ItemKind};
 use scx_p21::units::{MissingUnits, UnitKind, Units};
 use scx_p21::{Exchange, Instance, P21Error, Param, protocol};
 
+use crate::complete::{WITH_DISC, WITH_OPERATION, is_new, turn};
 use crate::composite;
 use crate::construction::ConstructionKind;
+use crate::curves::{self, CurveSetKind, ImportedCurves};
 use crate::error::StepError;
 use crate::external;
-use crate::products::{self, Lengths, ProductTree, Related};
+use crate::products::{self, Lengths, ProductTree, Related, is_new_body};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
+use crate::solids;
 use crate::tessellated::{self, Contexts, ListedMesh, Reads};
 use crate::units::{self, Resolved, UnitsFault};
 use crate::unused;
@@ -54,6 +57,9 @@ pub struct ReadOptions {
     pub proved_to: ProvedTo,
     /// What a surface model of closed shells is read as ([`ClosedModels`], PF7473).
     pub closed_models: ClosedModels,
+    /// Optional lower limit on the total samples imported from point clouds in one file.
+    /// The default is [the reader's limit](tessellated::MAX_CLOUD_POINTS).
+    pub max_scan_points: Option<usize>,
 }
 
 /// What a `SHELL_BASED_SURFACE_MODEL` whose shells are all `CLOSED_SHELL`s is read as, where
@@ -108,6 +114,14 @@ pub enum ProvedTo {
 }
 
 impl ReadOptions {
+    /// Limit [import](crate::import) to `max_points` across all clouds. One that
+    /// does not fit gives [`TooMany`](tessellated::TessellatedError::TooMany).
+    #[must_use]
+    pub const fn limiting_scan_points(mut self, max_points: usize) -> Self {
+        self.max_scan_points = Some(max_points);
+        self
+    }
+
     /// These options, assuming `units` where a context names none.
     #[must_use]
     pub const fn assuming_units(mut self, units: Units) -> Self {
@@ -154,9 +168,10 @@ impl ReadOptions {
 /// Whether a body is a solid or a sheet (01: `scx-step` reads both).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolidOrSheet {
-    /// `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS`.
+    /// `MANIFOLD_SOLID_BREP`, `BREP_WITH_VOIDS`, `FACETED_BREP` or a solid by construction
+    /// (`BLOCK`, ...).
     Solid,
-    /// `SHELL_BASED_SURFACE_MODEL`.
+    /// `SHELL_BASED_SURFACE_MODEL` or `FACE_BASED_SURFACE_MODEL`.
     Sheet,
 }
 
@@ -182,7 +197,8 @@ pub struct ImportedBody {
     pub representation: Option<u64>,
     /// The units and uncertainty of that representation's context.
     pub context: Resolved,
-    /// Its shells: a solid's outer shell first, then its voids.
+    /// Its shells: a solid's outer shell first, then its voids; none for a solid the file gives by
+    /// its construction (`BLOCK`, ...), which is read again from `entity` where it is built.
     pub shells: Vec<ShellPlan>,
     /// How tight its build proves its gaps: the read's [`ReadOptions::proved_to`].
     pub proved_to: ProvedTo,
@@ -210,6 +226,9 @@ pub struct Imported {
     /// bodies of a part. [`ProductTree::construction`] has them with the other construction
     /// geometry, by part.
     pub construction: Vec<ImportedBody>,
+    /// The sets of curves and points the parts' shapes list, in the same order.
+    /// [`ProductTree::curves`] places them.
+    pub curves: Vec<ImportedCurves>,
     /// The file's parts, the assembly expanded into instances, and every body with its
     /// placement in the world frame (SP8).
     pub products: ProductTree,
@@ -217,7 +236,7 @@ pub struct Imported {
     /// ([`tessellated::read`](crate::tessellated::read), which [`import`](crate::import)
     /// calls).
     pub meshes: Vec<ListedMesh>,
-    /// The bodies not in `bodies`, each with its reason.
+    /// The bodies and the sets of curves that are not read, each with its reason.
     pub skipped: Vec<Skipped>,
     /// What else the read has to say.
     pub report: ImportReport,
@@ -239,21 +258,37 @@ impl Imported {
 
 /// Read the solids and sheets of an exchange.
 ///
+/// This read leaves placement styles in the unused report for [`crate::nets::read`].
+/// [`crate::import()`] returns the resolved assignments in [`crate::Import::presentation`].
+///
 /// A file whose representation context names no length unit or plane angle unit is refused
 /// unless [`ReadOptions::assume_units`] supplies them; the units used are in
 /// [`ImportedBody::context`], and an assumption is in [`ImportReport::assumed`]. A body whose
 /// entities are not what its kind needs is skipped with its reason; the rest are read.
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
-    Ok(read_with(ex, opts, None)?.0)
+    Ok(read_with(ex, opts, None, BTreeSet::new())?.read)
 }
 
-/// [`read`], and the tessellated solids, shells, wires and sets that others are left out of the
-/// meshes for. Of these, those that did not read with `reads`, where given, are taken for none.
+/// What [`read_with`] finds.
+pub(crate) struct Whole {
+    pub read: Imported,
+    /// The tessellated solids, shells, wires and sets that others are left out of the meshes for.
+    pub holding: BTreeSet<u64>,
+    /// What the read took of the file.
+    pub taken: unused::Taken,
+    /// The file's product structure, the layers of composite parts among its definitions.
+    pub structure: product::ProductStructure,
+}
+
+/// [`read`], and what it is made from. Of the tessellated solids, shells, wires and sets that
+/// others are left out of the meshes for, those that did not read with `reads`, where given, are
+/// taken for none.
 pub(crate) fn read_with(
     ex: &Exchange,
     opts: &ReadOptions,
     reads: Option<&mut Reads<'_>>,
-) -> Result<(Imported, BTreeSet<u64>), StepError> {
+    looks: BTreeSet<u64>,
+) -> Result<Whole, StepError> {
     if opts.assume_units.is_some_and(|u| !units::assumable(u)) {
         return Err(StepError::BadAssumedUnits);
     }
@@ -286,7 +321,24 @@ pub(crate) fn read_with(
     // else the first of construction geometry, one whose units read before the others.
     let mut own: BTreeMap<u64, usize> = BTreeMap::new();
     let mut sketched: BTreeMap<u64, (usize, bool)> = BTreeMap::new();
+    // The sets of curves of the products' own shapes, each in the order met, with its
+    // representation: the first that lists it, one whose units read before the others.
+    let mut sets: Vec<(&product::Item, CurveSetKind)> = Vec::new();
+    let mut set_by: BTreeMap<u64, (usize, bool)> = BTreeMap::new();
     for (r, rep) in products.representations.iter().enumerate() {
+        for i in rep.items.iter().filter(|_| !constructs(r)) {
+            let Some(kind) = CurveSetKind::of_item(&i.kind) else {
+                continue;
+            };
+            let reads = units_of(rep.context).is_ok();
+            let by = set_by.entry(i.entity).or_insert_with(|| {
+                sets.push((i, kind));
+                (r, reads)
+            });
+            if reads && !by.1 {
+                *by = (r, reads);
+            }
+        }
         let is_body = |i: &&product::Item| matches!(i.kind, ItemKind::Body(_));
         for i in rep.items.iter().filter(is_body) {
             if !constructs(r) {
@@ -407,10 +459,13 @@ pub(crate) fn read_with(
     // Whether a representation the products reach lists something read as a body: a body,
     // or a tessellated item (read by `tessellated`). Only a file whose representations list
     // none is read from its unlisted topology (below).
+    // A body of a kind that was not read once (`complete::is_new`) does not count: what was read
+    // of a file then is still read.
     let mut lists_any = false;
     let mut read_with: BTreeMap<usize, Result<Resolved, UnitsFault>> = BTreeMap::new();
     for (r, rep) in products.representations.iter().enumerate() {
-        let lists = |i: &product::Item| own.get(&i.entity) == Some(&r);
+        // Nor do the units of such a body refuse a file: it is skipped for them.
+        let lists = |i: &product::Item| own.get(&i.entity) == Some(&r) && !is_new_body(i);
         if rep.items.iter().any(lists) {
             let context = resolve(Some(rep.entity), rep.context)
                 .map_err(|fault| refused(Some(rep.entity), rep.context, fault))?;
@@ -418,10 +473,15 @@ pub(crate) fn read_with(
         }
     }
     let mut seen = BTreeSet::new();
+    let mut turns = BTreeMap::new();
+    let mut met = solids::Met::default();
     for (r, rep) in whole.representations.iter().enumerate() {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
-            ItemKind::Body(_) => true,
-            ItemKind::Other(name) => tessellated::is_name(name),
+            ItemKind::Body(k) => !is_new(*k),
+            // A scan beside a body no representation lists leaves that body to be read.
+            ItemKind::Other(name) => {
+                tessellated::is_name(name) && !ex.get(i.entity).is_some_and(tessellated::is_scan)
+            }
             _ => false,
         });
         let listed: Vec<_> = rep
@@ -433,7 +493,11 @@ pub(crate) fn read_with(
             })
             .collect();
         for (item, kind) in listed {
-            let planned = skeleton::body(ex, item.entity, kind, opts.closed_models);
+            if solids::has_operation(ex, item.entity) {
+                turns.insert(item.entity, WITH_OPERATION);
+            } else if is_new(kind) {
+                turns.insert(item.entity, turn(kind));
+            }
             let (own, layer) = (own.get(&item.entity), layered.get(&item.entity));
             let (r, of) = match (own, layer) {
                 (Some(&own), _) => (own, Of::Part),
@@ -451,6 +515,18 @@ pub(crate) fn read_with(
                 .or_insert_with(|| resolve(representation, by.context));
             let units = |fault| P21Error::entity(by.entity, EntityCause::Units(fault));
             let context = context.map_err(units);
+            let planned = match &context {
+                Ok(c) if kind.is_constructed() => {
+                    let read = solids::plan(ex, item.entity, c, &mut met);
+                    read.map(|(planned, has_disc)| {
+                        if has_disc {
+                            turns.insert(item.entity, WITH_DISC);
+                        }
+                        planned
+                    })
+                }
+                _ => skeleton::body(ex, item.entity, kind, opts.closed_models),
+            };
             plan(
                 item.entity,
                 &item.name,
@@ -495,6 +571,38 @@ pub(crate) fn read_with(
             }
         }
     }
+    let mut curves = Vec::new();
+    for (item, kind) in sets {
+        let by = set_by.get(&item.entity).map(|by| by.0);
+        let Some((r, rep)) = by.and_then(|r| Some((r, products.representations.get(r)?))) else {
+            continue;
+        };
+        let context = read_with
+            .entry(r)
+            .or_insert_with(|| resolve(Some(rep.entity), rep.context));
+        match *context {
+            Ok(context) => curves.push(ImportedCurves {
+                entity: item.entity,
+                name: curves::name(ex, item.entity),
+                kind,
+                representation: rep.entity,
+                context,
+                plane: rep
+                    .context
+                    .and_then(|c| ex.get(c))
+                    .is_some_and(is_2d_context),
+            }),
+            // It refuses no file: the bodies are read without it.
+            Err(fault) => {
+                let e = P21Error::entity(rep.entity, EntityCause::Units(fault));
+                skipped.push(Skipped {
+                    entity: item.entity,
+                    why: SkipReason::Malformed(Box::new(e)),
+                });
+            }
+        }
+    }
+    number_by_turn([&mut bodies, &mut layers, &mut construction], &turns);
     of_units.sort_by_key(|(representation, _)| *representation);
     warnings.extend(of_units.into_iter().map(|(_, w)| w));
     let mut contexts = Contexts::new(ex, opts);
@@ -515,7 +623,8 @@ pub(crate) fn read_with(
     // is said.
     let origins: BTreeSet<usize> = whole.maps.iter().map(|m| m.representation).collect();
     let of_parts: BTreeSet<usize> = products.maps.iter().map(|m| m.representation).collect();
-    let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_));
+    let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_)) && !is_new_body(i);
+    let other = |i: &product::Item| set_by.contains_key(&i.entity) || is_new_body(i);
     let mapped = |i: &product::Item| matches!(i.kind, ItemKind::Mapped { .. });
     let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
     let both = whole.representations.iter().zip(&products.representations);
@@ -524,6 +633,10 @@ pub(crate) fn read_with(
         if r.items.iter().any(body) || !whole.construction.is_empty() {
             let length = r.units.length_factor(opts.assume_units);
             lengths.bodies.insert(r.entity, length);
+        }
+        if r.items.iter().any(other) {
+            let length = r.units.length_factor(opts.assume_units);
+            lengths.others.insert(r.entity, length);
         }
         if r.items.iter().any(|i| mesh(i) || mapped(i)) || origins.contains(&at) {
             let length = contexts.length(r.context);
@@ -577,7 +690,8 @@ pub(crate) fn read_with(
     let related = Related::new(|e| ex.get(e), products);
     let alternatives = shapes::kept_apart(products, &related, marked);
     let entity = |(&body, &r): (&u64, &usize)| Some((body, whole.representations.get(r)?.entity));
-    let by_sketch = sketched.iter().map(|(body, by)| (body, &by.0));
+    let by_sketch = sketched.iter().chain(&set_by);
+    let by_sketch = by_sketch.map(|(item, by)| (item, &by.0));
     let of_layers = layered.iter().filter(|(body, _)| !own.contains_key(body));
     let read_by = |all: bool| -> BTreeMap<u64, u64> {
         let layers = of_layers
@@ -614,16 +728,20 @@ pub(crate) fn read_with(
         &alternatives,
     )?;
     let uncounted = tree.old_places == products::OldPlaces::Unknown;
-    if without.is_some() || !alternatives.is_empty() || uncounted {
+    let once = products::once_read(ex, &whole);
+    if without.is_some() || !alternatives.is_empty() || uncounted || once.is_some() {
         // perf: a second walk of the bodies, for a file with layers or alternatives, with so many
         // meshes that the first ended at its limit of items looked at, or with an item listed twice
-        // in one representation.
+        // in one representation, or with a usage that was once read otherwise.
         // A body is read in one representation, wherever it is placed. Only the bodies' places are
         // asked for here.
-        let was = products::old_tree(ex, &whole, &lengths, read_by(true))?;
-        products::number_as(&mut tree, was, &lengths, |asked| {
-            shapes::of_alternatives(products, &related, &alternatives, asked)
-        });
+        let none = BTreeSet::new();
+        let once = once.as_ref();
+        let (then, not_read) = once.map_or((&whole, &none), |(then, not)| (then, not));
+        let was = products::old_tree(ex, then, &lengths, read_by(true))?;
+        let alternatives =
+            |asked: &_| shapes::of_alternatives(products, &related, &alternatives, asked);
+        products::number_as(&mut tree, was, &lengths, alternatives, not_read);
     }
     if let Some(without) = &without {
         warnings.push(without.warning.clone());
@@ -671,11 +789,14 @@ pub(crate) fn read_with(
         let bodies = sketched.len();
         warnings.push(ImportWarning::ConstructionBodies { bodies });
     }
-    let taken = bodies.iter().chain(&layers).chain(&construction);
-    let taken = taken.map(|b| b.entity);
-    let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
-    let mut read = tessellated::parts(ex, &meshes);
-    read.extend(marks);
+    // A set of curves that is placed nowhere, or holds what is not read, is reported, though its
+    // curves are made.
+    let placed = tree.curves.iter().map(|c| c.entity);
+    let not_read = skipped.iter().map(|s| s.entity);
+    let not_read = not_read.filter(|set| set_by.contains_key(set));
+    let sets_used: BTreeSet<u64> = placed.chain(not_read).collect();
+    let all_read = |set: &u64| curves::is_all_read(ex, *set);
+    listed.extend(sets_used.into_iter().filter(all_read));
     // A tessellated item is used where it is a mesh of the read, not by being listed. The
     // mapped items that lead to one of the others are used, but not all they lead to.
     let items = tree.construction.iter();
@@ -683,21 +804,39 @@ pub(crate) fn read_with(
         listed.insert(i.entity);
         mapped.extend(i.mapped_by.iter().copied());
     }
+    let read = bodies.iter().chain(&layers).chain(&construction);
+    // Protocol declarations do not change the geometry read. Report a local
+    // surface outside the declared edition once, with its first face.
+    if declared.protocol == protocol::Protocol::Ap242(Some(protocol::Ap242Edition::First)) {
+        let mut faces = read.clone().flat_map(|b| &b.shells).flat_map(|s| &s.faces);
+        if let Some(f) = faces.find(|f| {
+            ex.get(f.surface)
+                .is_some_and(crate::geom::refined::is_local)
+        }) {
+            warnings.push(ImportWarning::LocalSplineInFirstEdition {
+                face: f.entity,
+                surface: f.surface,
+            });
+        }
+    }
+    let read = read.map(|b| b.entity);
     let files = tree.parts.iter().flat_map(|p| &p.external_files);
-    let layered = without.map_or_default(|w| w.taken);
-    warnings.extend(unused::warnings(
-        ex,
-        &taken,
-        files.map(|f| f.document).chain(managed),
-        &read,
-        layered,
-        &listed,
-        &mapped,
-    ));
-    let imported = Imported {
+    let mut taken = unused::Taken {
+        bodies: read.chain(skipped.iter().map(|s| s.entity)).collect(),
+        files: files.map(|f| f.document).chain(managed).collect(),
+        meshes: tessellated::parts(ex, &meshes),
+        layers: without.map_or_default(|w| w.taken),
+        listed,
+        mapped,
+        looks,
+    };
+    taken.meshes.extend(marks);
+    warnings.extend(unused::warnings(ex, &taken));
+    let read = Imported {
         bodies,
         layers,
         construction,
+        curves,
         products: tree,
         meshes,
         skipped,
@@ -708,7 +847,29 @@ pub(crate) fn read_with(
             raised: Vec::new(),
         },
     };
-    Ok((imported, holding))
+    Ok(Whole {
+        read,
+        holding,
+        taken,
+        structure: whole,
+    })
+}
+
+/// Numbers the bodies in all of `lists` by the turn in which their kind came to be read ([`turn`]),
+/// and puts each list in the order of the numbers, so that those of earlier turns keep theirs.
+/// `turns` has the entities whose turn is not the first.
+fn number_by_turn(mut lists: [&mut Vec<ImportedBody>; 3], turns: &BTreeMap<u64, u8>) {
+    if turns.is_empty() {
+        return;
+    }
+    let mut all: Vec<&mut ImportedBody> = lists.iter_mut().flat_map(|l| l.iter_mut()).collect();
+    all.sort_by_key(|b| (turns.get(&b.entity).copied().unwrap_or_default(), b.number));
+    for (number, b) in all.into_iter().enumerate() {
+        b.number = number;
+    }
+    for list in lists {
+        list.sort_by_key(|b| b.number);
+    }
 }
 
 /// Why the file is refused for the units of `context`, that of the representation
@@ -781,11 +942,21 @@ fn any_representation_lists_a_body(ex: &Exchange) -> bool {
             .is_some_and(|items| {
                 items.iter().filter_map(Param::as_ref_id).any(|i| {
                     ex.get(i).is_some_and(|ie| {
-                        product::body_kind(ie.name()).is_some() || tessellated::is_item(ie)
+                        product::body_kind(ie.name()).is_some_and(|k| !is_new(k))
+                            || (tessellated::is_item(ie) && !tessellated::is_scan(ie))
                     })
                 })
             })
     })
+}
+
+/// Whether an instance is a geometric representation context of two dimensions: its last
+/// attribute, after the two a simple instance inherits.
+fn is_2d_context(e: &Instance) -> bool {
+    let count = e
+        .record("GEOMETRIC_REPRESENTATION_CONTEXT")
+        .and_then(<[Param]>::last);
+    count.and_then(Param::as_f64) == Some(2.0)
 }
 
 /// Whether an instance is a geometric representation context of three dimensions, or one

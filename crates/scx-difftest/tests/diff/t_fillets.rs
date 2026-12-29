@@ -22,6 +22,8 @@
 //! refusal as correct, and one that takes a body or a refusal (`solid_or_refused`) a refusal
 //! saying its `refusal` words. [`TRUTHS`] has the volumes worked out here where a case names none;
 //! the calls of an [`AMBIGUOUS`] case, whose truth is of another operation, land `ambiguous`.
+//! A build inside a truth wider than 1e-4 lands `bounded`: it passed a coarse volume condition
+//! ([`crate::wide_truths`]).
 //!
 //! **The gate.** This is the progress count, not the step-9 gate: the test fails when a call
 //! lands worse than `fillets_count.txt` records (a built call no longer built, a truth met
@@ -84,6 +86,7 @@ use solidcore_ops as ops;
 #[cfg(scx_pin_recorder)]
 use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
+use crate::wide_truths::within;
 
 mod deviation;
 mod forward;
@@ -95,8 +98,6 @@ mod wing;
 
 const BLESS: &str = "SCX_BLESS_FILLETS";
 const COUNTS: Counts = counts!("fillets");
-/// The rig's relative volume tolerance where a case names none.
-const DEFAULT_REL: f64 = 1e-3;
 /// The relative accuracy both sides' volumes are asked for.
 const ACCURACY: f64 = 1e-8;
 /// The work one scx blend may spend: deterministic, and far above what the built calls
@@ -134,7 +135,8 @@ const HANGS: [(&str, &str); 0] = [];
 /// The pin's own known failure #33656 (a 3 mm chamfer along an open S-shaped edge whose wedge runs
 /// from 58 to 140 degrees) was listed here while both kernels held the 3 mm at one station and
 /// removed 442.6 mm³ where the truth is 492 to 556. A chamfer held at every station (row PF1992)
-/// is refused there: its rail finds no end (row PF8076).
+/// is refused there under Prove: its rail finds no end (row PF8076). Under Sample it is built and
+/// within that truth (row PF10048).
 const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
@@ -150,7 +152,17 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 58] = [
+const DIFFERS: [(&str, &str); 61] = [
+    // both rounds keep their far edges (Brett D123): its truth is in [`TRUTHS`]
+    (
+        "12342-round-wall-and-ledge-edges-r5-refused#0",
+        "bug:far-edge-kept-only-when-picked-alone",
+    ),
+    // the rim is kept (Brett D134, a round wider than the side beside it): its truth is in [`TRUTHS`]
+    (
+        "1080-fillet-sloped-basin-1-mm-rim-r4#3",
+        "bug:keep-edges-narrowing-plate-rolls-past",
+    ),
     // 5e-6 past the rim, less than the resolution: scx keeps the rim, 7139.876979156 (closed form)
     (
         "5158-fillet-round-just-past-a-10mm-face#3",
@@ -321,6 +333,12 @@ const DIFFERS: [(&str, &str); 58] = [
         "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6",
         "bug:equal-chamfer-distance-held-at-one-station",
     ),
+    // built under Sample only (row PF10048): V 696016.752, in the case's own bound for a setback of 3
+    // held all along, 695995.5 to 696059.5 (529.3 taken off by its 400 sections); the pin takes 442.6
+    (
+        "t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
 ];
 
 /// Volumes worked out here, with their relative tolerance, for calls whose case names none
@@ -404,8 +422,9 @@ const DIFFERS: [(&str, &str); 58] = [
 /// `pt-a02defbcc61e60d8#0` (the pin's
 /// `a_seam_piece_joined_beside_an_overflowing_corner_drops_the_asked_edges`, row `PF2798`,
 /// `bug:overflowed-round-drops-an-asked-edge`): the 20 mm cube's corner R21 on x with R5 on
-/// the y and z uprights, beside a notched boss rounded 0.3. The pin drops both uprights; the
-/// truth carries them, the intersection of the single rounds: the R21's 6107.529369550 less
+/// the y and z uprights, beside a notched boss rounded 0.3. The pin dropped both uprights
+/// until e5dbdcde30, which builds the truth. It carries them, the intersection of the single
+/// rounds: the R21's 6107.529369550 less
 /// twice `int xb(z) (sqrt(441 - (21 - z)^2) - 1) dz` (scx-blend's `consumed.rs` `carried`,
 /// Simpson at 4e5 steps), 6053.122711734, plus what the boss adds with its rounds on the
 /// plain cube by the pin's own build, 149.545854747 (the two blends are disjoint, as the pin
@@ -597,9 +616,74 @@ const DIFFERS: [(&str, &str); 58] = [
 ///   1282.194671058, less what the rolling ball takes off by `rollover.rs`'s integral, 1.100133998
 ///   (the pin refuses it, bug:roll-over-across-end-face-refused).
 ///
+/// `1080-fillet-sloped-basin-1-mm-rim-r4` #3 (row `PF9311`, Brett D134: a round wider than the side beside
+/// it keeps that side's far edge): the ball of 4 is tangent
+/// to the front wall and passes through the rim's front edge `y = 0`, `z = 30`, its centre at `(-0.792591582, 26.079311466)`,
+/// and what lies over its section between the end walls, `30 + z` long at `z`, is 16.939741210 of the
+/// 144533.333333333. The case's own figure, 144511.514675570, is
+/// the round rolled past the rim, the pin's (docs/12 `keep-edges-narrowing-plate-rolls-past`); scx-blend
+/// `basin_walls::a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past` holds both.
+///
+/// `17991-fillet-neck-underside-round-then-head-bottom-round-r8` #8 (row `PF11284`): the case brackets its
+/// truth in 2315 mm3, wide enough for a wrong body. After the neck's round only 2 of the head's front wall
+/// are left under the neck, so the second ball of 8 rolls on that round, 16 from its centre curve, where the
+/// neck is within 18.61 of the middle, and on the wall outside it. The part after the first round is
+/// 265435.859058 (Pappus over the sole, the two quarter arcs and the sides); the second takes what lies under
+/// its ball up to the line where the two touch. Midpoint sums over the edge's length and the depth give
+/// 264415.2833, .2166, .1935 and .1855 from 500 x 200 steps, doubled each time, which run to 264415.181 with
+/// about 0.005 open. The pin's 264415.181240 is inside; no more is claimed for it. scx refuses the
+/// call; it had cut the plain round along the whole edge, `84 * 64 (1 - pi / 4)` = 1153.699474, and left
+/// 264282.159584.
+///
+/// `21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2` #5: the case brackets its truth in
+/// 264.5 mm3 and the pin refuses the call, so nothing else judged it. The pentagon under the slopes
+/// `z = 70.01 - (57.01 / 45) |x|`, cut at 70, 10 thick, is 37354.499211. At a distance `s` in from the nearer
+/// slope each of the four rounds takes `2 - sqrt(4 - (2 - s)^2)` of the thickness; over the line at that
+/// distance from the middle (or from the strip, for `s` under 0.0062) to the side, that leaves 37105.114462.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 135] = [
+const TRUTHS: [(&str, usize, f64, f64); 141] = [
+    // the cases' own closed forms, exact: they name no tolerance and the pin refuses both calls,
+    // so 1e-3 was all that judged them
+    (
+        "20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge",
+        3,
+        6_600.0,
+        ACCURACY,
+    ),
+    (
+        "20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5",
+        7,
+        6_200.0,
+        ACCURACY,
+    ),
+    (
+        "21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2",
+        5,
+        37_105.114_462,
+        ACCURACY,
+    ),
+    (
+        "17991-fillet-neck-underside-round-then-head-bottom-round-r8",
+        8,
+        264_415.181,
+        4e-8,
+    ),
+    // the wall's round of 5 keeps the far edge of its 4 mm face (row PF7336, Brett D123): the
+    // case's 9242.426134805 and 42 * 4 (5 - sqrt(5^2 - 1^2)) not taken
+    (
+        "12342-round-wall-and-ledge-edges-r5-refused",
+        0,
+        9259.39758123,
+        ACCURACY,
+    ),
+    (
+        "1080-fillet-sloped-basin-1-mm-rim-r4",
+        3,
+        144_516.393_592_123,
+        1e-10,
+    ),
     ("pt-68829d71fe5d5c98", 0, 52.707112691, 1e-7),
     ("pt-e2e8f591029a1450", 0, 48.745648277, 1e-7),
     ("pt-6d530d9364573fab", 0, 1281.094537061, ACCURACY),
@@ -1156,6 +1240,8 @@ struct Call {
     /// The hand-derived volume (a value within its tolerance, or an interval), where the call
     /// is the case's last step and its one blend or makes its one result.
     truth: Option<Truth>,
+    /// Meeting the truth only bounds the result ([`crate::wide_truths`]).
+    bounds_only: bool,
     /// The case expects a refusal.
     refusal_expected: bool,
     /// The case takes a body or a refusal (`solid_or_refused`): the words a refusal it takes
@@ -1339,15 +1425,9 @@ enum Verdict {
     Ambiguous,
     /// A Sampled build that meets its truth or the pin's mass (`built sampled`).
     Sampled,
+    /// A build inside a truth too wide to call it right (`built bounded`, [`crate::wide_truths`]).
+    Bounded,
     Met,
-}
-
-fn within(got: f64, want: f64, tol: &Json) -> bool {
-    let d = (got - want).abs();
-    if let Some(a) = tol["abs_mm"].as_f64() {
-        return d <= a;
-    }
-    d <= tol["rel"].as_f64().unwrap_or(DEFAULT_REL) * want.abs()
 }
 
 fn verdict(c: &Call, l: &Land) -> Verdict {
@@ -1355,6 +1435,7 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
         Land::Built { volume, .. } => match (&c.truth, volume) {
             _ if c.refusal_expected => Verdict::Missed,
             (Some(Truth::Ambiguous(_)), _) => Verdict::Ambiguous,
+            (Some(t), Ok(v)) if t.met_by(*v) && c.bounds_only => Verdict::Bounded,
             (Some(t), Ok(v)) if t.met_by(*v) => Verdict::Met,
             (Some(_), _) => Verdict::Missed,
             (None, _) => Verdict::None,
@@ -1370,7 +1451,8 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
 }
 
 /// The calls with no truth that the pin refuses and scx builds proved: `(case, call, volume)`,
-/// scx's volume under Prove with nothing Sampled. A Sampled build of one is judged by it, in the
+/// scx's volume under Prove with nothing Sampled, or the exact one where the entry says so. A Sampled
+/// build of one is judged by it, in the
 /// place of the pin's. That is a comparison with Prove only: no truth and no pin volume stands
 /// behind it, so `sampled` on such a line says that the two modes agree, not that either is right.
 const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
@@ -1389,6 +1471,15 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
         3,
         49_713.282_476,
     ),
+    // Exact, not Prove's: the pin test open_sloped_boss_end_refusals_name_the_interior_peak_that_fits,
+    // a boss of radius 3 under a top sloped by 30 degrees, a slot beside it. The rail of these radii
+    // stays short of the slot's wall, and the round ends on the ball's section at the crest. The pin
+    // refuses them as too large. The volume is the solid's closed form less the ball's own sections,
+    // integrated over the picked part of the rim: Prove's is within 5e-7 mm3 of it, Sample's 1.6e-5
+    ("pt-30766d488d4148e4", 0, 206.062_638),
+    ("pt-9f5de007e06e2541", 0, 200.802_625),
+    ("pt-3af10bc29d5fecdf", 0, 206.351_087),
+    ("pt-4637a29d1934c95a", 0, 200.964_015),
 ];
 
 /// Named open sheets whose area is compared with the one recorded under Prove, in the place of the
@@ -1455,7 +1546,10 @@ fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
             .find(|(case, call, _)| *case == c.case && *call == c.index)
             .map(|&(.., v)| v),
     };
-    let met = c.truth.as_ref().map(|_| v == Verdict::Met);
+    let met = c
+        .truth
+        .as_ref()
+        .map(|_| matches!(v, Verdict::Met | Verdict::Bounded));
     if sampled::passes(met, volume.as_ref().ok().copied(), pin_volume) {
         Verdict::Sampled
     } else {
@@ -1509,6 +1603,7 @@ fn verdict_of(word: &str) -> Verdict {
         "MISSED" => Verdict::Missed,
         "sampled" => Verdict::Sampled,
         "ambiguous" => Verdict::Ambiguous,
+        "bounded" => Verdict::Bounded,
         _ => Verdict::None,
     }
 }
@@ -1517,7 +1612,7 @@ fn verdict_of(word: &str) -> Verdict {
 fn rank(cat: &str, v: Verdict) -> u8 {
     match (cat, v) {
         (_, Verdict::Met) => 6,
-        ("built" | "opened", Verdict::None | Verdict::Ambiguous) => 5,
+        ("built" | "opened", Verdict::None | Verdict::Ambiguous | Verdict::Bounded) => 5,
         ("built" | "opened", Verdict::Sampled) => 4,
         ("setback", _) => 4,
         ("unsupported", _) => 3,
@@ -1634,6 +1729,8 @@ fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
                 record: recs[rec].clone(),
                 trusted: case["bodies"][rec]["trusted"].as_bool().unwrap_or(true),
                 truth,
+                bounds_only: listed.is_none()
+                    && crate::wide_truths::only_bounds(&name, &e["volume_mm3"], &e["tolerance"]),
                 // a volume listed in TRUTHS replaces the case's expected refusal (row PF3326)
                 refusal_expected: refusal_expected && listed.is_none(),
                 refusal_accepted: refusal_accepted.clone(),
@@ -2499,6 +2596,7 @@ fn verdict_name(v: Verdict) -> &'static str {
         Verdict::None => "-",
         Verdict::Ambiguous => "ambiguous",
         Verdict::Sampled => "sampled",
+        Verdict::Bounded => "bounded",
     }
 }
 
@@ -2535,6 +2633,7 @@ fn scaled(c: &Call, s: f64) -> Call {
         truth: None,
         refusal_expected: c.refusal_expected,
         refusal_accepted: c.refusal_accepted.clone(),
+        bounds_only: c.bounds_only,
     }
 }
 
@@ -4825,8 +4924,8 @@ const DIMPLE_R4_BOUND: f64 = 1.5e-3;
 /// spine. Insert turns the wall's rail uses that take that edge's place the other way, so the
 /// pin's three faces are one (21 faces, not the 23 of a face per link). The held chamfer (row
 /// PF1992, rulings D59, D70 = B) turns at the chain's two joints, by 7.2e-5 and 1.52e-4 radians at
-/// its feet on the groove and on the slope, more than one face may hold: two more faces, until
-/// row PF7141 fits such a joint smooth. The turns are of the feet alone, each 0.4 along its face
+/// its feet on the groove and on the slope, too much for one face to bend over no tighter than its
+/// edge does (row PF7141): two more faces. The turns are of the feet alone, each 0.4 along its face
 /// in the plane square to the edge, by an integrator with no kernel. The volume is that
 /// chamfer's: the sharp body's 4962.012995573 less 0.273478137, integrated with no kernel to 1e-7
 /// on the body's own groove (radius 2.99997123, axis 2.499976 over the slope).

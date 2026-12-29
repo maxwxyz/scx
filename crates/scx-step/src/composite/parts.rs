@@ -10,7 +10,8 @@ use scx_p21::product::{self, ItemKind, ProductStructure};
 use scx_p21::units::Units;
 
 use super::graph::{Graph, Role, any_table, items, role};
-use super::read::{parts_of, taken};
+use super::read::{parts_of, taken, values};
+use super::shape::Consumed;
 use crate::report::ImportWarning;
 
 /// A file's product structure without the layers of its composite parts.
@@ -98,6 +99,20 @@ pub(crate) fn layer_representations(ex: &Exchange, assume: Option<Units>) -> BTr
     let mut all = shown.layers;
     all.extend(shown.unreached);
     all
+}
+
+/// The values that [`read`](super::read()) gives, by [`Consumed`]. Empty for a file with no table
+/// that it follows, or whose product structure does not read.
+pub(crate) fn consumed(ex: &Exchange) -> BTreeSet<Consumed> {
+    if !any_table(ex) {
+        return BTreeSet::new();
+    }
+    let graph = Graph::new(ex);
+    if graph.followed().next().is_none() {
+        return BTreeSet::new();
+    }
+    let border = border(ex, &graph, None);
+    values(ex, &graph, border)
 }
 
 /// Where the parts' shapes end and the layers' begin, as the import has it: what is read as a
@@ -398,7 +413,7 @@ impl Walk<'_> {
             })
         };
         // What a part's shape, an aspect of it or a property of the part gives is the part's.
-        let shown = |d: u64| self.graph.shapes_of(d).map(|s| s.1);
+        let shown = |d: u64| self.graph.shapes_of(d).map(|s| s.1.representation);
         let kept = ps.definitions.iter().map(|d| d.entity);
         let kept = kept.filter(|d| !of.layers.contains(d)).flat_map(|d| {
             let stated = self.graph.properties_of(d).iter();
@@ -508,15 +523,45 @@ impl Walk<'_> {
         }
         out.roots = roots.into_iter().collect();
         retain(&mut out.definitions, &keep);
-        out.occurrences = out
+        // A higher usage goes with a usage it stands on: an upper one may be a higher one itself.
+        let mut keep: Vec<bool> = out
             .occurrences
-            .into_iter()
-            .filter_map(|mut o| {
-                o.parent = definition(o.parent)?;
-                o.child = definition(o.child)?;
-                Some(o)
-            })
+            .iter()
+            .map(|o| definition(o.parent).is_some() && definition(o.child).is_some())
             .collect();
+        let mut above: Vec<Vec<usize>> = vec![Vec::new(); keep.len()];
+        for (i, o) in out.occurrences.iter().enumerate() {
+            for of in o.higher.iter().flat_map(|h| [h.upper, h.next]) {
+                if let Some(a) = above.get_mut(of) {
+                    a.push(i);
+                }
+            }
+        }
+        let mut gone: Vec<usize> = (0..keep.len())
+            .filter(|&i| keep.get(i) == Some(&false))
+            .collect();
+        while let Some(i) = gone.pop() {
+            for &on in above.get(i).map_or(&[][..], Vec::as_slice) {
+                if keep
+                    .get_mut(on)
+                    .is_some_and(|k| core::mem::replace(k, false))
+                {
+                    gone.push(on);
+                }
+            }
+        }
+        let occurrences = renumbered(&keep);
+        let occurrence = |o: usize| occurrences.get(o).copied().flatten();
+        retain(&mut out.occurrences, &keep);
+        for o in &mut out.occurrences {
+            if let (Some(parent), Some(child)) = (definition(o.parent), definition(o.child)) {
+                (o.parent, o.child) = (parent, child);
+            }
+            o.higher = o.higher.and_then(|h| {
+                let (upper, next) = (occurrence(h.upper)?, occurrence(h.next)?);
+                Some(product::HigherUsage { upper, next })
+            });
+        }
         // What a table, a sequence or a layer uses is no occurrence the assembly lacks, but for
         // one that leads to no product definition: nothing has what it names. What a part uses
         // is, whatever it names.

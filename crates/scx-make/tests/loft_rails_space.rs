@@ -243,6 +243,7 @@ fn a_rail_not_held_by_the_wire_cap_is_refused() {
             asked,
             reached,
             wires,
+            ..
         })) => {
             assert_eq!(asked, tol);
             assert!(reached > tol, "{reached}");
@@ -742,6 +743,113 @@ fn full_findings(body: &scx_brep::Brep, proofs: Proofs) -> String {
     }
 }
 
+/// A square tube 10 wide round 60 degrees, on a rail up its outer side whose corner is cut by a chord 8
+/// long, drawn either way: the loft runs smooth through the section on the chord and names it, as it may
+/// be a corner's or a bend's (PF11526). Along a straight rail it says nothing.
+#[test]
+fn a_tube_that_runs_smooth_through_a_turn_names_the_section_on_it() {
+    let turn = PI / 3.0;
+    let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+    let (half_s, half_c) = (fmath::sin(turn / 2.0), fmath::cos(turn / 2.0));
+    // The square from `lo` to `hi` out of the turn and 10 high, in the plane square to the way `a` on.
+    let square = |[x, y]: [f64; 2], a: f64, lo: f64, hi: f64| {
+        let (sin, cos) = (fmath::sin(a), fmath::cos(a));
+        let ring = [[lo, -5.0], [hi, -5.0], [hi, 5.0], [lo, 5.0], [lo, -5.0]];
+        let points = ring.map(|[u, z]| [x + u * cos, y + u * sin, z]).to_vec();
+        CurveSection {
+            curve: polyline(points),
+            plane: Vec3::new(-sin, cos, 0.0)
+                .normalized()
+                .map(|n| (Point3::new(x, y, 0.0), n)),
+        }
+    };
+    let off = 8.0 / (2.0 * half_c);
+    let corner = [5.0, 5.0 * half_s / half_c];
+    let bent = (
+        vec![
+            square([0.0, -30.0], 0.0, -5.0, 5.0),
+            square(
+                [0.0, 0.0],
+                turn / 2.0,
+                -5.0 / half_c,
+                5.0 / half_c - off * half_s,
+            ),
+            square([-30.0 * s, 30.0 * c], turn, -5.0, 5.0),
+        ],
+        vec![
+            [5.0, -30.0, 0.0],
+            [corner[0], corner[1] - off, 0.0],
+            [corner[0] - off * s, corner[1] + off * c, 0.0],
+            [-30.0 * s + 5.0 * c, 30.0 * c + 5.0 * s, 0.0],
+        ],
+        vec![1],
+    );
+    let straight = (
+        [-30.0, 0.0, 30.0]
+            .map(|y| square([0.0, y], 0.0, -5.0, 5.0))
+            .to_vec(),
+        vec![[5.0, -30.0, 0.0], [5.0, 30.0, 0.0]],
+        vec![],
+    );
+    for (mut sections, mut rail, want) in [bent, straight] {
+        for back in [false, true] {
+            if back {
+                sections.reverse();
+                rail.reverse();
+            }
+            let made = lofted(&sections, &[polyline(rail.clone())], RailFit::Scale, 4e-3).unwrap();
+            let named: Vec<usize> = made
+                .warnings()
+                .iter()
+                .filter_map(|w| match w.kind {
+                    WarningKind::SectionMayStraddleCorner { section } => Some(section),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(named, want, "back {back}");
+        }
+    }
+}
+
+/// A square tube 10 wide round a quarter bend of radius 20 on a rail from the middle of
+/// one outer side to that of the other: it is refused where the rail comes inside the bend, by 1.5 halfway,
+/// and built where it stays outside, by 1 (PF11666).
+#[test]
+fn a_tube_whose_rail_crosses_its_middle_is_refused() {
+    let square = |a: f64| {
+        let (sin, cos) = (fmath::sin(a), fmath::cos(a));
+        let ring = [
+            [-5.0, -5.0],
+            [5.0, -5.0],
+            [5.0, 5.0],
+            [-5.0, 5.0],
+            [-5.0, -5.0],
+        ];
+        let points = ring.map(|[u, z]| [(20.0 + u) * cos, (20.0 + u) * sin, z]);
+        CurveSection {
+            curve: polyline(points.to_vec()),
+            plane: Vec3::new(-sin, cos, 0.0)
+                .normalized()
+                .map(|n| (Point3::new(20.0 * cos, 20.0 * sin, 0.0), n)),
+        }
+    };
+    let sections = [square(0.0), square(PI / 2.0)];
+    for (halfway, crosses) in [(18.5, true), (21.0, false)] {
+        let k = 0.5 * (4.0 * halfway * FRAC_1_SQRT_2 - 25.0);
+        let rail = bezier(vec![[25.0, 0.0, 0.0], [k, k, 0.0], [0.0, 25.0, 0.0]]);
+        for fit in [RailFit::Scale, RailFit::Stretch] {
+            match lofted(&sections, core::slice::from_ref(&rail), fit, 4e-3) {
+                Err(LoftError::Refused(LoftRefusal::RailMeetsMiddle { span: 0, place })) => {
+                    assert!(crosses, "{fit:?} {halfway}: {place:?}");
+                    let from = place.distance(Point3::ORIGIN);
+                    assert!((from - 20.0).abs() < 1e-6, "{fit:?}: {place:?}");
+                }
+                other => assert!(!crosses && other.is_ok(), "{fit:?} {halfway}: {other:?}"),
+            }
+        }
+    }
+}
+
 /// PF7610: squares of side 20 at `z = 0` and `20`, each one curve from corner to corner, lofted
 /// along a rail up each corner and capped, are the block `20 x 20 x 20`. Its walls part at the
 /// squares' corners, where the skin creases: cut at the middle of the curve alone, the other
@@ -783,6 +891,83 @@ fn squares_drawn_as_one_curve_loft_to_a_block_of_four_walls() {
     .value;
     assert!((volume - 8000.0).abs() <= 1e-6 * 8000.0, "{volume}");
     assert!((area_of(&made) - 2400.0).abs() <= 1e-6 * 2400.0);
+}
+
+/// The closed curve round `corners` at height `z`, from the first: at degree 2, every span's inner
+/// control points the shares `f` and `g` of half the span from its end and from its start (at 0 it
+/// stands still at every corner), or, given none, the polyline with each corner twice.
+fn round_corners(corners: &[[f64; 2]], z: f64, how: Option<(f64, f64)>) -> NurbsCurve<3> {
+    let n = corners.len();
+    let at = |i: usize| [corners[i % n][0], corners[i % n][1], z];
+    let Some((f, g)) = how else {
+        return polyline((0..=n).flat_map(|i| [at(i); 2]).collect());
+    };
+    let part = |a: [f64; 3], b: [f64; 3], f: f64| [0, 1, 2].map(|i| a[i] + f * (b[i] - a[i]));
+    let mut net = vec![at(0)];
+    let mut knots = vec![0.0; 3];
+    for i in 0..n {
+        let (a, b) = (at(i), at(i + 1));
+        net.extend([part(a, b, 0.5 * g), part(a, b, 0.5), part(b, a, 0.5 * f), b]);
+        knots.extend([
+            i as f64 + 0.5,
+            i as f64 + 0.5,
+            i as f64 + 1.0,
+            i as f64 + 1.0,
+        ]);
+    }
+    knots.push(n as f64);
+    NurbsCurve::new(KnotVector::new(2, knots).unwrap(), net, None).unwrap()
+}
+
+/// PF10626, PF10882: two sections 2 x 2, each one curve, and rails that widen them to 2 x 4 halfway:
+/// 120 by hand with a rail up each corner. How fast the sections are run through at their corners,
+/// down to a stand, or with every corner twice, changes nothing, with the rail up the first corner
+/// alone too, at the curve's seam or inside it. Read off velocities, sections that stand still had no
+/// edge there: 133.3333 and, with the one rail, 156.3976 for 133.3338, on no station.
+///
+/// Volumes only: the walls of a section that stands still are cut at its middle alone, and Full names
+/// the edges that stand (`TrimShape`, `Slow`), before as after.
+#[test]
+fn a_section_that_stands_at_its_corners_is_held_by_its_edges() {
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let rails: Vec<NurbsCurve<3>> = corners
+        .iter()
+        .map(|&[x, y]| polyline(vec![[x, y, 0.0], [x, 2.0 * y, 10.0], [x, y, 20.0]]))
+        .collect();
+    let volume = |from: &[[f64; 2]], how: Option<(f64, f64)>, held: &[NurbsCurve<3>]| {
+        let sections = [0.0, 20.0].map(|z| CurveSection {
+            curve: round_corners(from, z, how),
+            plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+        });
+        let made = lofted_with(&sections, held, RailFit::Scale, 2e-3, SpaceEnds::Capped).unwrap();
+        assert_certified(&made, held.len(), 2e-3);
+        scx_mass::volume(
+            &made.body,
+            scx_mass::RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    // the first corner at the seam, and inside the curve
+    for turn in [0, 1] {
+        let mut from = corners;
+        from.rotate_left(turn);
+        for held in [&rails[..], &rails[..1]] {
+            let at_speed = volume(&from, Some((0.5, 0.5)), held);
+            if held.len() == 4 {
+                // the tolerance over the two walls the rails move
+                assert!((at_speed - 120.0).abs() <= 2e-3 * 80.0, "{at_speed}");
+            }
+            for how in [Some((0.0, 0.0)), Some((0.0, 0.5)), Some((0.5, 0.0)), None] {
+                let v = volume(&from, how, held);
+                let tag = format!("{turn}, {how:?}, {} rails: {v} for {at_speed}", held.len());
+                assert!((v - at_speed).abs() <= 1e-9 * at_speed, "{tag}");
+            }
+        }
+    }
 }
 
 /// PF7529's review: two quadratics on one set of control points, `16` and `15` steps of `2^-49`

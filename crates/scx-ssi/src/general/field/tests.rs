@@ -15,7 +15,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
@@ -714,6 +714,7 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
                 by: 1e-3,
                 held: 0.0,
                 chart: None,
+                sheets: None,
                 crossed: 0,
                 owes: false,
                 bend: None,
@@ -722,7 +723,7 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
         }
         let end = vs[4].p;
         let ends = [super::End::Rim(crate::general::Rim::A); 2];
-        let got = super::branch(&o, vs, ends, false, &c, claim, &nodes);
+        let got = super::branch((&o, o.fe), (vs, Vec::new()), ends, false, &c, claim, &nodes);
         let past = x > 1001.2;
         match got {
             Ok(Some(b)) => {
@@ -1514,6 +1515,129 @@ fn an_end_on_a_pole_stays_at_the_poles_own_copy_in_the_extent() {
     assert_eq!((vs[0].q, vs[0].residual), (end.q, end.residual));
 }
 
+/// A cone of half angle 45 degrees with its apex at `at`, `z` its axis, over the nappe `v` up to 0.
+fn nappe(at: Point3, z: Vec3) -> (Surface, Extent2d) {
+    let x = if z.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
+    let f = Frame::new(at - z * 4.0, z, x - z * z.dot(x)).unwrap();
+    let r = Length::from_mm(4.0);
+    let c = scx_surface::Cone::new(f, r, -core::f64::consts::FRAC_PI_4, Sense::Forward).unwrap();
+    let apex = c.pole().v;
+    let fe = Extent2d::from_bounds(0.0, apex.min(0.0), 1.0, apex.max(0.0)).unwrap();
+    (Surface::Cone(c), fe)
+}
+
+/// Row PF9329: a vertex 4e-13 off a cone's apex, said to be on the crossing and its foot the apex
+/// with whatever `u`, is cut there with the `u` of the vertex beside it, where the curve ends and
+/// where it goes on up the ruling opposite. One whose foot is 1e-9, 1e-6 or 1e-4 of the way up a
+/// ruling keeps its own `u` and bound.
+#[test]
+fn a_foot_at_an_apex_takes_the_branchs_own_ruling() {
+    let far = Point3::new(1e6, -1e6, 1e6);
+    let tilted = Vec3::new(0.6, 0.48, 0.64);
+    for (at, z) in [
+        (Point3::ORIGIN, Vec3::Z),
+        (Point3::ORIGIN, tilted),
+        (far, Vec3::Z),
+        (far, tilted),
+    ] {
+        let (fs, fe) = nappe(at, z);
+        let apex = super::field_poles(&fs)[0].v;
+        let ns = Surface::Plane(Plane::new(Frame::WORLD));
+        let o = out(&ns, &fe, &fs, &fe);
+        let periods = [Some(1.0), None];
+        let up = |u: f64, h: f64| {
+            let mut v = on_horn(&fs, Point2::new(u, apex * (1.0 - h)));
+            v.err = 0.0;
+            v
+        };
+        for u in [0.0, 0.1, 0.5, 0.9] {
+            let mut end = up(u, 0.0);
+            end.p += z * 4e-13;
+            let mut vs = [up(0.25, 0.5), end, up(0.75, 0.5)];
+            super::reach_poles(&fs, &fe, 1e-6, &mut vs);
+            assert!(
+                (vs[1].p - at).length() <= vs[1].err,
+                "{at:?} {u}: {:?}",
+                vs[1]
+            );
+            assert_eq!((vs[0].err, vs[2].err), (0.0, 0.0));
+            let (a, _, into, _) = super::seam_cut(&o, &vs[0], &vs[1], periods, 0.0).unwrap();
+            let (_, b, on, _) = super::seam_cut(&o, &vs[1], &vs[2], periods, 0.0).unwrap();
+            assert_eq!((into, on), (super::NodeKind::Pole, super::NodeKind::Pole));
+            assert_eq!((a.q.x, b.q.x), (0.25, 0.75), "{at:?} {u}");
+            // Read from the other end too.
+            let (_, b, ..) = super::seam_cut(&o, &vs[1], &vs[0], periods, 0.0).unwrap();
+            assert_eq!(b.q.x, 0.25, "{at:?} {u}");
+        }
+        for h in [1e-9, 1e-6, 1e-4] {
+            let mut vs = [up(0.25, 0.5), up(0.45, h), up(0.7, 0.5)];
+            let beside = vs[1];
+            super::reach_poles(&fs, &fe, 1e-6, &mut vs);
+            assert_eq!((vs[1].q, vs[1].err), (beside.q, 0.0), "{at:?} {h}");
+        }
+    }
+}
+
+/// Row PF9329, far from the origin: a ruling that stops short of the apex is not cut at it, though
+/// the rounding of a place there is more than the way left, and its end keeps its own `v` (t2
+/// 1308Y); nor is one with a vertex that near in its middle. One that ends at the apex is cut there
+/// where the rounding is within the coincidence.
+#[test]
+fn a_ruling_short_of_an_apex_is_not_cut_there_far_from_the_origin() {
+    const TOL: f64 = 1e-5;
+    // 2^34
+    let far = 17_179_869_184.0;
+    for (at, h) in [
+        (Point3::new(far, 0.0, 0.0), 4e-6),
+        (Point3::new(far, -far, far), 4e-6),
+        (Point3::new(1e6, 0.0, 0.0), 1e-10),
+        (Point3::new(1e6, -1e6, 1e6), 1e-10),
+        (Point3::ORIGIN, 1e-10),
+    ] {
+        let (fs, fe) = nappe(at, Vec3::Z);
+        let apex = super::field_poles(&fs)[0].v;
+        // The plane of the ruling and the axis, its `u` along x and its `v` down.
+        let side = Frame::new(Point3::new(0.0, at.y, 0.0), Vec3::Y, Vec3::X).unwrap();
+        let ns = Surface::Plane(Plane::new(side));
+        let mut o = out(&ns, &fe, &fs, &fe);
+        (o.bar, o.tol) = (TOL, TOL);
+        let up = |u: f64, h: f64| {
+            let mut v = on_horn(&fs, Point2::new(u, apex * (1.0 - h)));
+            v.err = 0.0;
+            v
+        };
+        let periods = [Some(1.0), None];
+        let jumps = |vs: &mut [Placed], ends: bool| {
+            super::reach_poles(&fs, &fe, TOL, vs);
+            if ends {
+                super::ends_at_poles(&fs, &fe, TOL, vs);
+            }
+            super::seam_jumps(&o, vs, periods, 0.0)
+        };
+        let mut short = [up(0.0, 0.5), up(0.0, h)];
+        let end = short[1];
+        assert!(jumps(&mut short, false).is_empty(), "{at:?} {h}");
+        if h > 1e-9 {
+            assert!(jumps(&mut short, true).is_empty(), "{at:?} {h}");
+            assert_eq!((short[1].q, short[1].err), (end.q, 0.0), "{at:?} {h}");
+        }
+        let mut through = [up(0.0, 0.5), up(0.0, h), up(0.0, 0.25)];
+        assert!(jumps(&mut through, false).is_empty(), "{at:?} {h}");
+        let mut whole = [up(0.0, 0.5), up(0.3, 0.0)];
+        whole[1].p.z += 1e-9;
+        if at.max_dimension() < 1e7 {
+            assert_eq!(jumps(&mut whole, true), [0], "{at:?}");
+            let (a, b, kind, _) = super::seam_cut(&o, &whole[0], &whole[1], periods, 0.0).unwrap();
+            assert_eq!((a.q.x, b.q.x, kind), (0.0, 0.3, super::NodeKind::Pole));
+            assert!(a.residual <= TOL, "{at:?}: {a:?}");
+        } else {
+            // The place's own rounding is past the coincidence: its bound is left as it was.
+            jumps(&mut whole, false);
+            assert_eq!(whole[1].err, 0.0, "{at:?}");
+        }
+    }
+}
+
 /// A chord through a pole is cut there at the pole's copy in the extent on both sides, and
 /// where the extent holds none the residual says how far the feet given are off.
 #[test]
@@ -1527,7 +1651,8 @@ fn a_cut_through_a_pole_covers_the_feet_it_gives() {
         let b = on_horn(&fs, Point2::new(0.5, 1.495));
         assert!((ns.point(a.uv) - a.p).length() < 1e-15);
         let o = out(&ns, &ne, &fs, &fe);
-        let (end, start, kind) = super::seam_cut(&o, &a, &b, [Some(1.0), Some(1.0)], 1e-2).unwrap();
+        let (end, start, kind, _) =
+            super::seam_cut(&o, &a, &b, [Some(1.0), Some(1.0)], 1e-2).unwrap();
         assert_eq!(kind, super::NodeKind::Pole);
         assert_eq!((end.q.y, start.q.y), (want, want));
         assert_eq!((end.q.x, start.q.x), (0.0, 0.5));
@@ -2124,7 +2249,7 @@ fn a_run_of_no_length_is_a_touch_only_where_one_point_stands_for_it() {
     let t = ask(&short, rims, 0.0).unwrap().unwrap();
     assert!((t.point - short[0].p).length() < 1e-15);
     assert!(
-        ask(&short, [super::Cut::Seam(0); 2], 0.0)
+        ask(&short, [super::Cut::Seam(0, None); 2], 0.0)
             .unwrap()
             .is_none()
     );
@@ -2255,4 +2380,741 @@ fn a_point_no_branch_holds_stands_or_is_proved_off_the_face() {
             Err(SsiError::Unresolved { .. })
         ));
     }
+}
+
+/// A run of the plane `z = 0`'s curve on `fs` through `vs`, its chain's sag `sag`, put through
+/// [`super::bent_through`]; with the units of the budget it took.
+fn bent(fs: &Surface, fe: &Extent2d, vs: &[Placed], sag: f64) -> (Vec<Placed>, u64) {
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let o = out(&ns, &e, fs, fe);
+    let chain = Chain {
+        verts: Vec::new(),
+        ends: None,
+        sag,
+        net: f64::INFINITY,
+        d2: 0.0,
+    };
+    let mut budget = Budget::unlimited();
+    let (got, halves) =
+        super::bent_through(&o, vs.to_vec(), false, &chain, &mut budget, &Stop::new()).unwrap();
+    // the spans told apart: every one that is not a half joins two neighbours of the run
+    let traced = |a: &Placed, b: &Placed| {
+        vs.windows(2)
+            .any(|w| matches!(w, [x, y] if x.p == a.p && y.p == b.p))
+    };
+    let spans: Vec<bool> = got.windows(2).map(|w| !traced(&w[0], &w[1])).collect();
+    if got.len() == vs.len() {
+        assert!(halves.is_empty());
+    } else {
+        assert_eq!(halves, spans);
+    }
+    (got, budget.used())
+}
+
+/// Row PF4051: a run whose vertices stand 40 degrees apart round a bend of radius `2e-5` is
+/// given points of the curve there, each on both surfaces and its bound no less than its way
+/// from the bend, until no chord is left where the run turns; the vertices it had stay. One
+/// that turns by less than a degree takes no work.
+#[test]
+fn a_tight_bend_s_chords_are_halved_on_the_curve() {
+    let r = 2e-5;
+    let fs =
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+    let fe = Extent2d::from_bounds(0.0, -1.0, core::f64::consts::TAU * r, 1.0).unwrap();
+    let run = |step: f64, n: u32| -> Vec<Placed> {
+        (0..n)
+            .map(|i| {
+                let q = Point2::new((0.5 + step * f64::from(i)) * r, 0.0);
+                let p = fs.point(q);
+                Placed {
+                    uv: Point2::new(p.x, p.y),
+                    p,
+                    q,
+                    inside: true,
+                    past: 0,
+                    err: 0.0,
+                    residual: 0.0,
+                    apart: 0.0,
+                }
+            })
+            .collect()
+    };
+    let vs = run(40_f64.to_radians(), 5);
+    let (got, work) = bent(&fs, &fe, &vs, 1e-8);
+    assert!(got.len() > vs.len(), "{} vertices", got.len());
+    assert!(
+        work <= 2 * vs.len() as u64 * super::BEND_ROUNDS as u64,
+        "{work}"
+    );
+    let mut old = vs.iter().peekable();
+    for v in &got {
+        if old.next_if(|o| o.p == v.p).is_none() {
+            // solved to rounding (row PF11281), and no farther from the field side than its
+            // residual says
+            let off = (scx_num::fmath::hypot(v.p.x, v.p.y) - r).abs();
+            assert!(off <= 1e-15, "{off}");
+            assert!(off <= v.residual + 1e-15, "{off} {v:?}");
+            assert!(v.p.z == 0.0 && v.err > 0.0, "{v:?}");
+        }
+    }
+    assert!(old.next().is_none());
+    // a vertex known no nearer than its chord is long gives no turn to follow
+    let mut wide = run(40_f64.to_radians(), 3);
+    wide[2].err = 2.0 * r;
+    let (kept, work) = bent(&fs, &fe, &wide, 1e-8);
+    assert_eq!((kept.len(), work), (wide.len(), 0));
+    let (same, work) = bent(&fs, &fe, &run(0.9_f64.to_radians(), 9), 1e-8);
+    assert_eq!((same.len(), work), (9, 0));
+}
+
+/// Row PF11281: the run's least radius is paid for and stopped as its vertices are read, and a run
+/// whose tight cubics are all too short to split is not measured.
+#[test]
+fn a_run_s_least_radius_pays_as_it_is_read() {
+    let xs: Vec<f64> = (0..3000).map(|i| 1e-3 * f64::from(i)).collect();
+    let vs = along_x(&xs, 0.0);
+    let ask = |limit, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let got = super::least_radius(&vs, &mut budget, stop);
+        (got, budget.used())
+    };
+    let (got, work) = ask(3, &Stop::new());
+    assert!((got.unwrap() - 1e-4).abs() < 1e-15);
+    assert_eq!(work, 3);
+    for limit in 0..3 {
+        assert!(matches!(
+            ask(limit, &Stop::new()).0,
+            Err(SsiError::Budget(_))
+        ));
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(ask(9, &stop), (Err(SsiError::Stopped), 1)));
+}
+
+/// Row PF10356: a run that touches the side of its extent at a vertex, in a bend of `1.5e-4`,
+/// keeps cubic spans there whatever its spacing either side: its slope across that side is zero,
+/// and no control point falls past it by a rounding. The side stands on the vertex or a rounding
+/// beyond it.
+#[test]
+fn a_run_that_touches_its_extent_s_side_keeps_its_cubics() {
+    let r = 1.5e-4;
+    let fs =
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let turn = core::f64::consts::TAU;
+    let fe = Extent2d::from_bounds(0.0, -1.0, turn * r, 1.0).unwrap();
+    let limit = |_: f64| 1e-6;
+    for beyond in [0.0, 1e-20] {
+        for k in 0..40 {
+            let [before, after] = [0.035, 0.012 + 0.001 * f64::from(k)];
+            let vs: Vec<Placed> = (-3..=3)
+                .map(|i| {
+                    let step = if i < 0 { before } else { after };
+                    let q = Point2::new((0.75 * turn + step * f64::from(i)) * r, 0.0);
+                    let p = fs.point(q);
+                    Placed {
+                        uv: Point2::new(p.x, p.y),
+                        p,
+                        q,
+                        inside: true,
+                        past: 0,
+                        err: 0.0,
+                        residual: 0.0,
+                        apart: 0.0,
+                    }
+                })
+                .collect();
+            let ne = Extent2d::from_bounds(-1.0, vs[3].p.y - beyond, 1.0, 1.0).unwrap();
+            let c = super::Cubic::new(&out(&ns, &ne, &fs, &fe), &vs, false, &limit);
+            let cubic: Vec<bool> = c.spans.iter().map(|s| s.cubic).collect();
+            assert_eq!(cubic, [true; 6], "{beyond:e} {after}");
+        }
+    }
+}
+
+/// The control beside it (review 1365P): a straight run that passes through vertices `5e-7` apart
+/// beside a side of its extent, on through every one, keeps its slope across that side, at home and
+/// `2^30` off along the plane's normal, where that distance is under a coordinate's rounding.
+#[test]
+fn a_run_that_passes_beside_its_extent_s_side_keeps_its_slope() {
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for off in [0.0, f64::from(1_u32 << 30)] {
+        let at = |x: f64, y: f64| Point3::new(x, y, off);
+        let ns = Surface::Plane(Plane::new(
+            Frame::new(at(0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let vs: Vec<Placed> = (1..=3)
+            .map(|k| {
+                let uv = Point2::new(5e-7 * f64::from(k), 0.1 * f64::from(k));
+                Placed {
+                    uv,
+                    p: at(uv.x, uv.y),
+                    q: uv,
+                    inside: true,
+                    past: 0,
+                    err: 0.0,
+                    residual: 0.0,
+                    apart: 0.0,
+                }
+            })
+            .collect();
+        assert_eq!(ns.point(vs[1].uv), vs[1].p);
+        let c = super::Cubic::new(&out(&ns, &e, &ns, &e), &vs, false, &|_| 1e-6);
+        assert!(c.spans.iter().all(|s| s.cubic), "{off}");
+        for (k, p) in c.pn.iter().enumerate() {
+            // the vertices and the thirds between them, the middle vertex implied
+            let third = if k < 3 { k } else { k + 1 };
+            let want = 5e-7 * (1.0 + third as f64 / 3.0);
+            assert!((p[0] - want).abs() < 1e-15, "{off} {k}: {p:?}");
+        }
+    }
+}
+
+/// Only the side a run turns back from holds its slope, and only as far as its controls need:
+/// a vertex nearer the side than both its neighbours, at the least and the greatest end, and the
+/// same places passed on through.
+#[test]
+fn a_slope_is_held_only_where_the_run_turns_back() {
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let held = |x: [f64; 3], slope: f64| {
+        let near = [(Point2::new(x[0], 0.4), 0.1), (Point2::new(x[2], 0.6), 0.1)];
+        let v = super::along_side(&e, Point2::new(x[1], 0.5), near, Vec2::new(slope, 1.0));
+        assert_eq!(v.y, 1.0);
+        v.x
+    };
+    for s in [1e-3, -1e-3] {
+        assert_eq!(held([1e-3, 0.0, 1e-3], s), 0.0);
+        assert_eq!(held([0.75, 1.0, 0.75], s), 0.0);
+        // room for the slope: left as it is
+        assert_eq!(held([0.5, 0.25, 0.5], s), s);
+        assert_eq!(held([0.0, 1e-9, 2e-9], s), s);
+        assert_eq!(held([1.0, 1.0 - 1e-9, 1.0 - 2e-9], s), s);
+    }
+}
+
+/// A vertex where the surface itself turns by a right angle is no bend: its spans are solved
+/// once each and the run is left as it was (row PF4051).
+#[test]
+fn a_crease_s_vertex_is_left() {
+    let wall = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(
+            3,
+            2,
+            vec![
+                [-0.5, 0.0, -0.5],
+                [-0.5, 0.0, 0.5],
+                [0.0, 0.0, -0.5],
+                [0.0, 0.0, 0.5],
+                [0.0, 0.5, -0.5],
+                [0.0, 0.5, 0.5],
+            ],
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    let fs = Surface::Nurbs(Arc::new(wall));
+    let fe = Extent2d::from_bounds(0.0, 0.0, 2.0, 1.0).unwrap();
+    let vs: Vec<Placed> = [0.9, 0.95, 1.0, 1.05, 1.1]
+        .iter()
+        .map(|&u| {
+            let q = Point2::new(u, 0.5);
+            let p = fs.point(q);
+            Placed {
+                uv: Point2::new(p.x, p.y),
+                p,
+                q,
+                inside: true,
+                past: 0,
+                err: 0.0,
+                residual: 0.0,
+                apart: 0.0,
+            }
+        })
+        .collect();
+    let (got, work) = bent(&fs, &fe, &vs, 1e-8);
+    assert_eq!(got.len(), vs.len());
+    assert_eq!(work, 2);
+}
+
+/// Row PF4051: a pcurve's controls are rounded where they lie on the chart. The flat net
+/// `(u - H, v, 0)` at `H = 2^39`, where `u` steps by `2^-13`, and a unit straight run along it:
+/// the written pcurve, read off its stored controls, stands `3 / (32 * 8192)` from its curve a
+/// quarter along, and the branch says no less. At `H = 0` it says next to nothing.
+#[test]
+fn a_chart_s_rounding_of_a_pcurve_s_controls_is_in_its_bound() {
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let wall = Frame::new(Point3::new(0.0, 0.0, 0.0), y, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let fs = Surface::Plane(Plane::new(wall));
+    let fe = Extent2d::from_bounds(-1.0, -1.0, 2.0, 1.0).unwrap();
+    for h in [0.0, 549_755_813_888.0] {
+        let pts = vec![
+            [0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let ku = KnotVector::new(1, vec![h, h, h + 1.0, h + 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(ku, kv, Net::new(2, 2, pts).unwrap(), None).unwrap();
+        let ns = Surface::Nurbs(Arc::new(net));
+        let ne = Extent2d::from_bounds(h, -1.0, h + 1.0, 1.0).unwrap();
+        let o = out(&ns, &ne, &fs, &fe);
+        let at = |x: f64| Placed {
+            uv: Point2::new(h + x, 0.0),
+            p: Point3::new(x, 0.0, 0.0),
+            q: Point2::new(x, 0.0),
+            inside: true,
+            past: 0,
+            err: 0.0,
+            residual: 0.0,
+            apart: 0.0,
+        };
+        assert_eq!(fs.point(at(1.0).q), at(1.0).p);
+        let c = Chain {
+            verts: Vec::new(),
+            ends: Some([Open::Rim; 2]),
+            sag: 0.0,
+            net: f64::INFINITY,
+            d2: 0.0,
+        };
+        let ends = [super::End::Rim(crate::general::Rim::A); 2];
+        let run = (vec![at(0.0), at(1.0)], Vec::new());
+        let claim = super::CurveBound::ToSurfaces;
+        let got = super::branch((&o, o.fe), run, ends, false, &c, claim, &[None; 2]);
+        let b = got.unwrap().unwrap();
+        let (Curve2::Nurbs(pc), super::OnSurface::Within(said)) =
+            (&b.pcurves[0], b.certificate.on_surface[0])
+        else {
+            panic!("a written pcurve and its bound")
+        };
+        // the cubic at a quarter from its controls less `h`, exact in these numbers
+        let u: Vec<f64> = pc.points().iter().map(|p| p[0] - h).collect();
+        let x: Vec<f64> = b.curve.points().iter().map(|p| p[0]).collect();
+        let quarter = |c: &[f64]| (27.0 * c[0] + 27.0 * c[1] + 9.0 * c[2] + c[3]) / 64.0;
+        assert_eq!((u.len(), x.len()), (4, 4));
+        let off = (quarter(&u) - quarter(&x)).abs();
+        assert!(said.mm() >= off - 1e-15, "h {h}: {said:?} against {off}");
+        if h == 0.0 {
+            assert!(said.mm() < 1e-13, "{said:?}");
+        } else {
+            assert!((off - 1.144_409_179_687_5e-5).abs() < 1e-12, "{off}");
+            assert!(said.mm() < 1e-4, "{said:?}");
+        }
+    }
+}
+
+/// Row PF4051: a vertex a double knot implies is the mean of the inner controls beside it by the
+/// spans' lengths, so the span's way from its chord counts it, on uneven spans too.
+#[test]
+fn a_vertex_a_double_knot_implies_is_in_the_span_s_bound() {
+    let one = |c: [f64; 2], h: f64, before: Option<(f64, f64)>| {
+        let before = before.map(|(p, by)| ([p], Ivl::from(by)));
+        super::swerve_of([[0.0], [3.0]], c.map(|x| [x]), Ivl::from(h), [before, None])[0]
+    };
+    assert!(one([1.0, 2.0], 1.0, None) < 1e-15);
+    // on the line: the vertex stands where it did
+    assert!(one([1.0, 2.0], 1.0, Some((-1.0, 1.0))) < 1e-15);
+    assert!(one([1.0, 2.0], 1.0, Some((-2.0, 2.0))) < 1e-15);
+    // off it by a mean of 1 at length 3 and -2 at length 1: (3 * 1 + 1 * -2) / 4
+    let off = one([1.0, 2.0], 1.0, Some((-2.0, 3.0)));
+    // no less than that, and over it by the enclosure's own rounding: some ten steps on numbers
+    // up to 7, each within two ulps
+    assert!((0.25..0.25 + 1e-14).contains(&off), "{off}");
+}
+
+/// The field sides a seam is cut on, each with the parameter that goes round, its period, its other
+/// extent, and a plane as a net that cuts it in a circle round that parameter: a cylinder's `u` and
+/// a torus's `v`.
+fn rounds() -> [(Surface, bool, f64, [f64; 2], Surface); 2] {
+    let net = |f: Frame, e: f64| {
+        let e = Extent2d::from_bounds(-e, -e, e, e).unwrap();
+        Surface::Nurbs(Arc::new(
+            Surface::Plane(Plane::new(f)).to_nurbs(&e).unwrap(),
+        ))
+    };
+    let mm = Length::from_mm;
+    let c = Cylinder::new(Frame::WORLD, mm(3.0), Sense::Forward).unwrap();
+    let c = Surface::Cylinder(c);
+    let t = Torus::new(Frame::WORLD, mm(10.0), mm(3.0), Sense::Forward).unwrap();
+    let t = Surface::Torus(t);
+    let side = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+    let (pc, pt) = (
+        c.domain().u.period().unwrap(),
+        t.domain().v.period().unwrap(),
+    );
+    [
+        (c, true, pc, [-1.0, 1.0], net(Frame::WORLD, 20.0)),
+        (t, false, pt, [-0.25, 0.25], net(side, 20.0)),
+    ]
+}
+
+/// The extent `[lo, hi]` along the parameter that goes round, `other` along the other.
+fn round_extent(along_u: bool, [lo, hi]: [f64; 2], other: [f64; 2]) -> Extent2d {
+    let [a, b] = other;
+    if along_u {
+        Extent2d::from_bounds(lo, a, hi, b).unwrap()
+    } else {
+        Extent2d::from_bounds(a, lo, b, hi).unwrap()
+    }
+}
+
+/// Row PF9743 (t2 1350A): on an extent wider than a turn, the two places of a seam cut are one point,
+/// a period apart, whichever way the seam is crossed; both halves of the run fit a net of one turn,
+/// read the other way round too. Of the extent's two edges, which are not one place there, the
+/// second foot was 1.83 mm off. Feet that do not jump are not cut.
+#[test]
+fn a_seam_cut_on_an_extent_wider_than_a_turn_names_one_point_twice() {
+    let stop = Stop::new();
+    for (fs, along_u, p, other, ns) in rounds() {
+        let ne = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
+        // In periods: the extent.
+        for [lo, hi] in [
+            [0.0, 1.0],
+            [0.0, 1.1],
+            [0.0, 1.000_001],
+            [-0.1, 1.0],
+            [-0.05, 1.05],
+            [0.3, 1.4],
+        ] {
+            let fe = round_extent(along_u, [lo * p, hi * p], other);
+            let mut o = out(&ns, &ne, &fs, &fe);
+            o.feet = &fs;
+            let periods = super::periods(&fs, &fe, o.bar);
+            let mut budget = Budget::new(1 << 40);
+            let mut at = |t: f64| {
+                let q = if along_u {
+                    Point2::new(t * p, 0.0)
+                } else {
+                    Point2::new(0.0, t * p)
+                };
+                let x = fs.point(q);
+                let uv = if along_u {
+                    Point2::new(x.x, x.y)
+                } else {
+                    ns.invert(x, None, Some(&ne), &mut Budget::new(1 << 40), &stop)
+                        .unwrap()
+                        .into_foot()
+                        .at
+                };
+                o.place(uv, 0.0, &mut budget, &stop).unwrap()
+            };
+            let along = |v: &Placed| if along_u { v.q.x } else { v.q.y };
+            // Once round in steps of a twentieth, both ways, with a step across the surface's seam
+            // of its own a hundred thousandth each side.
+            for sense in [1.0, -1.0] {
+                let mut cuts = 0;
+                let mut round: Vec<f64> = (-10..=10).map(|k| 0.05 * f64::from(k)).collect();
+                round.splice(10..11, [-0.000_01, 0.000_01]);
+                let near: Vec<Placed> = round.iter().map(|t| at(sense * t)).collect();
+                let middle = [0.45, 0.5, 0.55].map(|t: f64| at(sense * t));
+                assert!(super::seam_jumps(&o, &middle, periods, 1e-8).is_empty());
+                for (k, w) in near.windows(2).enumerate() {
+                    let [a, b] = w else { unreachable!() };
+                    if super::seam_jumps(&o, w, periods, 1e-8).is_empty() {
+                        continue;
+                    }
+                    cuts += 1;
+                    let label = format!("{along_u} [{lo}, {hi}] {sense} {k}");
+                    let (end, start, kind, turn) =
+                        super::seam_cut(&o, a, b, periods, 1e-8).expect(&label);
+                    assert_eq!(kind, super::NodeKind::Seam);
+                    assert_eq!(turn.is_some(), hi - lo > 1.000_000_1, "{label}");
+                    let step = (along(&end) - along(&start)).abs();
+                    assert!(
+                        (step - p).abs() <= 4.0 * f64::EPSILON * p,
+                        "{label}: {step}"
+                    );
+                    // Off the chord's point by no more than the chord's own sag.
+                    let sag = (b.p - a.p).length_squared() / 24.0 + 1e-12;
+                    for v in [end, start] {
+                        let off = (fs.point(v.q) - end.p).length();
+                        assert!(fe.contains_point(v.q, 0.0) && off <= sag, "{label}: {off}");
+                    }
+                    let seam = super::Cut::Seam(0, turn);
+                    for (run, ends) in [
+                        ([*a, end], [super::Cut::RimField, seam]),
+                        ([start, *b], [seam, super::Cut::RimField]),
+                    ] {
+                        let over = super::run_extent(&fe, &run, ends).expect(&label);
+                        assert!(fs.to_nurbs(&over).is_ok(), "{label}: {over:?}");
+                        let back = super::run_extent(&fe, &[run[1], run[0]], [ends[1], ends[0]]);
+                        assert_eq!(back.unwrap(), over, "{label}");
+                    }
+                }
+                assert_eq!(cuts, 1, "{along_u} [{lo}, {hi}] {sense}");
+            }
+        }
+    }
+}
+
+/// Row PF9743 (t2 1352O): the stored width counts to its last step. On an extent of a turn, or a step
+/// or two over or under it, near the seam and `2^34` turns out, both ways round and on both axes, a
+/// cut either names two places whose points are as near as its own bounds say, or is refused; never
+/// silently two points. At `2^34` turns a step was 6.5e-5 mm on the torus, with a residual of
+/// 3.9e-16.
+#[test]
+fn a_seam_cut_counts_an_extent_s_last_steps() {
+    let stop = Stop::new();
+    let far = 17_179_869_184.0_f64;
+    // The cylinder also with a period of 16, whose places far out are stored exactly.
+    let [c, torus] = rounds();
+    let sixteen = Cylinder::new(
+        Frame::WORLD,
+        Length::from_mm(8.0 / core::f64::consts::PI),
+        Sense::Forward,
+    )
+    .unwrap();
+    let even = (Surface::Cylinder(sixteen), true, 16.0, c.3, c.4.clone());
+    assert_eq!(even.0.domain().u.period(), Some(16.0));
+    // The torus also where the other parameter's extent is wider than a turn, which has no net.
+    let mut wide = torus.clone();
+    wide.3 = [-0.25, 0.9];
+    for (fs, along_u, p, other, ns) in [c, even, torus, wide] {
+        let ne = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
+        for lo in [0.0, 0.3 * p, -0.3 * p, far * p, -far * p] {
+            let turn = lo + p;
+            let (under, over) = (turn.next_down(), turn.next_up());
+            for (steps, hi) in [
+                (-2, under.next_down()),
+                (-1, under),
+                (0, turn),
+                (1, over),
+                (2, over.next_up()),
+            ] {
+                let fe = round_extent(along_u, [lo, hi], other);
+                let mut o = out(&ns, &ne, &fs, &fe);
+                o.feet = &fs;
+                let periods = super::periods(&fs, &fe, o.bar);
+                let mut budget = Budget::new(1 << 40);
+                // The extent's low edge, and the surface's own seam where that is inside.
+                let mut seams = vec![lo / p];
+                if lo.abs() < p {
+                    seams.push(0.0);
+                }
+                let along = |v: &Placed| if along_u { v.q.x } else { v.q.y };
+                for seam in seams {
+                    let mut at = |t: f64| {
+                        let t = (seam - seam.round() + t) * p;
+                        let q = if along_u {
+                            Point2::new(t, 0.0)
+                        } else {
+                            Point2::new(0.0, t)
+                        };
+                        let x = fs.point(q);
+                        let uv = if along_u {
+                            Point2::new(x.x, x.y)
+                        } else {
+                            ns.invert(x, None, Some(&ne), &mut Budget::new(1 << 40), &stop)
+                                .unwrap()
+                                .into_foot()
+                                .at
+                        };
+                        o.place(uv, 0.0, &mut budget, &stop).unwrap()
+                    };
+                    let by = 1.0 / 65_536.0;
+                    let (below, above) = (at(-by), at(by));
+                    for w in [[below, above], [above, below]] {
+                        let label = format!("{along_u} {lo} {steps} {seam}");
+                        let [a, b] = w;
+                        assert!(a.inside && b.inside, "{label}");
+                        if super::seam_jumps(&o, &w, periods, 1e-8).is_empty() {
+                            // the seam inside, on feet that keep to one copy
+                            assert!(seam == 0.0 && lo != 0.0, "{label}");
+                            continue;
+                        }
+                        let got = super::seam_cut(&o, &a, &b, periods, 1e-8);
+                        // Far out a step short of a turn is a gap over the bar, and where the
+                        // period (6 pi) is no stored number every pair there is.
+                        let short = lo.abs() > p && (steps < 0 || p.fract() != 0.0);
+                        assert_eq!(got.is_err(), short, "{label}: {got:?}");
+                        let Ok((end, start, _, turn)) = got else {
+                            continue;
+                        };
+                        let off = (fs.point(end.q) - fs.point(start.q)).length();
+                        let said = end.residual.min(start.residual);
+                        assert!(off <= said + 1e-14, "{label}: {off} of {said}");
+                        assert!(said < 1e-12, "{label}: {said}");
+                        // No less than the way between the places, by hand: a cylinder's
+                        // parameter is its arc, a torus's tube is 6 pi round.
+                        let speed = if along_u { 1.0 } else { p * 18.849 };
+                        let by = super::over_a_turn(
+                            along(&end).min(along(&start)),
+                            along(&end).max(along(&start)),
+                            p,
+                        );
+                        assert!(said >= by.abs() * speed, "{label}: {said} for {by}");
+                        let seam = super::Cut::Seam(0, turn);
+                        for (run, ends) in [
+                            ([a, end], [super::Cut::RimField, seam]),
+                            ([start, b], [seam, super::Cut::RimField]),
+                        ] {
+                            let over = super::run_extent(&fe, &run, ends).expect(&label);
+                            // a net goes round once at most, the other way too
+                            let once = along_u || other[1] - other[0] <= 1.0;
+                            assert_eq!(fs.to_nurbs(&over).is_ok(), once, "{label}: {over:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Row PF9743 (t2 1354M): a chord over both seams of a torus is one cut only where it crosses them
+/// at one place. On an extent of just a turn each way, one that crosses `v`'s seam away from `u`'s
+/// had its second foot held back at the edge: two points 1.6e-5 mm apart, both said to be within
+/// 1.8e-15. It is refused, whichever seam comes first and either way along. Through the seams'
+/// crossing it is one cut, and one a hair off that says how far.
+#[test]
+fn a_chord_over_both_seams_is_cut_only_where_they_cross() {
+    let stop = Stop::new();
+    let [_, (fs, ..)] = rounds();
+    let fe = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ne = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let d = 1.0 / 1_048_576.0;
+    // The feet either side: where the chord meets `u`'s seam `v` is off its own by about `off`.
+    for (from, to, off) in [
+        ([1.0 - d, 1.0 - 3.0 * d], [d, d], d),
+        ([1.0 - d, 1.0 - d], [d, 3.0 * d], d),
+        ([1.0 - d, 1.0 - d], [d, d], 0.0),
+        ([1.0 - d, 1.0 - d * (1.0 + 1e-6)], [d, d], 5e-7 * d),
+        // the other corner
+        ([1.0 - d, d], [d, 1.0 - d], 0.0),
+        ([1.0 - d, 3.0 * d], [d, 1.0 - d], d),
+    ] {
+        let [a, b] = [from, to].map(|[u, v]| fs.point(Point2::new(u, v)));
+        let way = b - a;
+        let frame = Frame::new(a, way.cross(Vec3::X), way).unwrap();
+        let ns = Surface::Nurbs(Arc::new(
+            Surface::Plane(Plane::new(frame)).to_nurbs(&ne).unwrap(),
+        ));
+        let mut o = out(&ns, &ne, &fs, &fe);
+        o.feet = &fs;
+        let periods = super::periods(&fs, &fe, o.bar);
+        let mut budget = Budget::new(1 << 40);
+        let mut at = |x: f64| {
+            o.place(Point2::new(x, 0.0), 0.0, &mut budget, &stop)
+                .unwrap()
+        };
+        let (a, b) = (at(0.0), at(way.length()));
+        assert!(a.inside && b.inside);
+        for w in [[a, b], [b, a]] {
+            let label = format!("{from:?} {to:?} from {:?}", w[0].q);
+            assert_eq!(super::seam_jumps(&o, &w, periods, 1e-8), [0], "{label}");
+            let got = super::seam_cut(&o, &w[0], &w[1], periods, 1e-8);
+            if off == d {
+                // by how far apart they are: 1.6e-5 or more, over the bar
+                let Err(SsiError::Unresolved { size, .. }) = got else {
+                    panic!("{label}: {got:?}")
+                };
+                assert!((1.6e-5..1e-3).contains(&size.mm()), "{label}: {size:?}");
+                continue;
+            }
+            let (end, start, kind, turn) = got.expect(&label);
+            assert_eq!((kind, turn), (super::NodeKind::Seam, None), "{label}");
+            let apart = (fs.point(end.q) - fs.point(start.q)).length();
+            let said = end.residual.min(start.residual);
+            // 6 pi round the tube, `off` of it
+            assert!(said >= 18.849 * off && said >= apart, "{label}: {said}");
+            assert!(said < 1e-9, "{label}: {said}");
+            assert!((end.p - fs.point(end.q)).length() <= 1e-9, "{label}");
+        }
+    }
+}
+
+/// The width less the period keeps what its subtractions round away, and one end stored as the
+/// other a period on is one turn.
+#[test]
+fn an_extent_is_past_a_turn_by_its_stored_ends() {
+    let far = 17_179_869_184.0_f64;
+    let past = super::past_a_turn;
+    let step = 1.0 / 262_144.0;
+    assert_eq!(super::over_a_turn(far, far + 1.0, 1.0), 0.0);
+    assert_eq!(super::over_a_turn(far, (far + 1.0).next_up(), 1.0), step);
+    assert_eq!(super::over_a_turn(far, (far + 1.0).next_down(), 1.0), -step);
+    // 1 + 2^-60 is stored as 1: a turn, short of one by 2^-60, which a plain subtraction loses
+    let tiny = f64::EPSILON / 256.0;
+    assert_eq!(super::over_a_turn(tiny, 1.0, 1.0), -tiny);
+    assert_eq!(super::over_a_turn(-tiny, 1.0, 1.0), tiny);
+    for [lo, hi] in [[far, far + 1.0], [tiny, 1.0], [-tiny, 1.0], [0.3, 1.3]] {
+        assert!(!past(lo, hi, 1.0), "[{lo}, {hi}]");
+        assert!(past(lo, hi.next_up(), 1.0) && !past(lo, hi.next_down(), 1.0));
+    }
+}
+
+/// A turn is cut only where the feet cross it: upwards from its high end to its low one, downwards
+/// the other way. Feet that change their copy of a place inside the extent, against the way they go
+/// or away from every edge, cross none, nor do feet two periods apart.
+#[test]
+fn a_turn_is_cut_where_the_feet_cross_it_and_nowhere_else() {
+    let cut = |e: [f64; 2], x: [f64; 2], turns: f64| super::turn_cut(e, [0.0, 1.0], x, turns);
+    let wide = [0.0, 1.25];
+    assert_eq!(cut(wide, [0.875, 1.125], -1.0), Some([0.0, 1.0]));
+    assert_eq!(cut(wide, [0.125, -0.125], 1.0), Some([0.0, 1.0]));
+    // The edges' own turns, where the surface's seam is not on the chord.
+    assert_eq!(cut(wide, [1.125, 1.375], -1.0), Some([0.25, 1.25]));
+    assert_eq!(cut([0.5, 1.75], [0.625, 0.375], 1.0), Some([0.5, 1.5]));
+    assert_eq!(cut([0.5, 1.75], [1.375, 1.625], -1.0), Some([0.5, 1.5]));
+    // A small overhang: both edges on the chord, and the seam is taken.
+    assert_eq!(
+        cut([0.0, 1.0 + 1e-6], [0.999, 1.001], -1.0),
+        Some([0.0, 1.0])
+    );
+    // Against the way they go, between the edges, two periods at once.
+    assert_eq!(cut(wide, [1.125, 0.875], -1.0), None);
+    assert_eq!(cut(wide, [1.0625, 1.125], -1.0), None);
+    assert_eq!(cut([0.0, 2.5], [1.875, 2.125], -2.0), None);
+}
+
+/// Only a seam's cut over a turn narrows a run's extent, and only along its own parameter: a run
+/// that ends on the extent's limit at a rim, at a crossing, at a pole or at a seam of the other
+/// parameter is read over the whole extent there. A run that does not fit the turn is refused, and
+/// one whose ends name two turns.
+#[test]
+fn an_end_on_the_limit_that_no_seam_cut_narrows_nothing() {
+    use super::Cut;
+    let fe = Extent2d::from_bounds(0.0, 0.0, 1.25, 1.25).unwrap();
+    let at = |u: f64, v: f64| Placed {
+        uv: Point2::new(u, v),
+        p: Point3::new(u, v, 0.0),
+        q: Point2::new(u, v),
+        inside: true,
+        past: 0,
+        err: 0.0,
+        residual: 0.0,
+        apart: 0.0,
+    };
+    let turn = |along_u: bool, lo: f64| super::Turn {
+        along_u,
+        lo,
+        hi: lo + 1.0,
+    };
+    let run = [at(0.0, 0.0), at(0.5, 0.5), at(1.0, 1.0)];
+    for end in [Cut::RimNet, Cut::RimField, Cut::Node(0), Cut::Seam(0, None)] {
+        assert_eq!(super::run_extent(&fe, &run, [end; 2]).unwrap(), fe);
+    }
+    let (u, v) = (
+        Cut::Seam(0, Some(turn(true, 0.0))),
+        Cut::Seam(1, Some(turn(false, 0.0))),
+    );
+    let bounds = |x: f64, y: f64| Extent2d::from_bounds(0.0, 0.0, x, y).unwrap();
+    for (cuts, want) in [
+        ([Cut::Node(2), u], bounds(1.0, 1.25)),
+        ([v, Cut::Node(2)], bounds(1.25, 1.0)),
+        ([u, v], bounds(1.0, 1.0)),
+        ([u, u], bounds(1.0, 1.25)),
+    ] {
+        assert_eq!(super::run_extent(&fe, &run, cuts).unwrap(), want);
+        let [a, b] = cuts;
+        assert_eq!(super::run_extent(&fe, &run, [b, a]).unwrap(), want);
+    }
+    let past = [at(0.0, 0.0), at(1.125, 0.5)];
+    assert!(super::run_extent(&fe, &past, [u, Cut::RimField]).is_err());
+    let other = Cut::Seam(1, Some(turn(true, 0.25)));
+    assert!(super::run_extent(&fe, &run[1..], [u, other]).is_err());
 }

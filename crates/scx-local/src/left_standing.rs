@@ -145,7 +145,7 @@ impl Goes {
 
     /// How far that takes a plane through `at` with the normal `out`, along it; `None` where
     /// the plane turns.
-    fn travel(&self, at: Point3, out: Vec3) -> Option<f64> {
+    pub(crate) fn travel(&self, at: Point3, out: Vec3) -> Option<f64> {
         let far = match self {
             Self::Out(d) => *d,
             Self::By(v) => v.dot(out),
@@ -157,6 +157,18 @@ impl Goes {
             Self::Onto(_) | Self::Somewhere => return None,
         };
         far.is_finite().then_some(far)
+    }
+
+    /// Whether `face`, read off its surface alone, may be a flat one that goes further than `least` along its
+    /// normal. A net is not read, and may.
+    pub(crate) fn may_travel(&self, face: Face<'_>, least: f64) -> bool {
+        match face.surface() {
+            Surface::Plane(p) => self
+                .travel(p.frame().origin(), p.frame().z().as_vec())
+                .is_some_and(|d| d.abs() > least),
+            Surface::Nurbs(_) => true,
+            _ => false,
+        }
     }
 }
 

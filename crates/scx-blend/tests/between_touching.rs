@@ -261,6 +261,28 @@ fn other_walls_that_touch_are_filled() {
     close(got, more, 1e-7, "turned");
 }
 
+/// Tubes whose walls are thinner than the filling runs into a post: it stays out of the bore, and
+/// adds the closed form. The bore may go through, or end in the post.
+#[test]
+fn tubes_with_thin_walls_are_filled() {
+    let more = HIGH * section_area([R, R], 2.0 * R, [BALL, BALL]);
+    let two = posts([R, R], 2.0 * R, [HIGH, HIGH]);
+    for thin in [0.2, 0.14, 0.01, 0.001] {
+        let bore = |x: f64, from: f64| cylinder([x, 0.0, from], UP, R - thin, 50.0);
+        let one = cut(&two, &bore(0.0, -5.0));
+        for (how, b) in [
+            ("one tube", one.clone()),
+            ("two tubes", cut(&one, &bore(30.0, -5.0))),
+            ("a cup", cut(&two, &bore(30.0, 12.0))),
+        ] {
+            let what = format!("{how}, {thin} thick");
+            let out = run(&b, &[ask(sides(&b, [R, R], 30.0), BALL)])
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            close(added(&b, &out, [BALL, BALL], &what), more, 1e-8, &what);
+        }
+    }
+}
+
 /// Three posts in a row, and three that touch each other all round: gap by gap, the walls as
 /// the fillings before left them.
 #[test]

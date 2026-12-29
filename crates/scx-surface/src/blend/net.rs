@@ -94,7 +94,7 @@ use core::fmt;
 
 use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction, solve4};
 use scx_curve::INNER_POLE_ZONE;
-use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -108,21 +108,24 @@ use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin};
 
 use super::breaks;
 use super::corrected::Off;
 use super::narrow;
+use super::rail::Allowance;
 use super::section::SectionMemo;
-use super::spine::Spine;
+use super::spine::{Scales, Spine};
 use super::station::{self, Home, Lines, OFF_LINES, Over, SizeAt};
 use super::{
     Blend, FeetNear, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose,
 };
 use crate::Surface;
 
+mod bend;
 mod clear;
 mod coarse;
+mod corners;
 mod definition;
 mod forward;
 mod lines;
@@ -135,6 +138,7 @@ mod smooth;
 mod square;
 mod taylor;
 mod walled;
+pub use clear::SectionWall;
 pub use definition::DefinitionJet;
 pub use revolve::Leader;
 pub use square::ExtrusionRound;
@@ -439,6 +443,16 @@ pub enum NetError {
         /// What is wrong with them.
         cause: SpanCause,
     },
+    /// Two enclosures of one span's sections, or one knot's, have no point in common, though
+    /// each is proved to hold them (`exact_controls`): a fault of this kernel. Where the span was
+    /// only proposed, to stand for others that are proved, those stay and nothing is refused.
+    EnclosuresApart {
+        /// The span's spine parameters (the knot's twice).
+        t: [f64; 2],
+    },
+    /// The budget ran out in the proof an edited net is coarsened by ([`BlendNet::edited`]). A
+    /// budget that runs out before it leaves spans [`Undecided::Budget`], and is no error.
+    Exhausted(Exhausted),
     /// The caller's stop flag was set.
     Stopped,
     /// A span of the pin's sampled fit under [`scx_num::Proofs::Defer`] whose estimate,
@@ -483,6 +497,8 @@ impl NetError {
             Self::Section(e) => e.kind(),
             Self::Net(e) => e.kind(),
             Self::Offset(e) => e.kind(),
+            Self::EnclosuresApart { .. } => ErrorKind::Defect,
+            Self::Exhausted(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
         }
     }
@@ -503,6 +519,8 @@ impl NetError {
             Self::Ends { .. } => "blend_net_ends",
             Self::Offset(_) => "blend_net_offset",
             Self::Span { .. } => "blend_net_span",
+            Self::EnclosuresApart { .. } => "blend_net_enclosures_apart",
+            Self::Exhausted(e) => e.name(),
             Self::Stopped => "stopped",
             Self::Stalled { .. } => "blend_net_stalled",
         }
@@ -524,6 +542,10 @@ impl fmt::Display for NetError {
             Self::Joint { t } => {
                 write!(f, "the net across the rail joint at t = {t} is not proved")
             }
+            Self::EnclosuresApart { t: [a, b] } => write!(
+                f,
+                "two enclosures of the sections over t = [{a}, {b}] do not meet"
+            ),
             Self::EndSliver { t } => write!(
                 f,
                 "the run ends at t = {t} beside a knot of the spine, leaving a sliver span"
@@ -545,6 +567,7 @@ impl fmt::Display for NetError {
                     SpanCause::Weight(w) => write!(f, "has the weight {w}, not above zero"),
                 }
             }
+            Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Stalled {
                 t: [a, b],
@@ -1753,17 +1776,36 @@ fn section_controls(
 
 // ------------------------------------------------------------------- the series solve
 
-/// The surface of `s` (widened to hold its corrected wall) and its first partials as series, at the feet's series `u`, `v`; `None`
-/// where the box leaves the home piece or the kind has no formula over a ring.
-fn surface_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<[Vec3<Ser>; 3]> {
+/// Point and signed unit normal on a support, as series at the foot's `u`, `v`.
+/// The box must stay in the home piece, also on a corrected wall.
+fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<Ser>, Vec3<Ser>)> {
+    let sign = s.side().sign();
     let (corrected, s) = (s.corrected(), s.surface());
     if !home.holds(s, u.value(), v.value()) {
         return None;
     }
     let near = home.at;
+    let oriented = |[p, su, sv]: [Vec3<Ser>; 3]| {
+        let n = su.cross(sv);
+        let k = Ser::lift(sign) / n.dot(n).sqrt();
+        (p, n * k)
+    };
     let (du, dv) = (D1::variable(u, 0), D1::variable(v, 1));
     let p: [D1<Ser>; 3] = match s {
-        Surface::Plane(k) => k.eval(du, dv, near).to_array(),
+        Surface::Plane(k) => {
+            // The two partials of o + u x + v y are exactly x and y. Enclose
+            // their signed unit cross once in intervals even for a rounded
+            // frame. Every positive-order normal coefficient is exactly zero.
+            let x = k.frame().x().as_vec().map(Ivl::from);
+            let y = k.frame().y().as_vec().map(Ivl::from);
+            let n = x.cross(y);
+            let normal = n * (Ivl::from(sign) / n.dot(n).sqrt());
+            let order = u.order().min(v.order());
+            return Some((
+                k.eval(u, v, near).to_vec(),
+                normal.map(|d| Ser::constant(d).to_order(order)),
+            ));
+        }
         Surface::Cylinder(k) => k.eval(du, dv, near).to_array(),
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
@@ -1772,17 +1814,17 @@ fn surface_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<[Vec
             let off = Off::of(s, corrected, near, home.sides).ok()?;
             taylor::point(n, near, home.sides, off.as_ref(), u, v)?
         }
-        Surface::Procedural(p) => return Some(procedural_series(p, near, u, v)),
+        Surface::Procedural(p) => return Some(oriented(procedural_series(p, near, u, v))),
     };
     let [x, y, z] = p;
-    Some([
+    Some(oriented([
         Vec3::new(x.f, y.f, z.f),
         Vec3::new(x.u, y.u, z.u),
         Vec3::new(x.v, y.v, z.v),
-    ])
+    ]))
 }
 
-/// [`surface_series`] on a procedural surface (rows PF1739, PF1757): its definition
+/// Point and partials on a procedural surface (rows PF1739, PF1757): its definition
 /// ([`crate::Procedural::eval`]) run on the feet's series `u`, `v` directly, in duals
 /// ([`crate::procedural::dual::D1`]) for the first partials. Each operation of the
 /// definition is the point formula on the series ([`Ser`]'s ring and its functions of one
@@ -1941,14 +1983,8 @@ fn system_series(
     let [s1, s2] = blend.supports();
     let [u1, v1, u2, v2] = *x;
     let [h1, h2] = homes;
-    let foot = |s: &super::Support, home, u, v| -> Option<(Vec3<Ser>, Vec3<Ser>)> {
-        let [p, su, sv] = surface_series(s, home, u, v)?;
-        let n = su.cross(sv);
-        let k = Ser::lift(s.side().sign()) / n.dot(n).sqrt();
-        Some((p, n * k))
-    };
-    let (p1, m1) = foot(s1, h1, u1, v1).ok_or(Unenclosed::Other)?;
-    let (p2, m2) = foot(s2, h2, u2, v2).ok_or(Unenclosed::Other)?;
+    let (p1, m1) = foot_series(s1, h1, u1, v1).ok_or(Unenclosed::Other)?;
+    let (p2, m2) = foot_series(s2, h2, u2, v2).ok_or(Unenclosed::Other)?;
     // the spine's series to the feet's order: no coefficient past it is read
     let n = x.iter().map(Ser::order).max().unwrap_or(K);
     let (c, d, t) = *spine;
@@ -1980,7 +2016,7 @@ fn system_series(
     let (r, r2) = match at {
         SizeAt::Chords(d1, d2) => (d1, d2),
         // row PF5703: the held chord limited by the wedge reads only the feet too
-        SizeAt::Tapered { .. } => (Ser::lift(0.0), Ser::lift(0.0)),
+        SizeAt::Tapered { .. } | SizeAt::Angled { .. } => (Ser::lift(0.0), Ser::lift(0.0)),
         SizeAt::Radii(r1, r2) => (r1, r2),
         SizeAt::Width(w) => {
             let g = m1 - m2;
@@ -2017,6 +2053,31 @@ fn system_series(
             ],
             c,
         )
+    } else if let SizeAt::Angled {
+        d: ask,
+        cos,
+        sin,
+        on,
+    } = at
+    {
+        // station's `angled`: the feet in the plane, one its distance from the spine's point, the
+        // chord at the angle to that foot's tangent
+        let (own, m, chord) = if on == 0 {
+            (p1 - c, m1, p2 - p1)
+        } else {
+            (p2 - c, m2, p1 - p2)
+        };
+        let half = Ser::lift(0.5);
+        let length = (own.dot(own) - ask * ask) * half;
+        let turned = d.cross(m) * (sin / d.dot(d).sqrt()) - m * cos;
+        let angle = chord.dot(turned);
+        let (e1, e2) = (p1 - c, p2 - c);
+        let (r1, r3) = if on == 0 {
+            (length, angle)
+        } else {
+            (angle, length)
+        };
+        ([e1.dot(d), r1, e2.dot(d), r3], c)
     } else if let Some((d1, d2)) = held {
         let (e1, e2) = (p1 - c, p2 - c);
         let half = Ser::lift(0.5);
@@ -2078,19 +2139,70 @@ fn dot_ivl(a: [f64; 4], b: [Ivl; 4]) -> Ivl {
         .fold(Ivl::from(0.0), |s, (&x, y)| s + Ivl::from(x) * y)
 }
 
+/// How the radii of a round between a plane and a cylinder are enclosed ([`by_normals`]);
+/// every other blend is read one way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Radii {
+    /// The feet less the centre, each enclosed for itself.
+    Apart,
+    /// The part common to [`Radii::Apart`] and `-r` times the feet's normals: only of a box
+    /// proved to hold the station's root, where both hold the sections.
+    Common,
+}
+
+/// Whether [`Radii::Common`] has a second enclosure to read: a circle of one radius between a
+/// plane and a cylinder. The plane's normal stands still there and the cylinder's only turns.
+///
+/// Read only where the plane's normal is nearer the cylinder's axis than square to it (a cap):
+/// a steep step's or side's round keeps the spans it had, whose contacts and trims other steps
+/// follow on from. A choice between two proved forms, not a bound: the limit is no term of one.
+fn by_normals(blend: &Blend, layout: Layout) -> bool {
+    layout == Layout::Arc
+        && matches!(blend.size(), Size::Constant(_))
+        && matches!(
+            blend.supports().each_ref().map(super::Support::surface),
+            [Surface::Plane(p), Surface::Cylinder(c)] | [Surface::Cylinder(c), Surface::Plane(p)]
+                if p.frame().z().as_vec().map(Ivl::from)
+                    .dot(c.frame().z().as_vec().map(Ivl::from))
+                    .square()
+                    .lo > 0.5
+        )
+}
+
 /// The control points of `layout` over the span `sol` is about, relative to `o`, enclosed
 /// (series in the spine parameter).
+///
+/// The radii to the feet of a ball of one radius are exactly `-r` times the two normals.
+/// Enclosing foot and centre apart loses their common travel along the spine, which for a small
+/// round can dwarf the radius; where the radius is near the cylinder's own the normals are the
+/// wider form. Both are series of the same points over the same box, each proved without the
+/// other, so each coefficient lies in the part common to its two enclosures. That part is never
+/// wider than [`Radii::Apart`]'s: a net certified by those alone is certified by it.
 fn exact_controls(
     blend: &Blend,
     layout: Layout,
     sol: &Solved,
     o: Vec3,
+    radii: Radii,
     memo: &mut SectionMemo,
 ) -> Result<Vec<Hom<Ser>>, smooth::Fail> {
-    match layout {
-        Layout::Smooth(n) => smooth::controls(blend, n, sol, o, memo),
-        _ => controls(layout, &sol.feet, o).ok_or(smooth::Fail::NoSeries),
+    if let Layout::Smooth(n) = layout {
+        return smooth::controls(blend, n, sol, o, memo);
     }
+    let mut q = controls(layout, &sol.feet, o).ok_or(smooth::Fail::NoSeries)?;
+    if radii == Radii::Common && by_normals(blend, layout) {
+        let Feet {
+            c, r, m: [m, n], ..
+        } = sol.feet;
+        let (p, h) = apex_by_normals(c - lifted::<Ser>(o), m, n, r);
+        // the feet themselves are read one way
+        if let Some(tip) = q.get_mut(1) {
+            for (x, y) in tip.iter_mut().zip(hom(p, h)) {
+                *x = x.common(y).ok_or(smooth::Fail::Apart)?;
+            }
+        }
+    }
+    Ok(q)
 }
 
 /// The station's series over a span: the feet's parameters, the feet and ball, the spine's
@@ -2391,7 +2503,7 @@ fn knot(
     } else {
         mitre::frame(blend, layout)
     };
-    knot_with(blend, layout, t, memo, how, frame.as_ref())
+    knot_with(blend, layout, t, memo, how, frame.as_ref(), Radii::Common)
 }
 
 fn knot_with(
@@ -2401,6 +2513,7 @@ fn knot_with(
     memo: &mut SectionMemo,
     how: How,
     frame: Option<&mitre::Mitre>,
+    radii: Radii,
 ) -> Result<Knot, NetError> {
     let proved = !how.samples();
     let (near, x, origin) = if proved {
@@ -2443,7 +2556,7 @@ fn knot_with(
     // where a foot stands on a knot line at a spine knot (row PF4559); the series that
     // carries the held distances' change is row PF5247's follow-up. On a crease of its wall
     // elsewhere each side is differenced by itself.
-    let held = matches!(blend.size(), Size::Chords(_));
+    let held = blend.size().from_edge();
     if held && !proved && !(at_spine && on_line) {
         return sampled_knot(blend, layout, &near, x, two, memo, how);
     }
@@ -2458,10 +2571,11 @@ fn knot_with(
             if a == Approach::Below { below } else { above },
             proved,
             frame,
+            radii,
             memo,
         )
     };
-    if let Some((q, after)) = side(Approach::Above) {
+    if let Some((q, after)) = side(Approach::Above)? {
         if !two {
             return Ok(Knot {
                 t,
@@ -2472,7 +2586,7 @@ fn knot_with(
                 q_below: None,
             });
         }
-        if let Some((q_below, before)) = side(Approach::Below) {
+        if let Some((q_below, before)) = side(Approach::Below)? {
             return Ok(Knot {
                 t,
                 x,
@@ -2485,6 +2599,9 @@ fn knot_with(
     }
     sampled_knot(blend, layout, &near, x, two, memo, how)
 }
+
+/// The control points on one side of a span end, and that side's derivatives.
+type SeriesSide = (Vec<Hom<f64>>, Side);
 
 /// One side of the span end at `t` (feet `x`) from the station's series on `approach`'s
 /// side: the control points and what the span on that side reads. A foot on one of `lines`
@@ -2506,26 +2623,41 @@ fn series_side(
     lines: Lines,
     proved: bool,
     frame: Option<&mitre::Mitre>,
+    radii: Radii,
     memo: &mut SectionMemo,
-) -> Option<(Vec<Hom<f64>>, Side)> {
+) -> Result<Option<SeriesSide>, NetError> {
     let ts = Ivl::from(t);
+    // about a point nothing is proved to stand at, two forms need not meet
+    let radii = if proved { radii } else { Radii::Apart };
     let ov = if proved {
-        station::over_met_on(blend, ts, approach, x, lines).ok()?
+        station::over_met_on(blend, ts, approach, x, lines).ok()
     } else {
-        point_over(blend, t, approach, x, lines)?
+        point_over(blend, t, approach, x, lines)
+    };
+    let Some(ov) = ov else {
+        return Ok(None);
     };
     // The foot box identifies the branch. Do not differentiate the
     // near-singular four-foot system to obtain an angle on that branch.
     let c = if let Some(frame) = frame {
-        frame.over(layout, [(ov.root, x, t); 2], ts, origin)?
+        let Some(c) = frame.over(layout, [(ov.root, x, t); 2], ts, origin) else {
+            return Ok(None);
+        };
+        c
     } else {
         let order = if proved {
             KNOT_ORDER
         } else {
             sampled_order(blend, layout)
         };
-        let sol = station_solved_on(blend, ts, approach, x, lines, &ov, order)?;
-        exact_controls(blend, layout, &sol, origin, memo).ok()?
+        let Some(sol) = station_solved_on(blend, ts, approach, x, lines, &ov, order) else {
+            return Ok(None);
+        };
+        match exact_controls(blend, layout, &sol, origin, radii, memo) {
+            Ok(c) => c,
+            Err(smooth::Fail::Apart) => return Err(NetError::EnclosuresApart { t: [t, t] }),
+            Err(smooth::Fail::NoSeries | smooth::Fail::Over) => return Ok(None),
+        }
     };
     let enclose = |c: &[Hom<Ser>]| Enclosed {
         origin,
@@ -2538,7 +2670,7 @@ fn series_side(
             .collect(),
     };
     if c.len() != layout.controls() {
-        return None;
+        return Ok(None);
     }
     let world = |h: &Hom<Ivl>| -> Hom<f64> {
         let [x, y, z, w] = h.map(Ivl::mid);
@@ -2547,13 +2679,13 @@ fn series_side(
     let e = enclose(&c);
     let q = e.q.iter().map(world).collect();
     let dq = e.dq.iter().map(world).collect();
-    Some((
+    Ok(Some((
         q,
         Side {
             dq,
             exact: proved.then_some(e),
         },
-    ))
+    )))
 }
 
 /// Whether some foot of `lines` stands on a knot line.
@@ -2579,7 +2711,11 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
             return Some(rate.map(|s| s.at(1).mid()));
         }
         let near = |u: f64| station::feet_from(blend, u, x).map(|f| feet_x(&f));
-        blend.rate_on(t, x, approach, false, near).ok().flatten()
+        // the sign picks the piece a proof is then made on, which does not check it
+        blend
+            .rate_within(Allowance::Summed, t, x, approach, false, None, near)
+            .ok()
+            .flatten()
     })
 }
 
@@ -2696,6 +2832,24 @@ fn sampled_knot(
             q_below: Some(q_below),
         });
     }
+    // A held chamfer narrowing into a tangent end closes there, and past it the sections are no
+    // part of it: a knot nearer that end than the step is read into the run only (row PF9401:
+    // across it a straight rail's rate read -255 for 92, the spans then halved to 7e-8 and
+    // zigzagged). A knot on a crease has its two sides read above, before this.
+    if let Some(h) = blend.step_off_narrow_end(t, step) {
+        let dq = inward(&q, t, h, blend.opens.over, combine, |at| {
+            let s = station_from_as(blend, at, x, how)?;
+            Ok(section_controls(blend, layout, &s, Approach::Above, memo).ok())
+        })?;
+        return Ok(Knot {
+            t,
+            x,
+            q,
+            after: Side { dq, exact: None },
+            before: None,
+            q_below: None,
+        });
+    }
     let (lo, hi) = (side(-step), side(step));
     rows_alike(&q, [&lo, &hi].into_iter().flatten(), [t - step, t + step])?;
     let dq = match (&lo, &hi) {
@@ -2712,6 +2866,52 @@ fn sampled_knot(
         before: None,
         q_below: None,
     })
+}
+
+/// The derivative at `t` of the rows `q` read into the run `over` only: from the rows `row` gives at
+/// `t + h` and `t + 2h`, `h` signed ([`Blend::step_off_narrow_end`]). Of the second order from both, of
+/// the first from the one that reads; the steps taken are those between the parameters as stored.
+///
+/// # Errors
+///
+/// Where neither reads, or neither is inside the run and off `t` as stored, there is no estimate, and none is made from
+/// outside the run: the nearer row's own cause, or [`StationError::Undecided`] at `t`.
+fn inward(
+    q: &Vec<Hom<f64>>,
+    t: f64,
+    h: f64,
+    over: [f64; 2],
+    combine: impl Fn(&[(&Vec<Hom<f64>>, f64)], f64) -> Vec<Hom<f64>>,
+    mut row: impl FnMut(f64) -> Result<Option<Vec<Hom<f64>>>, StationError>,
+) -> Result<Vec<Hom<f64>>, NetError> {
+    let mut cause = StationError::Undecided { t, residual: None };
+    let mut read = |k: f64, first: bool| {
+        let at = t + k * h;
+        if at == t || !(over[0] < at && at < over[1]) {
+            return None;
+        }
+        match row(at) {
+            Ok(r) => r.map(|r| (r, at - t)),
+            Err(e) => {
+                if first {
+                    cause = e;
+                }
+                None
+            }
+        }
+    };
+    let (near, far) = (read(1.0, true), read(2.0, false));
+    let rows = [&near, &far].into_iter().flatten().map(|(r, _)| r);
+    rows_alike(q, rows, [t.min(t + 2.0 * h), t.max(t + 2.0 * h)])?;
+    match (&near, &far) {
+        // `a` and `b` off `t`: `(x_a - x) b / (a (b - a)) - (x_b - x) a / (b (b - a))`
+        (Some((n, a)), Some((f, b))) if a != b => {
+            let (wn, wf) = (b / a, -a / b);
+            Ok(combine(&[(q, -wn - wf), (n, wn), (f, wf)], b - a))
+        }
+        (Some((r, a)), _) | (None, Some((r, a))) => Ok(combine(&[(q, -1.0), (r, 1.0)], *a)),
+        (None, None) => Err(NetError::Station(cause)),
+    }
 }
 
 /// Rails that meet at an end of the run (the pin's WR-594,
@@ -2775,6 +2975,30 @@ fn share_joint_row(below: &mut Knot, above: &mut Knot, how: How) {
     }
 }
 
+/// Whether either rail's points at the span ends `a` and `b` are within the curve check's inner
+/// pole zone ([`INNER_POLE_ZONE`]) of each other.
+fn at_one_pole(a: &Knot, b: &Knot) -> bool {
+    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    [rail_point(a.q.first()), rail_point(a.q.last())]
+        .into_iter()
+        .zip([rail_point(b.q.first()), rail_point(b.q.last())])
+        .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
+}
+
+/// The end of a region's span ends `knots`, of those `ends` asks for, with a knot of the spine
+/// next to it and [`at_one_pole`] with it: the read of [`joint_sliver`] and [`end_sliver`].
+fn sliver_beside(spine: &Spine, knots: &[Knot], ends: [bool; 2]) -> Option<f64> {
+    let n = knots.len();
+    let sliver = |at: usize, end: usize| {
+        let (c, e) = (knots.get(at)?, knots.get(end)?);
+        (n > 2 && breaks::at_spine_knot(spine, c.t) && at_one_pole(c, e)).then_some(e.t)
+    };
+    ends[1]
+        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
+        .flatten()
+        .or_else(|| ends[0].then(|| sliver(1, 0)).flatten())
+}
+
 /// The spine's knots next to a rail joint that would leave a span an inner pole of the rails,
 /// dropped from a region's first span ends `knots` under the pin's sampled fit (row
 /// `PF2584`). `joint` says which of the region's two ends is a joint.
@@ -2795,17 +3019,11 @@ fn share_joint_row(below: &mut Knot, above: &mut Knot, how: How) {
 /// piece across its knot changes nothing; one only `C0` there turns the feet by the turn of
 /// its tangent over less than the zone, which the span's samples read.
 fn drop_pole_cuts(spine: &Spine, knots: &mut Vec<Knot>, joint: [bool; 2]) {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
     let drop = |knots: &[Knot], at: usize, end: usize| {
         knots.len() > 2
             && knots.get(at).is_some_and(|c| {
-                breaks::at_spine_knot(spine, c.t) && knots.get(end).is_some_and(|e| pole(c, e))
+                breaks::at_spine_knot(spine, c.t)
+                    && knots.get(end).is_some_and(|e| at_one_pole(c, e))
             })
     };
     let n = knots.len();
@@ -2861,22 +3079,7 @@ fn drop_beside(spine: &Spine, knots: &mut Vec<Knot>, at: usize, end: usize) {
 /// it), so this is the guard for a joint read back that does not; the sampled fit drops
 /// the knot ([`drop_pole_cuts`]); a certified net is refused there.
 fn joint_sliver(spine: &Spine, knots: &[Knot], joint: [bool; 2]) -> Option<f64> {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
-    let n = knots.len();
-    let sliver = |at: usize, end: usize| {
-        let (c, e) = (knots.get(at)?, knots.get(end)?);
-        (n > 2 && breaks::at_spine_knot(spine, c.t) && pole(c, e)).then_some(e.t)
-    };
-    joint[1]
-        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
-        .flatten()
-        .or_else(|| joint[0].then(|| sliver(1, 0)).flatten())
+    sliver_beside(spine, knots, joint)
 }
 
 /// The spine's own domain ends next to the run's ends that would leave a span an inner pole
@@ -2899,18 +3102,11 @@ fn joint_sliver(spine: &Spine, knots: &[Knot], joint: [bool; 2]) -> Option<f64> 
 /// PF2687: an edge cut by the Boolean at a closed face's seam ends one rounding (`3.6e-15`)
 /// past the knot its intersection curve has there, and the round over it stopped there.
 fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2], how: How) {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
     let sliver = |knots: &[Knot], at: usize, end: usize| {
         knots.len() > 2
             && knots.get(at).is_some_and(|c| {
                 (how.samples() || !breaks::at_spine_knot(spine, c.t))
-                    && knots.get(end).is_some_and(|e| pole(c, e))
+                    && knots.get(end).is_some_and(|e| at_one_pole(c, e))
             })
     };
     let n = knots.len();
@@ -2930,22 +3126,7 @@ fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2], how:
 /// ([`drop_end_slivers`]); a certified net is refused there, as beside a joint
 /// ([`joint_sliver`]).
 fn end_sliver(spine: &Spine, knots: &[Knot], outer: [bool; 2]) -> Option<f64> {
-    let rail_point = |h: Option<&Hom<f64>>| h.map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w));
-    let pole = |a: &Knot, b: &Knot| {
-        [rail_point(a.q.first()), rail_point(a.q.last())]
-            .into_iter()
-            .zip([rail_point(b.q.first()), rail_point(b.q.last())])
-            .any(|(p, q)| matches!((p, q), (Some(p), Some(q)) if p.closer_than(INNER_POLE_ZONE, q)))
-    };
-    let n = knots.len();
-    let sliver = |at: usize, end: usize| {
-        let (c, e) = (knots.get(at)?, knots.get(end)?);
-        (n > 2 && breaks::at_spine_knot(spine, c.t) && pole(c, e)).then_some(e.t)
-    };
-    outer[1]
-        .then(|| sliver(n.saturating_sub(2), n.saturating_sub(1)))
-        .flatten()
-        .or_else(|| outer[0].then(|| sliver(1, 0)).flatten())
+    sliver_beside(spine, knots, outer)
 }
 
 /// Feet nearer than this already make one point, as the check reads a nearly singular side
@@ -2960,6 +3141,10 @@ const MEET_ROUNDING: f64 = 1024.0 * f64::EPSILON;
 /// The last places of a coordinate `x`, per unit of `1 + |x|`: control points within it of one
 /// another in every coordinate are one point ([`meet_within`]).
 const ONE_POINT: f64 = 16.0 * f64::EPSILON;
+
+/// As [`ONE_POINT`], for the rows of a tip ([`flat_tip`]): the rounding of a point's two copies,
+/// since a row beside the tip carries a step of the sections' derivative too.
+const POINT_ROW: f64 = MEET_ROUNDING;
 
 /// [`meet_at_ends`] on one row of homogeneous control points.
 fn meet_at_end(q: &mut [Hom<f64>], tolerance: f64) {
@@ -3039,12 +3224,52 @@ fn coefs(a: &Knot, b: &Knot) -> [Vec<Hom<f64>>; 4] {
             })
             .collect()
     };
-    [
+    let mut rows = [
         a.q.clone(),
         step(&a.q, &a.after.dq, h3),
         step(&b.q, &b.below().dq, -h3),
         b.q.clone(),
-    ]
+    ];
+    flat_tip(rows.iter_mut());
+    flat_tip(rows.iter_mut().rev());
+    rows
+}
+
+/// The rows from a tip on that are points themselves (`rows`, the tip's own first), each stored as
+/// one. A round whose size runs to zero with its slope leaves its tip with no width, so two or
+/// three of a span's rows there are points, wide by their solve's rounding alone ([`POINT_ROW`]). A
+/// width of rounding is not the round's: it can point back across and pinch the surface again a
+/// hair off its tip. Each such row's control points go to its first foot, their weights kept; the
+/// ends of its arcs, whose weights are the first's to rounding, become the first. The span's
+/// certificate is taken of these very rows, the ones laid, so what it bounds holds with the move in
+/// it; nothing is claimed of a point row of another net. It stops at the first row with a width.
+fn flat_tip<'a>(rows: impl Iterator<Item = &'a mut Vec<Hom<f64>>>) {
+    let point = |&[x, y, z, w]: &Hom<f64>| [x / w, y / w, z / w];
+    for row in rows {
+        let (Some(&first), Some(&[.., last])) = (row.first(), row.last()) else {
+            return;
+        };
+        let [.., w] = first;
+        let at = point(&first);
+        let one = row.iter().all(|h| {
+            point(h)
+                .iter()
+                .zip(at)
+                .all(|(x, to)| (x - to).abs() <= POINT_ROW * (1.0 + to.abs()))
+        });
+        if !one || (last - w).abs() > MEET_ROUNDING * w {
+            return;
+        }
+        let p = Point3::from_array(at) - Point3::ORIGIN;
+        for h in row.iter_mut() {
+            let [.., own] = *h;
+            *h = if (own - w).abs() <= MEET_ROUNDING * w {
+                first
+            } else {
+                hom(p, own)
+            };
+        }
+    }
 }
 
 /// Whether the control points `beside` the section `q`, read over `t`, are as many as its own:
@@ -3095,6 +3320,9 @@ enum Cert {
     /// Over the allowance: the bound where one was reached (else infinite).
     Over(f64),
     Failed(Undecided),
+    /// Two enclosures of one section do not meet: the kernel's own fault
+    /// ([`NetError::EnclosuresApart`]).
+    Apart,
 }
 
 fn mag3(v: [Ivl; 3]) -> Ivl {
@@ -3269,7 +3497,16 @@ fn certify(
     memo: &mut SectionMemo,
 ) -> Cert {
     let frame = mitre::frame(blend, layout);
-    certify_with(blend, layout, [a, b], stored, allow, memo, frame.as_ref())
+    certify_with(
+        blend,
+        layout,
+        [a, b],
+        stored,
+        allow,
+        memo,
+        frame.as_ref(),
+        Radii::Common,
+    )
 }
 
 fn certify_with(
@@ -3280,6 +3517,7 @@ fn certify_with(
     allow: f64,
     memo: &mut SectionMemo,
     frame: Option<&mitre::Mitre>,
+    radii: Radii,
 ) -> Cert {
     if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
@@ -3320,10 +3558,11 @@ fn certify_with(
             }
             Err(cert) => return cert,
         };
-        match exact_controls(blend, layout, &sol, o, memo) {
+        match exact_controls(blend, layout, &sol, o, radii, memo) {
             Ok(c) => c,
             Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
             Err(smooth::Fail::Over) => return Cert::Over(f64::INFINITY),
+            Err(smooth::Fail::Apart) => return Cert::Apart,
         }
     };
     let h = Ivl::from(b.t) - Ivl::from(a.t);
@@ -4161,6 +4400,7 @@ pub struct BlendNet {
 /// A decided span as the net stores it: its run, its rows of control points along `u` (the
 /// net's degree plus one, four on the Hermite net; the last the next span's first) and its
 /// certificate.
+#[derive(Clone)]
 struct Laid {
     t: [f64; 2],
     rows: Vec<Vec<Hom<f64>>>,
@@ -4597,7 +4837,7 @@ impl Blend {
             }
         }
         // each span with the index of its region
-        let mut done: Vec<(usize, Laid)> = Vec::new();
+        let mut done: Vec<(usize, Vec<Laid>)> = Vec::new();
         for (k, ((b, run), mut knots)) in regions.iter().zip(laid).enumerate() {
             meet_at_ends(&mut knots, tolerance, [k == 0, k + 1 == regions.len()]);
             let pieces = Open::between(&knots).collect();
@@ -4613,7 +4853,7 @@ impl Blend {
                 &mut memo,
                 how,
             )?;
-            done.extend(spans.into_iter().map(|l| (k, l)));
+            done.push((k, spans));
         }
         let tights: Vec<Tight<'_>> = regions
             .iter()
@@ -4626,7 +4866,13 @@ impl Blend {
                 how,
             })
             .collect();
-        let done: Vec<Laid> = cut_run_ons(&tights, done, &mut Spend::new(budget, stop), &mut memo)?
+        let mut spend = Spend::new(budget, stop);
+        let mut each: Vec<(usize, Laid)> = Vec::new();
+        for ((k, spans), tight) in done.into_iter().zip(&tights) {
+            let spans = bend::bent(tight, spans, &[], &mut spend, &mut memo)?;
+            each.extend(spans.into_iter().map(|l| (k, l)));
+        }
+        let done: Vec<Laid> = cut_run_ons(&tights, each, &mut spend, &mut memo)?
             .into_iter()
             .map(|(k, mut span)| {
                 if let SpanProof::Certified { bound } = &mut span.proof {
@@ -4635,7 +4881,17 @@ impl Blend {
                 span
             })
             .collect();
-        build(self, along, tolerance, fit, layout, &done, at.all(), how)
+        build(
+            self,
+            along,
+            tolerance,
+            fit,
+            layout,
+            &done,
+            at.all(),
+            how,
+            FRESH,
+        )
     }
 }
 
@@ -4997,13 +5253,18 @@ const SHORT_SPAN: f64 = 6.055_454_452_393_343e-6;
 /// `tolerance` can still be taken for it; and the first test is still the parameters', so on
 /// uneven or shifted knots which stations reach the second differs from curve to curve.
 fn one_station(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
+    one_station_by(spine, None, a, b, tolerance)
+}
+
+/// [`one_station`] by the spine's `scales` where the caller has read them: each is a walk of its
+/// control polygon ([`Spine::scales`]).
+fn one_station_by(spine: &Spine, scales: Option<Scales>, a: f64, b: f64, tolerance: f64) -> bool {
     let apart = || (spine.point(a) - spine.point(b)).length();
-    let short = (b - a).abs() <= SHORT_SPAN * (spine.unit() + b.abs().max(a.abs()));
+    let unit = || scales.map_or_else(|| spine.unit(), |s| s.unit);
+    let run = || scales.map_or_else(|| spine.even_end_run(), |s| s.even_end_run);
+    let short = || (b - a).abs() <= SHORT_SPAN * (unit() + b.abs().max(a.abs()));
     a == b
-        || short
-            && spine
-                .even_end_run()
-                .is_none_or(|l| apart() <= 2.0 * SHORT_SPAN * l)
+        || short() && run().is_none_or(|l| apart() <= 2.0 * SHORT_SPAN * l)
         || apart() <= tolerance
 }
 
@@ -5114,8 +5375,20 @@ fn finish(
         along,
         how,
     };
-    let done = cut_run_on(tight, done, &mut Spend::new(budget, stop), memo)?;
-    build(blend, along, tolerance, fit, layout, &done, Vec::new(), how)
+    let mut spend = Spend::new(budget, stop);
+    let done = bend::bent(&tight, done, &[], &mut spend, memo)?;
+    let done = cut_run_on(tight, done, &mut spend, memo)?;
+    build(
+        blend,
+        along,
+        tolerance,
+        fit,
+        layout,
+        &done,
+        Vec::new(),
+        how,
+        FRESH,
+    )
 }
 
 /// Every piece decided, bisected where over the tolerance: the spans in order, their inner
@@ -5297,6 +5570,11 @@ fn decide(
             .map_or(SpanProof::Certified { bound: f64::NAN }, |x| {
                 x.unwrap_or(SpanProof::Certified { bound: f64::NAN })
             }),
+            Cert::Apart => {
+                return Err(NetError::EnclosuresApart {
+                    t: [p.lo.t, p.hi.t],
+                });
+            }
             Cert::Failed(why) => {
                 let s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
                 if split(why, s) {
@@ -5443,6 +5721,12 @@ impl<'a> Spend<'a> {
         }
         !self.out
     }
+
+    /// Asks the stop flag, then charges one certificate: for a proof that has no unproven form.
+    fn pay(&mut self) -> Result<(), NetError> {
+        self.stop.check()?;
+        self.budget.charge(1).map_err(NetError::Exhausted)
+    }
 }
 
 /// What a span merged by [`collapse_pole_spans`] is decided against: the net's own.
@@ -5480,7 +5764,8 @@ impl Tight<'_> {
             Cert::Within(bound) | Cert::Refine { bound, .. } => {
                 Some(SpanProof::Certified { bound })
             }
-            Cert::Over(_) | Cert::Failed(_) => None,
+            // not laid: the spans it was to stand for keep their own certificates
+            Cert::Over(_) | Cert::Failed(_) | Cert::Apart => None,
         }
     }
 }
@@ -5531,7 +5816,8 @@ fn rail_pole(rows: &[Vec<Hom<f64>>]) -> bool {
 ///
 /// # Errors
 ///
-/// [`NetError::Stopped`] where the stop flag is set.
+/// [`NetError::Stopped`] where the stop flag is set, [`NetError::EnclosuresApart`] where a
+/// merged span's two enclosures have no common part.
 fn collapse_pole_spans(
     tight: &Tight<'_>,
     done: Vec<Laid>,
@@ -5563,6 +5849,8 @@ fn collapse_pole_spans(
             )
     };
     let mut stopped = false;
+    // the span whose two enclosures stand apart: a defect, so no merge is tried past it
+    let mut apart = None;
     // the spans merged so far, by their ends, and each kept end's neighbours
     let mut merged: BTreeMap<(usize, usize), Laid> = BTreeMap::new();
     let mut prev: Vec<usize> = (0..=n).map(|b| b.saturating_sub(1)).collect();
@@ -5577,6 +5865,9 @@ fn collapse_pole_spans(
             _ => false,
         },
         |m, k| {
+            if apart.is_some() {
+                return false;
+            }
             if stopped || spend.stop.is_set() {
                 stopped = true;
                 return false;
@@ -5621,6 +5912,10 @@ fn collapse_pole_spans(
                 };
                 match cert {
                     Cert::Within(bound) => Some(SpanProof::Certified { bound }),
+                    Cert::Apart => {
+                        apart = Some([a.t, b.t]);
+                        return false;
+                    }
                     Cert::Failed(Undecided::Budget) if unproven => {
                         let s = sampled(tight.blend, tight.layout, a, b, memo, tight.how);
                         (s <= allow).then_some(SpanProof::Unproven {
@@ -5654,6 +5949,9 @@ fn collapse_pole_spans(
             true
         },
     );
+    if let Some(t) = apart {
+        return Err(NetError::EnclosuresApart { t });
+    }
     if stopped {
         return Err(NetError::Stopped);
     }
@@ -5764,14 +6062,14 @@ fn divide(
 /// either end ([`one_station`]).
 fn crease_station(
     blend: &Blend,
-    (lo, hi): (&Knot, &Knot),
+    (lo, hi): ((f64, [f64; 4]), (f64, [f64; 4])),
     (i, k): (usize, f64),
-    tolerance: f64,
+    (tolerance, scales): (f64, Option<Scales>),
     how: How,
 ) -> Option<f64> {
     let off = |x: [f64; 4]| x.get(i).map(|x| x - k);
-    let (mut a, mut b) = ((lo.t, off(lo.x)?), (hi.t, off(hi.x)?));
-    let mut nearest = (f64::INFINITY, lo.t);
+    let (mut a, mut b) = ((lo.0, off(lo.1)?), (hi.0, off(hi.1)?));
+    let mut nearest = (f64::INFINITY, lo.0);
     let mut halved = true;
     for _ in 0..60 {
         let width = b.0 - a.0;
@@ -5799,8 +6097,8 @@ fn crease_station(
         halved = b.0 - a.0 <= 0.5 * width;
     }
     let (dist, t) = nearest;
-    let apart = |end: f64| !one_station(blend.spine(), t, end, tolerance);
-    (dist <= station::on_knot(k) && apart(lo.t) && apart(hi.t)).then_some(t)
+    let apart = |end: f64| !one_station_by(blend.spine(), scales, t, end, tolerance);
+    (dist <= station::on_knot(k) && apart(lo.0) && apart(hi.0)).then_some(t)
 }
 
 /// The span end a span is cut at: where a foot stands on a crease of its wall it passes
@@ -5817,10 +6115,16 @@ fn crease_cut(
 ) -> Option<Knot> {
     let (lo, hi) = (&span.lo, &span.hi);
     while let Some(line) = breaks::crease_passed(blend, lo.x, hi.x, jumped) {
-        let t = crease_station(blend, (lo, hi), line, tolerance, how)?;
+        let t = crease_station(
+            blend,
+            ((lo.t, lo.x), (hi.t, hi.x)),
+            line,
+            (tolerance, None),
+            how,
+        )?;
         if [lo.t, hi.t]
             .into_iter()
-            .any(|end| jumps_beside(blend, (t, end), line, tolerance, how))
+            .any(|end| jumps_beside(blend, (t, end), line, (tolerance, None), how))
         {
             jumped.push(line);
             continue;
@@ -5842,12 +6146,13 @@ fn jumps_beside(
     blend: &Blend,
     (t, end): (f64, f64),
     (i, k): (usize, f64),
-    tolerance: f64,
+    (tolerance, scales): (f64, Option<Scales>),
     how: How,
 ) -> bool {
     let run = end - t;
+    let unit = scales.map_or_else(|| blend.spine().unit(), |s| s.unit);
     let chord = (blend.spine().point(end) - blend.spine().point(t)).length();
-    let part = (tolerance / chord).max(SHORT_SPAN * (blend.spine().unit() + t.abs()) / run.abs());
+    let part = (tolerance / chord).max(SHORT_SPAN * (unit + t.abs()) / run.abs());
     let step = run * part.min(1.0);
     let off = |t: f64| {
         let x = feet_x(&station_as(blend, t, how).ok()?);
@@ -5910,7 +6215,8 @@ fn bisect(
 
 /// The net of the decided spans, in order. Every net is made here, and its run is its
 /// first and last knots to the bit: a run they differ from in value is refused, the net
-/// then having a surface where its run has none or the other way round.
+/// then having a surface where its run has none or the other way round. `sides` is what is known of its
+/// sides: [`FRESH`], or what the net it is an edit of knew ([`BlendNet::kept_sides`]).
 #[allow(clippy::too_many_arguments)]
 fn build(
     blend: &Blend,
@@ -5921,8 +6227,10 @@ fn build(
     done: &[Laid],
     joints: Vec<NetJoint>,
     how: How,
+    sides: [SideOrigin<3>; 4],
 ) -> Result<BlendNet, NetError> {
-    let mut net = build_led(blend, along, tolerance, layout, done, how, Leader::Spine)?;
+    let leader = Leader::Spine;
+    let mut net = build_led(blend, along, tolerance, layout, done, how, leader, sides)?;
     net.fit = fit;
     net.joints = joints;
     Ok(net)
@@ -5931,6 +6239,7 @@ fn build(
 /// [`build`] for a net whose `u` runs along the spine by `leader`: the spans' `t` are `u`,
 /// and the run `along` is in spine parameters, its ends' `u` the first and last knots to the
 /// bit. With [`Leader::Spine`] the net is [`build`]'s; with no joints and an exact fit.
+#[allow(clippy::too_many_arguments)]
 fn build_led(
     blend: &Blend,
     along: Extent1d,
@@ -5939,6 +6248,7 @@ fn build_led(
     done: &[Laid],
     how: How,
     leader: Leader,
+    sides: [SideOrigin<3>; 4],
 ) -> Result<BlendNet, NetError> {
     let cols = layout.controls();
     // the degree along `u` is the spans' (one row more than it each): every span the same
@@ -5989,6 +6299,7 @@ fn build_led(
         layout,
         degree,
         done.iter().map(|s| (s.t, s.rows.as_slice())),
+        sides,
     )?;
     Ok(BlendNet {
         // what its supports stand for is proved wherever its own rails run (row PF6347)
@@ -6025,11 +6336,12 @@ fn walled_falls_back(e: &NetError) -> bool {
 
 /// The net of `spans` in order, each its run and `degree + 1` rows along `u` (the last row
 /// the next span's first): clamped, each inner span end `degree` times, the net in Bézier
-/// form along `u`.
+/// form along `u`; `sides` what is known of its sides ([`NurbsSurface::remade`]).
 fn surface_of<'a>(
     layout: Layout,
     degree: usize,
     spans: impl Iterator<Item = ([f64; 2], &'a [Vec<Hom<f64>>])>,
+    sides: [SideOrigin<3>; 4],
 ) -> Result<NurbsSurface<3>, NetError> {
     let cols = layout.controls();
     let refuse = |e| NetError::Net(e);
@@ -6064,11 +6376,12 @@ fn surface_of<'a>(
             cause,
         })
     })?;
-    NurbsSurface::from_homogeneous(
+    NurbsSurface::remade_homogeneous(
         ku,
         kv,
         Net::new(rows, cols, weighted).map_err(refuse)?,
         Net::new(rows, cols, weights).map_err(refuse)?,
+        sides,
     )
     .map_err(refuse)
 }
@@ -6371,14 +6684,16 @@ impl BlendNet {
         if kept != n.joints || !at.iter().flat_map(|a| &a.inside).all(placed) {
             return Err(NetError::Parts(PartsCause::Joint));
         }
-        let bounds = n.proved(open, at.as_ref()).map_err(|e| match e {
-            // a joint with no crossing, cut support or enclosed sections to prove it by
-            NetError::Joint { t } => NetError::NotProved {
-                t: [t, t],
-                bound: f64::INFINITY,
-            },
-            e => e,
-        })?;
+        let bounds = n
+            .proved(open, at.as_ref(), Radii::Common, None)
+            .map_err(|e| match e {
+                // a joint with no crossing, cut support or enclosed sections to prove it by
+                NetError::Joint { t } => NetError::NotProved {
+                    t: [t, t],
+                    bound: f64::INFINITY,
+                },
+                e => e,
+            })?;
         for (s, b) in n.spans.iter_mut().zip(bounds) {
             if let (SpanProof::Certified { bound }, Some(b)) = (&mut s.proof, b) {
                 *bound = b;
@@ -6393,7 +6708,10 @@ impl BlendNet {
 
     /// A revolution net's parts ([`NetParts::revolved`]): the net is exact from the
     /// definition, so it is built again over its run and must be the one read, to the bit,
-    /// with every span claimed certified; its bounds are the build's.
+    /// with every span claimed certified; its bounds are the build's. Today's build and the
+    /// one before row `PF9133` ([`revolve::Writer`]) are each tried by themselves, so a net of
+    /// either writer reads back at any tolerance that writer kept; where neither is the net
+    /// read, the cause is today's.
     fn revolved_from(
         blend: &Blend,
         along: Extent1d,
@@ -6406,25 +6724,38 @@ impl BlendNet {
         if fit != NetFit::Exact || !joints.is_empty() {
             return Err(NetError::Parts(PartsCause::Section));
         }
-        let built = blend
-            .to_nurbs_revolved(along, tolerance)?
-            .ok_or(NetError::Parts(PartsCause::Section))?;
-        if built.spans.len() != claims.len() {
-            return Err(NetError::Parts(PartsCause::ProofCount));
-        }
-        if claims.iter().any(|c| *c != SpanClaim::Certified) {
-            return Err(NetError::Parts(PartsCause::Proof));
-        }
-        if built.net != *net {
-            return Err(NetError::Parts(PartsCause::Spans));
-        }
-        Ok(built)
+        let read = |writer| {
+            let mut built = blend
+                .revolved_by(along, tolerance, writer)?
+                .ok_or(NetError::Parts(PartsCause::Section))?;
+            if built.spans.len() != claims.len() {
+                return Err(NetError::Parts(PartsCause::ProofCount));
+            }
+            if claims.iter().any(|c| *c != SpanClaim::Certified) {
+                return Err(NetError::Parts(PartsCause::Proof));
+            }
+            if built.net != *net {
+                return Err(NetError::Parts(PartsCause::Spans));
+            }
+            // the same numbers: the one read also has what its record says of its sides
+            built.net = net.clone();
+            Ok(built)
+        };
+        read(revolve::Writer::Now)
+            .or_else(|now| read(revolve::Writer::SpanPastQuarter).map_err(|_| now))
     }
 
     /// The bound of each certified span, proved from the net's stored rows as its build did:
     /// region by region between the joints `at` of the run `open`, with the region's
-    /// allowance and what the span owes its joints, their boxes proved again too.
-    fn proved(&self, open: Extent1d, at: Option<&JointsAt>) -> Result<Vec<Option<f64>>, NetError> {
+    /// allowance and what the span owes its joints, their boxes proved again too. Each
+    /// certificate is paid from `spend` before it is made, where one is given.
+    fn proved(
+        &self,
+        open: Extent1d,
+        at: Option<&JointsAt>,
+        radii: Radii,
+        mut spend: Option<&mut Spend<'_>>,
+    ) -> Result<Vec<Option<f64>>, NetError> {
         let claimed = |p: SpanProof| matches!(p, SpanProof::Certified { .. });
         let mut out = vec![None; self.spans.len()];
         if !self.spans.iter().any(|s| claimed(s.proof)) {
@@ -6479,9 +6810,23 @@ impl BlendNet {
             // four-foot proof for an older record, must verify the actual
             // rows. New construction never switches proof methods.
             let mut verify = |method: Option<&mitre::Mitre>, cache: &mut Option<(usize, Knot)>| {
+                if let Some(spend) = spend.as_deref_mut() {
+                    spend.pay()?;
+                }
                 let mut at_knot = |t| {
-                    knot_with(blend, self.layout, t, &mut memo, How::Certified, method)
-                        .map_err(|_| over(f64::INFINITY))
+                    knot_with(
+                        blend,
+                        self.layout,
+                        t,
+                        &mut memo,
+                        How::Certified,
+                        method,
+                        radii,
+                    )
+                    .map_err(|e| match e {
+                        NetError::EnclosuresApart { .. } => e,
+                        _ => over(f64::INFINITY),
+                    })
                 };
                 let lo = match cache.take() {
                     Some((r, n)) if r == k && n.t == a => n,
@@ -6497,12 +6842,14 @@ impl BlendNet {
                     allow,
                     &mut memo,
                     method,
+                    radii,
                 );
                 *cache = Some((k, hi));
                 match proof {
                     Cert::Within(bound) | Cert::Refine { bound, .. } => Ok((bound, same)),
                     Cert::Over(bound) => Err(over(bound)),
                     Cert::Failed(_) => Err(over(f64::INFINITY)),
+                    Cert::Apart => Err(NetError::EnclosuresApart { t: [a, b] }),
                 }
             };
             let current = verify(frame.as_ref(), &mut last);
@@ -6608,39 +6955,94 @@ impl BlendNet {
     /// coarsens nothing and records none.
     #[must_use]
     pub fn coarsened(&self, reserve: f64) -> Self {
+        // unpaid, the proof ends with the geometry's answer alone
+        self.coarsened_by(reserve, None).unwrap_or_else(|_| Self {
+            coarse: None,
+            reserve: None,
+            ..self.clone()
+        })
+    }
+
+    /// [`Self::coarsened`], its proof paid from `spend` where one is given.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Stopped`] and [`NetError::Exhausted`], of `spend` alone: a net the geometry
+    /// lets no span merge in is kept fine, and is no error.
+    fn coarsened_by(&self, reserve: f64, spend: Option<&mut Spend<'_>>) -> Result<Self, NetError> {
         let mut out = Self {
             coarse: None,
             reserve: None,
             ..self.clone()
         };
         if !(reserve >= 0.0) || !reserve.is_finite() {
-            return out;
+            return Ok(out);
         }
-        out.coarse = self.coarse_net(reserve);
+        out.coarse = match self.slack(reserve, spend)? {
+            Some(slack) => self.coarse_net(slack),
+            None => None,
+        };
         out.reserve = Some(reserve);
-        out
+        Ok(out)
     }
 
-    fn coarse_net(&self, reserve: f64) -> Option<coarse::Coarse> {
+    /// How far [`Self::coarsened`] may move the net's spans: the least over them of what the
+    /// allowance leaves of the bound, less `reserve`. `None` where the net is one it leaves as it
+    /// is, or a span has no bound to read it from.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::coarsened_by`].
+    fn slack(&self, reserve: f64, spend: Option<&mut Spend<'_>>) -> Result<Option<f64>, NetError> {
+        let unproven = |s: &SpanBound| matches!(s.proof, SpanProof::Unproven { .. });
         if self.how != How::Certified
             || self.leader != Leader::Spine
             || self.degree() != HERMITE_DEGREE
+            || self.spans.iter().any(unproven)
         {
-            return None;
+            return Ok(None);
         }
-        let open = self.open(self.along)?;
-        let mut slack = f64::INFINITY;
-        for s in &self.spans {
-            match s.proof {
-                SpanProof::Certified { bound } => {
-                    let (a, b) = (s.along.min(), s.along.max());
-                    let allow = self.fit.allowance(self.tolerance, open, a, b);
-                    slack = slack.min(round_down(round_down(allow - bound) - reserve));
-                }
-                SpanProof::Closing { .. } => {}
-                SpanProof::Unproven { .. } => return None,
+        let Some(open) = self.open(self.along) else {
+            return Ok(None);
+        };
+        // The slack is what the bounds of [`Radii::Apart`] leave, on writing and on reading:
+        // nets were stored coarsened by those, and a record names no method, so a tighter bound
+        // would merge other spans than the saved face has. None where those prove a span not.
+        // perf: a second certificate of each span, one an edit kept too, on a coarsened round of a
+        // plane and a cylinder: a net has no place for the bounds it does not report
+        let apart = if by_normals(&self.blend, self.layout) {
+            let Ok(at) = JointsAt::of(open, &self.joints) else {
+                return Ok(None);
+            };
+            match self.proved(open, at.as_ref(), Radii::Apart, spend) {
+                Ok(bounds) => Some(bounds),
+                Err(e @ (NetError::Stopped | NetError::Exhausted(_))) => return Err(e),
+                Err(_) => return Ok(None),
             }
+        } else {
+            None
+        };
+        let mut slack = f64::INFINITY;
+        for (i, s) in self.spans.iter().enumerate() {
+            let SpanProof::Certified { bound } = s.proof else {
+                continue;
+            };
+            let bound = match &apart {
+                Some(b) => b.get(i).copied().flatten(),
+                None => Some(bound),
+            };
+            let Some(bound) = bound else {
+                return Ok(None);
+            };
+            let (a, b) = (s.along.min(), s.along.max());
+            let allow = self.fit.allowance(self.tolerance, open, a, b);
+            slack = slack.min(round_down(round_down(allow - bound) - reserve));
         }
+        Ok(Some(slack))
+    }
+
+    /// The net's spans merged where that moves them no more than `slack`; `None` where none are.
+    fn coarse_net(&self, slack: f64) -> Option<coarse::Coarse> {
         if !(slack > 0.0) || !slack.is_finite() {
             return None;
         }
@@ -6666,7 +7068,8 @@ impl BlendNet {
         }
         let removed = spans.iter().fold(0.0_f64, |m, s| m.max(s.moved));
         let rows = spans.iter().map(|s| (s.t, s.rows.as_slice()));
-        let surface = surface_of(self.layout, HERMITE_DEGREE, rows).ok()?;
+        let sides = self.kept_sides(self.along);
+        let surface = surface_of(self.layout, HERMITE_DEGREE, rows, sides).ok()?;
         Some(coarse::Coarse { surface, removed })
     }
 
@@ -7035,8 +7438,8 @@ impl BlendNet {
     ///
     /// # Errors
     ///
-    /// [`NetError::Refused`] where the net crosses rail joints, or a piece does not begin at
-    /// an end of the net or runs back over it, or is too short to cut; [`NetError::Station`] where a piece's feet have no section; those of the
+    /// [`NetError::Refused`] where the net crosses rail joints and ends on another, or a piece
+    /// does not begin at an end of the net or runs back over it, or is too short to cut; [`NetError::Station`] where a piece's feet have no section; those of the
     /// net's build.
     pub fn closed(&self, closes: &[TangentClose]) -> Result<Self, NetError> {
         self.closed_fine(closes).map(|n| self.coarsened_as(n))
@@ -7057,11 +7460,19 @@ impl BlendNet {
             // close: no tangent close meets its run
             return Err(NetError::Refused);
         }
-        let (t0, t1) = (self.along.min(), self.along.max());
-        if self.joints.iter().any(|j| j.ts.lo > t0 && j.ts.hi < t1) {
-            // a joined net's runs are each a cut blend (research 80 `BL45e`): not run on
-            return Err(NetError::Refused);
-        }
+        // a joined net's runs are each the blend cut to its own side of every joint's line
+        // (research 80 `BL45e`): a piece at an end of the net runs on from the run there. A
+        // net with joints inside that has one at its own end too is refused (row PF9555)
+        let at = JointsAt::of(self.along, &self.joints)?;
+        let runs = match &at {
+            Some(at) if !at.inside.is_empty() => {
+                if at.start.is_some() || at.end.is_some() {
+                    return Err(NetError::Refused);
+                }
+                at.regions(&self.blend, self.along)?
+            }
+            _ => Vec::new(),
+        };
         let mut done: Vec<Laid> = self.laid().collect();
         let mut memo = SectionMemo::new();
         let mut along = self.along;
@@ -7073,7 +7484,9 @@ impl BlendNet {
             if !(at_end || at_start) {
                 return Err(NetError::Refused);
             }
-            let mut from = knot(&self.blend, self.layout, t0, &mut memo, self.how)?;
+            let run = if at_end { runs.last() } else { runs.first() };
+            let blend = run.map_or(&self.blend, |(b, _)| b);
+            let mut from = knot(blend, self.layout, t0, &mut memo, self.how)?;
             // the piece starts on the row the net stores
             let row = if at_end {
                 done.last().and_then(|s| s.rows.last())
@@ -7081,13 +7494,13 @@ impl BlendNet {
                 done.first().and_then(|s| s.rows.first())
             };
             from.q.clone_from(row.ok_or(NetError::Refused)?);
-            let ks = close_knots(&self.blend, self.layout, c, &from, at_end, self.tolerance)?;
+            let ks = close_knots(blend, self.layout, c, &from, at_end, self.tolerance)?;
             let degree = self.degree();
             let mut spans: Vec<Laid> = ks
                 .windows(2)
                 .filter_map(|w| match w {
                     [a, b] => {
-                        let sampled = closing_sampled(&self.blend, self.layout, c, a, b);
+                        let sampled = closing_sampled(blend, self.layout, c, a, b);
                         let proof = SpanProof::Closing {
                             gap: c.gap(),
                             sampled,
@@ -7124,6 +7537,7 @@ impl BlendNet {
             &done,
             self.joints.clone(),
             self.how,
+            self.kept_sides(along),
         )
     }
 
@@ -7133,15 +7547,19 @@ impl BlendNet {
     ///
     /// # Errors
     ///
-    /// Those of [`Blend::to_nurbs`].
+    /// Those of [`Blend::to_nurbs`], and [`NetError::Exhausted`] where the budget runs out in the
+    /// proof a coarsened net is coarsened again by.
     pub fn edited(
         &self,
         along: Extent1d,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
-        self.edited_fine(along, budget, stop)
-            .map(|n| self.coarsened_as(n))
+        let net = self.edited_fine(along, budget, stop)?;
+        match self.reserve {
+            Some(r) => net.coarsened_by(r, Some(&mut Spend::new(budget, stop))),
+            None => Ok(net),
+        }
     }
 
     /// This net built again over its run with the joint at `t` taken as the run's start
@@ -7196,7 +7614,7 @@ impl BlendNet {
                 stop,
                 self.how,
             )
-            .map(|n| self.coarsened_as(n))
+            .map(|n| self.coarsened_as(self.in_place_of_self(n)))
     }
 
     /// [`Self::edited`] before it is coarsened.
@@ -7211,6 +7629,7 @@ impl BlendNet {
             return self
                 .blend
                 .to_nurbs_revolved(along, self.tolerance)?
+                .map(|made| self.in_place_of_self(made))
                 .ok_or(NetError::Refused);
         }
         if self.degree() != HERMITE_DEGREE {
@@ -7218,11 +7637,12 @@ impl BlendNet {
             // there, or the Hermite net where the run leaves the spine's domain)
             return self
                 .blend
-                .nurbs(along, &[], self.tolerance, self.fit, budget, stop, self.how);
+                .nurbs(along, &[], self.tolerance, self.fit, budget, stop, self.how)
+                .map(|made| self.in_place_of_self(made));
         }
         if !self.joints.is_empty() {
             // a joined net's runs are each a cut blend: built afresh over the new run
-            return self.blend.nurbs_across(
+            let made = self.blend.nurbs_across(
                 along,
                 &self.joints,
                 &[],
@@ -7232,6 +7652,7 @@ impl BlendNet {
                 stop,
                 self.how,
             );
+            return made.map(|made| self.in_place_of_self(made));
         }
         check(along, self.tolerance, self.fit)?;
         let open = self.open(along).unwrap_or(along);
@@ -7336,6 +7757,9 @@ impl BlendNet {
             how: self.how,
         };
         let mut spend = Spend::new(budget, stop);
+        // a crease the net stores stays one
+        let stay = bend::creases(self.laid(), self.layout, self.tolerance);
+        let done = bend::bent(&tight, done, &stay, &mut spend, &mut memo)?;
         let done = cut_run_on(tight, done, &mut spend, &mut memo)?;
         build(
             blend,
@@ -7346,9 +7770,36 @@ impl BlendNet {
             &done,
             Vec::new(),
             self.how,
+            self.kept_sides(along),
         )
     }
+
+    /// What is left of what is known of the net's sides once its run is `along`: a side that is one point
+    /// only by estimate stays one ([`SideOrigin::Older`]), also where the net is built afresh from its
+    /// definition, across the run always and at an end of it that stays.
+    fn kept_sides(&self, along: Extent1d) -> [SideOrigin<3>; 4] {
+        let [u0, u1, v0, v1] = self.net.side_origins().map(SideOrigin::older);
+        let at = |same: bool, side| if same { side } else { SideOrigin::Unstated };
+        [
+            at(along.min() == self.along.min(), u0),
+            at(along.max() == self.along.max(), u1),
+            v0,
+            v1,
+        ]
+    }
+
+    /// `made`, this net's blend built again from its definition, with what this net knows of its sides.
+    fn in_place_of_self(&self, mut made: Self) -> Self {
+        let sides = self.kept_sides(made.along);
+        if sides != FRESH {
+            made.net = made.net.with_stated_sides(sides);
+        }
+        made
+    }
 }
+
+/// What is known of the sides of a net made from its definition: nothing beside its numbers.
+const FRESH: [SideOrigin<3>; 4] = [SideOrigin::Unstated; 4];
 
 #[cfg(test)]
 pub(super) mod tests;

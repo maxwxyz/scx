@@ -78,6 +78,8 @@ use crate::error::{Counted, EntityCause, InvalidValue, Limit, P21Error, Unsuppor
 use crate::exchange::{Exchange, Instance, Param};
 use crate::units::Units;
 
+mod solid;
+
 /// A result whose error is a [`P21Error`].
 type Result<T> = core::result::Result<T, P21Error>;
 
@@ -675,6 +677,24 @@ impl<'a> Reader<'a> {
         self.point_in(id, Space::model(self.units.len, Dim::Three))
     }
 
+    /// A `CARTESIAN_POINT` of a drawing in the plane, of one or two coordinates: in millimetres,
+    /// at z = 0.
+    ///
+    /// # Errors
+    /// The point's fault.
+    pub fn plane_point(&self, id: u64) -> Result<P3> {
+        self.point_in(id, Space::model(self.units.len, Dim::Two))
+    }
+
+    /// The curve `#id` of a drawing in the plane, its points and placements of two coordinates:
+    /// in millimetres, at z = 0. A reader that reads one so should read no `PCURVE`.
+    ///
+    /// # Errors
+    /// The curve's fault.
+    pub fn plane_curve(&mut self, id: u64) -> Result<Arc<Curve>> {
+        self.curve_at(id, Space::model(self.units.len, Dim::Two), 0)
+    }
+
     /// The ratios of a `DIRECTION`, each times `s`. Refused when every ratio is exactly zero:
     /// that needs no arithmetic. A direction too short to normalise is the kernel's to refuse.
     fn ratios(&self, id: u64, s: [f64; 3], dim: Dim) -> Result<P3> {
@@ -1135,7 +1155,18 @@ impl<'a> Reader<'a> {
     }
 
     fn associated(&mut self, id: u64, depth: usize) -> Result<Associated> {
-        if entity(self.ex, id)?.name() == "PCURVE" {
+        let e = entity(self.ex, id)?;
+        let on = if e.name() == "PCURVE" {
+            entity(self.ex, Fields::of(id, e).reference(1)?)?
+        } else {
+            e
+        };
+        if on.has("LOCALLY_REFINED_SPLINE_SURFACE")
+            || on.has("RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE")
+        {
+            return Ok(Associated::Unread(id));
+        }
+        if e.name() == "PCURVE" {
             Ok(Associated::Pcurve(self.pcurve_in(id, depth)?))
         } else {
             Ok(Associated::Surface(self.surface_in(id, depth)?))
@@ -1256,7 +1287,7 @@ impl<'a> Reader<'a> {
                 // ISO 10303-42 rules only the cone's radius (>= 0): a zero or tiny semi-angle
                 // is the cylinder the same formula gives, or a cone a rounding error from it,
                 // read as written; the build reads one within its accuracy of its cylinder as
-                // that cylinder (`scx_step::geom::cone_cylinder`, #33979).
+                // that cylinder (`scx_step::geom::round_cone::cylinder`, #33979).
                 if radius < 0.0 || !semi_angle.is_finite() || semi_angle.abs() >= MAX_SEMI_ANGLE {
                     return invalid(id, InvalidValue::ConeShape);
                 }

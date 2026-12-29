@@ -14,11 +14,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{CopySpan, Net, NurbsSurface, ParamAxis};
 use scx_surface::{Definition, DraftWall, Procedural, Surface};
 
-use super::{NetUse, reach};
-use crate::along::Ask;
+use super::{BLOCK, NetUse, reach, stretches};
+use crate::along::{Ask, Tm};
 use crate::form::Form;
 
 /// `2^-32`.
@@ -102,7 +102,7 @@ fn a_use_past_the_last_quarter_reads_the_next_ones_formula() {
         for sense in [Sense::Forward, Sense::Reversed] {
             let net = Form::of(&s).unwrap();
             let using = NetUse::new(net, &p, ext(0.0, 1.0), sense, 1.0);
-            let [suu, _, _] = using.read_at(0.0).unwrap().second.unwrap();
+            let [suu, _, _] = using.read_at(0.0, Ask::Bend).unwrap().second.unwrap();
             assert!(holds(suu.x, here) && !holds(suu.x, before), "{suu:?}");
             let along = using.read_over(0.0, HAIR, Ask::Bend).unwrap();
             let r = along.second.unwrap()[0].x.range();
@@ -129,7 +129,7 @@ fn a_rim_that_ends_at_a_quarter_keeps_its_formula_and_one_past_it_reads_both() {
         Sense::Forward,
         1.0,
     );
-    let [suu, _, _] = within.read_at(0.25).unwrap().second.unwrap();
+    let [suu, _, _] = within.read_at(0.25, Ask::Bend).unwrap().second.unwrap();
     assert!(holds(suu.x, below) && !holds(suu.x, above), "{suu:?}");
     let last = within.read_over(0.25 - HAIR, 0.25, Ask::Bend).unwrap();
     let r = last.second.unwrap()[0].x.range();
@@ -169,9 +169,11 @@ fn a_range_on_a_piece_one_unit_wide_is_in_that_piece() {
     for (sense, on) in [(Sense::Forward, 1), (Sense::Reversed, 2)] {
         let using = NetUse::new(Form::of(&s).unwrap(), &p, ext(0.0, 1.0), sense, 1.0);
         let run = using.stretch(0.0, 1.0).unwrap();
-        assert_eq!(using.cell(&run, [thin, v]), Some([2, 1]));
-        assert_eq!(using.part_cell(&run, [thin, v], [None, None]), Some([2, 1]));
-        assert_eq!(using.cell(&run, [Ivl::from(k1), v]), Some([on, 1]));
+        let spans = |c: Option<[CopySpan; 2]>| c.map(|c| c.map(|s| s.span));
+        assert_eq!(spans(using.cell(&run, [thin, v])), Some([2, 1]));
+        let part = using.part_cell(&run, [thin, v], [None, None]);
+        assert_eq!(spans(part), Some([2, 1]));
+        assert_eq!(spans(using.cell(&run, [Ivl::from(k1), v])), Some([on, 1]));
     }
 }
 
@@ -224,7 +226,7 @@ fn bent(points: Vec<[f64; 2]>, weights: Option<Vec<f64>>) -> Curve2 {
 
 /// The `x` of the unit normal a use reads at `t`, and over `[lo, hi]`.
 fn normal_x_at(using: &NetUse<'_>, t: f64) -> Option<Ivl> {
-    Some(using.normal(&using.read_at(t)?)?.x)
+    Some(using.normal(&using.read_at(t, Ask::Normal)?)?.x)
 }
 
 fn normal_x_over(using: &NetUse<'_>, lo: f64, hi: f64) -> Option<Ivl> {
@@ -358,7 +360,7 @@ fn a_rounded_piece_beside_a_run_does_not_say_its_side() {
         // a run whose own ends do not say which way it goes: a rounded piece does not say it
         let p = bent(vec![[up, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 1.0]], None);
         let using = use_of(&s, &p, ext(0.0, 3.0), sense);
-        assert!(using.read_at(1.5).is_none());
+        assert!(using.read_at(1.5, Ask::Bend).is_none());
         assert!(using.read_over(1.25, 1.75, Ask::Normal).is_none());
     }
 }
@@ -387,5 +389,179 @@ fn a_run_along_one_crease_across_another_line_keeps_its_side() {
         assert!(holds(rise, slope) && rise.hi - rise.lo < 1e-9, "{rise:?}");
         let r = normal_x_over(&using, 1.0, 2.0).unwrap();
         assert!(holds(r, x), "{r:?}");
+    }
+}
+
+/// The square tube of side 1, period 4 and height 2 about the `z` axis, cut at the corner
+/// `(-1/2, -1/2)` or half a side on; its height along `u` where `swapped`.
+fn tube(mid: bool, swapped: bool) -> Surface {
+    let h = 0.5;
+    let ring: Vec<[f64; 2]> = if mid {
+        vec![[0.0, -h], [h, -h], [h, h], [-h, h], [-h, -h], [0.0, -h]]
+    } else {
+        vec![[-h, -h], [h, -h], [h, h], [-h, h], [-h, -h]]
+    };
+    let knots = if mid {
+        vec![0.5, 0.5, 1.0, 2.0, 3.0, 4.0, 4.5, 4.5]
+    } else {
+        vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]
+    };
+    let pts: Vec<[f64; 3]> = (ring.iter())
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 2.0]])
+        .collect();
+    let up = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
+    let round = KnotVector::new(1, knots).unwrap();
+    let net = NurbsSurface::new(round, up, Net::new(ring.len(), 2, pts).unwrap(), None)
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    Surface::Nurbs(Arc::new(if swapped { net.swapped() } else { net }))
+}
+
+/// Row `PF9189`: a pcurve on another copy of a closed net's period, or over its cut, reads the
+/// point and the partials the surface has there, at a parameter and along a piece, whichever
+/// way the net is laid.
+#[test]
+fn a_use_on_another_copy_reads_the_surface_there() {
+    for (mid, swapped) in [(false, false), (false, true), (true, false), (true, true)] {
+        let s = tube(mid, swapped);
+        for from in [-0.75, 0.25, 3.25, 4.25, 5.25, -4.75, 402.25, 0.0, 4.0, -1.0] {
+            // half a side along the tube at the height 1, on one side of it
+            let p = if swapped {
+                line([1.0, from], [0.0, 1.0])
+            } else {
+                line([from, 1.0], [1.0, 0.0])
+            };
+            let using = use_of(&s, &p, ext(0.0, 0.5), Sense::Forward);
+            let truth = |t: f64, side: Approach| {
+                let uv = if swapped {
+                    Point2::new(1.0, from + t)
+                } else {
+                    Point2::new(from + t, 1.0)
+                };
+                let j = s.jet::<1>(uv, [side; 2]);
+                (
+                    j.get(0, 0).unwrap(),
+                    j.get(1, 0).unwrap(),
+                    j.get(0, 1).unwrap(),
+                )
+            };
+            let same =
+                |r: Vec3<Ivl>, w: Vec3| holds(r.x, w.x) && holds(r.y, w.y) && holds(r.z, w.z);
+            for t in [0.0, 0.125, 0.5] {
+                let r = using.read_at(t, Ask::Bend).unwrap();
+                let (q, su, sv) = truth(t, using.approach(t));
+                let [ru, rv] = r.first.unwrap();
+                assert!(
+                    same(r.point, q) && same(ru, su) && same(rv, sv),
+                    "{mid} {swapped} {from} {t}: {ru:?} {rv:?} for {q:?} {su:?} {sv:?}"
+                );
+            }
+            let r = using.read_over(0.0, 0.5, Ask::Normal).unwrap();
+            let over = |v: Vec3<Tm>| Vec3::new(v.x.range(), v.y.range(), v.z.range());
+            let [ru, rv] = r.first.unwrap();
+            for t in [0.0, 0.0625, 0.25, 0.4375, 0.5] {
+                let side = if t == 0.5 {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                };
+                let (q, su, sv) = truth(t, side);
+                assert!(
+                    same(over(r.point), q) && same(over(ru), su) && same(over(rv), sv),
+                    "{mid} {swapped} {from} over {t}"
+                );
+            }
+        }
+    }
+}
+
+/// Knots from `-2^40` to `2^-14`: the period rounds, and the last spans are past the end it gives.
+/// A pcurve that stays within the knots reads the net there; one that leaves them reads nothing.
+#[test]
+fn a_use_past_knots_the_period_does_not_reach_reads_nothing() {
+    let (far, h) = (1_099_511_627_776.0, 1.0 / 65_536.0);
+    let knots = vec![
+        -far,
+        -far,
+        -far / 2.0,
+        0.0,
+        h,
+        2.0 * h,
+        3.0 * h,
+        4.0 * h,
+        4.0 * h,
+    ];
+    let rows = [
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [2.0, 1.0, 1.0],
+        [2.0, 2.0, 1.0],
+        [1.0, 3.0, 100.0],
+        [0.0, 2.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ];
+    let pts: Vec<[f64; 3]> = (rows.iter())
+        .flat_map(|&[x, y, z]| [[x, y, 0.0], [x, y, z]])
+        .collect();
+    let net = NurbsSurface::new(
+        KnotVector::new(1, knots).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(7, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap();
+    for swapped in [false, true] {
+        let s = Surface::Nurbs(Arc::new(if swapped { net.swapped() } else { net.clone() }));
+        let at = |u: f64, du: f64| {
+            if swapped {
+                line([1.0, u], [0.0, du])
+            } else {
+                line([u, 1.0], [du, 0.0])
+            }
+        };
+        let p = at(h, h);
+        let using = use_of(&s, &p, ext(0.0, 1.0), Sense::Forward);
+        assert!(holds(using.read_at(1.0, Ask::Bend).unwrap().point.z, 100.0));
+        for p in [at(5.0 * h, h), at(-far - 2.0 * h, h), at(4.0 * h, h)] {
+            let using = use_of(&s, &p, ext(0.0, 1.0), Sense::Forward);
+            assert!(using.read_at(0.5, Ask::Bend).is_none());
+            assert!(using.read_over(0.25, 0.75, Ask::Normal).is_none());
+        }
+    }
+}
+
+/// The pieces of a dense pcurve are asked for a block at a time all the way through: whichever ask is
+/// turned down, nothing is worked after it.
+#[test]
+fn a_dense_pcurve_is_paid_for_in_blocks() {
+    const N: usize = 3000;
+    // along `u` at one `v`: a run in `v`, and none in `u`
+    let knots = [0.0]
+        .into_iter()
+        .chain((0..=N).map(|i| i as f64))
+        .chain([N as f64]);
+    let points = (0..=N).map(|i| [i as f64, 0.5]).collect();
+    let knots = KnotVector::new(1, knots.collect()).unwrap();
+    let p = Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let read = |most: usize| {
+        let (mut asks, mut units) = (0, 0);
+        let got = stretches(&p, ext(0.0, N as f64), 1.0, &mut |n| {
+            assert!(n <= BLOCK, "{n}");
+            asks += 1;
+            units += n;
+            if asks > most { Err(asks) } else { Ok(()) }
+        });
+        (got.map(|s| s.len()), asks, units)
+    };
+    let (all, asks, units) = read(usize::MAX);
+    assert_eq!(all, Ok(N));
+    // the knots, two control points a piece, and the pieces once an axis
+    assert!(units >= 5 * N && asks > 3 * N, "{units} {asks}");
+    for most in [0, 1, N / 2, N + 20, 2 * N, 3 * N, asks - 1] {
+        let (got, asked, _) = read(most);
+        assert_eq!((got, asked), (Err(most + 1), most + 1));
     }
 }

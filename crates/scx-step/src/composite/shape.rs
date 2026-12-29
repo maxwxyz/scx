@@ -21,6 +21,7 @@ use super::orientation::item_name;
 use super::unit::{NoValue, angle, length, sizes};
 use super::{Unread, UnreadKind};
 use crate::skeleton::{self, wrong};
+use crate::solids;
 use crate::units::{self, Resolved};
 use crate::{ImportedBody, ReadOptions};
 
@@ -158,6 +159,8 @@ pub(super) struct Geometry<'a> {
     /// How many bodies shapes may still list beside one for each item: a surface model can be
     /// many, and many shapes can list it.
     pieces: Links,
+    /// The nodes of the trees read.
+    trees: solids::Met,
     /// The shells that a plan of a body has.
     planned: BTreeSet<u64>,
     /// What each entity met refers to, and how much it holds ([`refer`]).
@@ -192,6 +195,7 @@ impl<'a> Geometry<'a> {
             met_in: BTreeSet::new(),
             again: Links(super::MAX_LINKS),
             pieces: Links(super::MAX_LINKS),
+            trees: solids::Met::default(),
             planned: BTreeSet::new(),
             refers: BTreeMap::new(),
             contexts: BTreeMap::new(),
@@ -373,23 +377,8 @@ impl<'a> Geometry<'a> {
     /// already: a plan has all the faces of its shells, however many bodies share them. The
     /// first plan of a shell is the file's own size.
     fn charge_plan(&mut self, id: u64, e: &Instance) -> Result<()> {
-        let ex = self.ex;
-        let listed = e.params().iter().skip(1).flat_map(|p| match p {
-            Param::List(l) => l.as_slice(),
-            p => core::slice::from_ref(p),
-        });
-        for shell in listed.filter_map(Param::as_ref_id) {
-            let inner = |e: &Instance| {
-                let turned = ["ORIENTED_CLOSED_SHELL", "ORIENTED_OPEN_SHELL"];
-                turned.iter().find_map(|n| e.record(n)?.get(2)?.as_ref_id())
-            };
-            let shell = ex.get(shell).and_then(inner).unwrap_or(shell);
-            let faces = ex.get(shell).and_then(|e| {
-                let p = e.record("CLOSED_SHELL").or_else(|| e.record("OPEN_SHELL"));
-                p?.get(1)?.as_list()
-            });
-            let size = faces.map_or(0, <[Param]>::len) + 1;
-            if !self.planned.insert(shell) && !self.again.take(size) {
+        for (shell, faces) in skeleton::listed(self.ex, e) {
+            if !self.planned.insert(shell) && !self.again.take(faces.len() + 1) {
                 return Err(too_many(id, super::MAX_LINKS));
             }
         }
@@ -404,7 +393,11 @@ impl<'a> Geometry<'a> {
             .resolved(context)
             .ok_or_else(|| wrong(e, id, "a body with units"))?;
         self.charge_plan(id, e)?;
-        let plan = skeleton::body(self.ex, id, kind, self.opts.closed_models)?;
+        let plan = if kind.is_constructed() {
+            solids::plan(self.ex, id, &resolved, &mut self.trees)?.0
+        } else {
+            skeleton::body(self.ex, id, kind, self.opts.closed_models)?
+        };
         let name = text(e.params(), 0);
         let pieces = skeleton::pieces(plan);
         let proved_to = self.opts.proved_to;
@@ -696,7 +689,14 @@ pub(super) struct Unsaid {
     said: BTreeSet<(u64, &'static str)>,
     /// What was taken or said (entity ids); `None` where nobody asks.
     pub taken: Option<BTreeSet<u64>>,
+    /// The values that are in the result, where it is asked for.
+    pub consumed: BTreeSet<Consumed>,
 }
+
+/// A value of the result, as the file states it: the property (entity id), its representation and
+/// the item of that. A property is of one ply or shape; a representation and an item may be of
+/// many properties, of a part too.
+pub(crate) type Consumed = (u64, u64, u64);
 
 impl Unsaid {
     /// Nothing yet; what is taken is kept where it is `asked` for.
@@ -710,6 +710,13 @@ impl Unsaid {
     pub fn takes(&mut self, entity: u64) {
         if let Some(taken) = &mut self.taken {
             taken.insert(entity);
+        }
+    }
+
+    /// The value `of` is in the result.
+    pub fn consumes(&mut self, of: Consumed) {
+        if self.taken.is_some() {
+            self.consumed.insert(of);
         }
     }
 

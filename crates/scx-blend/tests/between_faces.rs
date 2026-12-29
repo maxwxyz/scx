@@ -20,6 +20,7 @@ use scx_blend::{
     BetweenAsk, BetweenError, BlendedBetween, Chamfer, MadeBetween, MadeBlend, Size, blend_between,
 };
 use scx_bodyq::{Tangency, tangent_all_along};
+use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, Located};
 use scx_num::budget::{Budget, Stop};
@@ -33,7 +34,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::b3::{
-    blend, block, chain, chamfer, close, cut, cylinder, extrude_on, faces, fillet, full_clean, mm,
+    blend, block, chain, close, cut, cylinder, extrude_on, faces, fillet, frame, full_clean, mm,
     p2, p3, plane_xy, round_ask, shells, union, vol, with_cx,
 };
 
@@ -89,12 +90,12 @@ fn section_filling([a, b]: [f64; 2], d: f64, balls: [f64; 2], span: [f64; 2]) ->
 }
 
 /// A plate with its top at z = 0.
-fn plate() -> Brep {
+pub(crate) fn plate() -> Brep {
     block([-60.0, -60.0, -10.0], [100.0, 60.0, 0.0])
 }
 
 /// The plate and two bosses on it, the first at the origin, the second at `(d, 0)`.
-fn bosses(r: [f64; 2], d: f64, h: [f64; 2]) -> Brep {
+pub(crate) fn bosses(r: [f64; 2], d: f64, h: [f64; 2]) -> Brep {
     let one = union(&plate(), &cylinder([0.0; 3], UP, r[0], h[0]));
     union(&one, &cylinder([d, 0.0, 0.0], UP, r[1], h[1]))
 }
@@ -291,6 +292,43 @@ fn swapped_sides_give_the_same_body() {
         };
         for i in 0..2 {
             assert_eq!(radius(&there, i), radius(&back_again, i), "{what}");
+        }
+    }
+}
+
+/// Two asks for one gap may each name the sides in their own order: a round's faces and its
+/// definition's supports are in the order of the ask it was made for.
+#[test]
+fn each_ask_may_name_the_sides_in_its_own_order() {
+    let (r, d, [front, back], added) = KNOWN[0];
+    let b = bosses(r, d, [30.0, 30.0]);
+    let sides = [walls(&b, [0.0, 0.0], r[0]), walls(&b, [d, 0.0], r[1])];
+    let swapped = [sides[1].clone(), sides[0].clone()];
+    for front_swapped in [false, true] {
+        let what = format!("front swapped: {front_swapped}");
+        let named = if front_swapped {
+            [&swapped, &sides]
+        } else {
+            [&sides, &swapped]
+        };
+        let mut asks = both(&sides, front, back);
+        for (ask, sides) in asks.iter_mut().zip(named) {
+            ask.sides = sides.clone();
+        }
+        let out = run(&b, &asks).unwrap();
+        full_clean(out.body(), &what);
+        assert!((vol(out.body()) - vol(&b) - added).abs() < 1e-6, "{what}");
+        assert_eq!(out.made.len(), 2, "{what}");
+        for m in &out.made {
+            let ask = &asks[m.ask()];
+            let MadeBlend::Rolled(rolled) = m.blend() else {
+                panic!("{what}: {:?}", m.blend());
+            };
+            for (i, support) in rolled.supports().iter().enumerate() {
+                assert!(ask.sides[i].contains(&m.between()[i]), "{what}: {m:?}");
+                let own = b.face(m.between()[i]).unwrap().surface();
+                assert_eq!(support.surface(), own, "{what}: {m:?}");
+            }
         }
     }
 }
@@ -922,6 +960,57 @@ fn levels(b: &Brep, x: f64) -> Vec<f64> {
     out
 }
 
+/// Two bearing seats of unequal height, joined by their rounds, and a window cut down through the
+/// web and the plate (issue 704, `boss_bridge` of pull request 723). The web is thinnest at its
+/// waist: a window narrower than that is a hole, a wider one opens the rounds at their middles,
+/// and one wider still parts them. Square to the axes a round's edge stands
+/// `y - sqrt(r^2 - u^2)` off the axes' plane, `u` from the waist and `(x, y)` its ball's centre,
+/// so the window takes the lesser of that and its own half width.
+#[test]
+fn a_window_through_the_waist_is_a_hole_then_opens_the_rounds_then_parts_them() {
+    let (radii, d, r, low) = ([12.0, 10.0], 30.0, 9.0, 24.0);
+    let b = bosses(radii, d, [low, 28.0]);
+    let sides = [walls(&b, [0.0, 0.0], 12.0), walls(&b, [d, 0.0], 10.0)];
+    let made = run(&b, &[ask(sides, r)]).unwrap();
+    let joined = made.body();
+    full_clean(joined, "the rounds");
+    for m in &made.made {
+        tangent_to_both(joined, m, r, "the rounds");
+    }
+    let filled = low * section_area(radii, d, [r, r]);
+    close(vol(joined) - vol(&b), filled, 1e-10, "the rounds");
+    let [x, y] = centre(radii, d, r);
+    let (waist, t) = (y - r, 1.44);
+    // how far the rounds' edges stand further out at the window's ends than at the waist
+    let rise = r - (r * r - t * t).sqrt();
+    for (reach, more) in [
+        // four walls of a hole
+        (-0.5, 4),
+        // the window's four walls, the rounds in two pieces each and the lower top in two
+        (0.5, 7),
+        // the same with nothing left of the web between the window's ends
+        (1.5, 7),
+    ] {
+        let what = format!("reach {reach}");
+        let s = waist + reach * rise;
+        let window = block([x - t, -s, -11.0], [x + t, s, 29.0]);
+        let done = cut(joined, &window);
+        full_clean(&done, &what);
+        assert_eq!(shells(&done), 1, "{what}");
+        // up to `q` from the waist the window is wider than the web
+        let q = if reach < 0.0 {
+            0.0
+        } else {
+            (r * r - (y - s) * (y - s)).max(0.0).sqrt().min(t)
+        };
+        let under_arc = (q * (r * r - q * q).sqrt() + r * r * fmath::asin(q / r)) / 2.0;
+        let web = 4.0 * (q * y - under_arc + (t - q) * s);
+        let removed = 10.0 * 4.0 * t * s + low * web;
+        close(vol(joined) - vol(&done), removed, 1e-9, &what);
+        assert_eq!(faces(&done), faces(joined) + more, "{what}");
+    }
+}
+
 /// No plate (issue 610, "Without a plate"): the rounds run over the heights both walls have,
 /// and are closed flat in the plane of the rim that comes first at each end.
 #[test]
@@ -1040,11 +1129,11 @@ fn walls_that_share_two_stretches_of_height_are_refused_with_the_edge() {
     );
 }
 
-/// Two solids that touch nowhere are not joined, and a wall that ends on a slanting or a
-/// curved face across the gap, an earlier chamfer or round among them, is refused with that
-/// face.
+/// Two solids that touch nowhere are not joined, and a wall that ends across the gap on a
+/// trough in one boss alone, or on a rounded foot, is refused with that face.
+/// `between_lids.rs` has the ends that slant or curve and are built.
 #[test]
-fn two_solids_and_ends_that_are_not_flat_are_refused() {
+fn two_solids_and_ends_that_do_not_close_the_gap_are_refused() {
     let loose = union(
         &cylinder([0.0; 3], UP, 15.0, 30.0),
         &cylinder([40.0, 0.0, 0.0], UP, 15.0, 30.0),
@@ -1056,16 +1145,11 @@ fn two_solids_and_ends_that_are_not_flat_are_refused() {
     assert_eq!(e.kind(), ErrorKind::Refused);
 
     let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
-    let slant = Affine::rotation(p3(0.0, 0.0, 25.0), Vec3::new(1.0, 0.0, 0.0), 0.1).unwrap();
-    let slab = moved(&block([-20.0, -40.0, 25.0], [20.0, 40.0, 60.0]), &slant);
     let dome = cylinder([0.0, -60.0, 0.0], [0.0, 1.0, 0.0], 25.0, 120.0);
     let block_less_dome = cut(&block([-20.0, -40.0, 5.0], [20.0, 40.0, 60.0]), &dome);
-    let (rim, foot) = (p3(0.0, 15.0, 30.0), p3(0.0, 15.0, 0.0));
+    let foot = p3(0.0, 15.0, 0.0);
     for (what, b) in [
-        ("slanting", cut(&b, &slab)),
         ("curved", cut(&b, &block_less_dome)),
-        ("a chamfered rim", chamfer(&b, &[rim], 1.0).unwrap()),
-        ("a rounded rim", fillet(&b, &[rim], 2.0).unwrap()),
         ("a rounded foot", fillet(&b, &[foot], 2.0).unwrap()),
     ] {
         full_clean(&b, what);
@@ -1223,6 +1307,94 @@ fn a_wall_of_several_faces_is_one_side() {
     assert_eq!(face, one[1]);
 }
 
+/// `b` with the wall faces at `(x, 0)` of radius `r` parted by the plane through `(x, 0, z)`
+/// that rises by `lean` along y.
+fn parted(b: &Brep, [x, r]: [f64; 2], z: f64, lean: f64) -> Brep {
+    let f = frame(
+        p3(x, 0.0, z),
+        Vec3::new(0.0, -lean, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let plane = Surface::Plane(scx_surface::Plane::new(f));
+    with_cx(|cx| split_faces(b, &walls(b, [x, 0.0], r), &[Tool::Surface(&plane)], cx))
+        .unwrap()
+        .body
+}
+
+/// Walls parted across at heights below and above the one the rounds start at: each round
+/// names the face it starts on, whichever faces lie below, level or slanting, and whichever
+/// side is asked first.
+#[test]
+fn a_wall_parted_across_names_the_face_the_round_starts_on() {
+    let (r, d) = ([15.0, 15.0], 40.0);
+    // the first wall runs from 0 to 40, the second from 10 to 30, where the rounds start
+    let whole = linked(r, d, [[0.0, 40.0], [10.0, 30.0]]);
+    let zone = whole.resolution().zone().mm();
+    // the last of each: how far above their start the rounds' face is read here
+    for (cuts, lean, up) in [
+        (vec![5.0, 20.0], 0.0, 1e-3),
+        (vec![10.0], 0.0, 1e-3),
+        (vec![9.99], 0.0, 1e-3),
+        (vec![4.0, 6.0, 8.0, 25.0], 0.0, 1e-3),
+        // at 13.6 where the one round starts and at 6.4 where the other does
+        (vec![10.0], 0.4, 1e-3),
+        // just above the start
+        (vec![5.0, 10.0 + 6.0 * zone], 0.0, 3.0 * zone),
+    ] {
+        let what = format!("{cuts:?} {lean}");
+        let b = cuts
+            .iter()
+            .fold(whole.clone(), |b, &z| parted(&b, [0.0, r[0]], z, lean));
+        full_clean(&b, &what);
+        let sides = [walls(&b, [0.0, 0.0], r[0]), walls(&b, [d, 0.0], r[1])];
+        assert_eq!(sides[0].len(), cuts.len() + 1, "{what}");
+        let [one, two] = sides.clone();
+        // in front is the other side when the walls are named the other way round
+        for (own, asked, front) in [(0, sides, 9.0), (1, [two, one], -9.0)] {
+            let out = run(&b, &[ask(asked, 10.0)]).unwrap();
+            full_clean(out.body(), &what);
+            assert!(
+                (vol(out.body()) - vol(&b) - 2_499.309_149).abs() < 1e-6,
+                "{what}"
+            );
+            assert_eq!(out.made.len(), 2, "{what}");
+            for (m, y) in out.made.iter().zip([front, -front]) {
+                // the contact lies at (12, 9), three fifths of the way to the ball's centre
+                let start = p3(12.0, y, 10.0 + up);
+                let on = scx_bodyq::closest_to_point(
+                    &b,
+                    &walls(&b, [0.0, 0.0], r[0]),
+                    &[],
+                    start,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                let want = on.unwrap().unwrap().member;
+                let named = m.between()[own];
+                assert_eq!(scx_brep::Entity::Face(named), want, "{what} {y}");
+            }
+        }
+    }
+}
+
+/// The round `m` names a face of side A and one of side B of the asked body `b`, as its ask does,
+/// and its definition stands on their walls in that order.
+fn named_as_asked(b: &Brep, m: &MadeBetween, asks: &[BetweenAsk], what: &str) {
+    let MadeBlend::Rolled(blend) = m.blend() else {
+        panic!("{what}: {:?}", m.blend());
+    };
+    let axis = |s: &Surface| match s {
+        Surface::Cylinder(c) => c.frame().origin(),
+        s => panic!("{what}: {s:?}"),
+    };
+    let sides = m.between().into_iter().zip(&asks[m.ask()].sides);
+    for ((f, side), support) in sides.zip(blend.supports()) {
+        assert!(side.contains(&f), "{what}: {f:?} is a face of its side");
+        let off = axis(b.face(f).unwrap().surface()) - axis(support.surface());
+        assert!(fmath::hypot(off.x, off.y) < 1e-9, "{what}: {off:?}");
+    }
+}
+
 /// Three bosses: two gaps in one call, each with its rounds, named by its ask; where the
 /// fillings would run into each other the later ask is refused.
 #[test]
@@ -1250,8 +1422,24 @@ fn several_gaps_in_one_call() {
     );
     for m in &out.made {
         tangent_to_both(out.body(), m, [6.0, 7.0][m.ask()], "two gaps");
-        for (f, side) in m.between().iter().zip(&asks[m.ask()].sides) {
-            assert!(side.contains(f), "{f:?} is a face of the asked body");
+        named_as_asked(&row, m, &asks, "two gaps");
+    }
+    // the two rounds of one gap by asks that name its sides in either order
+    let near = |sides: [Vec<FaceId>; 2], r: f64, y: f64| ask_near(sides, r, p3(20.0, y, 3.0));
+    for asks in [
+        [
+            near([a.clone(), b.clone()], 6.0, 5.0),
+            near([b.clone(), a.clone()], 7.0, -5.0),
+        ],
+        [
+            near([b.clone(), a.clone()], 6.0, 5.0),
+            near([a.clone(), b.clone()], 7.0, -5.0),
+        ],
+    ] {
+        let out = run(&row, &asks).unwrap();
+        assert_eq!(out.made.len(), 2);
+        for m in &out.made {
+            named_as_asked(&row, m, &asks, "either order");
         }
     }
     // balls so large that both fillings want the same corner of the first boss
@@ -1308,6 +1496,17 @@ fn asks_that_say_nothing_are_refused() {
     assert_eq!(e, BetweenError::AskedTwice { asks: [0, 2] });
     let e = refused(&b, &[ask(sides.clone(), 10.0), ask(sides.clone(), 9.0)]);
     assert_eq!(e, BetweenError::AskedTwice { asks: [0, 1] });
+    // sizes for the rounds no other ask names differ, but only where one is left for them
+    let every = [ask(sides.clone(), 11.0), ask(sides.clone(), 12.0)];
+    let e = refused(&b, &[&every[..], &[near(10.0, 5.0)]].concat());
+    assert_eq!(e, BetweenError::AskedTwice { asks: [0, 1] });
+    let named = [near(10.0, 5.0), near(8.0, -5.0)];
+    let out = run(&b, &[&every[..], &named].concat()).unwrap();
+    assert_eq!(
+        out.made.iter().map(MadeBetween::ask).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert_eq!(vol(out.body()), vol(run(&b, &named).unwrap().body()));
 
     let chamfer = BetweenAsk {
         size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
@@ -1354,6 +1553,25 @@ fn a_stop_and_a_budget_end_it() {
         }
     }
     assert!((1..24).contains(&spent), "{spent}");
+}
+
+/// A failure from below is this one's source, and each prints its own words alone.
+#[test]
+fn a_failure_below_is_the_source() {
+    use scx_boolean::BooleanError;
+    use scx_num::error::chain;
+    use std::error::Error;
+    let below = BooleanError::Cancelled;
+    let words = below.to_string();
+    let e = BetweenError::Union(Box::new(below));
+    assert!(e.source().is_some());
+    assert!(!e.to_string().contains(&words), "{e}");
+    assert_eq!(chain(&e).to_string(), format!("{e}: {words}"));
+    let e = BetweenError::Filling(Box::new(scx_blend::RegionError::Index));
+    let whole = chain(&e).to_string();
+    assert_eq!(whole, format!("{e}: {}", scx_blend::RegionError::Index));
+    // one with nothing below has no source
+    assert!(BetweenError::NoAsks.source().is_none());
 }
 
 /// The same ask gives the same body and the same names.

@@ -1,9 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The edition a file is taken in, and what goes with a record it does not hold. Edition 1 holds
-//! every PMI record there is, so the tests say themselves which edition a record needs, and run
+//! every PMI record these tests have, so they say themselves which edition a record needs, and run
 //! the whole write with that ([`write_with`]).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -14,12 +15,13 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 
 use super::super::composite::Composite;
+use super::super::nets::Given;
 use super::super::pmi::{First, first as real};
 use super::super::{Body, Omitted, Part, PmiCause, WriteError, WriteOptions, Written, write_with};
 use super::{Element, Need};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Location, Measured, On, Pmi, Record, Size,
-    Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Zone,
+    Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
 };
 
 use Ap242Edition::{Fourth, Second, Third};
@@ -33,11 +35,7 @@ fn block() -> Brep {
 }
 
 fn to(letters: &[&str]) -> Compartment {
-    let one = |l: &&str| DatumRef {
-        letters: (*l).into(),
-        material: None,
-    };
-    Compartment(letters.iter().map(one).collect())
+    Compartment::new(letters.iter().map(|l| DatumRef::new(*l)).collect())
 }
 
 /// PMI on the block's faces in which every kind of record has another that rests on it: a
@@ -58,11 +56,8 @@ fn pmi(b: &Brep) -> Pmi<On> {
         items: faces[k].clone(),
     };
     let dimension = |measured, value, datum: Option<&str>| Dimension {
-        measured,
-        value,
-        limits: None,
-        qualifier: None,
         datum: datum.map(Into::into),
+        ..Dimension::new(measured, value)
     };
     let target = |id: &str, shape| Target {
         datum: "A".into(),
@@ -75,14 +70,10 @@ fn pmi(b: &Brep) -> Pmi<On> {
         },
     };
     let frame = |kind, name: &str, datums, lower| Tolerance {
-        kind,
         name: name.into(),
-        value_mm: 0.1,
-        zone: Zone::Width,
-        material: None,
         datums,
-        items: faces[3].clone(),
         lower,
+        ..Tolerance::new(kind, 0.1, faces[3].clone())
     };
     let lower = frame(ToleranceKind::Position, "F1.1", vec![to(&["A"])], vec![]);
     let upper = vec![to(&["A"]), to(&["B"])];
@@ -146,6 +137,7 @@ fn written(
         &BTreeMap::new(),
         &Composite::default(),
         opts,
+        &Given::default(),
         first,
         &mut cx,
     )
@@ -205,7 +197,7 @@ fn without(pmi: &Pmi<On>, omitted: &[(usize, Omitted)]) -> Pmi<On> {
             .any(|(_, o)| matches!(o, Omitted::Pmi { record, .. } if *record == r))
     };
     Pmi {
-        standard: pmi.standard,
+        standard: pmi.standard.clone(),
         datums: keep(&pmi.datums, |k| gone(Record::Datum(k))),
         dimensions: keep(&pmi.dimensions, |k| gone(Record::Dimension(k))),
         tolerances: keep(&pmi.tolerances, |k| gone(Record::Tolerance(k))),
@@ -370,7 +362,7 @@ fn the_strict_option_refuses_for_an_edition_too() {
     let lowest = WriteOptions::default().refusing_unwritable();
     assert_eq!(written(&parts, &lowest, &first).unwrap().edition, Third);
 
-    parts[0].pmi.dimensions[1].value = 0.0;
+    parts[0].pmi.dimensions[1].value = Some(0.0);
     let error = written(&parts, &strict(Second), &first).unwrap_err();
     let cause = PmiCause::NotALength { value: 0.0 };
     assert_eq!(*error, refused(Record::Dimension(1), cause));
@@ -383,7 +375,7 @@ fn what_does_not_write_and_what_the_edition_does_not_hold_are_one_list() {
     let b = block();
     let mut whole = pmi(&b);
     whole.targets[0].id = String::new();
-    whole.dimensions[1].value = 0.0;
+    whole.dimensions[1].value = Some(0.0);
     let first = |_: &Pmi<On>, r| if r == Record::Datum(1) { Third } else { Second };
     let lost = |letters: &str| PmiCause::DatumLeftOut {
         letters: letters.into(),
@@ -512,4 +504,75 @@ fn a_part_outside_the_tree_needs_no_edition() {
     let w = written(&[bare, with], &WriteOptions::default(), &|_, _| Fourth).unwrap();
     assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
     assert_eq!(w.omitted, []);
+}
+
+/// Many requests for bodies there are not, and as many needs: the list of what was left out is
+/// gone through once, whatever is asked after, and a stop that comes on the way ends it at the
+/// next item. A callout takes its placeholder with it and a view that it is the default one, in
+/// the same part, and nothing else is taken.
+#[test]
+fn what_was_left_out_is_gone_through_once() {
+    use super::super::drawn::{DrawnCause, Piece};
+    use super::super::primitive::PrimitiveCause;
+    use super::Left;
+
+    const MANY: usize = 5000;
+    let not = |cause| move |body| (0, Omitted::Primitive { body, cause });
+    let mut omitted: Vec<(usize, Omitted)> = (0..MANY)
+        .map(not(PrimitiveCause::NotABody))
+        .chain((0..MANY).map(not(PrimitiveCause::Mismatch)))
+        .collect();
+    let drawn = |piece| {
+        let cause = DrawnCause::Components;
+        (1, Omitted::Drawn { piece, cause })
+    };
+    let record = Record::Datum(3);
+    let cause = PmiCause::CheckEdition { first: Second };
+    omitted.push((1, Omitted::Pmi { record, cause }));
+    omitted.extend([Piece::Callout(7), Piece::View(8), Piece::Placeholder(9)].map(drawn));
+
+    let seen = AtomicUsize::new(0);
+    let look = |_: &&(usize, Omitted)| seen.fetch_add(1, Ordering::Relaxed);
+    let stop = Stop::new();
+    let left = Left::of(
+        omitted.iter().inspect(|x| {
+            look(x);
+        }),
+        &stop,
+    )
+    .unwrap();
+    let out: Vec<Piece> = (0..MANY)
+        .flat_map(|k| {
+            [
+                Piece::Plane(k),
+                Piece::Callout(k),
+                Piece::View(k),
+                Piece::Placeholder(k),
+                Piece::DefaultView(k),
+            ]
+        })
+        .filter(|&p| left.piece(1, p))
+        .collect();
+    let want = [
+        Piece::Callout(7),
+        Piece::Placeholder(7),
+        Piece::View(8),
+        Piece::DefaultView(8),
+        Piece::Placeholder(9),
+    ];
+    assert_eq!(out, want);
+    assert!(want.iter().all(|&p| !left.piece(0, p)));
+    assert!(left.record(1, record) && !left.record(0, record));
+    assert!(!left.record(1, Record::Datum(4)) && !left.record(1, Record::Dimension(3)));
+    assert_eq!(seen.load(Ordering::Relaxed), omitted.len());
+
+    seen.store(0, Ordering::Relaxed);
+    let late = omitted.iter().inspect(|x| {
+        look(x);
+        if seen.load(Ordering::Relaxed) == 1000 {
+            stop.set();
+        }
+    });
+    assert!(matches!(Left::of(late, &stop), Err(WriteError::Cancelled)));
+    assert_eq!(seen.load(Ordering::Relaxed), 1000);
 }

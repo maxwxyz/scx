@@ -197,7 +197,7 @@ pub(super) fn turned(
         return Ok(None);
     };
     let mut rails = vec![Rail3::Curve(spine)];
-    rails.insert(pk, Rail3::Point);
+    rails.insert(pk, Rail3::Point(tip.1));
     Ok(Some(Turned {
         centre: Some(c),
         blend,
@@ -206,6 +206,7 @@ pub(super) fn turned(
         shape: Shape {
             rails,
             bound,
+            strays: 0.0,
             scale,
             round: Some(round),
             pole: Some(Pole {
@@ -395,6 +396,7 @@ pub(super) fn lune(
             shape: Shape {
                 rails: vec![Rail3::Curve(r0), Rail3::Curve(r1)],
                 bound: up(2.0 * bound + rounding(scale)),
+                strays: 0.0,
                 scale,
                 round: Some(round),
                 pole: None,
@@ -455,7 +457,7 @@ pub(crate) fn held_along(
     c: Point3,
     curve: &Spine,
 ) -> Result<Option<Held>, TraceError> {
-    let (_, over) = curve_of(body, run.sole())?;
+    let (_, over) = run.along(body)?.curve(body)?;
     let (Some(&from), tm) = (over.get(end), 0.5 * (over[0] + over[1])) else {
         return Ok(None);
     };

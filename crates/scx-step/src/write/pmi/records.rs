@@ -33,13 +33,29 @@ use crate::pmi::{
 /// The first edition of AP242 that holds a record of a part's PMI.
 pub(crate) type First<'a> = &'a dyn Fn(&Pmi<On>, Record) -> Ap242Edition;
 
-/// Edition 1 holds every record there is, but for a note on a tolerance or an ordinary size: the
-/// note is a property on that record's entity, which takes one only from edition 2 on
-/// ([`super::ON_A_RECORD`]). A composite tolerance is one record, so it needs what the latest of
-/// its frames does.
+/// Edition 1 holds every datum, dimension, target and general tolerance there is, and a tolerance by
+/// what it says ([`super::tolerance::first`]), whatever it is on. A composite tolerance is one
+/// record, so it needs what the latest of its frames does. A note on a tolerance or an ordinary size
+/// is a property on that record's entity, which takes one only from edition 2 on
+/// ([`super::ON_A_RECORD`]).
 pub(crate) fn first(pmi: &Pmi<On>, record: Record) -> Ap242Edition {
-    let Record::Note(k) = record else {
-        return Ap242Edition::First;
+    let of = |all: &[Tolerance<On>], k: usize| {
+        let frames = all.get(k).map_or_else(Vec::new, Tolerance::frames);
+        let firsts = frames.into_iter().map(super::tolerance::first);
+        firsts.max().unwrap_or(Ap242Edition::First)
+    };
+    let k = match record {
+        Record::Tolerance(k) => return of(&pmi.tolerances, k),
+        Record::Overall(k) => return of(&pmi.overall, k),
+        Record::Unspecified(k) => return of(&pmi.unspecified, k),
+        Record::Datum(_)
+        | Record::Dimension(_)
+        | Record::Target(_)
+        | Record::General(_)
+        | Record::Surface(_) => {
+            return Ap242Edition::First;
+        }
+        Record::Note(k) => k,
     };
     match pmi.notes.get(k).map(|n| &n.on) {
         Some(NoteOn::Record(
@@ -65,12 +81,14 @@ pub(crate) fn needs(
     for record in records.all() {
         needs.add(Element::Pmi { part, record }, first(pmi, record));
     }
+    records.filter_needs(part, needs);
 }
 
 /// Records of a part's PMI, each with its index in its list there.
 #[derive(Default)]
 pub(crate) struct Records<'p> {
-    pub standard: Option<Standard>,
+    pub filters: bool,
+    pub standard: Option<&'p Standard>,
     pub datums: Vec<(usize, &'p Datum<On>)>,
     pub dimensions: Vec<(usize, &'p Dimension<On>)>,
     pub targets: Vec<(usize, &'p Target<On>)>,
@@ -125,6 +143,21 @@ impl<'p> Records<'p> {
             .chain(rest.map(|t| (Record::Unspecified(t.0), t.1)))
     }
 
+    /// Whether `record` is one of them; each list is in the order of its indices.
+    pub fn has(&self, record: Record) -> bool {
+        match record {
+            Record::Datum(k) => self.datums.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Dimension(k) => self.dimensions.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Target(k) => self.targets.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Tolerance(k) => self.tolerances.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Note(k) => self.notes.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::General(k) => self.general.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Surface(_) => false,
+            Record::Overall(k) => self.overall.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Unspecified(k) => self.unspecified.binary_search_by_key(&k, |r| r.0).is_ok(),
+        }
+    }
+
     /// Their counts ([`Pmi::counts`]), read off them where they are: a copy of a composite
     /// tolerance recurses into its frames.
     pub fn counts(&self) -> [(Count, u64); 7] {
@@ -141,20 +174,33 @@ impl<'p> Records<'p> {
 
 /// One record of a part's PMI, to be looked at.
 #[derive(Clone, Copy)]
-pub(super) enum One<'p> {
+pub(super) enum One<'p, 'r> {
     Datum(&'p Datum<On>),
     Dimension(&'p Dimension<On>),
     Target(&'p Target<On>),
     Tolerance(&'p Tolerance<On>),
     /// One of the whole part.
     Overall(&'p Tolerance<On>),
-    /// One of the faces without a tolerance of their own, with its index.
-    Unspecified(usize, &'p Tolerance<On>),
+    /// One of the faces without a tolerance of their own, with those faces ([`Records::rest`]).
+    Unspecified(&'p Tolerance<On>, &'r [On]),
     General(&'p General),
     Note(&'p Note<On>),
 }
 
-pub(super) type Check = Result<(), PmiCause>;
+impl One<'_, '_> {
+    /// That the rules of `edition` are not against it: they are of tolerances alone.
+    fn fits(self, edition: Ap242Edition) -> Check {
+        let (t, rest) = match self {
+            Self::Tolerance(t) | Self::Overall(t) => (t, &[][..]),
+            Self::Unspecified(t, rest) => (t, rest),
+            _ => return Ok(()),
+        };
+        let mut frames = t.frames().into_iter();
+        frames.try_for_each(|t| super::tolerance::edition_fits(t, t.items_or(rest), edition))
+    }
+}
+
+pub(crate) type Check = Result<(), PmiCause>;
 
 /// The records of a part that go into its file, and those that do not.
 pub(crate) struct Held<'p> {
@@ -162,6 +208,9 @@ pub(crate) struct Held<'p> {
     /// Why each of the others is left out, in the order found: the first is one that goes on its
     /// own account, not because of another.
     pub left: Vec<(Record, PmiCause)>,
+    pub filter_losses: Vec<(Record, PmiCause)>,
+    /// The filters that are written and do not keep the schema's rule for them.
+    pub filter_rules: Vec<(Record, PmiCause)>,
 }
 
 /// The datums the records left out take with them.
@@ -217,8 +266,11 @@ impl<'p> Held<'p> {
     /// Every record of `pmi`.
     pub fn all(pmi: &'p Pmi<On>) -> Self {
         Self {
+            filter_losses: Vec::new(),
+            filter_rules: Vec::new(),
             records: Records {
-                standard: pmi.standard,
+                filters: false,
+                standard: pmi.standard.as_ref(),
                 datums: pmi.datums.iter().enumerate().collect(),
                 dimensions: pmi.dimensions.iter().enumerate().collect(),
                 targets: pmi.targets.iter().enumerate().collect(),
@@ -229,24 +281,34 @@ impl<'p> Held<'p> {
                 general: pmi.general.iter().enumerate().collect(),
                 notes: pmi.notes.iter().enumerate().collect(),
             },
-            left: Vec::new(),
+            // The schema names the containers, but we have no public field mapping to write.
+            left: (0..pmi.surfaces.len())
+                .map(|k| (Record::Surface(k), PmiCause::SurfaceMapping))
+                .collect(),
         }
     }
 
     /// Leaves out the records that a file in the edition `taken` does not hold, `first` saying
-    /// which each of `pmi` needs.
+    /// which each of `pmi` needs, and those that edition's rules are against, though an earlier
+    /// one holds them.
     pub fn within(&mut self, pmi: &Pmi<On>, first: First<'_>, taken: &Taken) {
-        self.sift(|record, _| match first(pmi, record) {
-            first if taken.holds(first) => Ok(()),
+        self.sift(|record, one| match first(pmi, record) {
+            first if taken.holds(first) => one.fits(taken.edition),
             first => Err(PmiCause::Edition { first }),
         });
+    }
+
+    /// Leaves out the records that the rules of the first edition to hold them are against: no
+    /// file has them, so they are not to take one to that edition.
+    pub fn within_own(&mut self, pmi: &Pmi<On>, first: First<'_>) {
+        self.sift(|record, one| one.fits(first(pmi, record)));
     }
 
     /// Leaves out the records `own` gives a cause for, in the order they are written, and those
     /// that rest on one of them: datums, then dimensions (a size may establish a datum), targets,
     /// tolerances and the notes on them.
-    pub(super) fn sift(&mut self, mut own: impl FnMut(Record, One<'p>) -> Check) {
-        let Self { records, left } = self;
+    pub(super) fn sift(&mut self, mut own: impl FnMut(Record, One<'p, '_>) -> Check) {
+        let Self { records, left, .. } = self;
         let mut lost = Lost::default();
         pass(&mut records.datums, left, Record::Datum, |record, d| {
             own(record, One::Datum(d)).inspect_err(|_| {
@@ -291,7 +353,7 @@ impl<'p> Held<'p> {
         lost.datums.extend(bare);
         let datums = |t: &Tolerance<On>| -> Check {
             let frames = t.frames().into_iter();
-            let mut datums = frames.flat_map(|t| t.datums.iter().flat_map(|c| &c.0));
+            let mut datums = frames.flat_map(|t| t.compartments().flat_map(|c| &c.references));
             datums.try_for_each(|d| lost.whole(&d.letters))
         };
         pass(
@@ -311,7 +373,8 @@ impl<'p> Held<'p> {
                 let Record::Unspecified(k) = record else {
                     return Ok(());
                 };
-                own(record, One::Unspecified(k, t)).and_then(|()| datums(t))
+                let rest = records.rest.get(k).map_or(&[][..], Vec::as_slice);
+                own(record, One::Unspecified(t, rest)).and_then(|()| datums(t))
             },
         );
         pass(&mut records.general, left, Record::General, |record, g| {
@@ -352,6 +415,7 @@ impl<'p> Held<'p> {
             Record::Unspecified(k) => (5, k),
             Record::General(k) => (6, k),
             Record::Note(k) => (7, k),
+            Record::Surface(k) => (8, k),
         });
         out.extend(
             left.into_iter()
@@ -377,8 +441,47 @@ impl<'p> Held<'p> {
         );
         out.extend(
             self.unruly()
+                .chain(self.filter_rules.iter().cloned())
                 .map(|(record, cause)| Omitted::Rule { record, cause }),
         );
+        for (record, datum, word) in self.modifiers_left_out() {
+            out.push(Omitted::Modifier {
+                record,
+                datum: datum.map(str::to_owned),
+                word: word.to_owned(),
+            });
+        }
+        for (record, cause) in &self.filter_losses {
+            out.push(Omitted::Filter {
+                record: *record,
+                cause: cause.clone(),
+            });
+        }
+        out.extend(self.standard_left_out().cloned().map(Omitted::Standard));
         out
+    }
+
+    /// The modifiers of the records that write which are not written with them: a dimension's past
+    /// those the reader takes, and a tolerance's that no edition of AP242 has, with the letters of
+    /// the datum reference it is of (empty for a common datum's own modifier).
+    pub fn modifiers_left_out(&self) -> impl Iterator<Item = (Record, Option<&'p str>, &'p str)> {
+        let of_dimensions = self.records.dimensions.iter().flat_map(|&(k, d)| {
+            let (_, left) = super::dimensions::written_modifiers(d);
+            left.iter()
+                .map(move |m| (Record::Dimension(k), None, m.words()))
+        });
+        let of_tolerances = self.records.every_tolerance().flat_map(|(record, t)| {
+            let left = super::tolerance::unwritten(t).into_iter();
+            left.map(move |(datum, word)| (record, datum, word))
+        });
+        of_dimensions.chain(of_tolerances)
+    }
+
+    /// The part's dimensioning standard, where RP 4.1 §4 has no text to write it with and the
+    /// file has records it is the standard of.
+    pub fn standard_left_out(&self) -> Option<&'p Standard> {
+        let other = |s: &&Standard| matches!(s, Standard::Other { .. });
+        let standard = self.records.standard.filter(other)?;
+        (!self.records.is_empty()).then_some(standard)
     }
 }

@@ -39,7 +39,7 @@
 //! the rails come together, or run along the chord; and a tolerance not above the resolution.
 
 use scx_brep::op::Cx;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use std::sync::Arc;
 
 use scx_brep::{Document, FaceId};
@@ -51,7 +51,9 @@ use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 
 use super::build::LoftCertificate;
 use super::error::{LoftError, LoftRefusal};
-use super::guide::{Guides, RailNode, Rounds, Start, Wire, WireAt, check_tolerance, rounds};
+use super::guide::{
+    Around, Guides, RailNode, Rounds, Start, Wire, WireAt, check_tolerance, rounds,
+};
 use super::runs::{REMOVAL, on_knots, spans_apart};
 use super::warp::{point_at, points_of, with_points};
 use crate::Made;
@@ -119,7 +121,13 @@ fn sweep_two_rails_within(
         place: (0, 1.0),
         v: 1.0,
     };
-    let skin_of = |wires: &CompatibleCurves<3>, v: &[f64]| -> Result<Skinned<3>, LoftError> {
+    let skin_of = |wires: &CompatibleCurves<3>,
+                   v: &[f64],
+                   _corners: &[usize],
+                   _places: &[(usize, f64)],
+                   _budget: &mut Budget,
+                   _stop: &Stop|
+     -> Result<Skinned<3>, LoftError> {
         let degree = wires.count().saturating_sub(1).min(3);
         let open = Skin::Open {
             start: Edge::Point,
@@ -133,6 +141,7 @@ fn sweep_two_rails_within(
         &birail,
         tolerance,
         &skin_of,
+        Around::Open,
         budget,
         stop,
     )?;

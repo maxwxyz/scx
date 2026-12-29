@@ -21,7 +21,7 @@ use crate::op::{Removed, owing};
 use crate::record::{EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, ShellRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
-use crate::view::{At, Body, Edge, Face, Finished, Region, Shell, Stage, Vertex};
+use crate::view::{At, Body, Edge, Face, Finished, Region, Shell, Stage, Use, Vertex};
 
 /// A finished body.
 ///
@@ -331,20 +331,22 @@ impl Brep {
         gone: &[FaceId],
         doc: &crate::Document,
     ) -> Result<Self, Box<crate::Unfinished>> {
+        let without: BTreeSet<FaceId> = gone.iter().copied().collect();
+        // in id order, as the edges are
         let orphan: Vec<EdgeId> = self
             .edges()
-            .filter(|e| e.fins().all(|f| gone.contains(&f.face)))
+            .filter(|e| e.fins().all(|f| without.contains(&f.face)))
             .map(Edge::id)
             .collect();
         let lone: Vec<VertexId> = self
             .vertices()
-            .filter(|v| v.edges().all(|e| orphan.contains(&e.id())))
+            .filter(|v| v.edges().all(|e| orphan.binary_search(&e.id()).is_ok()))
             .map(Vertex::id)
             .collect();
         // each kept face bounds its void side on both sides, as a sheet's face does: the
         // shell on its void side (a sheet's face has the same shell on both)
         let mut sides: Vec<(FaceId, ShellId)> = Vec::new();
-        for f in self.faces().filter(|f| !gone.contains(&f.id())) {
+        for f in self.faces().filter(|f| !without.contains(&f.id())) {
             let front = f.shell(crate::FaceSide::Front);
             let back = f.shell(crate::FaceSide::Back);
             let void = if front.region().is_solid() {
@@ -458,6 +460,57 @@ impl Brep {
             }
         }
         draft.finish(doc).map(|(b, _)| b)
+    }
+
+    /// The face of each fin of edge `e`, in radial order: a face with the edge on both its sides
+    /// (a seam) is there twice. Empty for an edge the body does not have.
+    #[must_use]
+    pub fn edge_faces(&self, e: EdgeId) -> Vec<FaceId> {
+        self.edge(e)
+            .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect())
+    }
+
+    /// The faces of the two fins of edge `e`, in radial order (one face twice at a seam); `None`
+    /// for an edge with fewer or more fins, or one the body does not have.
+    #[must_use]
+    pub fn edge_face_pair(&self, e: EdgeId) -> Option<[FaceId; 2]> {
+        let mut fins = self.edge(e)?.fins();
+        match (fins.next(), fins.next(), fins.next()) {
+            (Some(a), Some(b), None) => Some([a.face, b.face]),
+            _ => None,
+        }
+    }
+
+    /// The edges two distinct faces `a` and `b` both bound, ascending. Empty when `a == b` or
+    /// either face is not in the body.
+    #[must_use]
+    pub fn shared_edges(&self, a: FaceId, b: FaceId) -> Vec<EdgeId> {
+        if a == b {
+            return Vec::new();
+        }
+        let Some(face) = self.face(a) else {
+            return Vec::new();
+        };
+        let mut out: Vec<EdgeId> = face
+            .uses()
+            .map(Use::edge)
+            .filter(|e| e.fins().any(|fin| fin.face == b))
+            .map(Edge::id)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Whether two distinct faces `a` and `b` share an edge. `false` when `a == b` or either face
+    /// is not in the body.
+    #[must_use]
+    pub fn share_an_edge(&self, a: FaceId, b: FaceId) -> bool {
+        a != b
+            && self.face(a).is_some_and(|face| {
+                face.uses()
+                    .any(|u| u.edge().fins().any(|fin| fin.face == b))
+            })
     }
 
     /// The body's own splits (`PF1686`): each edge with exactly two fins on two different

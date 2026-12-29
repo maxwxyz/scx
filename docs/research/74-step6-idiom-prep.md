@@ -16446,16 +16446,22 @@ an import.
   the 17 NIST AP242 files that is 611: 367 attributes, 56 notes, 184 of one part past the limit
   (stc_06 has 440 on one part) and 4 on a geometric set the writing program keeps for itself, which
   section 6.3 of the practice tells other systems to ignore.
-- **A `PROPERTY_DEFINITION` alone** is an attribute only where it is named, on a part, and says one
-  text. The practice names the general property as what tells an attribute from other properties
-  (section 5.3), so a looser rule would return validation figures and shape properties. One that is
-  not an attribute by this rule, or has a name another reader looks for, is not listed either.
+- **A `PROPERTY_DEFINITION` alone** is an attribute where it is named and says a value (a text, a
+  number, a measure) of a part, an occurrence, an aspect or a PMI record (#427; before it had to be
+  one text of a part). The practice names the general property as what tells an attribute from other
+  properties (section 5.3), so the names of the practices' checks and of what another reader takes
+  are none, and a value another reader gives (a material's, a ply's, a general tolerance's class) is
+  not given twice. A check is told by the description too: NIST's `nist_stc_09` names 331 of them
+  `volume of #4613` and the like, described as `geometric validation property`. One with a
+  name and a value on something else, as a product, is listed as `NotOnAPart`; one with no name or no
+  value is not. Of general tolerances only the `tolerance class` is another reader's, and of a ply
+  only the measures its table gives.
 - **What another reader takes** is told by the property's own whole name, as those readers tell it:
   `geometric validation property`, `pmi validation property`, `semantic text`. A name that only ends
   like these, or stands on the general property alone, is a user's.
 - **A unit** is an entity of a unit type. A value that names another entity for its unit is listed.
 - **A material** is left to `material::read` only where that gives all the property's values, which
-  the reader itself says (`material::given`). One on a face, in an aspect without a representation,
+  the reader itself says (`material::Given`). One on a face, in an aspect without a representation,
   with a value that is neither a name nor a density, or with another name or density than the one
   its target keeps stays an attribute. Aspects may share one long list of solids, so
   `material::read` takes up to four items for each entity of the file from these lists; a material
@@ -16469,10 +16475,12 @@ an import.
 - **Complex instances** read as the simple ones: each type's record holds only what that type
   declares. All 405,112 simple instances of a type with supertypes in the 33 NIST files (AP203 and
   AP242), written as complex ones, gave the same attributes, list and materials.
-- **Limits.** 256 attributes a part, those on its geometry and PMI among them, and 4,096 bytes a text.
-  An occurrence has its own 256. The bytes are of each text, as SolidCraft's reader has it, not of
-  the part. Over the file, shared values and items are read at most as often as it has entities, so
-  that 100 parts naming one list of 200 values do not give 20,000 attributes.
+- **Limits.** By default 256 attributes a part, those on its geometry and PMI among them, and 4,096
+  bytes a text; a caller sets others in `attributes::Limits` (`attributes`, `text_bytes`). An
+  occurrence has as many of its own as a part. The bytes are of each text, as SolidCraft's reader has
+  it, not of the part. Whatever the limits, shared values and items are read over the file at most as
+  often as it has entities, so that 100 parts naming one list of 200 values do not give 20,000
+  attributes.
 - **Descriptions.** `Part` has the definition's (`description`, as before), the formation's and the
   product's; the caller picks one.
 
@@ -16500,8 +16508,9 @@ an import.
   `characterized_definition` takes a part, an occurrence and a shape aspect from edition 1 on. The
   schemas' rules were not evaluated.
 - **The counts** (section 8) are of what is in the file, by element and by type. An occurrence's are
-  stated at the assembly it is in, a group's on the group. `Written::attributes` has the same numbers
-  for validation (scx#428).
+  stated at the assembly it is in, a group's on the group. They are validation properties, so none is
+  written with `WriteOptions::validation` off. `Written::attributes` has the numbers either way
+  (scx#428).
 - **Without any of this** the file is byte for byte the earlier writer's (`tests/data/plate_pmi.step`).
 
 ## Materials that are products, and on one occurrence (12-24, scx#420)

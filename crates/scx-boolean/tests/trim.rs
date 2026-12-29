@@ -484,6 +484,88 @@ fn a_pick_on_or_level_with_the_cut_is_ambiguous() {
     assert_eq!(n, 1);
 }
 
+/// A pick measures the faces near it, not the whole sheet: a strip of unit squares cut along
+/// its middle, one pick on every square of the upper half. Each pick after the first costs the
+/// same work on 32 squares as on 8, and the halves kept are the closed form's.
+#[test]
+fn a_picks_work_does_not_grow_with_the_sheet() {
+    let each = |n: u32| {
+        let squares: Vec<[[f64; 3]; 4]> = (0..n)
+            .map(|i| {
+                let (a, b) = (f64::from(i), f64::from(i + 1));
+                [[a, 0.0, 0.0], [b, 0.0, 0.0], [b, 1.0, 0.0], [a, 1.0, 0.0]]
+            })
+            .collect();
+        let sheet: Vec<(&[[f64; 3]], [f64; 3])> =
+            squares.iter().map(|c| (&c[..], [0.0, 0.0, 1.0])).collect();
+        let target = polygons(&sheet);
+        let tool = wall_y(0.5, [-1.0, f64::from(n) + 1.0], [-1.0, 1.0]);
+        // from the third square to the last but two, so that every pick has the same faces round it
+        let picks: Vec<[f64; 3]> = (2..n - 2).map(|i| [f64::from(i) + 0.4, 0.8, 0.1]).collect();
+        let one = trimmed(&target, &tool, &picks[..1]).unwrap();
+        let all = trimmed(&target, &tool, &picks).unwrap();
+        for done in [&one, &all] {
+            assert_eq!(done.body.faces().len(), n as usize);
+            close(area(&done.body), 0.5 * f64::from(n), "the upper half");
+            let low = done.body.vertices().map(|v| v.point().y);
+            let low = low.fold(f64::INFINITY, f64::min);
+            close(low, 0.5, "where the half kept starts");
+        }
+        let more = all.report.work - one.report.work;
+        let picked = u64::from(n - 5);
+        assert_eq!(more % picked, 0, "{n} squares: {more} units");
+        more / picked
+    };
+    assert_eq!(each(8), each(32));
+}
+
+/// A pick far off in y, below sheets cut at x = 0. Two whose pieces are as near at the shared
+/// end of the cut, (0, a), whatever the distance: ambiguous. The first's right piece bends
+/// away from the cut slowly enough that nothing else comes as near; the second is a square. In
+/// a third the lower side slopes, so the left piece is nearer by 1: it is kept.
+#[test]
+fn a_tie_seen_from_far_off_is_ambiguous() {
+    let a = 0.000_08;
+    let bent = [
+        [-100.0, a, 0.0],
+        [0.0, a, 0.0],
+        [1.0, 0.1, 0.0],
+        [20_000.0, 0.0, 0.0],
+        [20_000.0, 1.0, 0.0],
+        [-100.0, 1.0, 0.0],
+    ];
+    let level = [
+        [-1.0, a, 0.0],
+        [1.0, a, 0.0],
+        [1.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+    ];
+    let slope = [
+        [-1.0, -1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 3.0, 0.0],
+        [-1.0, 3.0, 0.0],
+    ];
+    let up = [0.0, 0.0, 1.0];
+    let wall = [
+        [0.0, -1.0, -1.0],
+        [0.0, 4.0, -1.0],
+        [0.0, 4.0, 1.0],
+        [0.0, -1.0, 1.0],
+    ];
+    let tool = polygons(&[(&wall, [1.0, 0.0, 0.0])]);
+    for power in [1_u64, 10, 25, 27, 35, 39, 40, 41] {
+        let pick = [[0.0, -f64::from_bits((1023 + power) << 52), 0.0]];
+        for sheet in [&bent[..], &level[..]] {
+            let got = trimmed(&polygons(&[(sheet, up)]), &tool, &pick);
+            assert_eq!(refusal(got), TrimRefusal::AmbiguousPick(0), "2^{power}");
+        }
+        let left = trimmed(&polygons(&[(&slope, up)]), &tool, &pick).unwrap();
+        // from x = -1 to 0 between y = x and 3
+        close(area(&left.body), 3.5, "the nearer piece");
+    }
+}
+
 /// A sheet standing on the target, its edge lying across it, cuts it there, as the pin's
 /// imprint lists that edge among its common edges (PF5167; pin 0c0da31e54 `trim_sheet` keeps
 /// 30 and 100 - pi here). A wall at y = 3 standing across the square [0, 10]^2: the pick at
@@ -616,6 +698,72 @@ fn pieces(target: &Brep, tool: &Brep) -> Vec<(f64, usize)> {
         .collect();
     got.sort_by(|a, b| a.0.total_cmp(&b.0));
     got
+}
+
+/// A panel 30 by 20 cut on the bias, along `x + y = span`: as the cut passes the corners (0, 20)
+/// and (30, 0) the piece at the origin goes from a triangle over a quadrilateral to a pentagon,
+/// and the other piece back. A trim keeps the same piece as the split. The piece at the origin
+/// has the area `(span^2 - (span - 20)^2 - (span - 30)^2) / 2`, each square only where its root
+/// is above 0; a cut through a corner ends there and leaves no short edge.
+#[test]
+fn a_bias_cut_passes_two_corners_of_a_panel() {
+    let panel = polygons(&[(
+        &[
+            [0.0; 3],
+            [30.0, 0.0, 0.0],
+            [30.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
+        ],
+        [0.0, 0.0, 1.0],
+    )]);
+    let sides = |b: &Brep| (b.faces().len(), b.edges().count(), b.vertices().count());
+    for (span, near, far) in [
+        (10.0, 3, 5),
+        (19.999, 3, 5),
+        (20.0, 3, 4),
+        (20.001, 4, 4),
+        (25.0, 4, 4),
+        (29.999, 4, 4),
+        (30.0, 4, 3),
+        (30.001, 5, 3),
+        (40.0, 5, 3),
+    ] {
+        let past = |c: f64| f64::max(span - c, 0.0);
+        let want = (span * span - past(20.0) * past(20.0) - past(30.0) * past(30.0)) / 2.0;
+        let (a, b) = ([-5.0, span + 5.0], [span + 5.0, -5.0]);
+        let knife = polygons(&[(
+            &[
+                [a[0], a[1], -2.0],
+                [b[0], b[1], -2.0],
+                [b[0], b[1], 2.0],
+                [a[0], a[1], 2.0],
+            ],
+            [-(0.5_f64.sqrt()), -(0.5_f64.sqrt()), 0.0],
+        )]);
+        let kept = trimmed(&panel, &knife, &[[1.0, 1.0, 0.0]]).unwrap().body;
+        let cut = split(&panel, &knife).unwrap();
+        assert_eq!(cut.len(), 2, "{span}");
+        let at_origin = |b: &Brep| b.vertices().any(|v| v.point() == pt([0.0; 3]));
+        let mut origins = 0;
+        for piece in cut.iter().map(|d| &d.body).chain([&kept]) {
+            let own = at_origin(piece);
+            origins += usize::from(own);
+            let (n, want) = if own {
+                (near, want)
+            } else {
+                (far, 600.0 - want)
+            };
+            assert_eq!(sides(piece), (1, n, n), "{span}, at the origin: {own}");
+            // a cut line is placed to the resolution, 1e-5 mm, over at most 30
+            assert!(
+                (area(piece) - want).abs() <= 3e-4,
+                "{span}: {}",
+                area(piece)
+            );
+        }
+        // the trim's and one of the split's
+        assert!(at_origin(&kept) && origins == 2, "{span}");
+    }
 }
 
 fn box10() -> Brep {

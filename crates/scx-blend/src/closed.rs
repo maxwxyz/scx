@@ -18,8 +18,9 @@
 //!    chamfer between planes): one certified station's feet and centre at the middle, every
 //!    rail a line along the spine. Anything else is the general trace's ([`crate::trace`]).
 //! 2. **Feet.** At the edge's middle the centre is inverted on each support (a closed form
-//!    on every analytic surface); the foot must be the radius off the centre and inside its
-//!    face. A ball whose feet are off its faces there is read at a joined end instead
+//!    on every analytic surface). On a spindle's coaxial cylinder the spine supplies the
+//!    radial direction before the centre is rounded. The foot must be the radius off the
+//!    centre and inside its face. A ball whose feet are off its faces there is read at a joined end instead
 //!    ([`Ask::from`]), where a foot is on its face's boundary, on the edge out of the join.
 //!    A foot within the tolerance of a smooth seam of its face is on the face (row `PF4293`,
 //!    [`on_smooth_seam`]).
@@ -81,7 +82,7 @@
 
 use scx_algo::box_tree::BoxTree;
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
@@ -99,10 +100,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, StationCache, Support};
 use scx_surface::{
-    Aim, Closest, Contact, CurveSurfaceHit, GapError, Short, Sphere, StandIn, Surface,
-    SurfaceError, curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
+    Aim, Closest, Contact, CurveSurfaceHit, GapError, PcurveAim, PcurveFitError, Short, Sphere,
+    StandIn, Surface, SurfaceError, curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of,
+    pcurve_through, spline_pcurve,
 };
 
+use crate::graze::{Wall, breaks_wall};
 use crate::leave::{self, Candidate};
 use crate::link_edge::LinkEdge;
 use crate::meridian::point_zero;
@@ -164,8 +167,9 @@ pub(crate) fn most_bound(tol: f64, scale: f64) -> f64 {
 pub(crate) struct Closed {
     pub(crate) bound: f64,
     /// What of `bound` is geometry, not rounding, and not held to [`most_bound`]: a closing
-    /// piece's fit to the rails ([`mitre::close`]), or how far a net read as wide as a still
-    /// ball stands off it ([`still::Turned::fit`]). Naught without either.
+    /// piece's fit to the rails ([`mitre::close`]), how far a net read as wide as a still
+    /// ball stands off it ([`still::Turned::fit`]), or how far an edge stored as a spline and the
+    /// rails, its copies, stray from their circles, enclosed ([`strayed`]). Naught without any.
     pub(crate) fit: f64,
     pub(crate) leaves: Vec<Leave>,
     /// The rail that is one point, where one is (row `BL31b`).
@@ -173,6 +177,10 @@ pub(crate) struct Closed {
     /// The centre of a ball that stands still along its edge, its blend's spine the ball's
     /// great circle ([`still`]).
     pub(crate) still: Option<Point3>,
+    /// The faces across the edges a chamfer's rails were taken to touch ([`Run::held`]).
+    ///
+    /// [`Run::held`]: crate::Run::held
+    pub(crate) held: Vec<FaceId>,
 }
 
 /// A rail that stays at one point on the spine's axis: the ball's foot there while its
@@ -189,6 +197,7 @@ pub(crate) struct Pole {
 
 /// Each face's boundary edges for the chains of one body ([`leave::candidates_of`]),
 /// listed on first read (module docs, "A face's edges, listed once").
+#[allow(clippy::struct_excessive_bools)] // independent readings of one body
 pub(crate) struct Rims<'a> {
     body: &'a Brep,
     faces: BTreeMap<FaceId, OnceLock<Rim<'a>>>,
@@ -203,6 +212,9 @@ pub(crate) struct Rims<'a> {
     /// The ends of asked edges that meet a chamfer of another pass of the same blend, each
     /// edge with the vertex ([`crate::plan::Earlier::ends`], row `PF7768`).
     meets: Vec<(EdgeId, VertexId)>,
+    /// The ends of asked edges cut beside a bend tighter than the round, each edge with the vertex
+    /// ([`Rims::held_at`]).
+    held: BTreeSet<(EdgeId, VertexId)>,
     /// Whether the plan reads every run's stall ([`crate::trace::Run::stall`]) and settles
     /// it by a roll-on past the rail's crossing, else refuses it (row `PF1602`,
     /// [`Rims::settling_stalls`]).
@@ -217,6 +229,10 @@ pub(crate) struct Rims<'a> {
     /// The caller's proofs, for the plan's traces (row PF3742, the decision site
     /// `SampledTrace`'s fork in `trace::run`); [`Proofs::Prove`] for rims made outside a plan.
     proofs: Proofs,
+    /// [`Rims::stops`].
+    stops: bool,
+    /// [`Rims::cut`].
+    cut: crate::earlier_cut::CutEdges,
     /// Whether a trace past its faces takes the `SampledTrace` fork too ([`Rims::whole_round`]).
     whole_round: bool,
     /// Whether the plan's operation promotes geometry ([`Rims::promoting`]).
@@ -284,10 +300,13 @@ impl<'a> Rims<'a> {
             rolled: Vec::new(),
             to_ends: Vec::new(),
             meets: Vec::new(),
+            held: BTreeSet::new(),
             settles: false,
             analytic: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
             proofs: Proofs::Prove,
+            stops: false,
+            cut: crate::earlier_cut::CutEdges::default(),
             whole_round: false,
             promotes: false,
             chains: BTreeMap::new(),
@@ -351,6 +370,41 @@ impl<'a> Rims<'a> {
     /// The proofs the plan's traces run under ([`Rims::under`]).
     pub(crate) const fn proofs(&self) -> Proofs {
         self.proofs
+    }
+
+    /// These rims with the ends of asked edges a round is traced to and no further (row
+    /// `PF11513`): beside a bend tighter than it the round turns over just past them.
+    pub(crate) fn held_at(mut self, held: BTreeSet<(EdgeId, VertexId)>) -> Self {
+        self.held = held;
+        self
+    }
+
+    /// Whether the round of `e` is traced to its end `v` and no further ([`Rims::held_at`]).
+    pub(crate) fn holds(&self, e: &LinkEdge<'_>, v: VertexId) -> bool {
+        !self.held.is_empty() && e.edges().iter().any(|&x| self.held.contains(&(x, v)))
+    }
+
+    /// These rims for a blend that stops at the ends of the edges picked, or not
+    /// ([`crate::EndStyle`]).
+    pub(crate) const fn stopping(mut self, stops: bool) -> Self {
+        self.stops = stops;
+        self
+    }
+
+    /// These rims for a pass of a blend whose passes before cut the edges `cut` short.
+    pub(crate) fn cutting(mut self, cut: &crate::earlier_cut::CutEdges) -> Self {
+        self.cut = cut.clone();
+        self
+    }
+
+    /// The edges the passes before cut short ([`crate::plan::Earlier::cut`]).
+    pub(crate) const fn cut(&self) -> &crate::earlier_cut::CutEdges {
+        &self.cut
+    }
+
+    /// Whether the plan's blend stops at the ends of the edges picked ([`Rims::stopping`]).
+    pub(crate) const fn stops(&self) -> bool {
+        self.stops
     }
 
     /// Edge `e`'s still ball read by a face's curvature, where one was kept
@@ -529,20 +583,33 @@ impl<'a> Rim<'a> {
     /// Whether an edge of `face` other than `own` has a NURBS or a procedural face across;
     /// `None` where the face's edges other than `own` fail to list (a missing face across).
     /// A face whose every edge failed to list is listed without `own`, as it may be the
-    /// one that failed.
-    fn nurbs_of(&self, body: &Brep, own: &LinkEdge<'_>, face: FaceId) -> Option<bool> {
+    /// one that failed. The edges `beside` are passed over ([`Ask::passed_over`]).
+    fn nurbs_of(
+        &self,
+        body: &Brep,
+        own: &LinkEdge<'_>,
+        beside: [Option<EdgeId>; 2],
+        face: FaceId,
+    ) -> Option<bool> {
+        let other = |e: EdgeId| !own.covers(e) && !beside.contains(&Some(e));
         match &self.cands {
-            Some(_) => Some(self.nurbs.iter().any(|e| !own.covers(*e))),
+            Some(_) => Some(self.nurbs.iter().any(|e| other(*e))),
             None => leave::candidates_beside(body, own, face)
                 .ok()
-                .map(|cs| cs.iter().any(|c| !c.across.is_analytic())),
+                .map(|cs| (cs.iter()).any(|c| other(c.edge) && !c.across.is_analytic())),
         }
     }
 
     /// Whether the closed-form run gives way on `face` for a NURBS or procedural face across
     /// another edge (row `BL7n`): `true` too where the edges fail to list, as the run then does.
-    fn nurbs(&self, body: &Brep, own: &LinkEdge<'_>, face: FaceId) -> bool {
-        self.nurbs_of(body, own, face) != Some(false)
+    fn nurbs(
+        &self,
+        body: &Brep,
+        own: &LinkEdge<'_>,
+        beside: [Option<EdgeId>; 2],
+        face: FaceId,
+    ) -> bool {
+        self.nurbs_of(body, own, beside, face) != Some(false)
     }
 
     /// The face's edges other than `own` a rail boxed `rail` may cut (module docs), in the
@@ -634,6 +701,19 @@ pub(crate) struct Ask<'a, 'r> {
     pub(crate) tol: f64,
 }
 
+impl Ask<'_, '_> {
+    /// The links' edges across the joins, where a support is a spindle's band (row `PF11237`):
+    /// each arc of a rim in several has the band across its neighbour's edge too. That alone does
+    /// not turn the closed run away; [`crossings`] still proves the rail clear of those edges.
+    fn passed_over(&self) -> [Option<EdgeId>; 2] {
+        if self.blend.supports().iter().any(|s| s.spindle().is_some()) {
+            self.beside
+        } else {
+            [None; 2]
+        }
+    }
+}
+
 /// A closed-form run, ready for [`crate::Run`].
 pub(crate) struct Made {
     /// The run's limits on its blend's spine: the asked ones, or a still ball's ([`still`]).
@@ -671,6 +751,39 @@ impl Centre {
             }
             Self::Fixed { c } => Some(c),
         }
+    }
+
+    /// The ball centre and, on a spindle's cylindrical wall, its exact contact in the same
+    /// meridian. Inverting the centre on the cylinder would recover the angle from a vector
+    /// of length `major` after adding and subtracting the axis origin. That magnifies each
+    /// coordinate's rounding by wall radius / major (2e8 in #798). Both points have the
+    /// same height and azimuth, so form them from the spine's radial direction instead.
+    fn ball_at(&self, p: Point3, wall: &Surface, r: f64) -> Option<(Point3, Option<Point3>)> {
+        if let (Self::Ring { o, z, major }, Surface::Cylinder(c)) = (*self, wall)
+            && major < r
+        {
+            let w = p - o;
+            let radial = (w - z * w.dot(z)).normalized()?.as_vec();
+            return Some((o + radial * major, Some(o + radial * c.radius().mm())));
+        }
+        Some((self.at(p)?, None))
+    }
+
+    /// How far [`Self::ball_at`]'s contact stands off a spindle's wall at most, at any azimuth,
+    /// by the wall's own axis: its distance from the ring's centre, and its tilt over the wall's
+    /// radius. Three stations do not show it: a wall moved square to all three (a closed ring's
+    /// lie on one line) meets their contacts and is off everywhere between. Zero for any other
+    /// support, whose foot is read from the centre.
+    fn off_wall(&self, wall: &Surface, r: f64) -> f64 {
+        let (Self::Ring { o, z, major }, Surface::Cylinder(c)) = (*self, wall) else {
+            return 0.0;
+        };
+        if !(major < r) {
+            return 0.0;
+        }
+        let axis = c.frame().z().as_vec();
+        let w = o - c.frame().origin();
+        (w - axis * w.dot(axis)).length() + axis.cross(z).length() * c.radius().mm()
     }
 }
 
@@ -833,6 +946,7 @@ pub(crate) fn run(
     let Some(Shape {
         rails: rails3,
         bound,
+        strays,
         scale,
         round,
         pole,
@@ -853,6 +967,7 @@ pub(crate) fn run(
     }
     // a net read as wide as the ball stands off it by its own fit, which the bound counts: under
     // Prove a side's round is a net to 6e-8 of the canal it stands for (row PF7913)
+    fit += strays;
     let held = fit == 0.0 || bound <= NET_SHARE * ask.tol;
     if !(held && bound - fit <= most_bound(ask.tol, scale)) {
         return Ok(None);
@@ -862,6 +977,7 @@ pub(crate) fn run(
     let mut rails = [ask.lims; 2];
     let mut ends = [[TraceEnd::RunsOut { t: ask.tm }; 2]; 2];
     let mut leaves = Vec::new();
+    let mut held = Vec::new();
     let unmet = |end: usize| {
         let lim = ask.lims.get(end).copied().unwrap_or(ask.tm);
         match ask.joins.get(end).copied().flatten() {
@@ -920,7 +1036,7 @@ pub(crate) fn run(
         // A hit with a NURBS or procedural face needs the general trace's
         // certified system (row `BL7n`). With a pole there may be no march.
         // Let `crossings` prove the remaining rail clear of such edges.
-        if pole.is_none() && rim.nurbs(ask.body, &ask.edge, face) {
+        if pole.is_none() && rim.nurbs(ask.body, &ask.edge, ask.passed_over(), face) {
             return Ok(None);
         }
         let own;
@@ -936,7 +1052,16 @@ pub(crate) fn run(
             own.iter().collect()
         };
         let Some(hits) = crossings(
-            ask, face, rail, &reach, &cands, bound, &ridden, budget, stop,
+            ask,
+            face,
+            (rail, (&rails3, j)),
+            &mut held,
+            &reach,
+            &cands,
+            bound,
+            &ridden,
+            budget,
+            stop,
         )?
         else {
             return Ok(None);
@@ -992,8 +1117,17 @@ pub(crate) fn run(
             let lim = ask.lims.get(end).copied().unwrap_or(ask.tm);
             let (t_end, how) = match first {
                 Some(h) => {
-                    if !left_past_tolerance(ask, rail, &hits, h, dir, &cands, bound, budget, stop)?
-                    {
+                    if !left_past_tolerance(
+                        ask,
+                        (&rails3, j),
+                        &hits,
+                        h,
+                        dir,
+                        &cands,
+                        bound,
+                        budget,
+                        stop,
+                    )? {
                         // a dip within the tolerance may be a touch (the grazing rule, row
                         // `PF2434`): the general trace decides it, holding its feet there
                         return Ok(None);
@@ -1063,6 +1197,15 @@ pub(crate) fn run(
                 budget.charge(1)?;
                 match pcurve_of(rail, s.surface(), over, res) {
                     Ok(pc) => pc,
+                    // a coaxial circle on a round's net that is a spindle's band: its rows are
+                    // rational arcs, whose parameter runs unevenly along the circle
+                    Err(_) if s.spindle().is_some() => {
+                        let Some(pc) = fitted_on(rail, s.surface(), over, res, budget, stop)?
+                        else {
+                            return Ok(None);
+                        };
+                        pc
+                    }
                     // a still ball's circle inside a NURBS round's domain
                     Err(_) if matches!(s.surface(), Surface::Nurbs(_)) => {
                         let mid = rail.point(over.mid());
@@ -1080,7 +1223,7 @@ pub(crate) fn run(
                     Err(_) => return Ok(None),
                 }
             }
-            Rail3::Point => {
+            Rail3::Point(_) => {
                 let Some(pc) = pole.and_then(|p| constant2(p.uv)) else {
                     return Ok(None);
                 };
@@ -1132,6 +1275,7 @@ pub(crate) fn run(
             leaves,
             pole,
             still: centre,
+            held,
         },
         sampled,
         close,
@@ -1203,17 +1347,41 @@ fn traced_on(
     }
 }
 
+/// The pcurve of the coaxial circle `rail` on a spindle's band (row `PF11237`), fitted within the
+/// tolerance with a certified bound ([`spline_pcurve`]), as the rail writer fits it on such a net.
+/// `None` where no fit is certified: the run then is not closed form.
+fn fitted_on(
+    rail: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Curve2>, TraceError> {
+    let aim = PcurveAim::within(res.approx().mm());
+    match spline_pcurve(rail, surface, over, aim, res, budget, stop) {
+        Ok(fit) => Ok(Some(fit.curve())),
+        Err(PcurveFitError::Exhausted(e)) => Err(TraceError::Exhausted(e)),
+        Err(PcurveFitError::Stopped) => Err(TraceError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
 /// One rail of a closed-form run: the spine's rigid copy through its foot, or the one point
 /// its foot stays at (a pole of the round).
 enum Rail3 {
     Curve(Curve),
-    Point,
+    Point(Point3),
 }
 
 /// The rails, the bound and (where a rail is a pole) the round with its pole there.
 struct Shape {
     rails: Vec<Rail3>,
     bound: f64,
+    /// What of `bound` is how far the spine, a spline, and the rails, its copies, stray from their
+    /// circles, enclosed ([`strayed`]): geometry, not rounding ([`Closed::fit`]). Naught for any
+    /// other.
+    strays: f64,
     /// The largest distance of the rails' points from the origin, at least: the bound's
     /// rounding term is read at it ([`rounding`]).
     scale: f64,
@@ -1256,11 +1424,11 @@ fn ball(
     let mut bound = 0.0_f64;
     let mut scale = r;
     for (j, s) in blend.supports().iter().enumerate() {
-        let Some(c) = centre.at(spine.point(ask.tm)) else {
+        let Some((c, contact)) = centre.ball_at(spine.point(ask.tm), s.surface(), r) else {
             return Ok(None);
         };
         let seed = ask.seeds.get(j).copied();
-        let Some(foot) = foot_on(s.surface(), c, seed, budget, stop)? else {
+        let Some(foot) = foot_on(s.surface(), contact.unwrap_or(c), seed, budget, stop)? else {
             return Ok(None);
         };
         if !(((foot.1 - c).length() - r).abs() <= ON_RADIUS * (1.0 + r)) {
@@ -1280,14 +1448,20 @@ fn ball(
                 return Ok(None);
             }
         }
+        let off_wall = centre.off_wall(s.surface(), r);
         for t in [lo, ask.tm, hi] {
             let p = rail.point(t);
-            let Some(c) = centre.at(spine.point(t)) else {
+            let Some((c, contact)) = centre.ball_at(spine.point(t), s.surface(), r) else {
                 return Ok(None);
             };
-            let Some(f) = foot_on(s.surface(), c, None, budget, stop)? else {
+            let Some(f) = foot_on(s.surface(), contact.unwrap_or(c), None, budget, stop)? else {
                 return Ok(None);
             };
+            // Count any discrepancy between the meridian and the actual support, too.
+            if let Some(q) = contact {
+                bound = bound.max(q.distance(f.1));
+            }
+            bound = bound.max(off_wall);
             let off = ((f.1 - c).length() - r).abs();
             bound = bound.max((p - f.1).length()).max(off);
             scale = scale.max(p.to_vec().length());
@@ -1297,6 +1471,7 @@ fn ball(
     Ok(Some(Shape {
         rails: rails3,
         bound: up(2.0 * bound + rounding(scale)),
+        strays: 0.0,
         scale,
         round: None,
         pole: None,
@@ -1556,7 +1731,7 @@ fn dome(
     let mut rails3 = Vec::with_capacity(2);
     for (j, (s, f)) in supports.iter().zip(&feet).enumerate() {
         if j == pk {
-            rails3.push(Rail3::Point);
+            rails3.push(Rail3::Point(tip.1));
             continue;
         }
         let Some(rail) = rigid(spine, f.1, ask.tm) else {
@@ -1586,6 +1761,7 @@ fn dome(
     Ok(Some(Shape {
         rails: rails3,
         bound,
+        strays: 0.0,
         scale,
         round: Some(round),
         pole: Some(Pole {
@@ -1650,7 +1826,7 @@ fn apex(
     let mut rails3 = Vec::with_capacity(2);
     for (j, (s, f)) in supports.iter().zip(feet).enumerate() {
         if j == k {
-            rails3.push(Rail3::Point);
+            rails3.push(Rail3::Point(tip.1));
             continue;
         }
         let Some(rail) = rigid(spine, f.1, ask.tm) else {
@@ -1680,6 +1856,7 @@ fn apex(
     Ok(Some(Shape {
         rails: rails3,
         bound,
+        strays: 0.0,
         scale,
         round: Some(ExactRound::Cone(cone)),
         pole: Some(Pole {
@@ -1804,7 +1981,10 @@ fn chord(
     };
     // a NURBS face across a support turns the run back to the general trace (below), so
     // that is known before any work is spent on the shape
-    let nurbs = |face: FaceId| ask.rims.rim(face).nurbs_of(ask.body, &ask.edge, face) == Some(true);
+    let nurbs = |face: FaceId| {
+        let rim = ask.rims.rim(face);
+        rim.nurbs_of(ask.body, &ask.edge, ask.passed_over(), face) == Some(true)
+    };
     if ask.faces.iter().any(|&face| nurbs(face)) {
         return Ok(None);
     }
@@ -1858,6 +2038,7 @@ fn chord(
         (None, None) => return Ok(None),
     };
     let [lo, hi] = ask.lims;
+    let mut strays = 0.0_f64;
     let mut rails3 = Vec::with_capacity(2);
     let mut scale = offsets[0]
         .abs()
@@ -1930,9 +2111,29 @@ fn chord(
         }
         rails3.push(Rail3::Curve(rail));
     }
+    // beside a spindle's band the edge is a spline 5e-8 off its circle, and each rail, its copy, is
+    // as much off at its own radius (row PF11237). A rail and the foot it stands for, moved with the
+    // edge, are apart by no more than both: twice the most of the three, as `bound` counts it
+    if blend.supports().iter().any(|s| s.spindle().is_some())
+        && let Some((o, z, _)) = axis
+        && let Some(reach) = Extent1d::new(lo, hi)
+    {
+        let rails = rails3.iter().filter_map(|r| match r {
+            Rail3::Curve(c) => Some(c),
+            Rail3::Point(_) => None,
+        });
+        for c in core::iter::once(spine).chain(rails) {
+            let Some(off) = strayed(c, (o, z), (reach, ask.tm), budget, stop)? else {
+                return Ok(None);
+            };
+            strays = strays.max(off);
+        }
+    }
+    bound = bound.max(strays);
     Ok(Some(Shape {
         rails: rails3,
         bound: up(2.0 * bound + rounding(scale)),
+        strays: 2.0 * strays,
         scale,
         round: None,
         pole: None,
@@ -2254,6 +2455,112 @@ pub(crate) fn coaxial(
     spine.transformed(&map).ok().map(|(c, _)| c)
 }
 
+/// The most a piece of a curve is halved for [`strayed`].
+const STRAY_HALVINGS: u32 = 6;
+
+/// How many times the departure seen at its pieces' ends [`strayed`]'s bound may be before a piece is
+/// halved: a piece's hull holds more than the piece, by a share that falls with its length.
+const STRAY_SLACK: f64 = 1.5;
+
+/// How far `curve`, a spline on a circle about the axis through `o` along the unit `z` or a coaxial
+/// copy of one ([`coaxial`]), is at most from its circle through its point at `tm` over `over`, height
+/// and radius together: an upper bound, but for the rounding of that one point, which [`rounding`]
+/// is over. Naught for any other curve; `None` where a piece of it is not enclosed.
+///
+/// Each piece between two knots is read by the Bernstein form of its own stored poles
+/// ([`NurbsCurve::axis_sq_range`]), so a copy's rounding is in it, and nothing rests on stations: those
+/// at the pieces' ends only say when a hull is close enough. The knots are read as they are come to:
+/// each piece's end is paid for, and so is each piece, and the stop is read before each. A budget or
+/// a stop that ends it is an error, never `None`.
+fn strayed(
+    curve: &Curve,
+    (o, z): (Point3, Vec3),
+    (over, tm): (Extent1d, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, TraceError> {
+    let Curve::Nurbs(n) = curve else {
+        return Ok(Some(0.0));
+    };
+    stop.check()?;
+    let split = |t: f64| {
+        let q = curve.point(t) - o;
+        let h = q.dot(z);
+        (h, (q - z * h).length())
+    };
+    let (h0, r0) = split(tm);
+    let at = o + z * h0;
+    let seen_at = |t: f64| {
+        let (h, r) = split(t);
+        fmath::hypot(h - h0, r - r0)
+    };
+    // the pieces' ends, read off the knots as they are asked for
+    let breaks = n.knot_vector().breakpoints_from(over.min());
+    let ends = core::iter::once(over.min())
+        .chain(
+            (breaks.map(|(k, _)| k).skip_while(|&k| k <= over.min()))
+                .take_while(|&k| k < over.max()),
+        )
+        .chain([over.max()]);
+    let mut seen = most_seen(ends, seen_at, budget, stop)?;
+    let price = (n.degree() as u64 + 1).pow(2);
+    let mut most = 0.0_f64;
+    // from the last piece to the first: a half's point raises `seen`, which says how close the next
+    // piece's hull must come, so the bound is the one of this order
+    let breaks = n.knot_vector().breakpoints_down_from(over.max());
+    let starts = (breaks.map(|(k, _)| k).skip_while(|&k| k >= over.max()))
+        .take_while(|&k| k > over.min())
+        .chain([over.min()]);
+    let mut to = over.max();
+    // the halves of one piece still to be read: no more than `STRAY_HALVINGS` and one
+    let mut halves: Vec<(f64, f64, u32)> = Vec::new();
+    for from in starts {
+        halves.push((from, to, 0));
+        to = from;
+        while let Some((a, b, depth)) = halves.pop() {
+            budget.charge(price)?;
+            stop.check()?;
+            let (Some(radius), Some(height)) = (
+                n.axis_sq_range(a, b, at, z),
+                // the height alone: nothing is read along the second direction
+                n.radial_sq_range(a, b, at, z, Vec3::ZERO),
+            ) else {
+                return Ok(None);
+            };
+            let (near, far) = (radius.lo.max(0.0).sqrt(), radius.hi.sqrt());
+            let off = up(fmath::hypot(height.hi.sqrt(), (far - r0).max(r0 - near)));
+            if !off.is_finite() {
+                return Ok(None);
+            }
+            let mid = 0.5 * (a + b);
+            let close = STRAY_SLACK * seen + rounding(r0 + at.to_vec().length());
+            if off <= close || depth >= STRAY_HALVINGS || !(a < mid && mid < b) {
+                most = most.max(off);
+                continue;
+            }
+            seen = seen.max(seen_at(mid));
+            halves.extend([(a, mid, depth + 1), (mid, b, depth + 1)]);
+        }
+    }
+    Ok(Some(most))
+}
+
+/// The most of `seen_at` over `at`, each paid for and the stop read before it.
+fn most_seen(
+    at: impl Iterator<Item = f64>,
+    mut seen_at: impl FnMut(f64) -> f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, TraceError> {
+    let mut most = 0.0_f64;
+    for t in at {
+        budget.charge(1)?;
+        stop.check()?;
+        most = most.max(seen_at(t));
+    }
+    Ok(most)
+}
+
 /// The most edges a face may have for its rails to be cut with every one, unboxed: boxing
 /// a surface costs about what cutting it does, so the tree pays only on a face of many.
 const FEW_EDGES: usize = 16;
@@ -2358,7 +2665,8 @@ fn start_leaves(
 fn crossings(
     ask: &Ask<'_, '_>,
     face: FaceId,
-    rail: &Curve,
+    (rail, rails): (&Curve, (&[Rail3], usize)),
+    held: &mut Vec<FaceId>,
     reach: &Extent1d,
     cands: &[&Candidate<'_>],
     bound: f64,
@@ -2392,6 +2700,20 @@ fn crossings(
             Ok(h) => h,
             Err(e) => return surface_err(e).map_or(Ok(None), Err),
         };
+        let Some(hits) = told_apart(
+            ask,
+            rails,
+            (rail, reach),
+            (across.surface(), &se),
+            c,
+            hits,
+            bound,
+            budget,
+            stop,
+        )?
+        else {
+            return Ok(None);
+        };
         for h in every_lap(rail, reach, hits) {
             let h = inside_limit(ask, rail, reach, across.surface(), &se, h, budget, stop)?;
             if at_join(ask, rail, &h) {
@@ -2417,6 +2739,23 @@ fn crossings(
                 // edge of the face onto that one
                 continue;
             }
+            if matches!(h, CurveSurfaceHit::Overlap { .. })
+                && clear_but_at_joins(
+                    rail,
+                    reach,
+                    accounts_for(ask.body, ask.joins, ask.beside, c),
+                    c,
+                    ask.tol,
+                    bound,
+                    budget,
+                    stop,
+                )?
+            {
+                // an overlap with the surface across, clear of the boundary edge except at accounted
+                // joins (row PF11237: a chamfer that ends 0.001 short of a round's far rim, the
+                // surface across within the resolution there): it crosses nothing there
+                continue;
+            }
             if let CurveSurfaceHit::Point {
                 contact: Contact::Tangent,
                 ..
@@ -2426,6 +2765,9 @@ fn crossings(
             {
                 // the rail touches its face's boundary circle and stays on one side of it
                 // within the tolerance (row PF4860, the grazing rule): it leaves nowhere there
+                if ask.blend.section() == Section::Chord {
+                    held.push(c.onto);
+                }
                 continue;
             }
             let CurveSurfaceHit::Point {
@@ -2492,11 +2834,12 @@ fn crossings(
 /// along `dir` brings the rail back, the rail's point halfway between is read against every
 /// candidate edge `cands`: within the tolerance, the run's `bound` and the edge's accuracy of
 /// one of them (the foot of its curve, inside its interval or not), the dip is not certified
-/// past it. A rail with no later hit leaves for good.
+/// past it, unless the chamfer goes through the wall past that edge there ([`breaks_wall`], row
+/// PF11295). A rail with no later hit leaves for good. `rails` are both rails, `j` the one read.
 #[allow(clippy::too_many_arguments)]
 fn left_past_tolerance(
     ask: &Ask<'_, '_>,
-    rail: &Curve,
+    (rails, j): (&[Rail3], usize),
     hits: &[Crossing],
     h: &Crossing,
     dir: f64,
@@ -2512,18 +2855,177 @@ fn left_past_tolerance(
     let Some(back) = back else {
         return Ok(true);
     };
-    let p = rail.point(0.5 * (h.t + back.t));
+    let t = 0.5 * (h.t + back.t);
+    let mut past = true;
     for c in cands {
-        budget.charge(1)?;
-        let Some(domain) = Extent1d::new(c.interval[0], c.interval[1]) else {
-            return Ok(false);
-        };
-        let inv = crate::foot::on_curve(c.curve.invert_within(p, Some(&domain), budget, stop))?;
-        if !(inv.foot().distance > ask.tol + bound + c.accuracy) {
-            return Ok(false);
+        match stands_past(ask, (rails, j), t, c, bound, budget, stop)? {
+            Stands::Broken(_) => return Ok(true),
+            // one place tells of no other: the dip is left to the general trace
+            Stands::Within | Stands::NotTold(_) => past = false,
+            Stands::Past(_) | Stands::Beyond => {}
         }
     }
-    Ok(true)
+    Ok(past)
+}
+
+/// How the point of a rail stands to an edge of its face; a distance is the point's from it.
+enum Stands {
+    /// Within the tolerance of it, the grazing rule's reach, its section clear of the wall there.
+    Within,
+    /// Farther than that.
+    Past(f64),
+    /// Farther than that from the end of the edge nearest it: the edge does not pass there.
+    Beyond,
+    /// Within the tolerance, but the chamfer goes through the wall past the edge there
+    /// ([`breaks_wall`], row PF11295).
+    Broken(f64),
+    /// Within the tolerance, and not told whether the chamfer goes through that wall.
+    NotTold(f64),
+}
+
+/// How rail `j` of `rails` at `t` stands to the edge of `c`: the tolerance, the run's `bound` and
+/// the edge's accuracy of its nearest point (inside its interval or not).
+fn stands_past(
+    ask: &Ask<'_, '_>,
+    (rails, j): (&[Rail3], usize),
+    t: f64,
+    c: &Candidate<'_>,
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Stands, TraceError> {
+    let foot = |k: usize| match rails.get(k) {
+        Some(Rail3::Curve(c)) => Some(c.point(t)),
+        Some(Rail3::Point(p)) => Some(*p),
+        None => None,
+    };
+    let (Some(p), Some(domain)) = (foot(j), Extent1d::new(c.interval[0], c.interval[1])) else {
+        return Ok(Stands::Within);
+    };
+    budget.charge(1)?;
+    let inv = crate::foot::on_curve(c.curve.invert_within(p, Some(&domain), budget, stop))?;
+    let d = inv.foot().distance;
+    if d > ask.tol + bound + c.accuracy {
+        return Ok(match inv {
+            Inversion::Inside(_) => Stands::Past(d),
+            Inversion::Outside(_) => Stands::Beyond,
+        });
+    }
+    if ask.edge.covers(c.edge) || ask.blend.section() != Section::Chord {
+        return Ok(Stands::Within);
+    }
+    let Some(q) = foot(1 - j) else {
+        return Ok(Stands::NotTold(d));
+    };
+    Ok(
+        match breaks_wall(ask.body, ask.blend, c, [p, q], bound, budget, stop)? {
+            Wall::Broken => Stands::Broken(d),
+            Wall::NotTold => Stands::NotTold(d),
+            Wall::Clear => Stands::Within,
+        },
+    )
+}
+
+/// `hits` of a chamfer's rail `j` with the surface across `c`'s edge, each that stands for a dip
+/// that is none (row PF11295) read again at a finer resolution: two crossings nearer than the
+/// resolution allows read as one touch between them, and a crossing that close to the run's end
+/// reads as at the end. Where the rail there is past the edge, or not told to be held at it
+/// ([`stands_past`]), the crossings about it, half way to the hits beside it, are told apart
+/// at a quarter of its distance, never more than a quarter of the resolution. The other hits stand
+/// as they were read. `None` where that reads no crossing there, or a touch again: the dip is
+/// not told, and the general trace decides it.
+///
+/// perf: an inversion for each touch and each hit at an end; a second closed-form intersection
+/// only where one is past the edge.
+#[allow(clippy::too_many_arguments)]
+fn told_apart(
+    ask: &Ask<'_, '_>,
+    rails: (&[Rail3], usize),
+    (rail, reach): (&Curve, &Extent1d),
+    (across, se): (&Surface, &Extent2d),
+    c: &Candidate<'_>,
+    hits: Vec<CurveSurfaceHit>,
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<CurveSurfaceHit>>, TraceError> {
+    if ask.blend.section() != Section::Chord {
+        return Ok(Some(hits));
+    }
+    // at a join the chain runs on: the face across is the next link's, whose rail goes on. A closed
+    // edge's own vertex is no such join, and a dip may lie about it
+    let runs_on = !(ask.edge.ends(ask.body)).is_ok_and(|[v, w]| v == w);
+    let mut suspect: Vec<(usize, f64)> = Vec::new();
+    for (i, h) in hits.iter().enumerate() {
+        let CurveSurfaceHit::Point { t, contact, .. } = *h else {
+            return Ok(Some(hits));
+        };
+        let inside = t != reach.min() && t != reach.max();
+        if (contact == Contact::Crossing && inside) || (runs_on && near_join(ask, rail, [t, t])) {
+            continue;
+        }
+        if let Stands::Past(d) | Stands::Broken(d) | Stands::NotTold(d) =
+            stands_past(ask, rails, t, c, bound, budget, stop)?
+        {
+            suspect.push((i, d));
+        }
+    }
+    let Some(least) = suspect.iter().map(|s| s.1).min_by(f64::total_cmp) else {
+        return Ok(Some(hits));
+    };
+    let zone = ask.body.resolution().zone().mm();
+    let Some(fine) = Resolution::new(Length::from_mm(0.25 * least.min(zone))) else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    let told = match intersect_curve(rail, reach, across, se, fine, budget, stop) {
+        Ok(told) => told,
+        Err(e) => return surface_err(e).map_or(Ok(None), Err),
+    };
+    Ok(refined(&hits, &suspect, &told, reach))
+}
+
+/// `hits` with each of `suspect` (its index first) replaced by the crossings `told` holds
+/// between the places half way to the hits beside it; `None` where it holds none there or
+/// something other than a crossing.
+fn refined(
+    hits: &[CurveSurfaceHit],
+    suspect: &[(usize, f64)],
+    told: &[CurveSurfaceHit],
+    reach: &Extent1d,
+) -> Option<Vec<CurveSurfaceHit>> {
+    let at = |h: &CurveSurfaceHit| match h {
+        CurveSurfaceHit::Point { t, .. } => *t,
+        CurveSurfaceHit::Overlap { t } => t.min(),
+    };
+    let mut out = Vec::with_capacity(hits.len() + suspect.len());
+    for (i, h) in hits.iter().enumerate() {
+        if !suspect.iter().any(|s| s.0 == i) {
+            out.push(*h);
+            continue;
+        }
+        let half = |k: Option<usize>, end: f64| {
+            k.and_then(|k| hits.get(k))
+                .map_or(end, |x| 0.5 * (at(h) + at(x)))
+        };
+        let from = half(i.checked_sub(1), reach.min());
+        let to = half(i.checked_add(1), reach.max());
+        let here = out.len();
+        for x in told.iter().filter(|x| from <= at(x) && at(x) <= to) {
+            let CurveSurfaceHit::Point {
+                contact: Contact::Crossing,
+                ..
+            } = x
+            else {
+                return None;
+            };
+            out.push(*x);
+        }
+        if out.len() == here {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// The crossing a hit at an open limit of `reach` stands for, where that lies inside it.
@@ -3227,7 +3729,7 @@ fn short_of_turn(over: &Extent1d) -> f64 {
 }
 
 /// `b` widened by a quarter of each side (and a little where a side has no width).
-fn padded(b: &Extent2d) -> Option<Extent2d> {
+pub(crate) fn padded(b: &Extent2d) -> Option<Extent2d> {
     let (x, y) = (b.x_interval(), b.y_interval());
     let px = 0.25 * x.length() + 1e-6;
     let py = 0.25 * y.length() + 1e-6;
@@ -3280,6 +3782,71 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_testkit::bodies::made;
+
+    /// Row PF11295: the touch at 5 is read as its two crossings; the crossings at 2 and 9, one on
+    /// the far side of the finer list's own, stand as they were. No crossing about the touch, or
+    /// a touch again, tells nothing.
+    #[test]
+    fn a_touch_told_apart_leaves_the_other_hits_as_they_were() {
+        let hit = |t: f64, contact| CurveSurfaceHit::Point {
+            t,
+            uv: Point2::new(0.0, 0.0),
+            point: Point3::new(t, 0.0, 0.0),
+            contact,
+        };
+        let (x, o) = (Contact::Crossing, Contact::Tangent);
+        let reach = Extent1d::new(0.0, 10.0).unwrap();
+        let old = [hit(2.0, x), hit(5.0, o), hit(9.0, x)];
+        let read = |told: &[CurveSurfaceHit]| refined(&old, &[(1, 1e-5)], told, &reach);
+        let told = [hit(2.001, x), hit(4.99, x), hit(5.01, x), hit(8.999, x)];
+        assert_eq!(
+            read(&told).unwrap(),
+            [hit(2.0, x), hit(4.99, x), hit(5.01, x), hit(9.0, x)]
+        );
+        // a crossing elsewhere is none of the touch's
+        assert!(read(&[hit(2.001, x), hit(8.999, x)]).is_none());
+        assert!(read(&[hit(2.001, x), hit(5.0, o), hit(8.999, x)]).is_none());
+        // the rail's far end, read as a hit there: only what lies about it takes its place
+        let old = [hit(2.0, x), hit(10.0, x)];
+        let told = [hit(2.001, x), hit(9.98, x)];
+        assert_eq!(
+            refined(&old, &[(1, 1e-5)], &told, &reach).unwrap(),
+            [hit(2.0, x), hit(9.98, x)]
+        );
+    }
+
+    /// #798: a spindle's contacts are read at three stations, on one line where the ring is
+    /// closed. A wall moved square to that line meets all three, and stands off between them by
+    /// as much as it was moved: the bound says so at every azimuth.
+    #[test]
+    fn a_wall_off_a_spindles_axis_is_bounded_between_the_stations() {
+        let (r, major, moved) = (4000.0, 2e-5, 1e-6);
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let z = Vec3::Z;
+        let centre = Centre::Ring { o, z, major };
+        let wall = |by: Vec3| {
+            let frame = Frame::new(o + by, z, Vec3::X).unwrap();
+            let radius = Length::from_mm(r + major);
+            Surface::Cylinder(scx_surface::Cylinder::new(frame, radius, Sense::Forward).unwrap())
+        };
+        assert_eq!(centre.off_wall(&wall(Vec3::ZERO), r), 0.0);
+        let off = wall(Vec3::Y * moved);
+        let stands_off = |turn: f64| {
+            let at = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+            let (c, q) = centre.ball_at(o + at * r, &off, r).unwrap();
+            let q = q.unwrap();
+            assert!((q.distance(c) - r).abs() < 1e-11);
+            ((q - (o + Vec3::Y * moved)).length() - (r + major)).abs()
+        };
+        let bound = centre.off_wall(&off, r);
+        assert!(stands_off(0.0) < 1e-11 && stands_off(core::f64::consts::PI) < 1e-11);
+        assert!((stands_off(core::f64::consts::FRAC_PI_2) - moved).abs() < 1e-11);
+        for k in 0..64 {
+            assert!(stands_off(f64::from(k) * 0.1) <= bound + 1e-11);
+        }
+        // no spindle, or no wall: the foot is read from the centre and nothing is owed
+        assert_eq!(centre.off_wall(&off, 0.5 * major), 0.0);
+    }
 
     /// A rail must be proved clear of a NURBS neighbour's boundary even
     /// if its surface box is far away. Test the box partition directly,
@@ -3573,6 +4140,190 @@ mod tests {
             .unwrap(),
         ));
         assert!(coaxial(&on_axis, axis, foot, whole).is_none());
+    }
+
+    /// Row PF11237: how far a spline and its coaxial copies stray from their circles is enclosed, not
+    /// read at stations. A rational quarter circle is cut twice between two of 17 stations and the
+    /// pole between the cuts moved out, its ends held: every station reads as before, and the
+    /// bound holds the piece. So it does for the copies at a smaller and a larger radius, each by
+    /// its own, and for a pole moved along the axis.
+    #[test]
+    fn what_a_spline_strays_from_its_circle_between_stations_is_enclosed() {
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let r = 1.5;
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let poles = vec![[r, 0.0, 7.0], [r, r, 7.0], [0.0, r, 7.0]];
+        let whole = NurbsCurve::<3>::new(kv, poles, Some(vec![1.0, s, 1.0])).unwrap();
+        let (a, b) = (5.2 / 16.0, 5.8 / 16.0);
+        let cut = whole.insert_knot(a, 2).unwrap().insert_knot(b, 2).unwrap();
+        assert_eq!(cut.points().len(), 7);
+        let moved = |by: [f64; 3]| {
+            let mut poles = cut.points().to_vec();
+            for (x, d) in poles[3].iter_mut().zip(by) {
+                *x += d;
+            }
+            let weights = cut.weights().map(<[f64]>::to_vec);
+            let n = NurbsCurve::<3>::new(cut.knot_vector().clone(), poles, weights).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let axis = (Point3::ORIGIN, Vec3::Z);
+        let (over, tm) = (Extent1d::new(0.0, 1.0).unwrap(), 0.5);
+        let read = |c: &Curve| {
+            let mut budget = Budget::unlimited();
+            let off = strayed(c, axis, (over, tm), &mut budget, &Stop::new());
+            (off.unwrap().unwrap(), budget.used())
+        };
+        // the most of `n + 1` even stations
+        let seen = |c: &Curve, n: u32| {
+            let at = |t: f64| {
+                let p = c.point(t);
+                (p.z, fmath::hypot(p.x, p.y))
+            };
+            let (h0, r0) = at(tm);
+            (0..=n)
+                .map(|i| at(f64::from(i) / f64::from(n)))
+                .map(|(h, r)| fmath::hypot(h - h0, r - r0))
+                .fold(0.0, f64::max)
+        };
+        let still = Curve::Nurbs(Arc::new(cut.clone()));
+        assert!(read(&still).0 < 1e-13, "{}", read(&still).0);
+        let turn = 0.5 * (a + b) * core::f64::consts::FRAC_PI_2;
+        let (sin, cos) = fmath::sin_cos(turn);
+        for (by, out) in [
+            ([4e-7 * cos, 4e-7 * sin, 0.0], true),
+            ([0.0, 0.0, 4e-7], false),
+        ] {
+            let spine = moved(by);
+            let mut offs = Vec::new();
+            for radius in [0.9, r, 4.0] {
+                let mid = spine.point(tm);
+                let k = radius / r;
+                let foot = Point3::new(mid.x * k, mid.y * k, 6.0);
+                let held = coaxial(&spine, axis, foot, (over, 1e-5)).unwrap();
+                let plain = coaxial(&still, axis, foot, (over, 1e-5)).unwrap();
+                for i in 0..=16 {
+                    let t = f64::from(i) / 16.0;
+                    assert_eq!(held.point(t), plain.point(t), "station {i}");
+                }
+                let (off, _) = read(&held);
+                let (few, many) = (seen(&held, 16), seen(&held, 4000));
+                assert!(few < 1e-13 && many > 1e-7, "{few:e}, {many:e}");
+                assert!(off >= many && off <= 2.0 * many, "{off:e}, {many:e}");
+                offs.push(off);
+            }
+            // out by the radius, and along the axis alike
+            assert_eq!(offs[2] > 2.0 * offs[1], out, "{offs:?}");
+            assert_eq!(offs[1] > 1.5 * offs[0], out, "{offs:?}");
+            let (_, spent) = read(&spine);
+            let got = strayed(
+                &spine,
+                axis,
+                (over, tm),
+                &mut Budget::new(spent - 1),
+                &Stop::new(),
+            );
+            assert!(matches!(got, Err(TraceError::Exhausted(_))));
+            let stop = Stop::new();
+            stop.set();
+            let got = strayed(&spine, axis, (over, tm), &mut Budget::unlimited(), &stop);
+            assert!(matches!(got, Err(TraceError::Stopped)));
+        }
+    }
+
+    /// Row PF11237: the work of [`strayed`] on an arc in many spans is paid for by span, twice the
+    /// spans twice the work, and a short run late on it costs as much on the longer arc; a stop set
+    /// before the call is read before any point, and one set while the ends are read ends it there.
+    #[test]
+    fn the_stray_of_an_arc_in_many_spans_is_paid_for_and_stops() {
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let poles = vec![[1.5, 0.0, 7.0], [1.5, 1.5, 7.0], [0.0, 1.5, 7.0]];
+        let whole = NurbsCurve::<3>::new(kv, poles, Some(vec![1.0, s, 1.0])).unwrap();
+        let axis = (Point3::ORIGIN, Vec3::Z);
+        let cut = |n: u32| {
+            let mut c = whole.clone();
+            for k in 1..n {
+                c = c.insert_knot(f64::from(k) / f64::from(n), 1).unwrap();
+            }
+            Curve::Nurbs(Arc::new(c))
+        };
+        let spent = |c: &Curve, [lo, hi]: [f64; 2]| {
+            let over = Extent1d::new(lo, hi).unwrap();
+            let mut budget = Budget::unlimited();
+            let off = strayed(c, axis, (over, over.mid()), &mut budget, &Stop::new());
+            assert!(off.unwrap().unwrap() < 1e-12);
+            budget.used()
+        };
+        let (few, many) = (cut(256), cut(512));
+        // no piece is halved: its two ends (each shared) and its nine
+        assert_eq!(spent(&few, [0.0, 1.0]), 1 + 256 * 10);
+        assert_eq!(spent(&many, [0.0, 1.0]), 1 + 512 * 10);
+        let late = |n: f64| [1.0 - 4.5 / n, 1.0 - 2.5 / n];
+        assert_eq!(spent(&few, late(256.0)), 1 + 3 * 10);
+        assert_eq!(spent(&many, late(512.0)), 1 + 3 * 10);
+
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let (mut some, stop) = (Budget::unlimited(), Stop::new());
+        stop.set();
+        let got = strayed(&many, axis, (over, 0.5), &mut some, &stop);
+        assert!(matches!(got, Err(TraceError::Stopped)));
+        assert_eq!(some.used(), 0);
+        let (stop, mut read) = (Stop::new(), 0);
+        let ends = (0..512).inspect(|&k| {
+            if k == 7 {
+                stop.set();
+            }
+        });
+        let seen_at = |t: f64| {
+            read += 1;
+            t
+        };
+        let got = most_seen(ends.map(f64::from), seen_at, &mut some, &stop);
+        assert!(matches!(got, Err(TraceError::Stopped)));
+        assert_eq!((read, some.used()), (7, 8));
+    }
+
+    /// Row PF11237, t2's case (1370Q): two quarter turns of radius 1, their middle poles `a` and
+    /// `b` high, the rest flat. A quarter's hull is `H / sqrt 2` high, and `H s / (1 + s)` once halved
+    /// (`s = sqrt 1/2`). The last is read first: the lower one last, both are halved; the higher one
+    /// last, its middle's point lets the other's whole hull stand.
+    #[test]
+    fn the_stray_reads_its_pieces_from_the_last() {
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let high = 5e-6;
+        let off = |[a, b]: [f64; 2]| {
+            let knots = vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+            let poles = vec![
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, a],
+                [0.0, 1.0, 0.0],
+                [-1.0, 1.0, b],
+                [-1.0, 0.0, 0.0],
+            ];
+            let kv = KnotVector::new(2, knots).unwrap();
+            let c = NurbsCurve::<3>::new(kv, poles, Some(vec![1.0, s, 1.0, s, 1.0])).unwrap();
+            let c = Curve::Nurbs(Arc::new(c));
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            let axis = (Point3::ORIGIN, Vec3::Z);
+            strayed(
+                &c,
+                axis,
+                (over, 0.5),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let halved = high * s / (1.0 + s);
+        let whole = 0.8 * high * s;
+        for (heights, want) in [([high, 0.8 * high], halved), ([0.8 * high, high], whole)] {
+            let got = off(heights);
+            assert!(
+                (got - want).abs() < 1e-6 * want,
+                "{heights:?}: {got}, not {want}"
+            );
+        }
     }
 
     /// A foot on the edge out of a join is on the face; one a little more than the edge's

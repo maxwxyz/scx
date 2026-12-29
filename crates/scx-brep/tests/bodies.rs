@@ -13,7 +13,7 @@ use std::f64::consts::TAU;
 
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, Fin,
-    LoopRecord, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
+    FirstUses, LoopRecord, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_num::extent1d::Extent1d;
@@ -451,6 +451,50 @@ fn cylinder_walks_its_seam() {
     assert_eq!(rim.start().edges().count(), 2);
 }
 
+/// The first uses kept by face, edge and corner are the ones the walk finds, a seam's too, and a face
+/// read again costs nothing.
+#[test]
+fn first_uses_are_those_of_the_walk() {
+    let (body, _) = check_body(cylinder());
+    let mut first = FirstUses::default();
+    let mut paid = 0;
+    for face in body.faces() {
+        // a walk that ends at its last use tells nothing of the uses before it
+        for paid in 0..face.uses().count() {
+            let mut left = paid;
+            let pay = || {
+                left = left.checked_sub(1).ok_or(())?;
+                Ok(())
+            };
+            assert_eq!(first.read(face, pay), Err(()));
+            for u in face.uses() {
+                assert_eq!(first.uv_on_edge(face, u.edge().id(), 0.0), None);
+                assert_eq!(first.uv_at_corner(face, u.start().id()), None);
+            }
+        }
+        for _ in 0..2 {
+            let pay = || {
+                paid += 1;
+                Ok::<(), ()>(())
+            };
+            first.read(face, pay).unwrap();
+        }
+        for e in body.edges() {
+            let EdgeShape::Curve { interval, .. } = e.shape() else {
+                continue;
+            };
+            for t in [interval.min(), interval.mid()] {
+                let kept = first.uv_on_edge(face, e.id(), t);
+                assert_eq!(kept, face.uv_on_edge(e.id(), t));
+            }
+        }
+        for v in body.vertices() {
+            assert_eq!(first.uv_at_corner(face, v.id()), face.uv_at_corner(v.id()));
+        }
+    }
+    assert_eq!(paid, body.faces().flat_map(scx_brep::Face::uses).count());
+}
+
 #[test]
 fn a_rewritten_face_leaves_the_original_body_alone() {
     let (body, before) = check_body(block());
@@ -688,4 +732,59 @@ fn a_block_less_two_faces_is_a_sheet_of_the_other_four() {
     assert_eq!(ends.edges().len(), 8);
     assert_eq!(ends.shells().len(), 2);
     assert!(ends.regions().all(|r| !r.is_solid()));
+}
+
+#[test]
+fn shared_edges_and_share_an_edge_agree_across_block_and_cylinder() {
+    let (body, _) = check_body(block());
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 6);
+    for &a in &faces {
+        assert!(body.shared_edges(a, a).is_empty());
+        assert!(!body.share_an_edge(a, a));
+        let mut adjacent = 0usize;
+        for &b in &faces {
+            let ab = body.shared_edges(a, b);
+            let ba = body.shared_edges(b, a);
+            assert_eq!(ab, ba);
+            assert_eq!(body.share_an_edge(a, b), !ab.is_empty());
+            assert!(ab.windows(2).all(|w| w[0] < w[1]));
+            if !ab.is_empty() {
+                assert_eq!(ab.len(), 1);
+                adjacent += 1;
+            }
+        }
+        assert_eq!(adjacent, 4);
+    }
+
+    // Missing face id returns empty / false.
+    let dropped = faces[0];
+    let kept = faces[1];
+    let sheet = body
+        .without_faces(&[dropped], &Document::default())
+        .unwrap();
+    assert!(sheet.shared_edges(dropped, kept).is_empty());
+    assert!(sheet.shared_edges(kept, dropped).is_empty());
+    assert!(!sheet.share_an_edge(dropped, kept));
+    assert!(!sheet.share_an_edge(kept, dropped));
+
+    // Cylinder: wall with a seam edge does not count as sharing an edge with itself,
+    // shares one edge with each cap, and the two caps share none.
+    let (cyl, _) = check_body(cylinder());
+    let cfaces: Vec<FaceId> = cyl.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(cfaces.len(), 3);
+    let mut pairs = 0usize;
+    for &a in &cfaces {
+        assert!(cyl.shared_edges(a, a).is_empty());
+        assert!(!cyl.share_an_edge(a, a));
+        for &b in &cfaces {
+            let shared = cyl.shared_edges(a, b);
+            assert_eq!(cyl.share_an_edge(a, b), !shared.is_empty());
+            if a < b && !shared.is_empty() {
+                assert_eq!(shared.len(), 1);
+                pairs += 1;
+            }
+        }
+    }
+    assert_eq!(pairs, 2);
 }

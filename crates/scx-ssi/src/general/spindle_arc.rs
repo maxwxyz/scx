@@ -118,24 +118,25 @@ impl Side<'_> {
         Some(q)
     }
 
-    /// The knot values strictly inside the extent on `axis`.
-    fn lines(&self, axis: usize) -> Vec<f64> {
+    /// The knot lines strictly inside the extent on `axis`, lowest first, on whichever copies of a
+    /// closed net it lies ([`scx_nurbs_surface::NurbsSurface::knot_line_steps`]). `Err` of `at`, a
+    /// place of the arc, where they cannot be told. Each knot read is charged, one that is no line of
+    /// the extent too.
+    fn lines(&self, axis: usize, at: Point3, ask: &mut Ask<'_>) -> Result<Vec<f64>, Lost> {
         let Surface::Nurbs(n) = self.s else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let (at, lo, hi) = if axis == 0 {
+        let (way, lo, hi) = if axis == 0 {
             (ParamAxis::U, self.e.x_min(), self.e.x_max())
         } else {
             (ParamAxis::V, self.e.y_min(), self.e.y_max())
         };
-        let kv = n.knot_vector(at);
-        let d = kv.domain();
-        let (lo, hi) = (lo.max(d.min()), hi.min(d.max()));
-        kv.breakpoints_from(lo)
-            .take_while(|&(at, _)| at < hi)
-            .filter(|&(at, _)| at > lo)
-            .map(|(at, _)| at)
-            .collect()
+        let mut lines = Vec::new();
+        for step in n.knot_line_steps(way, lo, hi).ok_or(at)? {
+            pay(ask)?;
+            lines.extend(step.map(|l| l.at));
+        }
+        Ok(lines)
     }
 }
 
@@ -401,6 +402,12 @@ impl From<Point3> for Lost {
 /// The caller's limits.
 pub(super) type Ask<'b> = (&'b mut Budget, &'b Stop);
 
+/// Charges one unit of work and polls the stop.
+fn pay((budget, stop): &mut Ask<'_>) -> Result<(), Lost> {
+    budget.charge(1).map_err(|e| Lost::Limit(e.into()))?;
+    stop.check().map_err(|e| Lost::Limit(e.into()))
+}
+
 /// One written span: its control points and its bounds.
 struct Span {
     len: f64,
@@ -560,7 +567,7 @@ impl Writer<'_> {
         b: &Vertex,
         nodes: &[Option<Saddle>; 2],
         ask: &mut Ask<'_>,
-    ) -> Option<Span> {
+    ) -> Result<Option<Span>, SsiError> {
         let len = super::march::span_length(a.at.p, a.t, b.at.p, b.t);
         let h = len / 3.0;
         let c = [a.at.p, a.at.p + a.t * h, b.at.p - b.t * h, b.at.p];
@@ -581,15 +588,19 @@ impl Writer<'_> {
             }
             Some(out)
         };
-        let (n, f) = (held(n, self.net.e)?, held(f, self.field.e)?);
+        let (Some(n), Some(f)) = (held(n, self.net.e), held(f, self.field.e)) else {
+            return Ok(None);
+        };
         if !self.sampled {
             let err = self.proved(a, b, len, &c, [&n, &f], ask)?;
-            return Some(Span { len, c, n, f, err });
+            return Ok(err.map(|err| Span { len, c, n, f, err }));
         }
         let mut err = [0.0_f64; 3];
         for s in [0.0].into_iter().chain(STATIONS).chain([1.0]) {
             let x = cubic3(&c, s);
-            let (g, dg, p, uv) = self.slope(cubic2(&n, s))?;
+            let Some((g, dg, p, uv)) = self.slope(cubic2(&n, s)) else {
+                return Ok(None);
+            };
             let on = (p - x).length();
             let other = (self.field.s.point(cubic2(&f, s)) - x).length();
             let mut off = on + g.abs() / Self::steep(dg, uv);
@@ -601,7 +612,7 @@ impl Writer<'_> {
             }
             err = [err[0].max(off), err[1].max(on), err[2].max(other)];
         }
-        Some(Span { len, c, n, f, err })
+        Ok(Some(Span { len, c, n, f, err }))
     }
 
     /// The span's three bounds, proved (module docs); the first infinite for a strip span, `None`
@@ -614,7 +625,7 @@ impl Writer<'_> {
         c: &[Point3; 4],
         [n, f]: [&[Point2; 4]; 2],
         (budget, stop): &mut Ask<'_>,
-    ) -> Option<[f64; 3]> {
+    ) -> Result<Option<[f64; 3]>, SsiError> {
         // The velocities of the controls as written.
         let r = 3.0 / len;
         let [n0, n1, n2, n3] = *n;
@@ -629,12 +640,14 @@ impl Writer<'_> {
             self.tol,
             budget,
             stop,
-        );
-        let [on, other] = super::march::span_residuals(&mut m, ends, &[*n, *f])?;
+        )?;
+        let Some([on, other]) = super::march::span_residuals(&mut m, ends, &[*n, *f]) else {
+            return Ok(None);
+        };
         let to = self
             .to_zero(c, on)
-            .or_else(|| self.open(a, b).then_some(f64::INFINITY))?;
-        Some([to, on, other])
+            .or_else(|| self.open(a, b).then_some(f64::INFINITY));
+        Ok(to.map(|to| [to, on, other]))
     }
 
     /// A proved bound of the distance from every point of the cubic `c`, which lies within `on`
@@ -857,10 +870,12 @@ impl Writer<'_> {
         let z = if closed { a } else { end(last, t1)? };
         // The crossings of the interior knot lines, in order.
         let mut stops = vec![(0, a)];
-        let lines: Vec<(bool, usize, Vec<f64>)> = [(false, self.net), (true, self.field)]
-            .into_iter()
-            .flat_map(|(f, s)| [0, 1].map(|axis| (f, axis, s.lines(axis))))
-            .collect();
+        let mut lines: Vec<(bool, usize, Vec<f64>)> = Vec::new();
+        for (f, s) in [(false, self.net), (true, self.field)] {
+            for axis in 0..2 {
+                lines.push((f, axis, s.lines(axis, first, ask)?));
+            }
+        }
         for (i, w) in pts.windows(2).enumerate() {
             let [p, r] = w else { continue };
             if !(clear(p) || i == 0 || clear(r) || i + 1 == last) {
@@ -870,10 +885,10 @@ impl Writer<'_> {
             for (f, axis, at) in &lines {
                 let of = |v: &Seat| comp(if *f { v.q } else { v.uv }, *axis);
                 let (x, y) = (of(p), of(r));
-                for &at in at {
-                    if (x < at) == (y < at) {
-                        continue;
-                    }
+                // The lines the chord runs over, the end it comes to counted with it.
+                let upto = |t: f64| at.partition_point(|l| *l <= t);
+                for &at in at.get(upto(x.min(y))..upto(x.max(y))).unwrap_or_default() {
+                    pay(ask)?;
                     let s = (at - x) / (y - x);
                     let from = Seat {
                         uv: p.uv + (r.uv - p.uv) * s,
@@ -910,9 +925,8 @@ impl Writer<'_> {
             let &[(i, a), (j, b)] = w else { continue };
             let mut todo = vec![(i, a, j, b, 0_u32)];
             while let Some((i, a, j, b, depth)) = todo.pop() {
-                ask.0.charge(1).map_err(|e| Lost::Limit(e.into()))?;
-                ask.1.check().map_err(|e| Lost::Limit(e.into()))?;
-                let made = self.span(&a, &b, &nodes, ask);
+                pay(ask)?;
+                let made = self.span(&a, &b, &nodes, ask).map_err(Lost::Limit)?;
                 // The chain between runs beside the span: its middle vertex is by it.
                 let mid = (i + j) / 2;
                 let own = mid > i && mid < j && inner(mid);
@@ -1046,8 +1060,53 @@ impl Writer<'_> {
                 walls: (!walls.is_empty()).then(|| walls.into()),
                 read: None,
                 displaced: false,
+                at_cut: false,
                 stretch: None,
             },
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_num::frame::Frame;
+    use scx_surface::{SpindlePart, TorusPart};
+
+    use super::*;
+
+    /// The knots of every copy a box meets are paid for as they are read, one that is no line of the
+    /// box too, and the caller's limit or stop is the answer where it is met among them.
+    #[test]
+    fn the_knots_of_many_copies_are_paid_for() {
+        let mm = Length::from_mm;
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let p = SpindlePart::new(&f, mm(91.0 / 6.0), mm(109.0 / 6.0), TorusPart::Lemon).unwrap();
+        let s = Surface::Nurbs(Arc::new(p.to_nurbs().unwrap()));
+        let d = p.over();
+        let turns = |n: f64| {
+            let (u, v) = (d.x_min(), d.x_length());
+            Extent2d::from_bounds(u, d.y_min(), u + n * v, d.y_max()).unwrap()
+        };
+        let read = |n: f64, most: u64, stop: &Stop| {
+            let mut budget = Budget::new(most);
+            let e = turns(n);
+            let side = Side { s: &s, e: &e };
+            let lines = side.lines(0, Point3::ORIGIN, &mut (&mut budget, stop));
+            (lines, budget.used())
+        };
+        let go = Stop::new();
+        let (own, _) = read(1.0, 1 << 20, &go);
+        let own = own.ok().unwrap().len();
+        let (all, used) = read(1000.0, 1 << 20, &go);
+        let all = all.ok().unwrap();
+        // Each copy's own lines, and the 999 places one copy meets the next.
+        assert_eq!(all.len(), 1000 * own + 999);
+        assert!(all.is_sorted() && used > all.len() as u64, "{used}");
+        let (cut, _) = read(1000.0, 100, &go);
+        assert!(matches!(cut, Err(Lost::Limit(SsiError::Budget(_)))));
+        go.set();
+        let (stopped, _) = read(1000.0, 1 << 20, &go);
+        assert!(matches!(stopped, Err(Lost::Limit(SsiError::Stopped))));
     }
 }

@@ -53,25 +53,25 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 
-use crate::{Definition, SpindleView, StandIn, Surface};
+use crate::{SpindleView, StandIn, Surface};
 
 pub use arc_length::{ArcLengthMap, LAW_RUN_ON, Unmapped};
 pub use close::TangentClose;
-pub use exact::{ExactRound, SpindleRound, Still, linear, sections_exact};
+pub use exact::{ExactRound, SectionMotion, SpindleRound, Still, linear, sections_exact};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub(crate) use net::Ser;
 pub use net::rim::{Rim, RimError, RimOff, rim};
 pub use net::{
     BALLS_FOLD_BASIS, BlendNet, DefinitionJet, ExtrusionRound, Folding, Leader, NetError, NetFit,
-    NetParts, PartsCause, SpanBound, SpanClaim, SpanProof, Undecided,
+    NetParts, PartsCause, SectionWall, SpanBound, SpanClaim, SpanProof, Undecided,
 };
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
     CapCircle, Contact, ExtensionClip, ExtensionLimit, GreatArc, JointContact, JointEnd,
-    KnotCrossing, KnotLine, LuneClip, LuneClipError, LuneSide, Narrowing, NetJoint, RailError,
-    RailJoint, RailKnot, RailSpan, RailSweep, SURFACE_EXTENSION, SpanEnd, StationSides, ValleyLune,
-    move_lifted, rail_curve, rail_curve_closed, span_lifted,
+    KnotCrossing, KnotLine, LuneClip, LuneClipError, LuneSide, Narrowing, NetJoint, Past,
+    RailError, RailJoint, RailKnot, RailSpan, RailSweep, SURFACE_EXTENSION, SpanEnd, StationSides,
+    ValleyLune, move_lifted, rail_curve, rail_curve_closed, span_lifted,
 };
 pub(crate) use section::order_of;
 pub(crate) use section::{GAUSS_NODES, GAUSS_WEIGHTS};
@@ -86,6 +86,7 @@ mod lead;
 mod narrow;
 mod net;
 mod offset;
+mod other_way;
 mod rail;
 mod section;
 pub(crate) use section::tay;
@@ -93,9 +94,10 @@ pub mod spine;
 mod station;
 #[cfg(test)]
 mod tests;
+mod walk;
 
 pub use section::{SectionCurve, SectionMemo};
-pub use spine::{JoinError, Piece, Spine};
+pub use spine::{JoinError, Piece, Spine, takes_a_fold};
 
 /// Which side of a support's surface the ball lies on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -257,16 +259,20 @@ impl Support {
     /// [`Revolution::spindle`]: crate::Revolution::spindle
     #[must_use]
     pub fn on_spindle(mut self) -> Self {
-        self.spindle = match self.surface() {
-            Surface::Procedural(p) => match p.definition() {
-                Definition::Revolution(r) => r
-                    .spindle()
-                    .filter(|v| v.generator_part().is_some())
-                    .map(Arc::new),
-                _ => None,
-            },
-            _ => None,
-        };
+        self.spindle = SpindleView::of(self.surface()).map(Arc::new);
+        self
+    }
+
+    /// The same support, on the net of the round `face`, read as the spindle torus that round is a
+    /// band of ([`SpindleView::of`], row `PF11237`): a support on an earlier round is that round's net,
+    /// the same points at the same `uv`, which says no more of what it is.
+    ///
+    /// `face` must be the surface of the very face whose net this support is, its parameters the net's.
+    /// That is not checked: with another surface the support would be read as a torus it does not lie
+    /// on.
+    #[must_use]
+    pub fn on_spindle_of(mut self, face: &Surface) -> Self {
+        self.spindle = SpindleView::of(face).map(Arc::new);
         self
     }
 
@@ -334,6 +340,16 @@ impl Support {
     pub fn of_blend_net(mut self) -> Self {
         self.blend_net = true;
         self
+    }
+
+    /// The same support held on `surface`: its own, run on over a larger domain, so its rail and
+    /// all it is marked with stand as they are.
+    #[must_use]
+    pub fn on_surface(self, surface: Arc<Surface>) -> Self {
+        Self {
+            surface: corrected::Held::new(surface),
+            ..self
+        }
     }
 
     /// Whether the surface is marked as a blend's own net ([`Support::of_blend_net`]).
@@ -531,6 +547,21 @@ pub enum Size {
     /// the section the offsets that would hold these feet can fold or change sign, so the
     /// feet are solved alone. Only a [`Section::Chord`] takes it.
     Chords([Length; 2]),
+    /// A chamfer's distance and angle, held at every station (row `PF9077`): the foot on support
+    /// `on` stands `distance` from the spine's point along its face's section, as a foot of
+    /// [`Size::Chords`] does, and the chord leaves it at `angle` (radians) to that section's
+    /// tangent there, from the side of the edge. The other foot is where the chord meets the
+    /// other support. Between planes of wedge `w` it stands `d sin a / sin(w + a)` from the edge.
+    /// The supports' sides are the wedge's: the angle opens towards them. Only a
+    /// [`Section::Chord`] takes it.
+    Angled {
+        /// The distance along support `on`.
+        distance: Length,
+        /// The chord's angle to that support's section at its foot, in `(0, pi)`.
+        angle: f64,
+        /// The support the distance is along and the angle is to: 0 or 1.
+        on: usize,
+    },
 }
 
 impl Size {
@@ -540,7 +571,7 @@ impl Size {
     #[must_use]
     pub fn length(&self) -> Length {
         match *self {
-            Self::Constant(l) | Self::ChordWidth(l) => l,
+            Self::Constant(l) | Self::ChordWidth(l) | Self::Angled { distance: l, .. } => l,
             Self::Offsets([a, b]) | Self::Setbacks([a, b]) | Self::Chords([a, b]) => {
                 if a.mm() >= b.mm() { a } else { b }
             }
@@ -561,10 +592,17 @@ impl Size {
     #[must_use]
     pub fn lengths(&self) -> [Length; 2] {
         match *self {
-            Self::Constant(l) | Self::ChordWidth(l) => [l, l],
+            Self::Constant(l) | Self::ChordWidth(l) | Self::Angled { distance: l, .. } => [l, l],
             Self::Offsets(o) | Self::Setbacks(o) | Self::Chords(o) => o,
             Self::Law(ref law) => [Length::from_mm(law.largest()); 2],
         }
+    }
+
+    /// Whether the size is a chamfer's held from the edge at every station: its two distances
+    /// ([`Size::Chords`]) or its distance and angle ([`Size::Angled`]).
+    #[must_use]
+    pub const fn from_edge(&self) -> bool {
+        matches!(self, Self::Chords(_) | Self::Angled { .. })
     }
 }
 
@@ -676,6 +714,8 @@ pub struct Blend {
     narrows: [bool; 2],
     /// Which way each section leaves the edge into its face ([`Blend::opening`]).
     opens: Opens,
+    /// Whether its net keeps every crease its spine gives it ([`Blend::keeping_creases`]).
+    creases: KeepCreases,
     /// Where a support was cut to one piece at a knot line ([`Blend::piece`]), the supports
     /// before the first cut and each line cut since: a cut end is no end of the surface, so a
     /// march whose step turns back across one goes on on the whole supports
@@ -702,6 +742,25 @@ impl fmt::Debug for Opens {
 }
 
 impl PartialEq for Opens {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Whether a held chamfer's net keeps the creases its spine's knots give it
+/// ([`Blend::keeping_creases`]). As [`Opens`], what the caller hands the net's build and not part of the
+/// definition: a blend read back has none, and equals the one it was stored from.
+#[derive(Clone, Copy, Default)]
+struct KeepCreases(bool);
+
+/// The same text for every one, as every one is equal: no part of the definition.
+impl fmt::Debug for KeepCreases {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeepCreases")
+    }
+}
+
+impl PartialEq for KeepCreases {
     fn eq(&self, _: &Self) -> bool {
         true
     }
@@ -769,6 +828,11 @@ impl Blend {
                 return Err(BlendError::SizeNotPositive { size: l });
             }
         }
+        if let Size::Angled { angle, on, .. } = size
+            && !(angle > 0.0 && angle < core::f64::consts::PI && on < 2)
+        {
+            return Err(BlendError::AngleOutOfRange { angle, on });
+        }
         let larger_positive = size.length().mm() > 0.0;
         if signed && !larger_positive {
             return Err(BlendError::SizeNotPositive {
@@ -780,7 +844,7 @@ impl Blend {
         // chord alone (the pin builds the conic only where the wedge is the same all along)
         let takes = match size {
             Size::Offsets(_) => matches!(section, Section::Chord | Section::Conic(_)),
-            Size::Setbacks(_) | Size::Chords(_) => section == Section::Chord,
+            Size::Setbacks(_) | Size::Chords(_) | Size::Angled { .. } => section == Section::Chord,
             _ => true,
         };
         if !takes {
@@ -807,6 +871,7 @@ impl Blend {
             section,
             narrows: [false; 2],
             opens: Opens::default(),
+            creases: KeepCreases::default(),
             uncut: None,
         };
         // one wall for every proof of this blend (row PF6407): the corrected one where a varying
@@ -849,9 +914,13 @@ impl Blend {
     /// whole distances at every station (rulings D59 and D70), and one too large for its wedge
     /// is refused ([`Blend::chord_crosses`]), never narrowed. The caller reads the ends off
     /// the faces before it traces anything, never off a distance that did not fit.
+    ///
+    /// Only [`Size::Chords`] narrows. A distance and angle ([`Size::Angled`]) is held throughout,
+    /// and it and every other size name no end here, whatever `ends` says.
     #[must_use]
     pub const fn narrowing_to(mut self, ends: [bool; 2]) -> Self {
-        self.narrows = ends;
+        let narrows = matches!(self.size, Size::Chords(_));
+        self.narrows = [narrows && ends[0], narrows && ends[1]];
         self
     }
 
@@ -872,7 +941,7 @@ impl Blend {
     /// all along, so one reading holds over the edge. A blend of any other size is as it was.
     #[must_use]
     pub fn opening(mut self, t: f64, into: [Vec3; 2], normals: [Vec3; 2], over: [f64; 2]) -> Self {
-        if !matches!(self.size, Size::Chords(_)) {
+        if !self.size.from_edge() {
             return self;
         }
         let d = station::heading_at(&self, t);
@@ -888,21 +957,61 @@ impl Blend {
         self
     }
 
-    /// This blend narrowing at the ends `other` does ([`Blend::narrowing_to`]) and opening as it
-    /// does ([`Blend::opening`]), `other` the blend of the same edge it was made from. A support
-    /// now on another face, with no lead over the edge's own, has its way unknown: that face's
-    /// normal may be turned the other way.
+    /// This blend with a net that keeps the crease at every knot of its spine, where a chamfer
+    /// held from its edge would bend over a small one (row `PF7141`), in every net built of it
+    /// and every edit of one. For the two chamfers of a closing groove on a host, which are parts
+    /// to be united: where they cross nearly along one plane, the crossing is certified face by
+    /// face, and not over one face of the whole turn (row `PF6109`).
     #[must_use]
-    pub fn narrowing_as(mut self, other: &Self) -> Self {
-        self.narrows = other.narrows;
-        self.opens = other.opens;
-        let pairs = self.supports.iter().zip(&other.supports);
-        for (way, (s, o)) in self.opens.into.iter_mut().zip(pairs) {
+    pub const fn keeping_creases(mut self) -> Self {
+        self.creases = KeepCreases(true);
+        self
+    }
+
+    /// Whether [`Blend::keeping_creases`] was asked.
+    #[must_use]
+    pub const fn keeps_creases(&self) -> bool {
+        self.creases.0
+    }
+
+    /// This blend narrowing at the ends `other` does ([`Blend::narrowing_to`]), opening as it
+    /// does ([`Blend::opening`]) and keeping creases as it does ([`Blend::keeping_creases`]), `other`
+    /// the blend of the same edge it was made from. A support now on another face, with no lead over
+    /// the edge's own, has its way unknown: that face's normal may be turned the other way.
+    #[must_use]
+    pub fn narrowing_as(self, other: &Self) -> Self {
+        let mut out = self.narrowing_to(other.narrows);
+        out.opens = other.opens;
+        out.creases = other.creases;
+        let pairs = out.supports.iter().zip(&other.supports);
+        for (way, (s, o)) in out.opens.into.iter_mut().zip(pairs) {
             if s.leads().is_empty() && !core::ptr::eq(s.surface(), o.surface()) {
                 *way = None;
             }
         }
-        self
+        out
+    }
+
+    /// The step into the run from `t`, where an end this blend narrows into
+    /// ([`Blend::narrowing_to`]) is nearer to `t` than `step`: signed, away from the nearer such
+    /// end, at most `step`, and at most 0.4 of the way to the other end, so that `t` moved by it once
+    /// and twice is inside the run, short of that end too. `None` where no such end is near, where `t` is not strictly inside
+    /// the run, or where the edge's own range is not known ([`Blend::opening`] gives it; one of no
+    /// width is none).
+    fn step_off_narrow_end(&self, t: f64, step: f64) -> Option<f64> {
+        let [lo, hi] = self.opens.over;
+        if !(lo < t && t < hi) {
+            return None;
+        }
+        let near = |e: f64, narrows: bool| narrows && (t - e).abs() < step;
+        let up = match (near(lo, self.narrows[0]), near(hi, self.narrows[1])) {
+            (true, true) => t - lo <= hi - t,
+            (true, false) => true,
+            (false, true) => false,
+            (false, false) => return None,
+        };
+        let far = if up { hi } else { lo };
+        Some((0.4 * (far - t)).clamp(-step, step))
     }
 
     /// The way each section runs into its face at the spine's parameter `t`
@@ -920,7 +1029,8 @@ impl Blend {
     /// at `t`, its feet at `uv`; `None` for any other size, or where a section does not read.
     #[must_use]
     pub fn held_lengths_at(&self, t: f64, uv: [Point2; 2]) -> Option<[f64; 2]> {
-        matches!(self.size, Size::Chords(_))
+        self.size
+            .from_edge()
             .then(|| station::lengths_at(self, t, uv))
             .flatten()
     }
@@ -1033,7 +1143,7 @@ impl Blend {
     #[must_use]
     pub fn held_along(&self) -> bool {
         let plane = |s: &Surface| matches!(s, Surface::Plane(_));
-        matches!(self.size, Size::Chords(_))
+        self.size.from_edge()
             && self
                 .supports
                 .iter()
@@ -1274,6 +1384,13 @@ pub enum BlendError {
         /// The length given.
         size: Length,
     },
+    /// A [`Size::Angled`] whose angle is not between 0 and pi, or whose support is not 0 or 1.
+    AngleOutOfRange {
+        /// The angle given, radians.
+        angle: f64,
+        /// The support given.
+        on: usize,
+    },
     /// [`Size::Offsets`] was asked with a section other than [`Section::Chord`] or
     /// [`Section::Conic`], or [`Size::Setbacks`] with one other than [`Section::Chord`].
     OffsetsNeedChord {
@@ -1313,6 +1430,7 @@ impl BlendError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::SizeNotPositive { .. }
+            | Self::AngleOutOfRange { .. }
             | Self::OffsetsNeedChord { .. }
             | Self::BallsFold { .. }
             | Self::FoldUndecided { .. }
@@ -1326,6 +1444,7 @@ impl BlendError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::SizeNotPositive { .. } => "blend_size_not_positive",
+            Self::AngleOutOfRange { .. } => "blend_angle_out_of_range",
             Self::OffsetsNeedChord { .. } => "blend_offsets_need_chord",
             Self::RollingBallLaw => "blend_rolling_ball_law",
             Self::BallsFold { .. } => "blend_balls_fold",
@@ -1343,6 +1462,13 @@ impl fmt::Display for BlendError {
                     f,
                     "the blend's size {} mm is not finite and above zero",
                     size.mm()
+                )
+            }
+            Self::AngleOutOfRange { angle, on } => {
+                write!(
+                    f,
+                    "a chamfer's angle of {angle} radians to support {on} is not between 0 and pi \
+                     on support 0 or 1"
                 )
             }
             Self::OffsetsNeedChord { section } => {

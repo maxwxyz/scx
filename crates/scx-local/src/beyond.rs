@@ -8,7 +8,7 @@
 use scx_brep::{Brep, FaceId, FaceSide};
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::{Axis, Vec3};
+use scx_num::vector3d::{Axis, Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::Implicit;
 use scx_ssi::general::axial::{self, Axial};
@@ -195,4 +195,96 @@ pub fn outward_normal(body: &Brep, f: FaceId) -> Option<(Vec3, Vec3)> {
     let s = face.surface();
     let n = s.normal(uv, [Approach::Above, Approach::Above])?;
     Some((s.point(uv).to_vec(), n.as_vec() * out))
+}
+
+/// Whether a flat with straight edges on `corners` is shown to lie in the material once the
+/// face `support` is carried on over it, to the resolution (rows `PF9798`, `PF9761`): what a
+/// closure over the flat has to show of each face it carries on before the flat may go with a
+/// deleted one. `None` for a support that is neither plane nor cylinder, or has no outward side.
+///
+/// Behind a plane, and inside a cylinder with its material inside, the material is convex, so
+/// the whole flat is where its corners are. Outside a hollow cylinder it is not: there the
+/// corners must be past the plane that touches the cylinder on the side of `tip`, the flat's
+/// corner on the support.
+///
+/// The distances are taken from the stored origin and axis and enclosed, as a rounded one can
+/// read as within the zone from just past it. One the enclosure leaves open is not shown:
+/// `Some(false)`.
+#[must_use]
+pub fn covers(body: &Brep, support: FaceId, corners: &[Point3], tip: Point3) -> Option<bool> {
+    let exact: Vec<(Point3, f64)> = corners.iter().map(|&p| (p, 0.0)).collect();
+    covers_hull(body, support, &exact, tip)
+}
+
+/// Whether `x` is positive, where its sign is shown.
+fn sign(x: Ivl) -> Option<bool> {
+    (x.lo > 0.0 || x.hi < 0.0).then_some(x.lo > 0.0)
+}
+
+/// `p`, off by at most `by` along each axis, from `o`.
+fn from(o: Point3, p: Point3, by: f64) -> Vec3<Ivl> {
+    let off = |p: f64, o: f64| Ivl::difference(p, o) + Ivl::new(-by, by);
+    Vec3::new(off(p.x, o.x), off(p.y, o.y), off(p.z, o.z))
+}
+
+/// Whether the material behind the face `support`, carried on, is convex: behind a plane, and
+/// inside a cylinder with its material inside. `None` as in [`covers`].
+pub(crate) fn convex_behind(body: &Brep, support: FaceId) -> Option<bool> {
+    let (on, out) = outward_normal(body, support)?;
+    let out = out.map(Ivl::from);
+    match body.face(support)?.surface() {
+        Surface::Plane(p) => sign(p.frame().z().as_vec().map(Ivl::from).dot(out)).map(|_| true),
+        Surface::Cylinder(c) => {
+            let axis = c.frame().z().as_vec().map(Ivl::from);
+            let arm = from(c.frame().origin(), on.to_point(), 0.0).cross(axis);
+            sign(arm.dot(out.cross(axis)))
+        }
+        _ => None,
+    }
+}
+
+/// [`covers`] for the hull of `points`, each off by at most the length beside it along each
+/// axis.
+pub(crate) fn covers_hull(
+    body: &Brep,
+    support: FaceId,
+    points: &[(Point3, f64)],
+    tip: Point3,
+) -> Option<bool> {
+    let zone = Ivl::from(body.resolution().zone().mm());
+    let convex = convex_behind(body, support)?;
+    match body.face(support)?.surface() {
+        Surface::Plane(p) => {
+            let (o, n) = (p.frame().origin(), p.frame().z().as_vec().map(Ivl::from));
+            let outward = sign(n.dot(outward_normal(body, support)?.1.map(Ivl::from)))?;
+            let most = zone * n.norm();
+            Some(points.iter().all(|&(v, by)| {
+                let height = from(o, v, by).dot(n);
+                let height = if outward { height } else { -height };
+                height.hi <= most.lo
+            }))
+        }
+        Surface::Cylinder(c) => {
+            let (o, axis) = (c.frame().origin(), c.frame().z().as_vec().map(Ivl::from));
+            // at a right angle to the axis, as long as `p` is far from it times the axis' length
+            let arm = |p: Point3, by: f64| from(o, p, by).cross(axis);
+            let r = Ivl::from(c.radius().mm());
+            if convex {
+                let most = (r + zone) * axis.norm();
+                return Some(
+                    points
+                        .iter()
+                        .all(|&(v, by)| arm(v, by).norm().hi <= most.lo),
+                );
+            }
+            let side = arm(tip, 0.0);
+            let least = (r - zone) * axis.norm() * side.norm();
+            Some(
+                points
+                    .iter()
+                    .all(|&(v, by)| arm(v, by).dot(side).lo >= least.hi),
+            )
+        }
+        _ => None,
+    }
 }

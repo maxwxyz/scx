@@ -217,7 +217,9 @@ fn a_cube_s_rounds_are_named() {
             "sphere",
             8000.0 - ball,
         ),
-        ("asked", [3.0; 3], &setback, S::Setback, nets, 7_883.222_709),
+        // the set-back patches are of degree 9 (row PF8801); at the least degree certified, the
+        // pin's rule, 7883.222709 here and 7878.156607 for "2 3 4"
+        ("asked", [3.0; 3], &setback, S::Setback, nets, 7_883.183_215),
         (
             "2 2 5",
             [2.0, 2.0, 5.0],
@@ -232,7 +234,7 @@ fn a_cube_s_rounds_are_named() {
             &auto,
             S::UnequalPatch,
             nets,
-            7_878.156_607,
+            7_878.109_629,
         ),
         (
             "2 2 3",
@@ -452,15 +454,16 @@ fn a_bridge_and_a_curved_rim_s_passes_are_named() {
 
 /// Two rounds of 4 at a corner of a plate 3 thick, wider than its side faces: cut with whole
 /// solids, so no step makes the corner. It is stated all the same, as another, with no faces. At
-/// height `u` over the balls' centres each round takes `4 - sqrt(16 - u^2)` off its side, over
-/// `u` from 1 to 4.
+/// height `u` over the balls' centres each round takes `sqrt(15) - sqrt(16 - u^2)` off its side, over
+/// `u` from 1 to 4: each keeps its side's far edge (PF7336).
 #[test]
 fn a_corner_cut_with_whole_solids_is_named_another() {
     let b = block([0.0; 3], [20.0, 20.0, 3.0]);
     let asks = rounds(&b, &[([10.0, 20.0, 3.0], 4.0), ([20.0, 10.0, 3.0], 4.0)]);
     let got = run(&b, &asks, &BlendOptions::default()).unwrap();
     let j = 4.0 * PI - 0.5 * 15.0_f64.sqrt() - 8.0 * fmath::asin(0.25);
-    let (g, g2) = (12.0 - j, 96.0 - 8.0 * j - 21.0);
+    let a = 15.0_f64.sqrt();
+    let (g, g2) = (3.0 * a - j, 72.0 - 2.0 * a * j);
     let other = [([20.0, 20.0, 3.0], CornerShape::Other, "")];
     names("plate", &b, &got, &other, 0.0, 1200.0 - 40.0 * g + g2);
 }

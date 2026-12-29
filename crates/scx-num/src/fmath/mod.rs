@@ -13,17 +13,18 @@
 //! Every function is correctly rounded (round to nearest, ties to even; for `erfc` and
 //! `ln_gamma` at every input known, by a search and not by a proof, see Accuracy), by Ziv's
 //! strategy: the double-double result carries a proven error bound, and a rounding test
-//! (`dd::round_or` and its scaled forms) keeps it only when every value within the bound
-//! rounds to the same double. Otherwise a slower path decides: for `sin`, `cos`, `tan`,
-//! the inverse trigonometric functions and `cbrt` first a tighter double-double, then
+//! (`dd::round_if` and its scaled form) keeps it only when every value within the bound
+//! rounds to the same double. Otherwise a slower path decides: for `sin`, `cos`, `tan` and
+//! the inverse trigonometric functions first a tighter double-double, then
 //! multi-precision evaluation (`accurate`, on `big`'s fixed-point numbers, again with a
 //! bound and a test, at rising precision), which also detects the exact results and
-//! the halfway points (`hypot`, `cbrt`, `powf`, `powi`) and rounds those exactly. On the
+//! the halfway points (`powf`, `powi`) and rounds those exactly. On the
 //! inputs below the multi-precision path ran for under 0.04% of calls, the tighter
 //! double-double for under 2%.
-//! `cos`, `acos` and `cbrt` keep a plain-double fast path ahead of the double-double,
-//! tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
+//! `cos`, `asin`, `acos`, `atan` and `atan2` keep a plain-double fast path ahead of the
+//! double-double, tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
 //! and each bound's proof.
+//! `cbrt` and `hypot` have one fast root. After it, an exact search (`exact_root`) decides.
 //!
 //! Depends on nothing in the crate but [`crate::eft`], so the two can move to a crate of
 //! their own.
@@ -97,6 +98,12 @@
 //! 294 to 305, `sinh` 215 to 238, `cosh` 199 to 216, `tanh` 224 to 244, `cbrt` 123 to
 //! 114, `hypot` 188 to 179, `powf` 444 to 466, `powi` 351 to 368.
 //!
+//! `exp` has had a fast path of its own since. MEASURED 2026-12-26, off the repository, on a
+//! Ryzen 9 3900X, one core pinned, 4,096 random inputs in `[-10, 10]`, before and after:
+//! independent calls 18.7 to 11.8 ns and dependent calls 32.4 to 17.7 ns on the default x86-64
+//! target, 27.1 to 15.1 ns and 37.0 to 21.9 ns on `wasm32-wasip1`. No call takes more than
+//! about 10 us on x86-64 and 33 us on wasm32 (research note 70, section 4.1).
+//!
 //! The default x86-64 target has no fused multiply-add instruction, so every
 //! [`crate::eft::two_prod`] is a call to a library `fma`: on `x86_64-unknown-linux-gnu`,
 //! `compiler_builtins`' own, which picks a hardware or software path at run time (each
@@ -111,16 +118,24 @@
 //! [`f64::NAN`], whatever NaN came in.
 
 mod accurate;
+mod angle;
+// Generated, as `tables`.
+#[rustfmt::skip]
+mod atan_table;
 mod big;
 pub(crate) mod dd;
 mod degrees;
 mod erf;
+mod exact_root;
 mod exp;
 #[cfg(test)]
 mod fast_check;
 mod gamma;
 mod hyper;
+mod hyper_fast;
+mod hyper_inverse;
 mod inverse;
+mod ln_table;
 mod log;
 mod pow;
 mod root;
@@ -128,6 +143,10 @@ mod root;
 #[rustfmt::skip]
 mod tables;
 mod trig;
+mod wave;
+#[rustfmt::skip]
+mod wave_table;
+mod whole_power;
 
 /// `e^x`.
 #[inline]
@@ -140,7 +159,7 @@ pub fn exp(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn exp_m1(x: f64) -> f64 {
-    hyper::exp_m1(x)
+    hyper_fast::exp_m1(x)
 }
 
 /// `2^x`.
@@ -218,21 +237,21 @@ pub fn log10(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn sin(x: f64) -> f64 {
-    trig::sin(x)
+    wave::sin(x)
 }
 
 /// The cosine, of any finite argument (reduced exactly).
 #[inline]
 #[must_use]
 pub fn cos(x: f64) -> f64 {
-    trig::cos(x)
+    wave::cos(x)
 }
 
 /// `(sin x, cos x)`, sharing one reduction.
 #[inline]
 #[must_use]
 pub fn sin_cos(x: f64) -> (f64, f64) {
-    trig::sin_cos(x)
+    wave::sin_cos(x)
 }
 
 /// `(sin x, cos x)` of a finite `x`, each as three doubles whose exact sum is within `2^-150` of
@@ -253,105 +272,105 @@ pub fn sin_cos_terms(x: f64) -> ([f64; 3], [f64; 3]) {
 #[inline]
 #[must_use]
 pub fn sind(x: f64) -> f64 {
-    degrees::sind(x)
+    wave::sind(x)
 }
 
 /// The cosine of an angle in degrees, exact at every multiple of 90.
 #[inline]
 #[must_use]
 pub fn cosd(x: f64) -> f64 {
-    degrees::cosd(x)
+    wave::cosd(x)
 }
 
 /// `(sind(x), cosd(x))`, sharing one reduction.
 #[inline]
 #[must_use]
 pub fn sincosd(x: f64) -> (f64, f64) {
-    degrees::sincosd(x)
+    wave::sincosd(x)
 }
 
 /// The tangent.
 #[inline]
 #[must_use]
 pub fn tan(x: f64) -> f64 {
-    trig::tan(x)
+    wave::tan(x)
 }
 
 /// The arcsine, in `[-pi/2, pi/2]`; NaN outside `[-1, 1]`.
 #[inline]
 #[must_use]
 pub fn asin(x: f64) -> f64 {
-    inverse::asin(x)
+    angle::asin(x)
 }
 
 /// The arccosine, in `[0, pi]`; NaN outside `[-1, 1]`.
 #[inline]
 #[must_use]
 pub fn acos(x: f64) -> f64 {
-    inverse::acos(x)
+    angle::acos(x)
 }
 
 /// The arctangent, in `[-pi/2, pi/2]`.
 #[inline]
 #[must_use]
 pub fn atan(x: f64) -> f64 {
-    inverse::atan(x)
+    angle::atan(x)
 }
 
 /// The angle of the point `(x, y)`, in `[-pi, pi]`.
 #[inline]
 #[must_use]
 pub fn atan2(y: f64, x: f64) -> f64 {
-    inverse::atan2(y, x)
+    angle::atan2(y, x)
 }
 
 /// The hyperbolic sine.
 #[inline]
 #[must_use]
 pub fn sinh(x: f64) -> f64 {
-    hyper::sinh(x)
+    hyper_fast::sinh(x)
 }
 
 /// The hyperbolic cosine.
 #[inline]
 #[must_use]
 pub fn cosh(x: f64) -> f64 {
-    hyper::cosh(x)
+    hyper_fast::cosh(x)
 }
 
 /// `(sinh(x), cosh(x))`, the bits of [`sinh`] and [`cosh`], for less than the cost of both.
 #[inline]
 #[must_use]
 pub fn sinh_cosh(x: f64) -> (f64, f64) {
-    hyper::sinh_cosh(x)
+    hyper_fast::sinh_cosh(x)
 }
 
 /// The hyperbolic tangent.
 #[inline]
 #[must_use]
 pub fn tanh(x: f64) -> f64 {
-    hyper::tanh(x)
+    hyper_fast::tanh(x)
 }
 
 /// The inverse hyperbolic sine.
 #[inline]
 #[must_use]
 pub fn asinh(x: f64) -> f64 {
-    hyper::asinh(x)
+    hyper_inverse::asinh(x)
 }
 
 /// The inverse hyperbolic cosine (NaN below 1).
 #[inline]
 #[must_use]
 pub fn acosh(x: f64) -> f64 {
-    hyper::acosh(x)
+    hyper_inverse::acosh(x)
 }
 
 /// The inverse hyperbolic tangent (NaN outside `[-1, 1]`).
 #[inline]
 #[must_use]
 pub fn atanh(x: f64) -> f64 {
-    hyper::atanh(x)
+    hyper_inverse::atanh(x)
 }
 
 /// `sqrt(x^2 + y^2)`, without overflow or underflow on the way.
@@ -381,7 +400,7 @@ pub fn cbrt(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn powi(x: f64, n: i32) -> f64 {
-    pow::powi(x, n)
+    whole_power::powi(x, n)
 }
 
 /// `x^y`.

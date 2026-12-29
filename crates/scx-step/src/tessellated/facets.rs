@@ -17,26 +17,27 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use scx_base::hash::FixedState;
 use scx_brep::Document;
-use scx_num::hash::FixedState;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::{Exchange, Instance, Param};
 
+use super::cloud::{self, Cloud};
 use super::item::name_of;
 use super::lines::Lines;
 use super::pieces::{Form, Piece, Pieces};
 use super::soup::{GivenNormals, TessellatedFace, TessellatedMesh, read_error};
 use super::{
-    Counted, MAX_COORDINATE, MAX_CORNERS, MAX_ITEMS, MAX_TRIANGLES, MAX_VERTICES, Malformed,
-    TessellatedError, count, index, unsupported,
+    Counted, MAX_CLOUD_POINTS, MAX_COORDINATE, MAX_CORNERS, MAX_ITEMS, MAX_TRIANGLES, MAX_VERTICES,
+    Malformed, TessellatedError, count, index, unsupported,
 };
 use crate::presentation::Style;
 
 type Result<T> = core::result::Result<T, TessellatedError>;
 
 /// Reads the tessellated items of one file, within one budget for them all ([`MAX_VERTICES`],
-/// [`MAX_TRIANGLES`], [`MAX_CORNERS`], [`MAX_ITEMS`]).
+/// [`MAX_TRIANGLES`], [`MAX_CORNERS`], [`MAX_ITEMS`], [`MAX_CLOUD_POINTS`]).
 ///
 /// [`import`](crate::import) reads those the file's shapes list. A caller that finds others,
 /// such as those a drawn annotation is made of, reads them by entity id with one of its own.
@@ -50,6 +51,8 @@ pub struct Reader<'a> {
     triangles: usize,
     /// The corners of polylines and points of point sets it still has.
     corners: usize,
+    /// The points of point clouds it still has: each item is charged its own.
+    clouds: usize,
     /// The items of solids, shells, wires and sets it still has.
     pub(super) items: usize,
     /// The lists read, by entity and the bits of the millimetres per file unit.
@@ -74,10 +77,12 @@ type Used = HashMap<(u64, u32, usize), u32, FixedState>;
 #[derive(Clone, Debug)]
 struct Checked {
     name: Arc<str>,
-    /// Its `COORDINATES_LIST`.
+    /// Its `COORDINATES_LIST`; itself where it is a point cloud.
     list: u64,
     triangles: usize,
     corners: usize,
+    /// The points it has as a point cloud, which are in no list the pieces share.
+    cloud: usize,
 }
 
 /// The pieces of an item, checked, and what they have together.
@@ -85,24 +90,25 @@ struct Whole {
     checked: Vec<Checked>,
     triangles: usize,
     corners: usize,
+    clouds: usize,
 }
 
 /// A face (or surface set) as the file writes it: its counts agree, its lists are not read.
-struct Written<'a> {
+pub(crate) struct Written<'a> {
     /// The `COORDINATES_LIST` and how many points it has.
-    list: u64,
+    pub(crate) list: u64,
     listed: usize,
     /// How many couples of a point and a normal the triangles index (`pnmax`).
-    couples: usize,
+    pub(crate) couples: usize,
     normals: &'a [Param],
     link: Option<u64>,
     /// `pnindex`.
     points: &'a [Param],
-    facets: Facets<'a>,
+    pub(crate) facets: Facets<'a>,
 }
 
 /// How a face's triangles are written.
-enum Facets<'a> {
+pub(crate) enum Facets<'a> {
     Triangles(&'a [Param]),
     Strips {
         strips: &'a [Param],
@@ -111,8 +117,29 @@ enum Facets<'a> {
 }
 
 impl Facets<'_> {
+    /// How many entries its lists have: triangles, or strips and fans.
+    pub(crate) fn runs(&self) -> usize {
+        match self {
+            Self::Triangles(list) => list.len(),
+            Self::Strips { strips, fans } => strips.len() + fans.len(),
+        }
+    }
+
+    /// How many triangles it has, by the lengths of its lists alone: one or more for each run;
+    /// `None` where a run is none.
+    pub(crate) fn count(&self) -> Option<usize> {
+        match self {
+            Self::Triangles(list) => Some(list.len()),
+            Self::Strips { strips, fans } => strips
+                .iter()
+                .chain(*fans)
+                .map(|run| run.as_list()?.len().checked_sub(2).filter(|n| *n > 0))
+                .sum(),
+        }
+    }
+
     /// Calls `f` with the couples (0-based, below `couples`) of each triangle, in order.
-    fn each(
+    pub(crate) fn each(
         &self,
         couples: usize,
         mut f: impl FnMut([usize; 3]),
@@ -157,7 +184,7 @@ impl Facets<'_> {
 }
 
 /// The points of `COORDINATES_LIST` `id`, as many as it says.
-pub(super) fn coordinates(ex: &Exchange, id: u64) -> Option<Result<&[Param]>> {
+pub(crate) fn coordinates(ex: &Exchange, id: u64) -> Option<Result<&[Param]>> {
     let e = ex
         .get(id)
         .filter(|c| !c.is_complex() && c.name() == "COORDINATES_LIST")?;
@@ -179,7 +206,7 @@ pub(super) fn coordinates(ex: &Exchange, id: u64) -> Option<Result<&[Param]>> {
 
 impl<'a> Written<'a> {
     /// Face or surface set `id`, its counts checked against each other.
-    fn of(ex: &'a Exchange, id: u64, e: &'a Instance) -> Result<Self> {
+    pub(crate) fn of(ex: &'a Exchange, id: u64, e: &'a Instance) -> Result<Self> {
         let bad = |what| TessellatedError::Malformed { entity: id, what };
         let form = Form::of(e);
         let Form::Facets { face, strips } = form else {
@@ -231,7 +258,7 @@ impl<'a> Written<'a> {
     }
 
     /// The point of couple `i`, 0-based in the coordinates list.
-    fn point(&self, i: usize) -> Option<usize> {
+    pub(crate) fn point(&self, i: usize) -> Option<usize> {
         if self.points.is_empty() {
             (i < self.listed).then_some(i)
         } else {
@@ -270,16 +297,21 @@ impl<'a> Reader<'a> {
     /// A reader of `ex` with the whole budget.
     #[must_use]
     pub fn new(ex: &'a Exchange) -> Self {
-        Self::styled(ex, BTreeMap::new())
+        Self::styled(ex, BTreeMap::new(), None)
     }
 
     /// [`Reader::new`], giving each face its look from `styles`.
-    pub(super) fn styled(ex: &'a Exchange, styles: BTreeMap<u64, Arc<Style>>) -> Self {
+    pub(super) fn styled(
+        ex: &'a Exchange,
+        styles: BTreeMap<u64, Arc<Style>>,
+        max_scan_points: Option<usize>,
+    ) -> Self {
         Self {
             ex,
             points: MAX_VERTICES,
             triangles: MAX_TRIANGLES,
             corners: MAX_CORNERS,
+            clouds: max_scan_points.map_or(MAX_CLOUD_POINTS, |limit| limit.min(MAX_CLOUD_POINTS)),
             items: MAX_ITEMS,
             lists: BTreeMap::new(),
             checked: BTreeMap::new(),
@@ -336,12 +368,14 @@ impl<'a> Reader<'a> {
             checked,
             triangles,
             corners,
+            clouds,
         } = self.whole(id, pieces, mm)?;
-        for c in &checked {
+        for c in checked.iter().filter(|c| c.cloud == 0) {
             self.load(c.list, mm)?;
         }
         self.triangles -= triangles;
         self.corners -= corners;
+        self.clouds -= clouds;
         let lists: Vec<u64> = checked.iter().map(|c| c.list).collect();
         let mut mesh = TessellatedMesh::with_capacity(triangles);
         let mut used = Used::default();
@@ -387,11 +421,12 @@ impl<'a> Reader<'a> {
     /// checked, and within the budget. Nothing is taken of that yet.
     fn whole(&mut self, id: u64, pieces: &Pieces, mm: f64) -> Result<Whole> {
         let mut checked = Vec::with_capacity(pieces.of.len());
-        let (mut triangles, mut corners) = (0_usize, 0_usize);
+        let (mut triangles, mut corners, mut clouds) = (0_usize, 0_usize, 0_usize);
         for piece in &pieces.of {
             let c = self.check(piece)?;
             triangles = triangles.saturating_add(c.triangles);
             corners = corners.saturating_add(c.corners);
+            clouds = clouds.saturating_add(c.cloud);
             checked.push(c);
         }
         if checked.is_empty() {
@@ -403,6 +438,7 @@ impl<'a> Reader<'a> {
         for (what, count, left) in [
             (Counted::Triangles, triangles, self.triangles),
             (Counted::Corners, corners, self.corners),
+            (Counted::Points, clouds, self.clouds),
         ] {
             if count > left {
                 return Err(TessellatedError::TooMany {
@@ -413,7 +449,11 @@ impl<'a> Reader<'a> {
                 });
             }
         }
-        self.afford(id, checked.iter().map(|c| c.list), mm)?;
+        let (clouds_of, lists): (Vec<_>, Vec<_>) = checked.iter().partition(|c| c.cloud > 0);
+        self.afford(id, lists.iter().map(|c| c.list), mm)?;
+        for c in clouds_of {
+            self.sound(c.list, mm)?;
+        }
         for (piece, c) in pieces.of.iter().zip(&checked) {
             self.within(piece, c.list, pieces, mm)?;
         }
@@ -421,6 +461,7 @@ impl<'a> Reader<'a> {
             checked,
             triangles,
             corners,
+            clouds,
         })
     }
 
@@ -458,6 +499,16 @@ impl<'a> Reader<'a> {
         let bad = |what| TessellatedError::Malformed { entity: id, what };
         let look = || {
             let e = self.ex.get(id).ok_or_else(|| bad(Malformed::Item))?;
+            let name = name_of(e).into();
+            if piece.form == Form::Cloud {
+                return Ok(Checked {
+                    name,
+                    list: id,
+                    triangles: 0,
+                    corners: 0,
+                    cloud: Cloud::of(e).and_then(|c| c.check()).map_err(bad)?,
+                });
+            }
             let lines = Lines::of(self.ex, id, e, piece.form).transpose()?;
             let (list, triangles, corners) = if let Some(lines) = lines {
                 (lines.list, 0, lines.check().map_err(bad)?)
@@ -466,10 +517,11 @@ impl<'a> Reader<'a> {
                 (written.list, written.check().map_err(bad)?, 0)
             };
             Ok(Checked {
-                name: name_of(e).into(),
+                name,
                 list,
                 triangles,
                 corners,
+                cloud: 0,
             })
         };
         let made = look();
@@ -507,11 +559,14 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The points of `COORDINATES_LIST` `id`, each of three numbers within the range at `mm`
-    /// millimetres per unit.
+    /// The points of `COORDINATES_LIST` or point cloud `id`, each of three numbers within the range
+    /// at `mm` millimetres per unit.
     fn sound(&mut self, id: u64, mm: f64) -> Result<&'a [Param]> {
         let bad = |what| TessellatedError::Malformed { entity: id, what };
-        let points = coordinates(self.ex, id).ok_or_else(|| bad(Malformed::Coordinates))??;
+        let points = match cloud::listed(self.ex, id) {
+            Some(points) => points.map_err(bad)?,
+            None => coordinates(self.ex, id).ok_or_else(|| bad(Malformed::Coordinates))??,
+        };
         let bounds = *self.boxes.entry(id).or_insert_with(|| bounds(points));
         // The least and the greatest are the first to leave the range, as a scale keeps the order.
         let fits = |c: &f64| (c * mm).abs() < MAX_COORDINATE;
@@ -558,6 +613,11 @@ impl<'a> Reader<'a> {
         let id = piece.id;
         let bad = |what| TessellatedError::Malformed { entity: id, what };
         let e = self.ex.get(id).ok_or_else(|| bad(Malformed::Item))?;
+        if piece.form == Form::Cloud {
+            let cloud = Cloud::of(e).map_err(bad)?;
+            let filled = cloud.fill(piece, mm, placed, mesh);
+            return filled.ok_or_else(|| bad(Malformed::Coordinate));
+        }
         let Some(points) = self.lists.get(&(checked.list, mm.to_bits())) else {
             return Err(bad(Malformed::Coordinates));
         };
@@ -634,8 +694,15 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A point of a coordinates list, in millimetres.
+pub(crate) fn point(p: &Param, mm: f64) -> Option<Point3> {
+    let p = numbers(p)?.map(|v| v * mm);
+    let near = p.iter().all(|v| v.abs() < MAX_COORDINATE);
+    near.then(|| Point3::from_array(p))
+}
+
 /// The coordinates of a point of a coordinates list, in file units.
-fn numbers(p: &Param) -> Option<[f64; 3]> {
+pub(super) fn numbers(p: &Param) -> Option<[f64; 3]> {
     let [x, y, z] = p.as_list()? else {
         return None;
     };

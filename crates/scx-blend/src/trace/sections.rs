@@ -31,14 +31,13 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, FeetNear, Size as DefSize, Station, Support};
+use scx_surface::blend::{Blend, FeetNear, Station, Support};
 
 use super::neighbour::{led_across, side_across, smooth_neighbours, smooth_seams};
-use super::{Run, TraceEnd, Tracer, placeholder};
+use super::{AfterExit, Run, TraceEnd, Tracer, placeholder};
 use crate::TraceError;
 use crate::chain::{accuracy, curve_of};
 
@@ -80,6 +79,8 @@ pub(crate) struct Piece {
     pub(crate) blend: Blend,
     pub(crate) faces: [FaceId; 2],
     pub(crate) over: [f64; 2],
+    /// Whether it rolls on the run's own supports, which the run's joints are read on.
+    pub(crate) own: bool,
 }
 
 /// The most false-position steps of a seam section's solve.
@@ -248,6 +249,7 @@ pub(crate) fn pieces(
             blend: s.blend.clone(),
             faces: s.faces,
             over: [end, s.at.0],
+            own: false,
         });
     }
     below.reverse();
@@ -256,6 +258,7 @@ pub(crate) fn pieces(
         blend: run.blend().clone(),
         faces: run.faces(),
         over: [from, to],
+        own: true,
     });
     for (k, s) in up.iter().enumerate() {
         let end = up.get(k + 1).map_or(hi, |n| n.at.0);
@@ -263,6 +266,7 @@ pub(crate) fn pieces(
             blend: s.blend.clone(),
             faces: s.faces,
             over: [s.at.0, end],
+            own: false,
         });
     }
     // a swap at the run's reach itself leaves a piece of no length there, which the sheet
@@ -562,6 +566,7 @@ impl Rolling<'_> {
         let edge = self.run.along(self.body)?;
         let (_, edge_t) = edge.curve(self.body)?;
         let tracer = Tracer {
+            held: Arc::default(),
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
             body: self.body,
@@ -578,7 +583,10 @@ impl Rolling<'_> {
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
             settles: false,
+            passes_side: [false; 2],
             past: self.run.past(),
+            stops: self.run.stops(),
+            cut: self.run.cut(),
             unrolled: [None, None],
             swapped: [None, None],
             ruled: self.run.ruled,
@@ -586,17 +594,18 @@ impl Rolling<'_> {
             sampled: None,
             exits: None,
             exit_past_end: None,
-            to_crossing: [0.0; 2],
+            to_crossing: [super::Past::default(); 2],
             fold: None,
             rim: self.run.rim(),
             on_meeting: self.run.on_meeting,
             proofs: self.run.proofs(),
             grown: None,
+            stretch: super::Stretch::Edge,
             flat_past: [[None; 2]; 2],
             ring_rail: None,
             planned: None,
             far_edge: [None; 2],
-            free_end: false,
+            after_exit: AfterExit::RollsOn,
             creased: None,
         };
         let face = pick(self.faces, first);
@@ -625,11 +634,11 @@ impl Rolling<'_> {
             // the side kept over the faces it was led over, as the runs' own pieces do
             // (also where the run kept constant offsets between straight sections, which end
             // at the seam: [`super::neighbour::Start::held`])
-            let size = self.run.held_at().map_or_else(
-                || self.blend.size().clone(),
-                |h| DefSize::Chords(h.distances.map(Length::from_mm)),
-            );
-            let moved = if matches!(size, DefSize::Chords(_)) {
+            let size = self
+                .run
+                .held_at()
+                .map_or_else(|| self.blend.size().clone(), |h| h.law.size());
+            let moved = if size.from_edge() {
                 led_across(
                     self.body,
                     &edge,

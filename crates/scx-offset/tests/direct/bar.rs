@@ -155,8 +155,8 @@ fn at_x(b: &Brep) -> FaceId {
         .id()
 }
 
-/// PF7648. The segment left at tangency is judged at the resolution, 1e-5: above it the flat
-/// stays, at or below it the wall is whole and the result says what it left out, and past
+/// PF7648. The segment left at tangency is judged at the resolution, 1e-5: from it up the flat
+/// stays, below it the wall is whole and the result says what it left out, and past
 /// tangency there is nothing to say.
 #[test]
 fn a_flat_within_the_resolution_of_tangency_is_gone_and_said() {
@@ -171,9 +171,17 @@ fn a_flat_within_the_resolution_of_tangency_is_gone_and_said() {
             for (left, kept) in [
                 (2e-5, true),
                 (1.1e-5, true),
+                (1e-5, true),
                 (0.9999e-5, false),
                 (5e-6, false),
             ] {
+                // On a leaning bar one end's chord alone is left, and the cut finds no edge of
+                // exactly the resolution there: it is refused, never dropped.
+                if s != 0. && left == 1e-5 {
+                    let made = direct::move_faces(&b, &[id], Motion::Offset(mm(last - left)), cx);
+                    assert!(made.is_err_and(|e| matches!(e, scx_offset::OffsetError::Boolean(_))));
+                    continue;
+                }
                 let made =
                     direct::move_faces(&b, &[id], Motion::Offset(mm(last - left)), cx).unwrap();
                 assert_eq!(made.changes.faces.kept(id).len(), usize::from(kept));
@@ -211,9 +219,47 @@ fn a_flat_within_the_resolution_of_tangency_is_gone_and_said() {
     });
 }
 
+/// PF10987. A flat moved alone until exactly the resolution is left, 1e-5, stays with its face and
+/// nothing is said, by an offset and by a plane whose stored place leaves an ulp less. At 1e-9 less
+/// it is gone, and the body and the report say so.
+#[test]
+fn a_flat_of_exactly_the_resolution_stays_and_a_thinner_one_goes() {
+    use scx_brep::{Entity, op::WarningKind};
+    in_both(|cx| {
+        let bar = scx_make::cylinder(&frame(0., 0., -8.), mm(10.), mm(16.), cx)
+            .unwrap()
+            .body;
+        for h in [8., 9.] {
+            let b = flat(&bar, 0., Vec3::Y, h, cx);
+            let id = at_x(&b);
+            for (left, stays) in [(1e-5 + 1e-9, true), (1e-5, true), (1e-5 - 1e-9, false)] {
+                let d = 10. - h - left;
+                let target = Frame::new(Point3::new(h + d, 0., 0.), Vec3::X, Vec3::Y).unwrap();
+                let plane = Surface::Plane(scx_surface::Plane::new(target));
+                for made in [
+                    direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx).unwrap(),
+                    direct::replace_faces(&b, &[(id, plane)], cx).unwrap(),
+                ] {
+                    valid(&made.body, cx);
+                    let gone = usize::from(!stays);
+                    assert_eq!(made.changes.faces.kept(id).len(), 1 - gone, "{h} {left}");
+                    assert_eq!(made.body.faces().len(), 4 - gone, "{h} {left}");
+                    assert_eq!(made.body.removed().len(), gone, "{h} {left}");
+                    assert_eq!(made.report.warnings.len(), gone, "{h} {left}");
+                    assert!(made.report.warnings.iter().all(|w| {
+                        w.entity == Entity::Face(id)
+                            && matches!(w.kind, WarningKind::FeatureRemoved { .. })
+                    }));
+                }
+            }
+        }
+    });
+}
+
 /// PF7648. What a move leaves is the distance from the wall to the plane it asks for, however
-/// far along the bar the origin lies: the flat stays from the first double over the resolution,
-/// goes from the one under it, and nothing goes unsaid short of tangency itself.
+/// far along the bar the origin lies: the flat stays from the two doubles beside the resolution,
+/// which no one can ask for apart, goes a hair under it, and nothing goes unsaid short of
+/// tangency itself.
 #[test]
 fn a_flat_goes_at_the_same_move_anywhere_along_the_bar() {
     use scx_brep::op::{Removal, WarningKind};
@@ -221,10 +267,12 @@ fn a_flat_goes_at_the_same_move_anywhere_along_the_bar() {
         // The flat stands 11.5 from the origin and the wall ends at 12: these planes are doubles.
         let limit = 11.5_f64 + 0.49999;
         assert!(12. - limit <= 1e-5 && 12. - limit.next_down() > 1e-5);
+        let stays = 1e-5 - 5e-13;
         let square = [
             0.499989999,
             limit.next_down() - 11.5,
             limit - 11.5,
+            limit - 11.5 + 1e-12,
             0.499995,
             0.5 - 256. * f64::EPSILON,
             0.5,
@@ -241,12 +289,12 @@ fn a_flat_goes_at_the_same_move_anywhere_along_the_bar() {
                     let made = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
                         .unwrap_or_else(|e| panic!("{s} {d} {up}: {e:?}"));
                     let kept = made.changes.faces.kept(id).len();
-                    assert_eq!(kept, usize::from(left > 1e-5), "{s} {d} {up}");
+                    assert_eq!(kept, usize::from(left > stays), "{s} {d} {up}");
                     let off = (valid(&made.body, cx) - volume(s, d)).abs();
                     let removed = made.body.removed();
                     let bound = removed.iter().map(|r| r.bound).sum::<f64>();
                     assert!(off <= bound + 1e-6, "{s} {d} {up}: {off}");
-                    let gone = left > 0. && left <= 1e-5;
+                    let gone = left > 0. && left <= stays;
                     assert_eq!(removed.len(), usize::from(gone), "{s} {d} {up}");
                     let warned = made
                         .report
@@ -2026,4 +2074,591 @@ fn a_last_stroke_under_the_resolution_records_what_it_leaves() {
             assert!((valid(&end.body, cx) - 10. * std::f64::consts::PI).abs() < 1e-8);
         }
     });
+}
+
+/// Resize the wall about one end. The flat through y=9 on the opposite
+/// end loses that chord when the new radius reaches 9. Restore both
+/// original surfaces from the resulting topology, including at contact.
+#[test]
+fn resize_across_one_chord_and_back() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let post = scx_make::cylinder(&frame(0., 0., -10.), mm(10.), mm(20.), cx)
+        .unwrap()
+        .body;
+    let plane = |p, n| Surface::Plane(scx_surface::Plane::new(Frame::new(p, n, Vec3::X).unwrap()));
+    let side = plane(Point3::new(0., 9., 0.), Vec3::Y);
+    let split = scx_boolean::split(&post, &scx_boolean::Tool::Surface(&side), cx).unwrap();
+    let b = split.done.body.part(&split.back, &doc).unwrap().0;
+    let original = valid(&b, cx);
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let flat = b
+        .faces()
+        .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().y.abs()>0.9))
+        .unwrap();
+    for sign in [-1., 1.] {
+        for k in [0.91, 0.9, 0.89] {
+            let scale = Affine::from_axes(
+                Vec3::X * k,
+                Vec3::Y * k,
+                Vec3::Z * k,
+                Point3::new(0., 0., 10. * sign * (1. - k)),
+            );
+            let target = plane(
+                Point3::new(0., 9., -10. * sign),
+                Vec3::Y + Vec3::Z * (sign * 9. * (1. - k) / 20.),
+            );
+            let mut ask = [
+                (wall.id(), wall.surface().transformed(&scale).unwrap().0),
+                (flat.id(), target),
+            ];
+            if sign < 0. {
+                ask.reverse();
+            }
+            let out = direct::replace_faces(&b, &ask, cx).unwrap();
+            no_tool(&out.changes);
+            let r = 10. * k;
+            // Integral of the removed circular segment, zero past tangency.
+            let primitive = |x: f64| {
+                let t = x.min(r);
+                let h = ((r - t) * (r + t)).sqrt();
+                r * r * (t * scx_num::fmath::atan2(h, t) - h) + h * h * h / 3.
+            };
+            let removed = (primitive(9.) - primitive(9. * k)) / (9. * (1. - k));
+            let expected = 20. * (std::f64::consts::PI * r * r - removed);
+            assert!((valid(&out.body, cx) - expected).abs() < 1e-6);
+            let bytes = scx_record::encode(&out.body).unwrap();
+            let saved = scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap();
+            let mut back = Vec::new();
+            for (id, target) in &ask {
+                let kept = out.changes.faces.kept(*id);
+                assert!(!kept.is_empty());
+                for key in kept {
+                    let i = out.body.faces().position(|f| f.id() == key).unwrap();
+                    let f = saved.faces().nth(i).unwrap();
+                    assert!(scx_surface::same_surface(
+                        f.surface(),
+                        target,
+                        &f.bounding_box().unwrap(),
+                        saved.resolution()
+                    ));
+                    back.push((f.id(), b.face(*id).unwrap().surface().clone()));
+                }
+            }
+            let restored = direct::replace_faces(&saved, &back, cx).unwrap();
+            assert!((valid(&restored.body, cx) - original).abs() < 1e-6);
+        }
+    }
+}
+
+/// Two side cuts, y = 9.8 and x = 2.1, miss each other on a bar
+/// of radius 10 even though their bisector cuts deeply into it.
+#[test]
+fn unequal_flats_leave_one_at_a_time() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let post = scx_make::cylinder(&frame(0., 0., -8.), mm(10.), mm(16.), cx)
+        .unwrap()
+        .body;
+    let slab = scx_make::block(&frame(-12., -12., -10.), [mm(14.1), mm(21.8), mm(20.)], cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&post, &slab, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let plane = |b: &Brep, n: Vec3| {
+        b.faces().find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.99999)).unwrap().id()
+    };
+    for tilt in [0., 0.015, -0.015] {
+        let b = if tilt == 0. {
+            stock.clone()
+        } else {
+            let cap = plane(&stock, Vec3::Z);
+            let turn = Affine::rotation(Point3::new(0., 0., 8.), Vec3::Y, tilt).unwrap();
+            let to = stock
+                .face(cap)
+                .unwrap()
+                .surface()
+                .transformed(&turn)
+                .unwrap()
+                .0;
+            direct::replace_faces(&stock, &[(cap, to)], cx)
+                .unwrap()
+                .body
+        };
+        // At every x the height is 16 - x tan(tilt). The second
+        // term integrates to zero on the symmetric Y segment.
+        let original = valid(&b, cx);
+        let segment = |y: f64| {
+            let h = ((10. - y) * (10. + y)).sqrt();
+            16. * (100. * scx_num::fmath::atan2(h, y) - y * h)
+        };
+        let id = plane(&b, Vec3::Y);
+        let fixed = plane(&b, Vec3::X);
+        let drag = direct::prepare(&b, &[id], cx).unwrap();
+        for d in [0.19, 0.2, 0.25, 0.1] {
+            let made = drag.apply(Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&made.changes);
+            assert_eq!(made.changes.faces.kept(id).is_empty(), d >= 0.2);
+            assert_eq!(made.changes.faces.kept(fixed).len(), 1);
+            let want = original + segment(9.8) - segment((9.8 + d).min(10.));
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6);
+        }
+    }
+}
+
+/// `PF10475`. The flats of [`unequal_flats_leave_one_at_a_time`] between two ends that both lean,
+/// alike or against each other. Either flat leaves, and the other stays.
+#[test]
+fn unequal_flats_leave_between_two_leaning_ends() {
+    let segment = |x: f64| {
+        let h = ((10. - x) * (10. + x)).sqrt();
+        (
+            100. * scx_num::fmath::atan2(h, x) - x * h,
+            2. / 3. * h * h * h,
+        )
+    };
+    let disk = 100. * std::f64::consts::PI;
+    in_both(|cx| {
+        for (low, crossed) in [(-0.2_f64, false), (0.2, false), (0.75, true)] {
+            let lean = low.abs();
+            let long = scx_make::cylinder(&frame(0., 0., -30.), mm(10.), mm(60.), cx)
+                .unwrap()
+                .body;
+            let mut b = flat(&flat(&long, 90., Vec3::Y, 9.8, cx), 0., Vec3::Y, 2.1, cx);
+            // The ends pass through (0, 0, 8) and (0, 0, -8) and lean along Y.
+            for (t, up) in [(lean, 1.), (low, -1.)] {
+                let (sin, cos) = scx_num::fmath::sin_cos(t);
+                b = flat(&b, 90., Vec3::new(0., sin, up * cos), 8. * cos, cx);
+            }
+            // The height over (x, y): 16 less this times y.
+            let fall = [lean, low]
+                .map(|t| {
+                    let (sin, cos) = scx_num::fmath::sin_cos(t);
+                    sin / cos
+                })
+                .iter()
+                .sum::<f64>();
+            for (n, other) in [(Vec3::Y, 2.1), (Vec3::X, 9.8)] {
+                // The ridge of two ends that meet runs inside the Y flat.
+                if crossed && n == Vec3::Y {
+                    continue;
+                }
+                let id = facing(&b, n);
+                let from = if n == Vec3::Y { 9.8 } else { 2.1 };
+                for to in [10., 10.25] {
+                    let made = direct::move_faces(&b, &[id], Motion::Offset(mm(to - from)), cx);
+                    if crossed {
+                        // The ends meet in a ridge on the bar: no two disks bound the wall.
+                        // Short of tangency and at it the local edit answers, not this one.
+                        assert!(to <= 10. || made.is_err());
+                        continue;
+                    }
+                    let made = made.unwrap();
+                    no_tool(&made.changes);
+                    assert!(made.changes.faces.kept(id).is_empty());
+                    assert_eq!(made.body.faces().count(), 4);
+                    let (area, first) = segment(other);
+                    let first = if n == Vec3::Y { 0. } else { first };
+                    let want = 16. * (disk - area) + fall * first;
+                    assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{low} {to}");
+                }
+            }
+        }
+    });
+}
+
+/// `PF10475`. The same two cuts, 9.8 and 4 from the axis, on a cone's wall: either flat leaves
+/// past the wider end, and the other stays.
+#[test]
+fn unequal_flats_leave_a_frustum() {
+    in_both(|cx| {
+        for turned in [false, true] {
+            // Radius 9.6 to 10.4 over a height of 16, the wider end up or down.
+            let radii = if turned { [10.4, 9.6] } else { [9.6, 10.4] };
+            let post = scx_make::cone(&frame(0., 0., -8.), radii.map(mm), mm(16.), cx)
+                .unwrap()
+                .body;
+            let b = flat(&flat(&post, 90., Vec3::Y, 9.8, cx), 0., Vec3::Y, 4., cx);
+            for (n, from, other) in [(Vec3::Y, 9.8, 4.), (Vec3::X, 4., 9.8)] {
+                // Simpson over the radius, from where the plane that stays meets the wall.
+                let segment = |r: f64| {
+                    let h = (r - other).max(0.) * (r + other);
+                    let h = h.sqrt();
+                    r * r * scx_num::fmath::atan2(h, other) - other * h
+                };
+                let low = 9.6_f64.max(other);
+                let n_steps = 4000;
+                let step = (10.4 - low) / f64::from(n_steps);
+                let cut = (0..=n_steps)
+                    .map(|i| {
+                        let weight = match i {
+                            0 => 1.,
+                            i if i == n_steps => 1.,
+                            i if i % 2 == 1 => 4.,
+                            _ => 2.,
+                        };
+                        weight * segment(low + step * f64::from(i))
+                    })
+                    .sum::<f64>()
+                    * step
+                    / 3.
+                    * 20.;
+                let whole =
+                    std::f64::consts::PI * 16. / 3. * (9.6 * 9.6 + 9.6 * 10.4 + 10.4 * 10.4);
+                let id = facing(&b, n);
+                for to in [10.4, 10.6] {
+                    let made =
+                        direct::move_faces(&b, &[id], Motion::Offset(mm(to - from)), cx).unwrap();
+                    no_tool(&made.changes);
+                    assert!(made.changes.faces.kept(id).is_empty());
+                    assert_eq!(made.body.faces().count(), 4);
+                    assert!((valid(&made.body, cx) - (whole - cut)).abs() < 1e-5, "{to}");
+                }
+            }
+        }
+    });
+}
+
+/// `PF10475`. A frustum in a mirror: its cone keeps the slope along its own axis, which now runs
+/// against the frame's z. The flat at 3.6 goes out part of the way and then altogether, and the
+/// body is the plain one's image.
+#[test]
+fn a_mirrored_frustum_s_flat_goes_as_the_plain_one_s() {
+    // The section integrals of two disjoint segments, by the midpoints of 100,000 slices.
+    let wants = [
+        (9.7, 4_996.255_915, 5),
+        (10., 5_010.985_578, 5),
+        (10.4, 5_015.860_763, 4),
+    ];
+    in_both(|cx| {
+        let doc = *cx.doc;
+        let post = scx_make::cone(&frame(0., 0., -8.), [mm(9.6), mm(10.4)], mm(16.), cx)
+            .unwrap()
+            .body;
+        let b = flat(&flat(&post, 90., Vec3::Y, 9.8, cx), 0., Vec3::Y, 3.6, cx);
+        let id = facing(&b, Vec3::X);
+        let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap();
+        // One flat alone, still on the wide end: it went whole.
+        let mut draft = flat(&post, 0., Vec3::Y, 9.8, cx).edit();
+        draft.transform(&mirror, &doc).unwrap();
+        let one = draft.finish(&doc).unwrap().0;
+        let side = facing(&one, Vec3::X);
+        let made = direct::move_faces(&one, &[side], Motion::Offset(mm(0.2)), cx).unwrap();
+        assert!((valid(&made.body, cx) - 5_024.353_886).abs() < 2e-6);
+        assert_eq!(made.changes.faces.kept(side).len(), 1);
+        let turn = Affine::rotation(Point3::new(1., 2., 3.), Vec3::X, 1.1).unwrap();
+        for maps in [vec![], vec![mirror], vec![mirror, turn], vec![turn, mirror]] {
+            let mut draft = b.edit();
+            for map in &maps {
+                draft.transform(map, &doc).unwrap();
+            }
+            let b = draft.finish(&doc).unwrap().0;
+            for (to, want, faces) in wants {
+                let made = direct::move_faces(&b, &[id], Motion::Offset(mm(to - 3.6)), cx).unwrap();
+                no_tool(&made.changes);
+                let v = valid(&made.body, cx);
+                assert!((v - want).abs() < 2e-6, "{} {to}: {v}", maps.len());
+                assert_eq!(made.body.faces().count(), faces);
+                assert_eq!(made.changes.faces.kept(id).len(), faces - 4);
+            }
+        }
+    });
+}
+
+#[test]
+fn the_square_and_sloping_ends_keep_their_short_pieces_of_a_side_chord() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (s, c) = scx_num::fmath::sin_cos(0.04);
+    let axis = Vec3::new(-s, 0., c);
+    let across = Vec3::new(c, 0., s);
+    let o = Point3::new(-1., 1., 0.4);
+    let f = Frame::new(o - axis * 8.5, axis, across).unwrap();
+    let bar = scx_make::cylinder(&f, mm(11.), mm(17.), cx).unwrap().body;
+    let slab = scx_make::block(&frame(-10., -11.5, -9.25), [20., 23., 18.5].map(mm), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&slab, &bar, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let id = b.faces().find(|f| {
+        matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(axis) > 1. - 1e-12)
+    }).unwrap().id();
+    let volume = valid(&b, cx);
+    // In the radial coordinate u the chord at y = 11.5 runs from
+    // -tip to tip. On the moved end z = 0.4 + (8.5 + d)c + us.
+    let tip = (121_f64 - 10.5 * 10.5).sqrt();
+    for (sign, delta) in [
+        (1., -4e-7),
+        (1., -1e-7),
+        (1., 0.),
+        (1., 6e-7),
+        (1., 1e-5),
+        (1., 5e-6),
+        (-1., 1e-5),
+    ] {
+        let d = (8.85 - sign * tip * s) / c - 8.5 + sign * delta;
+        let target = b
+            .face(id)
+            .unwrap()
+            .surface()
+            .transformed(&Affine::translation(axis * d))
+            .unwrap()
+            .0;
+        for explicit in [false, true] {
+            let edit = if explicit {
+                direct::replace_faces(&b, &[(id, target.clone())], cx)
+            } else {
+                direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
+            }
+            .unwrap();
+            let made = &edit.body;
+            assert!(valid(made, cx) > volume);
+            no_tool(&edit.changes);
+            let kept = edit.changes.faces.kept(id);
+            assert_eq!(kept.len(), 1);
+            if explicit {
+                assert_eq!(made.face(kept[0]).unwrap().surface(), &target);
+            }
+            if delta < -1e-7 {
+                // Just before contact the arc is still longer than
+                // a zone, even when its projection is shorter.
+                let u = (8.85 - (8.5 + d) * c) / s;
+                let end = o + axis * (8.5 + d);
+                let a = end + across * tip + Vec3::Y * 10.5;
+                let z = end + across * u + Vec3::Y * (121. - u * u).sqrt();
+                assert!(made.edges().any(|e| {
+                    let p = e.start().point();
+                    let q = e.end().point();
+                    (a.distance(p) < 1e-7 && z.distance(q) < 1e-7)
+                        || (a.distance(q) < 1e-7 && z.distance(p) < 1e-7)
+                }));
+            }
+            if delta > 0. {
+                // All three vertices have to be distinct even though the
+                // two planes are less than one zone apart at the near tip.
+                let common = (8.85 - (8.5 + d) * c) / s;
+                for u in [-tip, common, tip] {
+                    let t = (8.5 + d).min((8.85 - u * s) / c);
+                    let want = o + Vec3::Y * 10.5 + axis * t + across * u;
+                    assert!(made.vertices().any(|v| v.point().distance(want) < 1e-7));
+                }
+            }
+            let back = direct::move_faces(made, &kept, Motion::Offset(mm(-d)), cx).unwrap();
+            assert!((valid(&back.body, cx) - volume).abs() < 1e-7);
+        }
+    }
+}
+
+/// A bar of radius 10 between z = -10 and 10, cut by an end that leans `lean` degrees towards
+/// `turn`, through z = 10 at 3 from the axis, and by upright sides (their direction, their
+/// distance). The planes that bound it, the square end first and the leaning one third.
+fn leaning_end(
+    [lean, turn]: [f64; 2],
+    sides: &[[f64; 2]],
+    cx: &mut Cx<'_>,
+) -> (Brep, Vec<(Vec3, f64)>) {
+    let turned = |deg: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        Vec3::new(c, s, 0.)
+    };
+    let (s, c) = scx_num::fmath::sin_cos(lean.to_radians());
+    let n = turned(turn) * s + Vec3::Z * c;
+    let mut planes = vec![(Vec3::Z, 10.), (-Vec3::Z, 10.), (n, 3. * s + 10. * c)];
+    planes.extend(sides.iter().map(|&[deg, off]| (turned(deg), off)));
+    let mut b = scx_make::cylinder(&frame(0., 0., -10.), mm(10.), mm(30.), cx)
+        .unwrap()
+        .body;
+    for &(n, off) in planes.iter().filter(|(n, _)| *n != -Vec3::Z) {
+        let x = n.cross(if n.x.abs() < 0.6 { Vec3::X } else { Vec3::Y });
+        let x = x.normalized().unwrap().as_vec();
+        let y = n.cross(x);
+        let at = Point3::ORIGIN + n * off - (x + y) * 60.;
+        let tool = scx_make::block(
+            &Frame::new(at, n, x).unwrap(),
+            [120., 120., 60.].map(mm),
+            cx,
+        )
+        .unwrap()
+        .body;
+        b = scx_boolean::boolean(&b, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+    }
+    (b, planes)
+}
+
+/// Every corner of the bar behind `planes`: where two of them meet the wall, or three meet
+/// within it.
+fn corners(planes: &[(Vec3, f64)]) -> Vec<Point3> {
+    let mut out = Vec::new();
+    let mut add = |p: Point3| {
+        if planes.iter().all(|(n, c)| n.dot(p.to_vec()) <= c + 1e-11) {
+            out.push(p);
+        }
+    };
+    for (i, &(n, c)) in planes.iter().enumerate() {
+        for (j, &(m, e)) in planes.iter().enumerate().skip(i + 1) {
+            let run = n.cross(m);
+            if run.length() < 1e-9 {
+                continue;
+            }
+            let at = Point3::ORIGIN + (m.cross(run) * c + run.cross(n) * e) / run.dot(run);
+            for &(w, f) in planes.iter().skip(j + 1) {
+                let rate = w.dot(run);
+                if rate.abs() > 1e-9 {
+                    let p = at + run * ((f - w.dot(at.to_vec())) / rate);
+                    if p.x * p.x + p.y * p.y < 100. {
+                        add(p);
+                    }
+                }
+            }
+            let a = run.x * run.x + run.y * run.y;
+            let b = at.x * run.x + at.y * run.y;
+            let disc = b * b - a * (at.x * at.x + at.y * at.y - 100.);
+            if a > 1e-15 && disc > 0. {
+                for root in [disc.sqrt(), -disc.sqrt()] {
+                    add(at + run * ((root - b) / a));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The end `pick` of [`leaning_end`] and how far it goes to stand `past` the tip of the side
+/// `side`, on the end of its chord that `sign` names.
+fn to_tip(planes: &[(Vec3, f64)], pick: usize, side: usize, sign: f64) -> f64 {
+    let [(n, c), (m, e), (w, off)] = [pick, 2 - pick, side].map(|i| *planes.get(i).unwrap());
+    let across = Vec3::new(-w.y, w.x, 0.) * sign;
+    let at = w * off + across * (100. - off * off).sqrt();
+    let tip = at + Vec3::Z * ((e - m.dot(at)) / m.z);
+    n.dot(tip) - c
+}
+
+fn end_of(b: &Brep, (n, c): (Vec3, f64)) -> FaceId {
+    let mut all = b.faces().filter(|f| {
+        f.outward_flat()
+            .is_some_and(|(p, m)| (m - n).length() < 1e-9 && (n.dot(p.to_vec()) - c).abs() < 1e-7)
+    });
+    let id = all.next().unwrap().id();
+    assert!(all.next().is_none());
+    id
+}
+
+/// Lean and turn, sides, the end picked, the side and which end of its chord, how far past
+/// the tip, corners, how far off, whether the way back is built.
+type Case<'a> = (
+    [f64; 2],
+    &'a [[f64; 2]],
+    usize,
+    (usize, f64),
+    f64,
+    usize,
+    f64,
+    bool,
+);
+
+/// Beside the tip of a side's chord every corner stands where the planes and the wall meet, the
+/// two ends of an edge of one to two resolutions apart too. Only corners within the resolution
+/// of each other are one.
+#[test]
+fn an_end_beside_a_tip_keeps_every_corner() {
+    let two: &[[f64; 2]] = &[[90., 9.5], [-90., 7.]];
+    let slight = 0.04_f64.to_degrees();
+    let cases: [Case<'_>; 7] = [
+        // A chord of 1.8e-5 on the leaning end, which the cut puts there.
+        ([slight, 35.], two, 0, (4, 1.), 6e-7, 10, 1e-6, true),
+        // One of 2e-5 on the square end.
+        ([10., 80.], two, 2, (3, 1.), 6e-7, 10, 1e-6, false),
+        // An arc of 9e-6: its two ends are one.
+        ([20., 35.], &[[90., 8.]], 0, (3, 1.), 3e-6, 5, 1e-5, true),
+        // The wall is cut away on the side where an arc would be short.
+        (
+            [1., 80.],
+            &[[90., 9.999]],
+            2,
+            (3, -1.),
+            -1e-7,
+            6,
+            1e-9,
+            true,
+        ),
+        // The free tip is the end of a short arc on the way back.
+        ([slight, 35.], two, 0, (3, 1.), 6e-7, 10, 1e-9, true),
+        ([slight, 35.], two, 0, (3, 1.), 9e-6, 10, 1e-9, true),
+        ([slight, 0.], &[[90., 8.]], 0, (3, 1.), 6e-7, 6, 1e-9, true),
+    ];
+    for (k, (lean, sides, pick, (side, sign), past, count, off, returns)) in
+        cases.into_iter().enumerate()
+    {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let (b, planes) = leaning_end(lean, sides, cx);
+        let volume = valid(&b, cx);
+        let d = to_tip(&planes, pick, side, sign) + past;
+        let id = end_of(&b, planes[pick]);
+        let edit = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
+            .unwrap_or_else(|e| panic!("case {k}: {e:?}"));
+        valid(&edit.body, cx);
+        let mut moved = planes.clone();
+        moved[pick].1 += d;
+        let kept = edit.changes.faces.kept(id);
+        assert_eq!(kept, [end_of(&edit.body, moved[pick])], "case {k}");
+        assert_eq!(edit.body.vertices().count(), count, "case {k}");
+        for p in corners(&moved) {
+            assert!(
+                edit.body.vertices().any(|v| v.point().distance(p) <= off),
+                "case {k}: no corner at {p:?}"
+            );
+        }
+        if returns {
+            let back = direct::move_faces(&edit.body, &kept, Motion::Offset(mm(-d)), cx)
+                .unwrap_or_else(|e| panic!("case {k}, back: {e:?}"));
+            assert!((valid(&back.body, cx) - volume).abs() < 1e-7, "case {k}");
+            assert_eq!(back.body.vertices().count(), b.vertices().count());
+        }
+    }
+}
+
+/// Whatever unit of work the limit falls on, an end cut on the way to its place is exhausted.
+/// A stop ends it as one.
+#[test]
+fn a_limit_or_a_stop_beside_a_tip_ends_the_edit() {
+    let doc = Document::default();
+    let (b, planes) = leaning_end(
+        [0.04_f64.to_degrees(), 35.],
+        &[[90., 9.5], [-90., 7.]],
+        &mut PlainCx::new().cx(&doc),
+    );
+    let id = end_of(&b, planes[0]);
+    let d = to_tip(&planes, 0, 3, 1.) + 9e-6;
+    let run = |cx: &mut Cx<'_>| direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx);
+    let mut full = PlainCx::new();
+    let out = run(&mut full.cx(&doc)).unwrap();
+    let total = full.charged();
+    assert_eq!(total, out.report.work);
+    for limit in 0..total {
+        let out = run(&mut PlainCx::with_budget(limit).cx(&doc));
+        assert_eq!(
+            out.as_ref().err().map(scx_offset::OffsetError::kind),
+            Some(scx_num::error::ErrorKind::Exhausted),
+            "limit {limit} of {total}: {:?}",
+            out.err()
+        );
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        run(&mut PlainCx::new().cx_stopping(&doc, &stop)),
+        Err(scx_offset::OffsetError::Stopped)
+    ));
 }

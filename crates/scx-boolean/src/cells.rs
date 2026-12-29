@@ -25,6 +25,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
 use scx_brep::{
     Brep, Document, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin,
     RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
@@ -40,7 +41,7 @@ use crate::build::unused;
 use crate::classify::Class;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::Touch;
-use crate::geom::{Operands, Side, recorded};
+use crate::geom::{Operands, Side, branches_within, recorded};
 use crate::imprint::{Imprint, draft_defect};
 use crate::pinch;
 
@@ -467,28 +468,6 @@ const fn after(sense: Sense) -> usize {
     }
 }
 
-/// A union-find over face sides; a set's root is its least side.
-struct Sides(BTreeMap<FaceSide, FaceSide>);
-
-impl Sides {
-    fn find(&self, mut s: FaceSide) -> FaceSide {
-        while let Some(&p) = self.0.get(&s) {
-            if p == s {
-                break;
-            }
-            s = p;
-        }
-        s
-    }
-
-    fn join(&mut self, a: FaceSide, b: FaceSide) {
-        let (ra, rb) = (self.find(a), self.find(b));
-        if ra != rb {
-            self.0.insert(ra.max(rb), ra.min(rb));
-        }
-    }
-}
-
 /// Gives the kept faces their shells and regions where some face is a wall or a lamina:
 /// `solid` holds each live face's (front, back) kinds. The fins of every edge are already
 /// in radial order.
@@ -499,7 +478,7 @@ pub(crate) fn shells(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
-    let mut sides = Sides(BTreeMap::new());
+    let mut sides = Sets::default();
     for e in m.draft.edges() {
         if matches!(e.shape(), Some(EdgeShape::Collapsed)) {
             continue;
@@ -521,7 +500,7 @@ pub(crate) fn shells(
     let mut sets: BTreeMap<FaceSide, (bool, Vec<FaceSide>)> = BTreeMap::new();
     for (&f, kinds) in solid {
         for (k, &s) in kinds.iter().enumerate() {
-            let r = sides.find((f, k));
+            let r = sides.root((f, k));
             sets.entry(r).or_insert((s, Vec::new())).1.push((f, k));
         }
     }
@@ -610,7 +589,7 @@ pub(crate) fn shells(
 /// With more void sets than one, which of them bounds the outside is not known here, and none
 /// is settled.
 fn signs(
-    sides: &Sides,
+    sides: &Sets<FaceSide>,
     sets: &BTreeMap<FaceSide, (bool, Vec<FaceSide>)>,
     shells: &[ShellId],
 ) -> BTreeMap<ShellId, Sign> {
@@ -624,7 +603,7 @@ fn signs(
             if root == outside {
                 Some((shell, Sign::Negative))
             } else {
-                let before_it = |&(f, k): &FaceSide| sides.find((f, 1 - k)) == outside;
+                let before_it = |&(f, k): &FaceSide| sides.root((f, 1 - k)) == outside;
                 members
                     .iter()
                     .any(before_it)
@@ -815,7 +794,7 @@ pub(crate) fn touches(
                     .map(|&of| pieces(side, of).collect::<Vec<_>>())
             });
             if let (Some(a), Some(b)) = (a, b)
-                && meet_along(m, [&a, &b], t.at, ops.coincidence(None, None))
+                && meet_along(m, [&a, &b], t.at, ops.coincidence(None, None), budget, stop)?
             {
                 continue;
             }
@@ -862,28 +841,59 @@ pub(crate) fn touches(
     Ok(())
 }
 
-/// Whether an edge that a piece of each list uses passes within `reach` of `p`: the two faces meet
-/// along it there, so a touch at `p` is already in the result (PF7804: a block's side cutting a cap
-/// thinner than the resolution off a ball at the block's own edge; the closed form reads the pair
-/// as a touch, and the edge, which bounds both the side and the ball, runs through it).
-// perf: one foot per shared edge, only for a touch no piece's inside or outside holds for sure.
-fn meet_along(m: &Imprint, [a, b]: [&[FaceId]; 2], p: Point3, reach: f64) -> bool {
-    let edges = |fs: &[FaceId]| -> BTreeSet<EdgeId> {
-        fs.iter()
-            .filter_map(|&f| m.draft.face(f))
-            .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>())
-            .collect()
+/// Whether the edges that a piece of each list uses make one passage within `reach` of `p`: the
+/// two faces meet along it there, so a touch at `p` is already in the result (PF7804: a block's
+/// side cutting a cap thinner than the resolution off a ball at the block's own edge; the closed
+/// form reads the pair as a touch, and the edge, which bounds both the side and the ball, runs
+/// through it). A cylinder's wall a hair past a cone's end touches it on their own traced section,
+/// so a net curve is read as any other.
+///
+/// Every shared edge there is counted, by its branches ([`branches_within`]): one where it ends at
+/// `p`, two for each time it runs through. More than two are passages that cross at the
+/// touch, as in the figure eight of a ball and a cylinder touching it from inside. The faces are
+/// pinched there and no edge joins them across it, so the touch stays refused. So does one where
+/// an edge is not told to pass or to stand clear: it may be a passage more.
+///
+/// A unit is charged, and `stop` read, for every use gathered.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`] from a walk left unfinished.
+// perf: one walk per shared edge, only for a touch no piece's inside or outside holds for sure.
+fn meet_along(
+    m: &Imprint,
+    [a, b]: [&[FaceId]; 2],
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let mut edges = |fs: &[FaceId]| -> Result<BTreeSet<EdgeId>, BooleanError> {
+        let mut found = BTreeSet::new();
+        for f in fs.iter().filter_map(|&f| m.draft.face(f)) {
+            for u in f.uses() {
+                budget.charge(1)?;
+                stop.check().map_err(|_| BooleanError::Cancelled)?;
+                found.insert(u.record().edge);
+            }
+        }
+        Ok(found)
     };
-    edges(a).intersection(&edges(b)).any(|&e| {
+    let (a, b) = (edges(a)?, edges(b)?);
+    let mut branches = 0;
+    for &e in a.intersection(&b) {
         let view = m.draft.edge(e);
-        let Some(EdgeShape::Curve { curve, interval }) = view.as_ref().and_then(|e| e.shape())
-        else {
-            return false;
+        let (curve, interval) = match view.as_ref().and_then(|e| e.shape()) {
+            Some(EdgeShape::Curve { curve, interval }) => (curve, *interval),
+            Some(EdgeShape::Collapsed) => continue,
+            None => return Ok(false),
         };
-        curve
-            .invert(p, Some(interval))
-            .is_ok_and(|x| x.is_inside() && x.foot().distance <= reach)
-    })
+        match branches_within(curve, interval, p, reach, budget, stop)? {
+            Some(more) => branches += more,
+            None => return Ok(false),
+        }
+    }
+    Ok((1..=2).contains(&branches))
 }
 
 /// Whether a loop of draft face `f` passes through vertex `v`.
@@ -904,7 +914,7 @@ mod tests {
     /// The signs of the sets `walls` make of `faces` faces: each pair of sides joined, each side
     /// of the kind `solid` says; shells numbered as the sets come.
     fn signs_of(solid: &[[bool; 2]], joined: &[(FaceSide, FaceSide)]) -> Vec<Option<Sign>> {
-        let mut sides = Sides(BTreeMap::new());
+        let mut sides = Sets::default();
         for &(a, b) in joined {
             sides.join(a, b);
         }
@@ -912,7 +922,7 @@ mod tests {
         for (f, kinds) in solid.iter().enumerate() {
             for (k, &kind) in kinds.iter().enumerate() {
                 let side = (face(f), k);
-                let set = sets.entry(sides.find(side)).or_insert((kind, Vec::new()));
+                let set = sets.entry(sides.root(side)).or_insert((kind, Vec::new()));
                 set.1.push(side);
             }
         }

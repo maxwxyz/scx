@@ -90,6 +90,7 @@ use crate::Pole;
 use crate::approximate::{ApproximateError, BoxJet, Ended, NetCells};
 use crate::blend::NetError;
 use crate::edit::{UvMap, scale_of, similar};
+use crate::enclose;
 use crate::error::SurfaceError;
 use crate::extend::within;
 use crate::invert::{self, Closest, Inversion, Periods};
@@ -100,9 +101,10 @@ mod blend;
 mod draft;
 pub(crate) mod dual;
 mod fold;
+mod generator_pieces;
 mod in_volume;
 mod meridian;
-mod offset;
+pub(crate) mod offset;
 mod path;
 mod revolved;
 mod same_revolution;
@@ -114,28 +116,31 @@ mod turned_twin;
 
 use base::{Depth, Top};
 pub use blend::BlendSurface;
-pub use draft::{DraftWall, MAX_DRAFT_PIECES, MAX_WALL_ORDER};
+pub use draft::{DraftWall, MAX_DRAFT_PIECES};
+pub use generator_pieces::{Lines, MAX_WALL_ORDER};
 pub use in_volume::InVolume;
 use meridian::Meridian;
 pub use meridian::SectionFault;
 pub use offset::{
-    FaceRegion, Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, OFFSET_FIT_MOST_BODY_TOLERANCES,
-    OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten, Place, WholeBox, fit_floor,
+    Coarser, FINE_FIT_LARGEST, FaceRegion, Fold, FoldProof, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS,
+    OFFSET_FIT_MOST_BODY_TOLERANCES, OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten,
+    Place, WholeBox, fit_floor,
 };
 pub use path::{Carry, PathMotion, RailPiece};
 pub(crate) use revolved::revolution_offset;
 pub use revolved::{
     MAX_PIECES as MAX_REVOLVED_PIECES, NetRevolution, PLANE as REVOLVED_PLANE,
     RECOGNISED as REVOLVED_RECOGNISED, RevolvedError, RevolvedOffset, Turning,
-    collapses_everywhere, continued_along_meridian, net_revolution, offset_revolved,
-    revolution_axis, turning,
+    collapses_everywhere, continued_along_meridian, net_revolution, net_revolution_proved,
+    offset_revolved, offset_revolved_rimmed, revolution_axis, turning,
 };
 pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
 pub use screwed::{
-    MeridianError, NetScrew, RECOGNISED as SCREW_RECOGNISED, Rail, ScrewLine, ScrewedError,
-    ScrewedOffset, Separator, as_screw, continued_along_profile, controls_in_meridian,
-    meridian_rail, net_screw, offset_screwed, screw_line,
+    FlankLine, MeridianError, NetScrew, OverRadii, RECOGNISED as SCREW_RECOGNISED, Rail, ScrewLine,
+    ScrewedError, ScrewedOffset, Separator, ThreadGroove, as_screw, as_screw_within,
+    continued_along_profile, controls_in_meridian, meridian_rail, net_screw, net_screw_within,
+    offset_screwed, screw_line,
 };
 pub use smoothness::Smoothness;
 pub use turned_twin::{Climb, RevolutionTwin, climb, revolution_twin};
@@ -244,12 +249,13 @@ pub enum ProceduralError {
     SelfIntersecting {
         /// The middle of the piece where the fold was found.
         at: Point2,
-        /// The least radius of curvature on the offset's side: at `at`, or, for an offset's
-        /// fold, the least the pin's wall search reached over the box (the wall a move must
+        /// The least radius of curvature on the offset's side: for a drafted wall's fold about the
+        /// least on the piece it was found on, and for an offset's fold the least the pin's wall
+        /// search reached over the box (the wall a move must
         /// stay under).
         radius: f64,
         /// The proof `radius` owes: `Some` where it is sampled, not a certified minimum
-        /// (an offset's wall search, `FoldWall`).
+        /// (an offset's wall search, a drafted wall's estimate, `FoldWall`).
         owed: Option<scx_num::cert::Owed>,
     },
     /// An offset's base has no normal at `at` (the base's uv), a corner of its box or of a
@@ -258,6 +264,13 @@ pub enum ProceduralError {
     NoNormal {
         /// The point without a normal.
         at: Point2,
+    },
+    /// An offset's base comes to one point at its side `side` only to rounding, and neither its
+    /// numbers nor what it was made of say whether that side is a point or a very short edge, whose
+    /// normal is another (row `PF7215`; [`Offset`]). `Refused`.
+    PoleUnstated {
+        /// The side.
+        side: scx_nurbs_surface::Boundary,
     },
     /// An offset's fit ended with a cell over which its definition has no finite enclosure:
     /// the base's normal is not proved away from zero there (a pole, or a continuation past
@@ -291,6 +304,17 @@ pub enum ProceduralError {
     /// ([`scx_curve::OffsetError::Hermite`]), or the aim is under the rows' rounding. Its
     /// kind. Nothing falls back to another fit.
     DraftRow(scx_curve::CurveError),
+    /// A drafted wall's row at a height, close under its fold, for which the speed and the radius of
+    /// curvature the body check asks of an edge of its size (test 14's tolerance,
+    /// [`scx_curve::bounded_radius_tol`], in the box that is largest however the wall is placed) are
+    /// not established. The wall does not fold. Most such rows do turn tighter; the first of them,
+    /// just under the bound, would pass the check as they lie. `Refused`.
+    TightRow {
+        /// The row's height.
+        height: f64,
+        /// The least radius of curvature the row must keep, mm.
+        least: f64,
+    },
     /// A screw wall's meridian section is refused ([`SectionFault`]): `Exhausted` where its
     /// fit stopped past its aim, else `Refused`.
     Section(SectionFault),
@@ -309,6 +333,7 @@ impl ProceduralError {
             | Self::ZeroDirection
             | Self::OnAxis
             | Self::Flat
+            | Self::TightRow { .. }
             | Self::Law
             | Self::ZeroPitch
             | Self::UnstationedBreak { .. }
@@ -318,6 +343,7 @@ impl ProceduralError {
             | Self::PastBase { .. }
             | Self::SelfIntersecting { .. }
             | Self::NoNormal { .. }
+            | Self::PoleUnstated { .. }
             | Self::Unbounded { .. } => ErrorKind::Refused,
             Self::TooFine { .. } | Self::NotWithin { .. } => ErrorKind::Exhausted,
             Self::Net(e) => e.kind(),
@@ -350,12 +376,14 @@ impl ProceduralError {
             Self::PastBase { .. } => "procedural_past_base",
             Self::SelfIntersecting { .. } => "procedural_self_intersecting",
             Self::NoNormal { .. } => "procedural_no_normal",
+            Self::PoleUnstated { .. } => "procedural_pole_unstated",
             Self::Unbounded { .. } => "procedural_unbounded",
             Self::Nested { .. } => "procedural_nested",
             Self::Corner { .. } => "procedural_path_corner",
             Self::EndScale { .. } => "procedural_end_scale",
             Self::BlendNet(_) => "procedural_blend_net",
             Self::DraftRow(_) => "procedural_draft_row",
+            Self::TightRow { .. } => "procedural_tight_row",
             Self::Section(f) => f.name(),
         }
     }
@@ -418,6 +446,10 @@ impl fmt::Display for ProceduralError {
             Self::NoNormal { at } => {
                 write!(f, "the offset's base has no normal at ({}, {})", at.x, at.y)
             }
+            Self::PoleUnstated { side } => write!(
+                f,
+                "the offset's base is one point at its {side} side only to rounding: it may be a very short edge, and its normal there is not known"
+            ),
             Self::Unbounded { cell } => write!(
                 f,
                 "the offset has no finite enclosure over the base's uv [{}, {}] x [{}, {}]: its normal is not proved nonzero there",
@@ -440,6 +472,10 @@ impl fmt::Display for ProceduralError {
             }
             Self::BlendNet(_) => f.write_str("the blend's net could not be built"),
             Self::DraftRow(_) => f.write_str("a drafted wall's offset row has no proved fit"),
+            Self::TightRow { height, least } => write!(
+                f,
+                "a drafted wall's row at height {height} mm, just short of its fold, is not established to turn no tighter than {least} mm and to keep its speed"
+            ),
             Self::Section(cause) => write!(f, "{cause}"),
         }
     }
@@ -1454,6 +1490,18 @@ impl Revolution {
         let (c, s) = TURN.cos_sin(u, TURN.piece(near_u, Approach::Above));
         self.at(c, s, g)
     }
+
+    /// `S_u . d` over the box `(u, v)`, on the arc of the turn and the span of the generator that hold
+    /// `near`. `S_u = r c' + (Z x r) s'` ([`Self::at`]) and `r = w - Z (w . Z)`, `w = G - O`, so it is
+    /// `c' (w . (d - Z (Z . d))) + s' (w . (d x Z))`, whatever the length of `Z` as it is stored. Both
+    /// vectors are small where `d` is near the axis, and with them all of it, on a box of any width.
+    pub(crate) fn turn_along(&self, (u, v): (Ivl, Ivl), near: Point2, d: Vec3) -> Ivl {
+        let arc = TURN.piece(near.x, Approach::Above);
+        let (c, s) = TURN.cos_sin(dual::D1::u(u), arc);
+        let w = self.profile.point(v, near.y) - self.origin.map(Ivl::from);
+        let [z, d] = [self.axis.as_vec(), d].map(|x| x.map(Ivl::from));
+        c.du * w.dot(d - z * z.dot(d)) + s.du * w.dot(d.cross(z))
+    }
 }
 
 impl Extrusion {
@@ -1812,6 +1860,15 @@ impl Sweep {
         })
     }
 
+    /// Whether `self` and `other`, two path sweeps, are equal once each is run on over the
+    /// other's range.
+    pub(crate) fn one_run(&self, other: &Self) -> bool {
+        let (Some(m), Some(n)) = (self.path(), other.path()) else {
+            return false;
+        };
+        self.profile.one_run(&other.profile) && m.one_run(n)
+    }
+
     const fn screw(&self) -> Option<&Screw> {
         match &self.motion {
             Motion::Screw(s) => Some(s),
@@ -2147,6 +2204,12 @@ pub struct Procedural {
     net: Arc<NurbsSurface<3>>,
     bound: f64,
     ended: Ended,
+    /// How many stored numbers one evaluation of the definition may read
+    /// ([`Procedural::reads`]), counted once from a base's own count: a function of `def`.
+    reads: usize,
+    /// [`Procedural::domain`], taken once from a base's own: a function of `def`, so a reversed
+    /// surface keeps its reversed definition's.
+    domain: UvDomain,
     /// What building the definition again is known to give ([`Procedural::rebuilds_exactly`]).
     rebuilt: Rebuilt,
     /// The proved gap of a net whose bound is an estimate, once asked for
@@ -2175,6 +2238,31 @@ struct Proved {
 struct ProvedCells {
     cells: NetCells,
     gaps: Box<[OnceLock<ProvedGap>]>,
+}
+
+/// [`Procedural::domain`] of a definition being made; a base gives the one it keeps.
+fn domain_of(def: &Definition) -> UvDomain {
+    match def {
+        Definition::Revolution(r) => UvDomain::new(
+            ParamDomain::periodic(1.0, 0.0).unwrap_or(ParamDomain::Unbounded),
+            r.profile.domain(),
+        ),
+        Definition::Extrusion(e) => UvDomain::new(e.profile.domain(), ParamDomain::Bounded(e.v)),
+        Definition::Sweep(s) => {
+            let u = match &s.motion {
+                Motion::Screw(m) => m.turn(),
+                Motion::Path(m) => m.turn(),
+            };
+            UvDomain::new(ParamDomain::Bounded(u), s.profile.domain())
+        }
+        Definition::InVolume(iv) => iv.domain(),
+        Definition::Blend(b) => b.domain(),
+        Definition::Offset(o) => o.domain(),
+        Definition::DraftWall(w) => {
+            let u = w.turn().unwrap_or_else(|| w.profile.domain());
+            UvDomain::new(u, ParamDomain::Bounded(w.heights()))
+        }
+    }
 }
 
 /// The surface's value: its definition, net, bound and how its fit ended. What is known
@@ -2317,6 +2405,8 @@ impl Procedural {
         {
             let (net, bound, ended) = path::fit(&s.profile, &s.motion, m)?;
             return Ok(Self {
+                reads: enclose::numbers_read(&def),
+                domain: domain_of(&def),
                 def,
                 net: Arc::new(net),
                 bound,
@@ -2334,6 +2424,8 @@ impl Procedural {
             }
             let (net, bound, ended) = draft::fit(w)?;
             return Ok(Self {
+                reads: enclose::numbers_read(&def),
+                domain: domain_of(&def),
                 def,
                 net: Arc::new(net),
                 bound,
@@ -2357,6 +2449,8 @@ impl Procedural {
             _ => Ended::Within,
         };
         Ok(Self {
+            reads: enclose::numbers_read(&def),
+            domain: domain_of(&def),
             def,
             net,
             bound,
@@ -2479,8 +2573,11 @@ impl Procedural {
         let keep = matches!(base.rebuilt, Rebuilt::Fitted)
             && matches!(&base.def, Definition::Sweep(s)
                 if s.path().is_some_and(|m| identity_bits(m.place())));
+        let def = Definition::Sweep(placed);
         Ok(Self {
-            def: Definition::Sweep(placed),
+            reads: enclose::numbers_read(&def),
+            domain: domain_of(&def),
+            def,
             net: Arc::new(net),
             bound,
             ended: base.ended,
@@ -2500,9 +2597,12 @@ impl Procedural {
     /// is what the record saves its reader), and the bound is not taken on the writer's word:
     /// the net is proved against the placed definition by the certificate the fit accepts its
     /// own net by, on the net's own cells, as an offset's record is ([`Offset::from_written`]).
-    /// The surface keeps `stated` and `ended` where that proof comes within `stated`; elsewhere
-    /// its bound is the proof's and its fit [`Ended::Floor`]: what is written can only take a
-    /// certificate away, never give one.
+    /// The surface keeps `stated` and `ended` where that proof comes within `stated`. Elsewhere
+    /// its bound is the proof's: with `ended` where that is within the sweep's aim, all that
+    /// [`NetProof::Certified`] says (two readings of one net differ by a rounding, two versions'
+    /// certificates by more: a certified bound may grow on reading, never past the aim), and
+    /// [`Ended::Floor`] past it. What is written can only take a certificate away, never give
+    /// one.
     ///
     /// # Errors
     ///
@@ -2531,11 +2631,16 @@ impl Procedural {
         }
         let (bound, ended) = if proved.bound <= stated {
             (stated, ended)
+        } else if proved.bound <= m.aim() {
+            (proved.bound, ended)
         } else {
             (proved.bound, Ended::Floor)
         };
+        let def = Definition::Sweep(placed);
         Ok(Self {
-            def: Definition::Sweep(placed),
+            reads: enclose::numbers_read(&def),
+            domain: domain_of(&def),
+            def,
             net: Arc::new(net),
             bound,
             ended,
@@ -2555,8 +2660,11 @@ impl Procedural {
             return Ok(Self::clone(&base));
         }
         let (net, bound) = base::mapped_net(&base.net, base.bound, &place)?;
+        let def = Definition::DraftWall(wall.placed(place));
         Ok(Self {
-            def: Definition::DraftWall(wall.placed(place)),
+            reads: enclose::numbers_read(&def),
+            domain: domain_of(&def),
+            def,
             net: Arc::new(net),
             bound,
             ended: base.ended,
@@ -2639,6 +2747,7 @@ impl Procedural {
     /// A blend net built under [`scx_num::Proofs::Defer`] is [`NetProof::Deferred`], with its
     /// largest sampled distance ([`crate::blend::BlendNet::deferred`]).
     /// So is an offset's net fitted under it ([`OffsetProof::Deferred`]), with its estimate.
+    /// What the definition itself rests on is [`Self::rests_on`].
     #[must_use]
     pub fn proof(&self) -> NetProof {
         if let Definition::Blend(b) = &self.def
@@ -2733,6 +2842,24 @@ impl Procedural {
         })
     }
 
+    /// What the definition rests on without proof ([`Offset::rests_on`]), its own or that of a surface it
+    /// is made on (a blend's supports, the base carried through a volume map): what is read of the
+    /// surface owes it, however near the net is proved to be.
+    #[must_use]
+    pub fn rests_on(&self) -> Option<scx_num::cert::Owed> {
+        match &self.def {
+            Definition::Offset(o) => o.rests_on(),
+            Definition::Blend(b) => {
+                (b.base().blend().supports().iter()).find_map(|s| s.surface().rests_on())
+            }
+            Definition::InVolume(v) => v.base().rests_on(),
+            Definition::Revolution(_)
+            | Definition::Extrusion(_)
+            | Definition::Sweep(_)
+            | Definition::DraftWall(_) => None,
+        }
+    }
+
     /// The definition.
     #[must_use]
     pub const fn definition(&self) -> &Definition {
@@ -2807,7 +2934,8 @@ impl Procedural {
     /// How far this surface's points lie from its net's at the same parameters, proved over the
     /// net's box: [`Procedural::net_pad`] where that is a bound, else the certificate of the net
     /// against its definition (row PF7071), infinite where there is none. Proved at the first
-    /// ask and kept with the surface; a later ask charges `budget` the same work.
+    /// ask and kept with the surface; a later ask charges `budget` the same work. The definition may
+    /// itself rest on an estimate, which no distance to it says: ask [`Self::rests_on`] beside it.
     ///
     /// # Errors
     ///
@@ -2972,6 +3100,33 @@ impl Procedural {
         }
     }
 
+    /// How many pieces of the definition its partials over `u` by `v`, one arc of each direction
+    /// at most, are read from: the generator's spans and the motion's legs or stations. Told by
+    /// bisection, none read.
+    pub(crate) fn pieces_over(&self, u: Ivl, v: Ivl) -> usize {
+        let spans = |knots: &[f64], t: Ivl| {
+            let past = knots.partition_point(|&k| k <= t.lo);
+            1 + knots.partition_point(|&k| k < t.hi).saturating_sub(past)
+        };
+        let t = match &self.def {
+            Definition::Extrusion(_) | Definition::DraftWall(_) => u,
+            _ => v,
+        };
+        let generator = self.profile().map_or(1, |p| match &p.shape {
+            Shape::Closed(_) => 1,
+            Shape::Nurbs(n) => spans(n.knots(), t),
+            Shape::Meridian(m) => spans(m.source_knots(), t),
+        });
+        let motion = match &self.def {
+            Definition::Sweep(s) => match &s.motion {
+                Motion::Path(m) => m.legs_over(u.lo, u.hi),
+                Motion::Screw(m) => m.spans_over(u.lo, u.hi),
+            },
+            _ => 0,
+        };
+        generator + motion
+    }
+
     /// The closed form of a revolution or extrusion of a line or conic; `None` for a NURBS
     /// generator and for a sweep (its angle is not a ring's: [`Procedural::eval`] reads it).
     pub(crate) fn closed_form(&self) -> Option<ClosedForm<'_>> {
@@ -3110,6 +3265,13 @@ impl Procedural {
             }) => m.su_jump(u, profile.point(v, near.y)),
             _ => 0.0,
         }
+    }
+
+    /// How many stored numbers (knots, control points, stations, path pieces, volume maps) one
+    /// evaluation of the definition over a box may read, its bases' included, at least 1. Read,
+    /// not counted: no list and no base is visited.
+    pub(crate) const fn reads(&self) -> usize {
+        self.reads
     }
 
     /// The arcs a box is cut at in each direction (`None`: no breaks), each arc in `per`.
@@ -3515,32 +3677,11 @@ impl Procedural {
 
     /// The domain: a revolution's `u` periodic over `[0, 1]`; a generator's direction
     /// periodic for a conic's whole turn, else its range; an extrusion's `v` its range; a
-    /// drafted wall's `u` periodic where it closes smoothly ([`DraftWall::closes`]).
+    /// drafted wall's `u` periodic where it closes smoothly ([`DraftWall::closes`]). Read, not
+    /// worked out: no base is visited.
     #[must_use]
-    pub fn domain(&self) -> UvDomain {
-        match &self.def {
-            Definition::Revolution(r) => UvDomain::new(
-                ParamDomain::periodic(1.0, 0.0).unwrap_or(ParamDomain::Unbounded),
-                r.profile.domain(),
-            ),
-            Definition::Extrusion(e) => {
-                UvDomain::new(e.profile.domain(), ParamDomain::Bounded(e.v))
-            }
-            Definition::Sweep(s) => {
-                let u = match &s.motion {
-                    Motion::Screw(m) => m.turn(),
-                    Motion::Path(m) => m.turn(),
-                };
-                UvDomain::new(ParamDomain::Bounded(u), s.profile.domain())
-            }
-            Definition::InVolume(iv) => iv.domain(),
-            Definition::Blend(b) => b.domain(),
-            Definition::Offset(o) => o.domain(),
-            Definition::DraftWall(w) => {
-                let u = w.turn().unwrap_or_else(|| w.profile.domain());
-                UvDomain::new(u, ParamDomain::Bounded(w.heights()))
-            }
-        }
+    pub const fn domain(&self) -> UvDomain {
+        self.domain
     }
 
     /// The exact NURBS image over `over`, in the same uv: the net restricted to `over`
@@ -3880,6 +4021,8 @@ impl Procedural {
             (Definition::DraftWall(w), axis) => Definition::DraftWall(w.reversed(axis)),
         };
         let s = Self {
+            reads: enclose::numbers_read(&def),
+            domain: domain_of(&def),
             def,
             net: Arc::new(self.net.reversed(axis)),
             bound: self.bound,
@@ -3958,6 +4101,8 @@ impl Procedural {
                     _ => Rebuilt::Unknown,
                 };
                 let s = Self {
+                    reads: enclose::numbers_read(&def),
+                    domain: domain_of(&def),
                     def,
                     net: Arc::new(net),
                     bound,
@@ -4066,6 +4211,16 @@ impl Profile {
             // the section is certified over its stretch only
             Shape::Meridian(_) => Err(outside),
         }
+    }
+
+    /// Whether the two generators are one curve, each over a range of its own: one line or
+    /// conic, or two NURBS curves equal once each is continued over the other's range.
+    fn one_run(&self, other: &Self) -> bool {
+        let (Shape::Nurbs(a), Shape::Nurbs(b)) = (&self.shape, &other.shape) else {
+            return self.shape == other.shape;
+        };
+        let on = |c: &NurbsCurve<3>, to: Extent1d| c.extended(c.domain().union(to));
+        matches!((on(a, other.range), on(b, self.range)), (Ok(a), Ok(b)) if a == b)
     }
 }
 
@@ -4292,11 +4447,11 @@ pub(crate) enum TurnAt<const D: usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Surface, Torus};
+    use crate::{Cylinder, Surface, Torus};
+    use scx_base::hash::Rng;
     use scx_curve::{Circle, Ellipse, Line};
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
-    use scx_num::hash::Rng;
     use scx_num::units::{Length, Resolution};
     use scx_nurbs::KnotVector;
 
@@ -4320,6 +4475,25 @@ mod tests {
             &line(Point3::new(2.0, 0.0, 0.0), Point3::new(1.0, 0.0, 3.0)),
             ext(0.0, 1.0),
         )
+    }
+
+    /// A surface is analytic by how it is held: a revolved line is a cone's points and a
+    /// cylinder's net a cylinder's, and neither is; only the net has an exact net.
+    #[test]
+    fn a_net_or_a_revolution_of_an_analytic_shape_is_not_analytic() {
+        let turned = Surface::Procedural(Arc::new(cone()));
+        assert!(!turned.is_analytic() && turned.exact_net().is_none());
+        let wall = Cylinder::new(
+            Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 3.0).unwrap();
+        let net = Arc::new(wall.to_nurbs(&over).unwrap());
+        let held = Surface::Nurbs(Arc::clone(&net));
+        assert!(!held.is_analytic());
+        assert!(std::ptr::eq(held.exact_net().unwrap(), &raw const *net));
     }
 
     /// The pin's `bezier()`: a cubic, not planar.

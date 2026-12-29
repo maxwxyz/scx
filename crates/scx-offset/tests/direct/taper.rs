@@ -540,3 +540,521 @@ fn a_far_origin_of_the_cap_hides_no_overlap() {
         }
     }
 }
+
+fn partly_bevelled_bar(y: f64, cx: &mut Cx<'_>) -> Brep {
+    let c = scx_make::cylinder(&Frame::WORLD, mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let origin = Frame::new(Point3::new(-9., y - 30., -1.), Vec3::Z, Vec3::X).unwrap();
+    let block = scx_make::block(&origin, [mm(30.), mm(30.), mm(20.)], cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&block, &c, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    // The lower arc running past the positive X axis.
+    let e = b
+        .edges()
+        .find(|e| {
+            let [a, z] = e.geometry().ends.map(|v| b.vertex(v).unwrap().point());
+            a.z.abs() < 1e-6 && z.z.abs() < 1e-6 && a.x.max(z.x) > 0. && a.y.min(z.y) < 0.
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.3))),
+        section: Section::Chord,
+    };
+    scx_blend::blend(&b, &[ask], cx).unwrap().done.body
+}
+
+fn bevel_stop(b: &Brep) -> FaceId {
+    b.faces().find(|f|matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().x>0.05 && p.frame().z().as_vec().y< -0.01)).unwrap().id()
+}
+
+// The original stop is radial. At distance t into the stock the
+// flat cuts the radial coordinate at 11 - t*x/y. Between that line
+// and the smaller circle the missing height is radius minus 10.7.
+fn bevel_loss(y: f64, d: f64) -> f64 {
+    fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+        let step = (b - a) / 32.;
+        (0..=32)
+            .map(|i| {
+                let w = if i == 0 || i == 32 {
+                    1.
+                } else if i % 2 == 0 {
+                    2.
+                } else {
+                    4.
+                };
+                w * f(a + step * f64::from(i))
+            })
+            .sum::<f64>()
+            * step
+            / 3.
+    }
+    let x = (121. - y * y).sqrt();
+    integral(0., d, |t| {
+        integral((10.7 * 10.7 - t * t).sqrt(), 11. - t * x / y, |s| {
+            scx_num::fmath::hypot(s, t) - 10.7
+        })
+    })
+}
+
+#[test]
+fn a_bevel_stop_slides_over_the_end_of_a_round_wall() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for y in [10.875, 10.99] {
+        let b = partly_bevelled_bar(y, cx);
+        let before = valid(&b, cx);
+        for d in [0.01, 0.1, 0.2] {
+            let out =
+                direct::move_faces(&b, &[bevel_stop(&b)], Motion::Offset(mm(-d)), cx).unwrap();
+            no_tool(&out.changes);
+            assert_eq!(out.body.vertices().count(), b.vertices().count() + 1);
+            assert_eq!(out.body.edges().count(), b.edges().count() + 1);
+            assert_eq!(
+                out.changes.faces.kept(bevel_stop(&b)),
+                &[bevel_stop(&out.body)]
+            );
+            let removed = before - valid(&out.body, cx);
+            assert!((removed - bevel_loss(y, d)).abs() < 1e-7);
+            let next = direct::move_faces(
+                &out.body,
+                &[bevel_stop(&out.body)],
+                Motion::Offset(mm(-0.05)),
+                cx,
+            )
+            .unwrap();
+            let removed = before - valid(&next.body, cx);
+            assert!((removed - bevel_loss(y, d + 0.05)).abs() < 1e-7);
+            let back = direct::move_faces(
+                &next.body,
+                &[bevel_stop(&next.body)],
+                Motion::Offset(mm(d + 0.05)),
+                cx,
+            )
+            .unwrap();
+            no_tool(&back.changes);
+            assert_eq!(
+                back.changes.faces.kept(bevel_stop(&next.body)),
+                &[bevel_stop(&back.body)]
+            );
+            assert_eq!(back.body.vertices().count(), b.vertices().count());
+            assert_eq!(back.body.edges().count(), b.edges().count());
+            assert!((valid(&back.body, cx) - before).abs() < 1e-7);
+            // The stopped bar in a mirror goes back the same way.
+            for normal in [Vec3::Y, Vec3::Z] {
+                let mirror = Affine::reflection(Point3::ORIGIN, normal).unwrap();
+                let mut draft = next.body.edit();
+                draft.transform(&mirror, &doc).unwrap();
+                let image = draft.finish(&doc).unwrap().0;
+                let stop = bevel_stop(&next.body);
+                let back =
+                    direct::move_faces(&image, &[stop], Motion::Offset(mm(d + 0.05)), cx).unwrap();
+                assert_eq!(back.body.vertices().count(), b.vertices().count());
+                assert_eq!(back.body.edges().count(), b.edges().count());
+                assert!((valid(&back.body, cx) - before).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+/// Every corner of `b`, and its edges as pairs of corners, to a micron.
+fn shape(b: &Brep) -> Vec<[[i64; 3]; 2]> {
+    #[allow(clippy::cast_possible_truncation)]
+    let at = |p: Point3| [p.x, p.y, p.z].map(|c| (c * 1e3).round() as i64);
+    let mut out: Vec<_> = b
+        .edges()
+        .map(|e| {
+            let mut ends = [at(e.start().point()), at(e.end().point())];
+            ends.sort_unstable();
+            ends
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// A body far off and turned gives the same answers, and the way back is the body before.
+/// The bar scaled a hundred times is cut by a tool, whose face is stored facing inward: the way
+/// back reads the side of the solid, not the stored normal.
+#[test]
+fn a_bevel_stop_comes_back_wherever_the_bar_lies() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let y = 10.99;
+    let made = partly_bevelled_bar(y, cx);
+    let stop = bevel_stop(&made);
+    let turn = Affine::rotation(Point3::new(0.3, -2., 5.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    for (map, s) in [
+        (Affine::translation(Vec3::new(1e3, -7e2, 4e2)) * turn, 1.),
+        (Affine::uniform_scaling(Point3::ORIGIN, 100.).unwrap(), 100.),
+    ] {
+        let mut d = made.edit();
+        d.transform(&map, &doc).unwrap();
+        let b = d.finish(&doc).unwrap().0;
+        let before = valid(&b, cx);
+        let volume = s * s * s;
+        let (mut at, mut face, mut gone) = (b.clone(), stop, 0.);
+        for d in [0.1, 0.05] {
+            let out = direct::move_faces(&at, &[face], Motion::Offset(mm(-d * s)), cx).unwrap();
+            gone += d;
+            let lost = (before - valid(&out.body, cx)) / volume;
+            assert!((lost - bevel_loss(y, gone)).abs() < 1e-7, "{lost}");
+            assert_eq!(out.changes.faces.kept(face).len(), 1);
+            face = out.changes.faces.kept(face)[0];
+            at = out.body;
+        }
+        let back = direct::move_faces(&at, &[face], Motion::Offset(mm(gone * s)), cx).unwrap();
+        no_tool(&back.changes);
+        assert_eq!(shape(&back.body), shape(&b));
+        assert!((valid(&back.body, cx) - before).abs() < 1e-7 * volume);
+    }
+}
+
+/// The same bar on spline faces loses the same: the corner has one edge unlike the other three, which
+/// is read on any faces (row `PF11003`).
+#[test]
+fn a_bevel_stop_slides_alike_on_spline_faces() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for (y, d) in [(10.875, 0.1), (10.99, 0.2)] {
+        let b = partly_bevelled_bar(y, cx);
+        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let before = valid(&twin, cx);
+        let out = direct::move_faces(&twin, &[bevel_stop(&b)], Motion::Offset(mm(-d)), cx)
+            .unwrap_or_else(|e| panic!("{y} {d}: {e:?}"));
+        assert_eq!(out.body.vertices().count(), b.vertices().count() + 1);
+        assert_eq!(out.body.edges().count(), b.edges().count() + 1);
+        let off = before - valid(&out.body, cx) - bevel_loss(y, d);
+        assert!(off.abs() < 1e-7, "{y} {d}: {off:e}");
+    }
+}
+
+fn countersink(cx: &mut Cx<'_>) -> Brep {
+    let b = bore(&cube(cx), 0., cx);
+    let e = b
+        .edges()
+        .find(|e| e.start().id() == e.end().id() && e.start().point().z > 9.)
+        .unwrap();
+    scx_blend::blend(
+        &b,
+        &[BlendAsk {
+            edges: vec![e.id()],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.5))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body
+}
+
+#[test]
+fn sideways_countersink() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = countersink(cx);
+    let (lid, cone, arc) = rim(&b);
+    let v = valid(&b, cx);
+    let lip = |b: &Brep, id| {
+        b.face(id)
+            .unwrap()
+            .uses()
+            .filter(|u| u.edge().fins().any(|f| f.face == wall(b)))
+            .map(|u| u.edge().id())
+            .collect::<Vec<_>>()
+    };
+    let old = lip(&b, cone);
+    assert_eq!(old.len(), 1);
+    // Integrate about the displaced axis. In each direction let
+    // t = sqrt(9 - d² sin² a) - d cos a be the radius of the bore.
+    // The part removed outside the bore per radian is
+    // max(3.5 - t, 0)² (3.5 + 2t) / 6 for this 45 degree cone.
+    for (x, volume) in [
+        (0.49, 7_430.896_674_323),
+        (0.5, 7_430.850_180_998),
+        (0.6, 7_430.344_097_216),
+    ] {
+        for d in [x, -x] {
+            let ids = if d > 0. { vec![cone, lid] } else { vec![cone] };
+            let made = direct::move_faces(&b, &ids, Motion::Translate(Vec3::X * d), cx).unwrap();
+            let (top, cut, edge) = rim(&made.body);
+            assert!((valid(&made.body, cx) - volume).abs() < 1e-6);
+            assert_eq!(made.changes.faces.kept(lid), [top]);
+            assert_eq!(made.changes.faces.kept(cone), [cut]);
+            assert_eq!(made.changes.edges.kept(arc), [edge]);
+            let current = lip(&made.body, cut);
+            let kept = made.changes.edges.kept(old[0]);
+            assert!(
+                !current.is_empty()
+                    && current.len() == kept.len()
+                    && current.iter().all(|e| kept.contains(e))
+            );
+            let e = made.body.edge(edge).unwrap();
+            assert_eq!(e.start().id() == e.end().id(), x <= 0.5);
+            let vertex = e.start().id();
+            let shared = current.iter().any(|&id| {
+                let lip = made.body.edge(id).unwrap();
+                lip.start().id() == vertex || lip.end().id() == vertex
+            });
+            assert_eq!(shared, x >= 0.5);
+            no_tool(&made.changes);
+            let back = direct::move_faces(
+                &made.body,
+                &[top, cut],
+                Motion::Translate(Vec3::X * (-d)),
+                cx,
+            )
+            .unwrap();
+            no_tool(&back.changes);
+            let (_, again, upper) = rim(&back.body);
+            assert!((valid(&back.body, cx) - v).abs() < 1e-6);
+            assert_eq!(back.changes.edges.kept(edge), [upper]);
+            let lower = lip(&back.body, again);
+            assert_eq!(lower.len(), 1);
+            for id in current {
+                assert_eq!(back.changes.edges.kept(id), lower);
+            }
+        }
+    }
+}
+
+/// The wall's seam lies in turn on the contact, across it and beside it, so
+/// at the contact it is the bore's seam that starts there, the bevel's, or
+/// neither; far from the origin the contact is met as at home. The pinched
+/// bevel fills whichever of its two rims is read first,
+/// and beside a step, which the bevel's cone would cut, the move is refused.
+#[test]
+fn a_pinched_countersink_fills_and_none_is_moved_into_a_step() {
+    use scx_boolean::BooleanOp::{Subtract, Union};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at = |o: Vec3, z: f64, up: f64, deg: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        Frame::new(
+            Point3::new(0., 0., z) + o,
+            Vec3::Z * up,
+            Vec3::new(c, s, 0.),
+        )
+        .unwrap()
+    };
+    // 20 by 20 by 20 less a bore of 3.
+    let whole = 8_000. - core::f64::consts::PI * 180.;
+    let far = Vec3::new(812.3, -4431.7, 2207.1);
+    for (o, seams, step) in [
+        (Vec3::ZERO, [0., 200.], false),
+        (Vec3::ZERO, [200., 0.], false),
+        (Vec3::ZERO, [0., 0.], false),
+        (Vec3::ZERO, [90., 200.], false),
+        (far, [37., 200.], false),
+        (Vec3::ZERO, [0., 0.], true),
+    ] {
+        let plate = Frame::new(Point3::new(-10., -10., -10.) + o, Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(&plate, [mm(20.); 3], cx).unwrap().body;
+        let hole = scx_make::cylinder(&at(o, -20., 1., seams[0]), mm(3.), mm(40.), cx)
+            .unwrap()
+            .body;
+        let mut b = scx_boolean::boolean(&plate, &hole, Subtract, cx)
+            .unwrap()
+            .body;
+        if step {
+            let up = scx_make::block(&frame(6., -10., 10.), [mm(4.), mm(20.), mm(6.)], cx)
+                .unwrap()
+                .body;
+            b = scx_boolean::boolean(&b, &up, Union, cx).unwrap().body;
+        }
+        let sink = scx_make::cone(&at(o, 10., -1., seams[1]), [mm(3.5), mm(2.5)], mm(1.), cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&b, &sink, Subtract, cx).unwrap().body;
+        let cone = rim(&b).1;
+        let made = direct::move_faces(&b, &[cone], Motion::Translate(Vec3::X * 0.5), cx);
+        if step {
+            let err = format!("{:?}", made.unwrap_err());
+            assert!(err.contains("TopologyChanges"), "{err}");
+            continue;
+        }
+        let made = made.unwrap_or_else(|e| panic!("{seams:?}: {e:?}")).body;
+        // By slices: the bevel's circle less the bore's, over its depth.
+        assert!((valid(&made, cx) - 7_430.850_180_998).abs() < 1e-6);
+        let filled = scx_local::delete_faces(&made, &[rim(&made).1], cx)
+            .unwrap_or_else(|e| panic!("{seams:?}: {e:?}"));
+        assert!((valid(&filled.body, cx) - whole).abs() < 1e-6);
+    }
+}
+
+/// The mouth stands 1e-5 short of the bore. The last step, at 263 degrees to
+/// the seam, brings the rim onto it but for the last digit stored. The exact
+/// contact is the answer. Before, the input's body came back as made.
+#[test]
+#[ignore = "PF10529: the split of a solid meets a tangency missed by one rounding, Defect(Trace)"]
+fn the_last_step_onto_the_bore_is_made() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = bore(&cube(cx), 0., cx);
+    let e = b
+        .edges()
+        .find(|e| e.start().id() == e.end().id() && e.start().point().z > 9.)
+        .unwrap();
+    let ask = BlendAsk {
+        edges: vec![e.id()],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.5))),
+        section: Section::Chord,
+    };
+    let b = scx_blend::blend(&b, &[ask], cx).unwrap().done.body;
+    let u = Vec3::new(-0.121_869_343_405_147_17, -0.992_546_151_641_322_1, 0.);
+    let by = |b: &Brep, d: f64, cx: &mut Cx<'_>| {
+        direct::move_faces(b, &[rim(b).1], Motion::Translate(u * d), cx)
+            .unwrap()
+            .body
+    };
+    let (near, end) = (0.5 - 1e-5, 0.5);
+    let short = by(&b, near, cx);
+    // What the bevel takes outside the bore, by the angle about its axis.
+    assert!((valid(&short, cx) - 7_430.850_227_957).abs() < 1e-7);
+    let met = by(&short, end - near, cx);
+    assert!((valid(&met, cx) - 7_430.850_180_998).abs() < 1e-7);
+}
+
+#[test]
+fn resize_countersink() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = countersink(cx);
+    // In the integral above the bore radius becomes 3k, the
+    // displacement 0.6k and the mouth radius 3.5k + 10(1-k).
+    // For z = 10 - 0.02y, divide that mouth radius by
+    // 1 + 0.02 sin(a) and multiply the integrand by the same factor.
+    // Only the two walls scale. Both cap planes stay put.
+    // With the axis at -0.6k on X and that leaning plane, the
+    // last contact occurs at 10 / (6.5 + max_a (sqrt(9.36 +
+    // 3.6 cos a) + 0.06 sin a)). The maximum is at a ≈ 0.11931206.
+    let square = 10. / 10.1;
+    let tilted = 0.989_747_661_985_261_3;
+    for (k, volume, lean, reverse) in [
+        (0.995, 7_435.505_967_027, false, false),
+        (square, 7_440.500_529_679, false, true),
+        (0.98, 7_450.572_497_474, false, false),
+        (0.985, 7_445.594_233_550, true, false),
+        (tilted, 7_440.827_467_443, true, true),
+        (tilted + 1e-5, 7_440.817_357_016, true, false),
+    ] {
+        let contact = if lean { tilted } else { square };
+        let (cap, _, _) = rim(&base);
+        let b = if lean {
+            let Surface::Plane(old) = base.face(cap).unwrap().surface() else {
+                panic!()
+            };
+            let m = Vec3::new(0., 0.02, 1.) * old.frame().z().as_vec().z.signum();
+            let frame = Frame::new(Point3::new(0., 0., 10.), m, Vec3::X).unwrap();
+            let plane = Surface::Plane(scx_surface::Plane::new(frame));
+            direct::replace_faces(&base, &[(cap, plane)], cx)
+                .unwrap()
+                .body
+        } else {
+            base.clone()
+        };
+        let (_, cone, _) = rim(&b);
+        let b = direct::move_faces(
+            &b,
+            &[cone],
+            Motion::Translate(Vec3::X * if lean { -0.6 } else { 0.6 }),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let (cap, band, edge) = rim(&b);
+        let v = valid(&b, cx);
+        let mut ids = [wall(&b), band];
+        if reverse {
+            ids.reverse();
+        }
+        let mut g = b.clone();
+        let mut rim_id = edge;
+        let mut lid = cap;
+        for (scale, want) in [(k, volume), (1. / k, v)] {
+            let m = Affine::uniform_scaling(Point3::ORIGIN, scale).unwrap();
+            let ask = ids.map(|id| (id, g.face(id).unwrap().surface().transformed(&m).unwrap().0));
+            let made = direct::replace_faces(&g, &ask, cx).unwrap();
+            no_tool(&made.changes);
+            let next = &made.body;
+            assert!((valid(next, cx) - want).abs() < 1e-6);
+            let (top, cut, lip) = rim(next);
+            let e = next.edge(lip).unwrap();
+            assert_eq!(e.start().id() == e.end().id(), scale <= contact);
+            let vertex = e.start().id();
+            let bore = wall(next);
+            let shared = next.face(cut).unwrap().uses().any(|u| {
+                let rail = u.edge();
+                rail.fins().any(|f| f.face == bore)
+                    && (rail.start().id() == vertex || rail.end().id() == vertex)
+            });
+            assert_eq!(shared, scale >= contact);
+            assert_eq!(made.changes.edges.kept(rim_id), [lip]);
+            assert_eq!(made.changes.faces.kept(lid), [top]);
+            assert_eq!(
+                next.face(top).unwrap().surface(),
+                b.face(cap).unwrap().surface()
+            );
+            ids = ids.map(|id| {
+                let [kept] = made.changes.faces.kept(id)[..] else {
+                    panic!()
+                };
+                kept
+            });
+            assert!(ids.contains(&cut) && ids.contains(&wall(next)));
+            g = made.body;
+            rim_id = lip;
+            lid = top;
+        }
+    }
+}
+
+/// An open mouth lies over the bore's seam. The bore shrinks to 2.95 while the
+/// cone turns about it, and the seam comes under the cone. At 30 degrees each
+/// corner of the mouth is still nearest its own old place, from 45 on not.
+/// The turn changes no volume: a cube of 20 less the bore and, by the angle
+/// about its axis, what the cone of 3.5 at the cap takes outside it.
+#[test]
+fn a_mouth_turned_off_the_bores_seam_is_made() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = countersink(cx);
+    let id = wall(&base);
+    let Surface::Cylinder(w) = base.face(id).unwrap().surface() else {
+        panic!()
+    };
+    let x = w.frame().x().as_vec();
+    let y = Vec3::Z.cross(x);
+    let slim = scx_surface::Cylinder::new(*w.frame(), mm(2.95), w.sense()).unwrap();
+    let cone = rim(&base).1;
+    let b = direct::move_faces(&base, &[cone], Motion::Translate(x * -0.6), cx)
+        .unwrap()
+        .body;
+    let (id, cone) = (wall(&b), rim(&b).1);
+    for turn in [30_f64, -30., 45., -45., 90.] {
+        let (s, c) = scx_num::fmath::sin_cos(turn.to_radians());
+        let by = Affine::translation((x * (1. - c) - y * s) * 0.6);
+        let to = b.face(cone).unwrap().surface().transformed(&by).unwrap().0;
+        let ask = [(id, Surface::Cylinder(slim)), (cone, to)];
+        let made = direct::replace_faces(&b, &ask, cx).unwrap().body;
+        assert!(
+            (valid(&made, cx) - 7_448.565_992_142).abs() < 1e-6,
+            "{turn}"
+        );
+        assert_eq!((made.faces().len(), made.edges().len()), (8, 18), "{turn}");
+    }
+}

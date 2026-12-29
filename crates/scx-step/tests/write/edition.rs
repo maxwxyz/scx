@@ -40,7 +40,7 @@ pub(crate) fn plate() -> (Brep, Pmi<On>) {
         Zone::Diameter,
         Some(Material::Maximum),
         vec![to("A", None), to("B", None)],
-        vec![wall],
+        vec![wall.clone()],
     );
     position.lower = vec![tol(
         ToleranceKind::Position,
@@ -49,7 +49,7 @@ pub(crate) fn plate() -> (Brep, Pmi<On>) {
         Zone::Diameter,
         None,
         vec![to("A", None)],
-        vec![wall],
+        vec![wall.clone()],
     )];
     let mut pmi = Pmi {
         standard: Some(Standard::Asme2009),
@@ -58,7 +58,7 @@ pub(crate) fn plate() -> (Brep, Pmi<On>) {
             dim(
                 Measured::Size {
                     size: Size::Diameter,
-                    items: vec![wall],
+                    items: vec![wall.clone()],
                 },
                 12.0,
                 Some(Limits::Fit {
@@ -103,7 +103,7 @@ pub(crate) fn plate() -> (Brep, Pmi<On>) {
                 0.1,
                 Zone::Width,
                 None,
-                vec![Compartment(vec![one("A", None), one("C", None)])],
+                vec![Compartment::new(vec![one("A", None), one("C", None)])],
                 vec![face(1, 40.0)],
             ),
         ],
@@ -459,7 +459,7 @@ fn checked(w: &Written) -> Vec<Vec<String>> {
             .map(|r| r.name.clone())
             .collect()
     };
-    let all = elements::stated(&ex);
+    let all = elements::stated(&ex).stated;
     all.iter().map(|s| on(s.entity)).collect()
 }
 
@@ -551,6 +551,7 @@ fn a_check_on_a_tolerance_or_an_ordinary_size_needs_edition_2() {
     let figures = |w: &Written| {
         let ex = w.clone().into_parts().0.exchange;
         let counts: Vec<_> = counts::stated(&ex)
+            .stated
             .iter()
             .map(|s| (s.count, s.value))
             .collect();
@@ -600,18 +601,18 @@ fn only_a_check_that_is_written_asks_for_an_edition() {
     let across = Measured::Distance {
         location: Location::Linear,
         from: vec![far],
-        to: vec![face],
+        to: vec![face.clone()],
     };
     let size = Some(Record::Dimension(0));
     let cases = [
         (
             "a size of a face",
-            of(vec![sized(vec![face], None)], vec![]),
+            of(vec![sized(vec![face.clone()], None)], vec![]),
             size,
         ),
         (
             "a size of a corner",
-            of(vec![sized(vec![corner], None)], vec![]),
+            of(vec![sized(vec![corner.clone()], None)], vec![]),
             None,
         ),
         (

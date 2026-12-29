@@ -14,14 +14,15 @@
 
 use std::sync::Arc;
 
-use super::{NextOn, Run, Tracer, join_link, own_closes, placeholder, valleys_on};
+use super::{AfterExit, NextOn, Run, Tracer, join_link, own_closes, placeholder, valleys_on};
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Debts, Owed};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
-use scx_surface::Surface;
 use scx_surface::blend::{Blend, Piece, RailSpan, RolledOff, Spine, Support, rail_curve_closed};
+use scx_surface::{Definition, Surface};
 
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -58,6 +59,51 @@ pub(crate) struct NextLink<'a> {
     /// Its own run's centre curve, where the group is joined on the centre curves (the first
     /// link's run is on its own too) and not on the edges (row `PF7705`).
     pub(crate) centres: Option<&'a Curve>,
+    /// What its own run's trace owes ([`Run::trace_debts`]).
+    pub(crate) owes: Debts,
+}
+
+/// `first`'s support `j` ruled past its face at the group's far end too, where `last`'s run is
+/// (row PF9437): each link rules a support past its own open ends ([`super::ruled_past`]), and the
+/// group's rails run past both. On the first's alone the net ran on past the far end by the
+/// face's own polynomial, off the last link's rails, and the end face's cut missed them. `None`
+/// where the first's already runs as far.
+fn ruled_at_both(
+    body: &Brep,
+    first: &Run,
+    last: &Run,
+    j: usize,
+) -> Result<Option<Support>, TraceError> {
+    let Some(&face) = first.faces.get(j) else {
+        return Ok(None);
+    };
+    let far = last.faces.iter().position(|&f| f == face);
+    let Some(far) = far.filter(|&k| last.ruled.get(k) == Some(&true)) else {
+        return Ok(None);
+    };
+    let (Some(own), Some(run_on)) = (
+        first.blend.supports().get(j),
+        last.blend.supports().get(far),
+    ) else {
+        return Ok(None);
+    };
+    let (Surface::Nurbs(a), Surface::Nurbs(b)) = (own.surface(), run_on.surface()) else {
+        return Ok(None);
+    };
+    let Some(Surface::Nurbs(n)) = body.face(face).map(|f| f.surface().clone()) else {
+        return Ok(None);
+    };
+    // its own surface, or that ruled: not a copy unrolled across a seam
+    let own_face = first.ruled.get(j) == Some(&true) || a.domain() == n.domain();
+    let over = a.domain().union(b.domain());
+    if !own_face || over == a.domain() {
+        return Ok(None);
+    }
+    let on = super::ruled_over(&n, over).map_err(|cause| TraceError::Extended { face, cause })?;
+    Ok(Some(
+        own.clone()
+            .on_surface(Arc::new(Surface::Nurbs(Arc::new(on)))),
+    ))
 }
 
 /// `first`'s run marched on past its end `end` (0 its start) along the spine joined across
@@ -133,7 +179,10 @@ fn march_joined(
     let mut maps = Vec::with_capacity(links.len());
     // the faces whose own seam a joint is on (row PF2703): the rails cross it there
     let mut at_seam = [false; 2];
+    // of those, the faces of revolution whose turn closes at every such seam (row PF9758)
+    let mut of_turn = [true; 2];
     let mut on_rim = first.rim;
+    let bend = first.blend.held_along().then_some(tol);
     for link_on in links {
         let next = link_on.edge;
         let shared = body
@@ -144,19 +193,30 @@ fn march_joined(
             .copied()
             .ok_or(TraceError::NoEdge { edge: link })?;
         // row PF5548: a chamfer held from the edge runs on along each link's own meeting
-        let rim = match first.blend.size() {
-            scx_surface::blend::Size::Chords([a, b]) if first.on_meeting => {
-                super::next_rim(body, next, a.mm().max(b.mm()), budget, stop)?
-            }
-            _ => None,
+        let rim = if first.on_meeting && first.blend.size().from_edge() {
+            // a distance and angle's by its distance, the only one it states
+            let depth = first.blend.size().length().mm();
+            super::next_rim(body, next, depth, budget, stop)?
+        } else {
+            None
         };
         on_rim = on_rim.or_else(|| rim.is_some().then_some(Owed::RimBetween));
         let on = link_on
             .centres
             .map(NextOn::Centres)
             .or_else(|| rim.as_ref().map(NextOn::Rim));
-        let Some((joined, far)) =
-            join_link(body, link, &spine, joint, shared, end == 1, next, on, size)?
+        let Some((joined, far)) = join_link(
+            body,
+            link,
+            &spine,
+            joint,
+            shared,
+            end == 1,
+            next,
+            on,
+            size,
+            bend,
+        )?
         else {
             return Ok(None);
         };
@@ -184,8 +244,11 @@ fn march_joined(
             (off - near) / (far - p.joint)
         };
         maps.push((p.joint, near, scale));
-        for (slot, f) in at_seam.iter_mut().zip(first.faces) {
-            *slot |= on_own_seam(body, shared, f);
+        for ((slot, turn), f) in at_seam.iter_mut().zip(&mut of_turn).zip(first.faces) {
+            if on_own_seam(body, shared, f) {
+                *slot = true;
+                *turn &= seam_of_turn(body, shared, f);
+            }
         }
         // the next join is at the far end of this link, the end away from the vertex shared
         at_end = usize::from(edge.start().id() == shared);
@@ -252,17 +315,41 @@ fn march_joined(
     // single link's rails crossing its face's seam (`crate::unroll`, research 80 `BL45f`): its
     // middle copy is the face's own surface, so the first link's spans read on it as they are;
     // one that does not close exactly keeps its group apart
-    let mut supports = first.blend.supports().clone();
+    let (mut supports, mut ruled) = (first.blend.supports().clone(), first.ruled);
+    for (j, (s, r)) in supports.iter_mut().zip(&mut ruled).enumerate() {
+        if let Some(on) = ruled_at_both(body, first, last, j)? {
+            (*s, *r) = (on, true);
+        }
+    }
     let mut unrolled = [None, None];
-    for ((s, slot), crossed) in supports.iter_mut().zip(&mut unrolled).zip(at_seam) {
+    let own = first.unrolled;
+    for ((((s, slot), crossed), turns), own) in
+        (supports.iter_mut().zip(&mut unrolled).zip(at_seam))
+            .zip(of_turn)
+            .zip(own)
+    {
         if !crossed {
             continue;
         }
-        // an analytic surface reads its period itself; a procedural one has no unrolled copy
-        // for its rails to cross its seam on (on a revolved spindle the rail's pcurve is not
-        // placed on it across the seam), so the group keeps its seam split there, the pin's
+        // the first link's own run is on the copies already (row PF9123)
+        if own.is_some() {
+            *slot = own;
+            continue;
+        }
+        // an analytic surface reads its period itself. So does a surface of revolution over the
+        // seam its turn closes at (row PF9758: a spindle's seam crossing a valley's round parts
+        // no face): its `u` is a whole turn by definition, one period, so a point's parameters
+        // either side of that seam differ by the period and the rail runs on over it on the one
+        // surface. Any other seam of a procedural support has no period and no unrolled copy to
+        // cross it on (a revolved closed net's own seam, along `v`): the group keeps its split
+        // there, the pin's. Told from the seam's two uses, before the march ([`seam_of_turn`])
         let n = match s.surface() {
             Surface::Nurbs(n) => n,
+            Surface::Procedural(p)
+                if turns && matches!(p.definition(), Definition::Revolution(_)) =>
+            {
+                continue;
+            }
             Surface::Procedural(_) => return Ok(None),
             _ => continue,
         };
@@ -303,13 +390,13 @@ fn march_joined(
     .map_err(|cause| TraceError::Blend { cause })?
     .narrowing_as(&first.blend);
     // a support unrolled across its seam is no longer the face's surface ruled past its domain
-    let mut ruled = first.ruled;
     let mut continued = first.continued;
     for ((r, c), u) in ruled.iter_mut().zip(continued.iter_mut()).zip(&unrolled) {
         *r &= u.is_none();
         *c &= u.is_none();
     }
     let tracer = Tracer {
+        held: Arc::default(),
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
@@ -326,29 +413,33 @@ fn march_joined(
         extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
         proved: [None, None],
         settles: false,
+        passes_side: [false; 2],
         past: [true, true],
         unrolled,
         swapped: [None, None],
         ruled,
         continued,
         // across an unrolled seam the trace is the pin's sampled one, as a single link's
-        // (research 80 `SE1j`)
+        // (research 80 `SE1j`); under another debt the seam's is listed beside it ([`Run::joined`])
         sampled: first
             .sampled
             .or_else(|| at_seam.then_some(Owed::TraceAtSeam)),
         exits: first.exits,
         exit_past_end: first.exit_past_end,
-        to_crossing: [0.0; 2],
+        to_crossing: [super::Past::default(); 2],
         fold: first.fold,
         rim: on_rim,
         on_meeting: first.on_meeting,
         proofs: first.proofs,
+        stops: first.stops,
+        cut: &first.cut,
         grown: None,
+        stretch: super::Stretch::Edge,
         flat_past: [[None; 2]; 2],
         ring_rail: None,
         planned: None,
         far_edge: [None; 2],
-        free_end: false,
+        after_exit: AfterExit::RollsOn,
         creased: None,
     };
     // each rail's control at the span's end the march leaves from
@@ -376,6 +467,15 @@ fn march_joined(
         return Ok(None);
     }
     let run = first;
+    // row PF9143: every link's debts, and the seam's, whatever the first link owes already
+    let seam = at_seam.then_some(Basis::Sampled {
+        owed: Owed::TraceAtSeam,
+    });
+    let owes = links
+        .iter()
+        .map(|l| l.owes)
+        .chain(seam.map(Basis::debts))
+        .fold(first.joined, Debts::with);
     let (spans, joints): (Vec<RailSpan>, Vec<_>) = if end == 0 {
         (
             leg.spans.iter().rev().chain(&run.spans).copied().collect(),
@@ -425,19 +525,34 @@ fn march_joined(
             limit
         };
     }
+    // each end's own cap, the far one read through its link's map, where it is nearer than the
+    // limit: one round an arc keeps the net's two ends apart (row PF8856)
+    let mut caps = lims;
+    let own_cap = run.room.and_then(|r| r.caps.get(1 - end).copied());
+    let far_cap = (last.room.and_then(|r| r.caps.get(far).copied()))
+        .zip(out.maps.last())
+        .map(|(c, (joint, at, scale))| joint + (c - at) / scale);
+    for (i, own) in [(1 - end, own_cap), (end, far_cap)] {
+        if let (Some(c), Some(own)) = (caps.get_mut(i), own) {
+            *c = if i == 0 { c.max(own) } else { c.min(own) };
+        }
+    }
     let wedge_unkept = run.wedge_unkept || tracer.sides.unkept(&spans);
     out.run = Run {
+        held: tracer.held_walls(&run.held),
         blend,
         spans,
         joints,
         lims,
         // the joined spine's parameter is not the member's: its run on keeps these limits
-        room: run.room.map(|r| super::room::Room { caps: lims, ..r }),
+        room: run.room.map(|r| super::room::Room { caps, ..r }),
         // the group's face is its net: no closed form is read off the joined spine
         exact: None,
         sampled: tracer.sampled,
+        joined: owes,
         // the first link may keep its edge's curve where a later one runs on its faces' meeting
         rim: tracer.rim,
+        unrolled,
         // row PF2811: a run's stations are on its own spine, not the joined one
         stations: Vec::new(),
         contacts: Vec::new(),
@@ -563,6 +678,36 @@ fn on_own_seam(body: &Brep, v: VertexId, face: FaceId) -> bool {
             matches!((fs.next(), fs.next(), fs.next()), (Some(a), Some(b), None) if a == b && a == face)
         })
     })
+}
+
+/// Whether each seam of `face` that ends at `v` is one its turn closes at: `face` a surface of
+/// revolution, the middles of the seam's two uses strictly more than half a turn apart along `u`
+/// and strictly less than half the range of `v` apart. That tells the seams of a sound chart apart:
+/// it does not test that both uses are at one `v`, nor prove the period, which is the surface's
+/// own. `false` where one is the generator's own seam, its uses apart along `v`.
+fn seam_of_turn(body: &Brep, v: VertexId, face: FaceId) -> bool {
+    let (Some(x), Some(f)) = (body.vertex(v), body.face(face)) else {
+        return false;
+    };
+    let Surface::Procedural(p) = f.surface() else {
+        return false;
+    };
+    let domain = p.domain();
+    let Some(turn) = domain.u.period() else {
+        return false;
+    };
+    let along = match domain.v {
+        ParamDomain::Periodic { period, .. } => period,
+        ParamDomain::Bounded(e) => e.length(),
+        _ => f64::INFINITY,
+    };
+    matches!(p.definition(), Definition::Revolution(_))
+        && x.edges()
+            .filter(|e| e.fins().filter(|n| n.face == face).count() == 2)
+            .all(|e| {
+                super::uses_apart(f, e.id())
+                    .is_some_and(|[du, dv]| du > 0.5 * turn && dv < 0.5 * along)
+            })
 }
 
 #[cfg(test)]
@@ -701,7 +846,8 @@ mod tests {
     }
 
     /// Row `PF7118` (t2 1284Z): a run joined over a NURBS wall's own cut, from either end, owes
-    /// the cut's proof; a first link that owes another keeps it, and is never taken for proved.
+    /// the cut's proof; a first link that owes another keeps it, and the cut's is listed beside it
+    /// (row `PF9143`), as is what the later link owes.
     #[test]
     fn a_run_over_a_walls_cut_is_never_proved() {
         let body = cut_walls(&crate::link_edge::tests::rods(180.0));
@@ -732,14 +878,19 @@ mod tests {
                     1 => last.spans().last().unwrap().t()[1],
                     _ => last.spans().first().unwrap().t()[0],
                 };
-                let links = [NextLink {
-                    edge: last.pieces().lead(),
-                    supports: last.blend().supports().each_ref(),
-                    centres: None,
-                }];
                 for own in [None, Some(Owed::TraceContraction)] {
                     let mut first = first.clone();
                     first.sampled = own;
+                    // any kind neither the first link nor the cut owes
+                    let mut last = last.clone();
+                    last.sampled = Some(Owed::ScxRetry);
+                    let links = [NextLink {
+                        edge: last.pieces().lead(),
+                        supports: last.blend().supports().each_ref(),
+                        centres: None,
+                        owes: last.trace_debts(),
+                    }];
+                    let last = &last;
                     let run = joined_run(
                         &body,
                         &first,
@@ -754,10 +905,192 @@ mod tests {
                     );
                     let run = run.unwrap().unwrap().run;
                     assert_eq!(run.sampled, own.or(Some(Owed::TraceAtSeam)), "end {end}");
+                    let all: std::collections::BTreeSet<_> = run.trace_debts().sampled().collect();
+                    let owed = [Owed::TraceAtSeam, Owed::ScxRetry].into_iter().chain(own);
+                    assert_eq!(all, owed.collect(), "end {end}");
                     read += 1;
                 }
             }
         }
         assert!(read > 0);
+    }
+
+    /// The mouth of the bore of radius 5 in a plate, cut by a wide trough and, at `x = 3`, by a
+    /// step: one edge between two flat ends, which the bore's own seam, `seam` degrees round, parts.
+    /// Both walls are nets, and each link's curve runs on past the flat end it is trimmed at.
+    fn parted_mouth(seam: f64) -> (Brep, [EdgeId; 2], VertexId) {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+        use scx_num::units::Length;
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        // under Sample a cut's curve is one spline over both ends it is trimmed at
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut cut = |a: &Brep, b: &Brep| boolean(a, b, BooleanOp::Subtract, cx).unwrap().body;
+        let rod = |at: Point3, z: Vec3, x: Vec3, r: f64, l: f64| {
+            let f = Frame::new(at, z, x).unwrap();
+            scx_testkit::bodies::made::cylinder(&f, mm(r), mm(l), &doc)
+                .unwrap()
+                .body
+        };
+        let slab = |at: Point3, sides: [f64; 3]| {
+            let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            scx_testkit::bodies::made::block(&f, sides.map(mm), &doc)
+                .unwrap()
+                .body
+        };
+        let (s, c) = scx_num::fmath::sin_cos(seam.to_radians());
+        let bore = rod(Point3::ORIGIN, Vec3::Z, Vec3::new(c, s, 0.0), 5.0, 12.0);
+        let b = cut(
+            &slab(Point3::new(-10.0, -10.0, 0.0), [20.0, 20.0, 12.0]),
+            &bore,
+        );
+        let trough = rod(Point3::new(4.0, -30.0, 20.0), Vec3::Y, Vec3::X, 12.5, 60.0);
+        let b = cut(&b, &trough);
+        let b = cut(&b, &slab(Point3::new(3.0, -20.0, 4.0), [20.0, 40.0, 20.0]));
+        let b = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let mut found = Vec::new();
+        for e in b.edges() {
+            for v in e.ends() {
+                let Some(next) = crate::chain::across_seam_vertex(&b, e.id(), v).unwrap() else {
+                    continue;
+                };
+                if e.id() < next {
+                    found.push(([e.id(), next], v));
+                }
+            }
+        }
+        // the mouth alone lies above the step's floor
+        found.retain(|&(_, v)| b.vertex(v).is_some_and(|x| x.point().z > 5.0));
+        let [(links, v)] = found[..] else {
+            panic!("one mouth: {found:?}")
+        };
+        (b, links, v)
+    }
+
+    /// Row `PF9123`: a run on two nets which is already traced on along its next edge
+    /// ([`super::super::spine_past`]) is joined over that edge on the very same spine, from either
+    /// end and in every mode: the edge's curve as far as it goes, past the end the edge is trimmed at.
+    #[test]
+    fn a_run_already_on_its_next_edge_is_joined_on_the_spine_it_has() {
+        use scx_brep::op::Proofs;
+        // which ends of a first run on its own edge were joined at
+        let mut from = [false; 2];
+        for seam in [60.0, -60.0] {
+            let (body, [a, b], v) = parted_mouth(seam);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let tol = scx_num::units::Length::from_mm(5e-6);
+            let r = scx_num::units::Length::from_mm(0.5);
+            let chain = crate::Chain::new(&body, &[a, b]).unwrap();
+            let section = scx_surface::blend::Section::Circle;
+            let size = crate::Size::Radius(r);
+            let traced =
+                crate::trace(&body, &chain, &size, section, tol, &mut budget, &stop).unwrap();
+            for (e, next) in [(a, b), (b, a)] {
+                let run = |x: EdgeId| traced.runs().iter().find(|r| r.lead() == x).unwrap();
+                let (first, last) = (run(e), run(next));
+                let edge = body.edge(e).unwrap();
+                let end = usize::from(edge.end().id() == v);
+                let (_, own) = curve_of(&body, e).unwrap();
+                // the end the next edge is trimmed at, and how far its curve goes on there
+                let (theirs, [na, nb]) = curve_of(&body, next).unwrap();
+                let Curve::Nurbs(n) = theirs else {
+                    panic!("a trimmed spline")
+                };
+                let far = usize::from(body.edge(next).unwrap().start().id() == v);
+                let (off, stops) = if far == 1 {
+                    (nb, n.domain().max())
+                } else {
+                    (na, n.domain().min())
+                };
+                let on = (theirs.point(off) - theirs.point(stops)).length();
+                assert!(on > 0.5, "{next:?} is trimmed at {off}, {on} from {stops}");
+
+                let along = first.along(&body).unwrap();
+                let single = Spine::from(curve_of(&body, e).unwrap().0.clone());
+                let past = super::super::spine_past(
+                    &body,
+                    &along,
+                    &single,
+                    own,
+                    end,
+                    next,
+                    r.mm(),
+                    true,
+                    None,
+                    None,
+                    super::super::RunOn::Across,
+                );
+                let past = past.unwrap().unwrap();
+                let ends = past.ends()[end].unwrap();
+                let (joined, far_t) = join_link(
+                    &body,
+                    e,
+                    &single,
+                    own[end],
+                    v,
+                    end == 1,
+                    next,
+                    None,
+                    r.mm(),
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(joined, past, "from {e:?}");
+                // the whole curve is the spine's, not the edge's part of it run on
+                let on = (past.point(ends) - theirs.point(stops)).length();
+                assert!(on < tol.mm(), "from {e:?}: {on}");
+                assert!((past.point(far_t) - theirs.point(off)).length() < tol.mm());
+                // a run on its ball's centre curve is not joined along the edges
+                let off_edge = |t: f64| (first.blend.spine().point(t) - single.point(t)).length();
+                if own.iter().any(|&t| off_edge(t) > tol.mm()) {
+                    continue;
+                }
+                from[end] = true;
+                let mut already = first.clone();
+                already.blend = Blend::new(
+                    first.blend.supports().clone(),
+                    past.clone(),
+                    first.blend.size().clone(),
+                    section,
+                )
+                .unwrap()
+                .narrowing_as(&first.blend);
+                let turned = first.faces != last.faces;
+                let [s, t] = last.blend().supports();
+                for proofs in Proofs::ALL {
+                    let links = [NextLink {
+                        edge: next,
+                        supports: if turned { [t, s] } else { [s, t] },
+                        centres: None,
+                        owes: last.trace_debts(),
+                    }];
+                    let joined = joined_run(
+                        &body,
+                        &already.clone().under(proofs),
+                        end,
+                        &links,
+                        (last, far),
+                        |jr| jr.t(1, off).map(|t| (t, t)),
+                        r.mm(),
+                        tol.mm(),
+                        &mut budget,
+                        &stop,
+                    );
+                    let how = format!("from {e:?}, {proofs:?}");
+                    let joined = joined.unwrap().unwrap_or_else(|| panic!("{how}: apart"));
+                    assert_eq!(joined.spine, past, "{how}");
+                    for u in [off, 0.5 * (off + stops), stops] {
+                        let t = joined.t(1, u).unwrap();
+                        let gap = (joined.spine.point(t) - theirs.point(u)).length();
+                        assert!(gap < tol.mm(), "{how}: {gap} at {u}");
+                    }
+                }
+            }
+        }
+        assert_eq!(from, [true; 2]);
     }
 }

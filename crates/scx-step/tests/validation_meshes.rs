@@ -12,18 +12,19 @@
 use std::fmt::Write as _;
 
 use scx_num::vector3d::Point3;
-use scx_step::World;
+use scx_step::pmi::counts::Count;
 use scx_step::validation::{
-    Answer, Found, Kind, Limits, Near, On, Outcome, Report, Value, Why, compare,
+    Answer, AttributeCount, Found, Kind, Limits, Near, On, Outcome, Report, Value, Why, compare,
 };
 use scx_step::write::{
     Body, Child, FileNames, ItemValidation, Mesh, MeshFace, MeshValidation, Omitted, Part,
     WriteOptions, Written, write, write_files,
 };
+use scx_step::{World, attributes, pmi};
 
 mod validation_files;
 
-use validation_files::{Opened, block, file, frame, open, run};
+use validation_files::{Opened, block, described, file, frame, open, run};
 
 /// The corners of the box, and its triangles from outside.
 const CORNERS: &str =
@@ -476,6 +477,30 @@ fn values_of_one_mesh_are_its_own() {
     );
 }
 
+/// A point cloud has no area to hold a stated one against: the values of an aspect that names one
+/// stay unchecked, as before clouds were read, and are no difference.
+#[test]
+fn values_of_a_point_cloud_are_not_checked() {
+    let cloud = "#70=POINT_CLOUD_DATASET('',((5.,0.,0.),(7.,0.,0.)));\n";
+    let data = [
+        solid(50),
+        cloud.to_owned(),
+        aspect(80, 70),
+        property(100, 80, 5, &BOX[1..2]),
+        property(200, 13, 5, &BOX[..1]),
+    ]
+    .concat();
+    let said = said(&report(&part("#50,#70", &data)));
+    let not = not(Why::Item { item: 70 });
+    assert!(
+        said.contains(&(On::Aspect(80), Kind::MeshArea, not)),
+        "{said:?}"
+    );
+    // Nor does it take anything from the box beside it.
+    let right = (On::Part(12), Kind::Facets, Outcome::Matches);
+    assert!(said.contains(&right), "{said:?}");
+}
+
 /// A mesh that does not read leaves the part's totals open: neither a match nor a difference.
 #[test]
 fn a_mesh_that_does_not_read_leaves_the_values_unchecked() {
@@ -792,6 +817,42 @@ fn a_part_s_values_are_of_its_main_shape_or_its_one_alternative() {
             found: Value::Count(0)
         }
     );
+}
+
+/// A box is about what is shown. Where the file hides all meshes of the main shape it is that of the
+/// only alternative, as it is where the main shape has none; the number of facets, which counts the
+/// hidden ones, stays that of the main shape.
+#[test]
+fn a_box_is_not_of_a_main_shape_that_is_hidden() {
+    let triangle = "#75=TRIANGULATED_SURFACE_SET('',#76,3,(),(),((1,2,3)));\n\
+                    #76=COORDINATES_LIST('',3,((5.,0.,0.),(7.,0.,0.),(5.,2.,0.)));\n";
+    let alternative = "#80=TESSELLATED_SHAPE_REPRESENTATION('LOD',(#75),#5);\n\
+                       #81=SHAPE_DEFINITION_REPRESENTATION(#13,#80);\n\
+                       #82=NAME_ATTRIBUTE('alternative shape representation',#81);\n";
+    let hidden = "#90=STYLED_ITEM('',(),#50);\n#91=INVISIBILITY((#90));\n";
+    let stated = [
+        BOX[0],
+        "CARTESIAN_POINT|bounding box corner point|(5.,0.,0.)",
+        "CARTESIAN_POINT|bounding box corner point|(7.,2.,0.)",
+    ];
+    // The facets and the box, against the solid #50 and `entities`.
+    let of = |entities: &str| {
+        let data = solid(50) + triangle + entities + &property(100, 13, 5, &stated);
+        let report = report(&part("#50", &data));
+        [Kind::Facets, Kind::MeshBox].map(|kind| {
+            let of: Vec<_> = said(&report).into_iter().filter(|a| a.1 == kind).collect();
+            let [(On::Part(12), _, outcome)] = of[..] else {
+                panic!("{report:?}")
+            };
+            outcome
+        })
+    };
+    let right = Outcome::Matches;
+    assert_eq!(of(&(alternative.to_owned() + hidden)), [right; 2]);
+    assert_eq!(of(hidden), [right, not(Why::NoSize)]);
+    let [facets, shown] = of(alternative);
+    assert_eq!(facets, right);
+    assert!(matches!(shown, Outcome::Differs { .. }), "{shown:?}");
 }
 
 /// An alternative of two representations that are one shape is one: the box in #80 and the
@@ -1530,6 +1591,59 @@ fn a_mapped_mesh_put_by_directions_that_are_nearly_one_is_uncertain() {
     assert_eq!(of(&copy), Outcome::Matches);
 }
 
+/// The numbers of user attributes and of PMI records are counts: in a file whose mesh has no known
+/// length they are judged all the same. The part has one attribute, a text, and no datum; a file that
+/// states two attributes differs.
+#[test]
+fn an_uncertain_mesh_leaves_the_numbers_of_attributes_and_pmi_judged() {
+    let near = nearly_one(1.0 / 68_719_476_736.0);
+    let turned = operator(72, [near[1], None, near[0]]);
+    let along = [[0.0; 3], [2.0, 0.0, 0.0]];
+    let copy = copy_of(along, &axes(64, [0.0; 3], [None; 2]), &turned);
+    let attribute = "#200=GENERAL_PROPERTY('','finish',$);\n\
+                     #201=PROPERTY_DEFINITION('finish','',#12);\n#202=REPRESENTATION('',(#203),#5);\n\
+                     #203=DESCRIPTIVE_REPRESENTATION_ITEM('','matt');\n\
+                     #204=PROPERTY_DEFINITION_REPRESENTATION(#201,#202);\n\
+                     #205=GENERAL_PROPERTY_ASSOCIATION('','',#200,#201);\n";
+    let of = |id, of, name: &str, items: &[&str]| {
+        let name = format!("'{name} validation property'");
+        property(id, of, 5, items).replace("'tessellated validation property'", &name)
+    };
+    let (on, texts) = (AttributeCount::Part, AttributeCount::Text);
+    let count = |name: &str, n: u64| format!("INTEGER_REPRESENTATION_ITEM|{name}|{n}.");
+    for n in [1, 2] {
+        let numbers = [count(on.name(), n), count(texts.name(), 1)];
+        let entities = [
+            copy.as_str(),
+            attribute,
+            &of(100, 13, "tessellated", &[&number(LENGTH, 2.0)]),
+            &of(300, 12, "attribute", &[&numbers[0], &numbers[1]]),
+            &of(400, 13, "pmi", &[&count(Count::Datums.name(), 0)]),
+        ];
+        let o = open(&part("#50", &entities.concat()));
+        let attributes = attributes::read(&o.ex, &attributes::Limits::default());
+        let records = pmi::read(&o.ex);
+        let found = found(&o).attributes(&attributes).pmi(&records);
+        let mut limits = Limits::PRACTICE;
+        limits.mesh_point = Near::new(1e-9, 0.0);
+        let mut answers = said(&compare(&o.ex, &found.within(limits)));
+        answers.retain(|a| a.2 != Outcome::NotStated);
+        let first = if n == 1 {
+            Outcome::Matches
+        } else {
+            let (stated, found) = (Value::Count(n), Value::Count(1));
+            Outcome::Differs { stated, found }
+        };
+        let said = [
+            (Kind::CurveLength, not(Why::Uncertain)),
+            (Kind::Attributes(on), first),
+            (Kind::Attributes(texts), Outcome::Matches),
+            (Kind::Pmi(Count::Datums), Outcome::Matches),
+        ];
+        assert_eq!(answers, said.map(|(kind, is)| (On::Part(12), kind, is)));
+    }
+}
+
 /// The operator #`id` of `scale` with X, Y and Z of its own.
 fn scaled(id: u64, scale: f64) -> String {
     operator(id, [None; 3]).replace(",1.,", &format!(",{},", real(scale)))
@@ -1993,11 +2107,10 @@ fn a_grid_of_whole_numbers_reads_back_and_matches() {
     assert_eq!(report.outcome(), Outcome::Matches, "{report:?}");
 }
 
-/// A volume that is the double of the body's is wrong. Where the reader left out a mapped item of
-/// the part, the rest may be what that copies, and nothing is said; the volume of the body alone
-/// matches still.
+/// A volume that is the double of the body's is wrong. Where the reader left out a mapped item that
+/// copies the body, the body alone is not all of the part, and nothing is said of either volume.
 #[test]
-fn a_part_that_lacks_a_copy_is_not_said_to_differ() {
+fn the_volume_of_a_part_that_lacks_a_copy_is_not_checked() {
     let body = block([1.0, 2.0, 3.0]);
     let parts = [Part {
         name: "box",
@@ -2031,8 +2144,9 @@ fn a_part_that_lacks_a_copy_is_not_said_to_differ() {
     };
     assert_eq!(volume(&text), Outcome::Matches);
     assert!(matches!(volume(&double), Outcome::Differs { .. }));
-    assert_eq!(volume(&lacking(&text)), Outcome::Matches);
-    assert_eq!(volume(&lacking(&double)), not(Why::LeftOut { item: 9060 }));
+    for text in [&text, &double] {
+        assert_eq!(volume(&lacking(text)), not(Why::LeftOut { item: 9060 }));
+    }
 }
 
 /// The answers in words.
@@ -2064,8 +2178,8 @@ fn the_answers_read_as_sentences() {
 /// The one NIST PMI file with tessellated geometry (a US Government work, fetched by `cargo xtask
 /// corpus fetch nist-pmi`, never committed) states ten values: of its solid #11436 3388 facets,
 /// 191437.91216 mm² and the centre, of its shell #25216 2 facets, 3406.445 mm² and the centre, and
-/// of the part the solid's and the box. All match. Without `SCX_CORPUS_CACHE` the test says so
-/// and passes.
+/// of the part the solid's and the box. All match. Without `SCX_CORPUS_CACHE` (or the file) the
+/// test says so and passes. A file that is there and cannot be read fails it.
 #[test]
 fn the_values_of_the_nist_file_match() {
     let Some(cache) = std::env::var_os("SCX_CORPUS_CACHE") else {
@@ -2073,15 +2187,21 @@ fn the_values_of_the_nist_file_match() {
         return;
     };
     let name = "nist-pmi/NIST-PMI-STEP-Files/nist_ftc_08_asme1_ap242-e1-tg.stp";
-    let Ok(bytes) = std::fs::read(std::path::Path::new(&cache).join(name)) else {
-        eprintln!("no {name} under SCX_CORPUS_CACHE: not read");
-        return;
+    let path = std::path::Path::new(&cache).join(name);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("no {}: not read", path.display());
+            return;
+        }
+        Err(e) => panic!("{}: {e}", path.display()),
     };
     let report = report(&String::from_utf8_lossy(&bytes));
     let of = |on: On| {
         said(&report)
             .into_iter()
-            .filter(|a| a.0 == on)
+            // The part's PMI property has values of other names.
+            .filter(|a| a.0 == on && a.1 != Kind::Other)
             .map(|a| (a.1, a.2))
             .collect::<Vec<_>>()
     };
@@ -2091,4 +2211,22 @@ fn the_values_of_the_nist_file_match() {
     let mut part = three.to_vec();
     part.push((Kind::MeshBox, Outcome::Matches));
     assert_eq!(of(On::Part(51)), part);
+}
+
+/// The values of tessellated shapes are found by the description of their property too: the answers
+/// are the same ones, and a wrong number of facets differs.
+#[test]
+fn a_meshs_values_described_as_checks_are_compared() {
+    let text = part("#50", &(solid(50) + &property(100, 13, 5, &BOX)));
+    let (other, n) = described(&text, "tessellated");
+    assert_eq!(n, 1);
+    let is = report(&other);
+    assert_eq!(is, report(&text));
+    assert_eq!(is.outcome(), Outcome::Matches);
+    let on = On::Part(12);
+    assert!(said(&is).contains(&(on, Kind::Facets, Outcome::Matches)));
+    let wrong = other.replace("('number of facets',12.)", "('number of facets',13.)");
+    let (stated, found) = (Value::Count(13), Value::Count(12));
+    let off = Outcome::Differs { stated, found };
+    assert!(said(&report(&wrong)).contains(&(on, Kind::Facets, off)));
 }

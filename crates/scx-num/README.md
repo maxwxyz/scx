@@ -1,7 +1,7 @@
 # scx-num
 
 The numbers under the kernel: vectors, transforms, intervals, exact predicates, units and work
-budgets. It depends on nothing and names no curve, surface or body.
+budgets. It depends only on `scx-base` and names no curve, surface or body.
 
 ## What it handles
 
@@ -13,7 +13,6 @@ budgets. It depends on nothing and names no curve, surface or body.
   and rationals of bounded size.
 - Its own transcendental functions (`fmath`), so that sine, cosine and the rest give the same bits
   on every platform.
-- One fixed hash and one seeded random generator.
 - Typed lengths and tolerances, work budgets and stop flags.
 - Certificates: a claim, its bound, and how the bound was found.
 
@@ -33,7 +32,7 @@ Lengths are in millimetres and angles in radians throughout the kernel.
 
 ## How it fits
 
-Builds on nothing: the standard library is its only dependency.
+Builds on [`scx-base`](../scx-base/README.md) alone.
 
 Used by most of the crates above it.
 

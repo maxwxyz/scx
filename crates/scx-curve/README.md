@@ -14,6 +14,7 @@ kernel uses.
 - Exact NURBS forms, offsets in a plane, helices, arc length, and the least and greatest distance
   between two curves.
 - Checks on a curve's shape, such as sharp ends and corners that are not smooth.
+- Proofs that a NURBS curve lies on a circle, turns one way about an axis and sweeps an angle.
 
 ## Main entry points
 
@@ -23,9 +24,15 @@ kernel uses.
 - `Curve::eval_many`, `Curve::restrict`, `Curve::reversed`, `Curve::transformed`.
 - `Foot`, `Closest` and `Inversion`: the answers to a nearest-point question.
 - `nurbs_form`, `offset_hermite`, `helix`, `proximity`.
+- `certificate`: `on_circle`, `turn_about_axis`, `arc_sweep` and their verdict, `Proof`.
 - `CurveError`: why a curve cannot be built or edited.
 
 Angles are in radians, and a circle's parameter is its angle from the frame's x axis.
+
+For a trimmed ellipse, `Curve::invert_within` says whether the nearest point of the
+whole ellipse is on the arc. Pass that result to `Curve::foot_within_metered` for
+the nearest point on the arc. When the whole ellipse's nearest point lies outside,
+one extra unit covers checking the second local minimum against both ends.
 
 ## How it fits
 
