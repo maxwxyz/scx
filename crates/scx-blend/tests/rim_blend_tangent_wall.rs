@@ -293,9 +293,9 @@ fn on_floor(b: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
                 let q = curve.point(interval.evaluate(f64::from(i) / 8.0));
                 q.z.abs() < 1e-9 && on(q)
             }),
-            _ => false,
+            EdgeShape::Collapsed => false,
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
