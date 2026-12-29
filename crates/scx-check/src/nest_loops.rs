@@ -9,7 +9,7 @@
 //! | `assert_test_face37`: the first loop is the outer one; each other loop's sample point must lie inside it and inside no other inner loop | [`run`], every scope (the pin runs it at every validity level with geometry) |
 //! | `loop_sample_uv_point`: the uv point at the middle of the loop's first edge use that evaluates | [`sample`]: the middle of the first use with a pcurve |
 //! | `SmLoop::ContainsUVPoint` to the face tolerance mapped to uv | [`FaceRecord::contains_uv`] of a record of that one loop: certified, [`UvSide::Near`] where the enclosures cannot part the point from the loop |
-//! | the winding hull that skips a loop which cannot hold the point (not upstream) | [`BoxTree`] over the inner loops' [`FaceRecord::winding_box`] enclosures |
+//! | the winding hull that skips a loop which cannot hold the point (not upstream) | the first few [`FaceRecord::winding_box`] enclosures directly, then a [`BoxTree`] over the rest |
 //!
 //! **The outer loop.** An scx face lists its outer loop first when it has one: the first loop
 //! runs counter-clockwise in uv ([`LoopRecord::is_outer`]). A face whose loops are all holes
@@ -91,7 +91,21 @@ struct Failed {
 /// for the containments of each.
 fn unnested<E>(
     rec: &FaceRecord,
+    charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<Failed>, E> {
+    unnested_with(rec, charge, |_| {})
+}
+
+/// Read up to one leaf's worth of boxes in loop order before asking for all the other
+/// overlaps. A large hole listed first can contain every later sample.
+const PREFIX: usize = 4;
+
+/// As [`unnested`], reporting the number of hits collected by each tree query separately
+/// from the exact containments charged to the caller.
+fn unnested_with<E>(
+    rec: &FaceRecord,
     mut charge: impl FnMut(u64) -> Result<(), E>,
+    mut queried: impl FnMut(usize),
 ) -> Result<Vec<Failed>, E> {
     let mut out = Vec::new();
     if rec.loops.len() < 2 {
@@ -108,7 +122,10 @@ fn unnested<E>(
             .skip(first_inner)
             .map(|a| a.rec.winding_box())
             .collect::<Option<Vec<_>>>()
-            .map(|boxes| BoxTree::new(&boxes))
+            .map(|boxes| {
+                let (prefix, rest) = boxes.split_at(PREFIX.min(boxes.len()));
+                (prefix.to_vec(), BoxTree::new(rest))
+            })
     } else {
         None
     };
@@ -131,15 +148,26 @@ fn unnested<E>(
         }
         // Outside the domain a clockwise record answers Outside before testing winding,
         // which holds() reverses to Inside. There we must still ask every candidate.
-        let within = if let Some(tree) = &index
+        let within = if let Some((prefix, tree)) = &index
             && domain.u.holds(p.x)
             && domain.v.holds(p.y)
             && let Some(point) = Extent2d::from_point(p)
         {
-            // Touching boxes count. Ascending hits keep the first enclosing loop.
-            let hits = tree.overlapping_in(&point, 0.0, &mut space);
-            let indices = hits.iter().map(|&i| first_inner + i);
-            first_holding(&alone, indices, inner, p, &mut charge)?
+            // Both searches include touching boxes. Only collect and sort the remaining
+            // hits if the first boxes yield no container.
+            let early = prefix
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| b.contains_point(p, 0.0).then_some(first_inner + i));
+            let found = first_holding(&alone, early, inner, p, &mut charge)?;
+            if found.is_some() || tree.is_empty() {
+                found
+            } else {
+                let hits = tree.overlapping_in(&point, 0.0, &mut space);
+                queried(hits.len());
+                let indices = hits.iter().map(|&i| first_inner + prefix.len() + i);
+                first_holding(&alone, indices, inner, p, &mut charge)?
+            }
         } else {
             first_holding(&alone, first_inner..alone.len(), inner, p, &mut charge)?
         };

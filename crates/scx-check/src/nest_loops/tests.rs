@@ -191,13 +191,66 @@ fn a_missing_hull_keeps_the_scan_but_a_missing_sample_costs_nothing() {
 }
 
 #[test]
+fn largest_first_does_not_collect_all_concentric_overlaps() {
+    let rec = plane(
+        (1..=512)
+            .rev()
+            .map(|r| hole(0.0, 0.0, f64::from(r)))
+            .collect(),
+    );
+    let mut budget = Budget::new(511);
+    let mut hits = Vec::new();
+    let found = unnested_with(&rec, |n| budget.charge(n), |n| hits.push(n)).unwrap();
+    assert_eq!(found, scan(&rec));
+    assert_eq!(found.len(), 511);
+    for (i, failure) in found.iter().enumerate() {
+        assert_eq!((failure.inner, failure.within), (i + 1, Some(0)));
+    }
+    // Only the largest square needs the tree, and its sample misses every smaller box.
+    // Eager collection over all 512 boxes would give 131,328 hits, even on this budget.
+    assert_eq!(hits, [0]);
+    assert_eq!(budget.used(), 511);
+    let mut short = Budget::new(510);
+    assert_eq!(unnested(&rec, |n| short.charge(n)).unwrap_err().limit, 510);
+    assert_eq!(short.used(), 511);
+}
+
+#[test]
+fn a_prefix_box_can_miss_before_two_indexed_containers() {
+    let mut loops = vec![circle(100.0, Sense::Forward), circle(5.0, Sense::Reversed)];
+    loops.extend((1..PREFIX).map(|i| hole(10.0 + 3.0 * i as f64, 0.0, 0.5)));
+    let first = loops.len();
+    // These samples are in the first hole's box but outside its circle. The last lies
+    // in both earlier squares, so the first tree hit must keep its original loop index.
+    loops.extend([
+        hole(4.5, 4.0, 1.0),
+        hole(4.25, 4.0, 0.25),
+        hole(4.375, 4.0, 0.0625),
+    ]);
+    let rec = plane(loops);
+    // One outer query per hole, three misses against the circle and two exact hits.
+    assert_eq!(
+        compare(&rec, &[(first + 1, Some(first)), (first + 2, Some(first))]),
+        (rec.loops.len() - 1) as u64 + 5
+    );
+}
+
+#[test]
 fn separated_holes_need_only_the_outer_queries() {
     let mut loops = vec![circle(100.0, Sense::Forward)];
     loops.extend((0..32).map(|i| hole(3.0 * f64::from(i), 0.0, 1.0)));
     let rec = plane(loops);
     assert_eq!(compare(&rec, &[]), 32);
     let mut exact = Budget::new(32);
-    assert!(unnested(&rec, |n| exact.charge(n)).unwrap().is_empty());
+    let mut hits = Vec::new();
+    assert!(
+        unnested_with(&rec, |n| exact.charge(n), |n| hits.push(n))
+            .unwrap()
+            .is_empty()
+    );
+    // Each query beyond the prefix finds only the hole itself.
+    assert_eq!(hits.len(), 32);
+    assert_eq!(hits.iter().sum::<usize>(), 32 - PREFIX);
     let mut short = Budget::new(31);
     assert_eq!(unnested(&rec, |n| short.charge(n)).unwrap_err().limit, 31);
     assert_eq!(short.used(), 32);
