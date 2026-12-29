@@ -28,13 +28,18 @@
 //!   the rest is built, Full-check clean, at its closed form, and the result names the
 //!   removal and records a bound covering the film's or gap's closed-form volume. Cylinders
 //!   and planes, both orders, faces split or not.
+//! - **Bodies overlapping by the resolution**: they touch, and what they share there is gone, at the
+//!   resolution as under it; past it they overlap. Flat overlaps, wherever rounding puts the length.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, Tool, boolean, split_faces};
+use scx_boolean::{
+    BooleanError, BooleanOp, BooleanRefusal, Interference, NoItems, Tool, boolean, interference,
+    split_faces,
+};
 use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -1467,6 +1472,192 @@ fn two_blind_holes_whose_floors_end_the_zone_apart_need_no_search() {
                     assert!(r.bound >= kept * 0.999, "{tag}: {}", r.bound);
                 }
             }
+        }
+    }
+}
+
+/// Shares of the resolution two bodies overlap by along a plane, and whether they only touch there:
+/// up to the resolution, and it included.
+const OVERLAPS: [(f64, bool); 5] = [
+    (0.5, true),
+    (0.99, true),
+    (1.0, true),
+    (1.01, false),
+    (2.0, false),
+];
+
+/// `a op b` under `proofs`, a result with faces Full-check clean and held to the contract.
+fn proved(a: &Brep, b: &Brep, op: BooleanOp, proofs: Proofs, tag: &str) -> Done<NoItems> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+    if done.body.faces().next().is_some() {
+        scx_check::contract(&done.body, &mut cx, Contacts::Refused)
+            .unwrap_or_else(|e| panic!("{tag}: contract {e:?}"));
+        full_clean(&done.body, &mut cx, tag);
+    }
+    done
+}
+
+/// Two blocks that overlap by the resolution touch: they share nothing, and it is said and recorded
+/// what was left out. Stage 4 read their faces as one place, and the intersection refused the slab
+/// between them, the rounding of its thickness counted twice. Each less the other already took them
+/// for touching.
+#[test]
+fn blocks_overlapping_by_the_resolution_share_nothing() {
+    for (k, touch) in OVERLAPS {
+        for x in [0.0, 810.0] {
+            let t = k * ZONE;
+            let a = boxed([x - 10.0, 0.0, 0.0], [10.0; 3]);
+            let b = boxed([x - t, -5.0, -5.0], [5.0 + t, 20.0, 20.0]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (p, q, order) in [(&a, &b, "ab"), (&b, &a, "ba")] {
+                    let tag = format!("{k} of the resolution at {x}, {order} {proofs:?}");
+                    let both = proved(p, q, BooleanOp::Intersect, proofs, &tag);
+                    if touch {
+                        crate::x::gone(&both, 100.0 * t, &tag);
+                    } else {
+                        let v = volume(&both.body);
+                        assert!((v - 100.0 * t).abs() < 1e-10, "{tag}: {v}");
+                        assert!(both.body.removed().is_empty(), "{tag}");
+                    }
+                }
+                let tag = format!("{k} of the resolution at {x}, less {proofs:?}");
+                let less = volume(&proved(&a, &b, BooleanOp::Subtract, proofs, &tag).body);
+                let want = if touch { 1000.0 } else { 1000.0 - 100.0 * t };
+                assert!((less - want).abs() < 1e-8, "{tag}: {less}");
+            }
+        }
+    }
+}
+
+/// The same where the two bodies share a deep lump too, apart from the thin one: a tool of two legs,
+/// one the overlap into the block, the other 3 deep. The lump stays, the slab is gone.
+#[test]
+fn an_overlap_of_the_resolution_beside_a_deep_one_is_gone() {
+    for (k, touch) in OVERLAPS {
+        let t = k * ZONE;
+        let a = boxed([-10.0, 0.0, 0.0], [10.0; 3]);
+        let back = boxed([2.0, -5.0, -5.0], [3.0, 20.0, 20.0]);
+        let thin = boxed([-t, -5.0, -5.0], [5.0 + t, 20.0, 8.0]);
+        let deep = boxed([-3.0, -5.0, 7.0], [8.0, 20.0, 8.0]);
+        let one = done(&thin, &back, BooleanOp::Union).body;
+        let b = done(&one, &deep, BooleanOp::Union).body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (p, q, order) in [(&a, &b, "ab"), (&b, &a, "ba")] {
+                let tag = format!("{k} of the resolution, {order} {proofs:?}");
+                let both = proved(p, q, BooleanOp::Intersect, proofs, &tag);
+                let v = volume(&both.body);
+                if touch {
+                    assert_eq!(solids(&both.body), 1, "{tag}");
+                    assert!((v - 90.0).abs() < 1e-9, "{tag}: {v}");
+                    crate::x::removal_recorded(&both, 30.0 * t, &tag);
+                } else {
+                    assert_eq!(solids(&both.body), 2, "{tag}");
+                    assert!((v - 90.0 - 30.0 * t).abs() < 1e-9, "{tag}: {v}");
+                    assert!(both.body.removed().is_empty(), "{tag}");
+                }
+            }
+        }
+    }
+}
+
+/// A pin that stands the resolution into a plate's top touches it, wherever its seam is.
+#[test]
+fn a_pin_standing_the_resolution_into_a_plate_touches_it() {
+    let doc = Document::default();
+    for (k, touch) in OVERLAPS {
+        for x in [0.0, 810.0] {
+            let plate = boxed([x - 20.0, -20.0, -5.0], [40.0, 40.0, 5.0]);
+            for psi in [0.0, 37.0, 180.0] {
+                let pin = cyl_turned([x, 0.0, -k * ZONE], 5.0, 20.0, psi);
+                for (p, q, order) in [(&plate, &pin, "ab"), (&pin, &plate, "ba")] {
+                    let tag = format!("{k} of the resolution at {x}, seam {psi}, {order}");
+                    let (settings, mut scratch, stop) =
+                        (Settings::new(), Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    match interference(p, q, &mut cx) {
+                        Ok(Interference::Touch { at }) if touch => {
+                            assert_eq!(at.len(), 1, "{tag}: {at:?}");
+                        }
+                        Ok(Interference::Overlap { depth }) if !touch => {
+                            assert!(depth.upper() >= k * ZONE, "{tag}: {depth:?}");
+                        }
+                        other => panic!("{tag}: {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The overlap measured square to planes that lean to all three axes, 40 and 900 from the origin: in
+/// doubles it is the resolution to rounding only, over or under it, and touches all the same.
+#[test]
+fn leaning_blocks_overlapping_by_the_resolution_share_nothing() {
+    let size = |s: [f64; 3]| s.map(Length::from_mm);
+    let doc = Document::default();
+    let mut sides = [false; 2];
+    for (n, d) in [
+        ([1.0, 2.0, 3.0], [2.0, -1.0, 0.0]),
+        ([-3.0, 1.0, 0.7], [0.3, 0.2, 1.0]),
+        ([0.1, -0.9, 0.4], [1.0, 0.0, 0.0]),
+        ([0.577, 0.578, -0.576], [0.0, 1.0, 1.0]),
+    ] {
+        let v = |c: [f64; 3]| Vec3::new(c[0], c[1], c[2]);
+        for far in [40.0, 900.0] {
+            for (k, touch) in OVERLAPS {
+                let place = |o: Point3| Frame::new(o, v(n), v(d)).unwrap();
+                let o = Point3::new(0.0, 0.0, 0.0) + v([0.6, -0.48, 0.64]) * far;
+                let f = place(o);
+                let up = f.z().as_vec();
+                let low = block(&f, size([10.0; 3]), &doc).unwrap().body;
+                let foot = o + up * (10.0 - k * ZONE) - (f.x().as_vec() + f.y().as_vec()) * 5.0;
+                let high = block(&place(foot), size([20.0; 3]), &doc).unwrap().body;
+                let read = 10.0 - (foot - o).dot(up);
+                if k == 1.0 {
+                    sides[usize::from(read > ZONE)] = true;
+                }
+                for (p, q, order) in [(&low, &high, "ab"), (&high, &low, "ba")] {
+                    let tag = format!("{k} of the resolution, {n:?} at {far}, {order}");
+                    let both = proved(p, q, BooleanOp::Intersect, Proofs::Prove, &tag);
+                    if touch {
+                        crate::x::gone(&both, 100.0 * k * ZONE * (1.0 - 1e-6), &tag);
+                    } else {
+                        assert_eq!(solids(&both.body), 1, "{tag}");
+                        assert!(both.body.removed().is_empty(), "{tag}");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(sides, [true; 2], "read under and over the resolution");
+}
+
+/// A floor of the resolution left by a cut is no overlap of two bodies: it is not gone (D190). Refused
+/// today; built, it would hold its volume.
+#[test]
+fn a_floor_of_the_resolution_left_by_a_cut_is_not_taken_for_an_overlap() {
+    let plate = boxed([-20.0, -20.0, -5.0], [40.0, 40.0, 5.0]);
+    for (k, _) in OVERLAPS {
+        let t = k * ZONE;
+        let cover = boxed([-30.0, -30.0, -6.0], [60.0, 60.0, 6.0 - t]);
+        match done_or_empty(&plate, &cover, BooleanOp::Subtract) {
+            Ok(done) if k < 1.0 => crate::x::gone(&done, 1600.0 * t, &format!("{k}")),
+            Ok(done) => {
+                let v = volume(&done.body);
+                assert!((v - 1600.0 * t).abs() < 1e-9, "{k}: {v}");
+            }
+            Err(e) => assert!(
+                k == 1.0
+                    && matches!(
+                        e,
+                        BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
+                    ),
+                "{k}: {e:?}"
+            ),
         }
     }
 }
