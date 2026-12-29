@@ -46,6 +46,12 @@ them.
   each group of them tied to the parts, faces and PMI it is about.
 - Optional steps on import: closing gaps, healing, and building a refused solid as surfaces.
 
+Check a datum modifier with the same word in two different types. On a
+datum, the typed maximum material requirement belongs to
+`SIMPLE_DATUM_REFERENCE_MODIFIER`. On a tolerance, it belongs to
+`GEOMETRIC_TOLERANCE_MODIFIER`. Swapping the two types must be visible
+in the import report. Include a plain word as a control.
+
 ## Main entry points
 
 - `import`: builds everything in an `Exchange`, and returns `Import` with an `ImportReport`.
