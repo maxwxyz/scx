@@ -53,6 +53,7 @@ mod crossed;
 mod fill;
 mod loose;
 mod skin;
+mod standing;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
