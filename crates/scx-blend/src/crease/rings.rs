@@ -652,12 +652,11 @@ fn circles(
             on(true) && on(false)
         })
     };
-    // one closed edge alone may still be touched by another rim, which ends at its vertex
+    // one closed edge alone may still be touched by another rim, which ends at its vertex, and
+    // one arc be all of its circle but for a gap
     let alone = |e: EdgeId| {
-        body.edge(e).is_none_or(|e| {
-            let [a, b] = e.ends();
-            a != b || e.start().edges().count() < 2
-        })
+        body.edge(e)
+            .is_none_or(|e| e.start().edges().nth(1).is_none())
     };
     if !picks.keys().all(|e| rim(*e)) || (picks.len() < 2 && picks.keys().all(|e| alone(*e))) {
         return Ok(None);
