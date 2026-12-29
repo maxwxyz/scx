@@ -33,7 +33,6 @@
 //!   [`fillet_crossing`] between two sheets that cross, from the sides chosen.
 
 mod chain;
-mod closed;
 mod crossing;
 mod definition;
 mod edges;
@@ -41,7 +40,6 @@ mod error;
 mod fillet;
 mod frames;
 mod nurbs_face;
-mod rings;
 mod side;
 mod trim;
 mod uses;
@@ -56,7 +54,6 @@ pub use frames::{
     Leave, open_section_turns, point_frames, section_frames, section_frames_across,
     section_frames_outward, section_positions,
 };
-pub use rings::{ChainWay, rings_run_against};
 
 #[cfg(test)]
 mod knot_tests;
