@@ -88,7 +88,11 @@ fn floor_area(pts: &[[f64; 2]]) -> f64 {
 /// The prism `b` with sides `sides` with its flat faces stored as nets: every one, the two ends alone and the
 /// sides alone.
 fn copies(b: &Brep, sides: &[FaceId]) -> [(&'static str, Brep); 3] {
-    let ends: Vec<FaceId> = (b.faces().map(|f| f.id()).filter(|f| !sides.contains(f))).collect();
+    let ends: Vec<FaceId> = (b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !sides.contains(f)))
+    .collect();
     [("all", &[][..]), ("the ends", sides), ("the sides", &ends)].map(|(what, keep)| {
         let twin = scx_bodyq::nurbs_twin(b, keep).unwrap();
         assert_eq!(twin.rewritten.len() + keep.len(), b.faces().len(), "{what}");
@@ -135,7 +139,7 @@ fn as_on_nets(b: &Brep, sides: &[FaceId], angle: f64, made: &Done<Drafted>) {
             let check = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
             assert!(check.is_clean(), "{what}: {:?}", check.list);
             assert_eq!(check.class, Class::Solid, "{what}");
-            let faces = |b: &Brep| b.faces().map(|f| f.id()).collect::<Vec<_>>();
+            let faces = |b: &Brep| b.faces().map(scx_brep::Face::id).collect::<Vec<_>>();
             assert_eq!(faces(&done.body), faces(&made.body), "{what}");
             for f in faces(&done.body) {
                 assert_eq!(is_net(&done.body, f), is_net(&copy, f), "{what}: {f:?}");

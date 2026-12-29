@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Brep, Cx, FaceId, Motion, OffsetError, Request, Surface, Vec3};
+#[cfg(test)]
 use crate::thin::outward_plane;
 use scx_brep::op::{Closure, Mm, UsedUp};
 use scx_brep::{Edge, EdgeShape};
@@ -257,7 +258,7 @@ fn closes(
         Request::Motion(_) => None,
     };
     let went = Some(least * way);
-    if let Some((m, met)) = rail_meeting(b, id, ids, p, n) {
+    if let Some((m, met)) = rail_meeting(b, id, ids, p, n, tick) {
         let at = m.on.dot(n);
         // The middle of its corners, carried to where the rails meet: the edge between the
         // two is found from there.
@@ -505,7 +506,12 @@ pub(super) fn separate(
         let Some(face) = body.face(id) else {
             return Ok(None);
         };
-        if !matches!(face.surface(), Surface::Plane(_)) {
+        let read = face.outward_flat_by(|n| {
+            cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+            cx.scratch.note_charged(n);
+            budget.charge(n).map_err(|_| OffsetError::Exhausted)
+        });
+        if read?.is_none() {
             return Ok(None);
         }
         for u in face.uses() {
@@ -680,9 +686,14 @@ struct End {
 }
 
 impl End {
-    fn new((face, rim): (scx_brep::Face<'_>, [Point3; 2])) -> Self {
+    fn new(
+        (face, rim): (scx_brep::Face<'_>, [Point3; 2]),
+        tick: &mut impl FnMut() -> Option<()>,
+    ) -> Self {
         let cap = match face.surface() {
-            Surface::Plane(_) => outward_plane(face).map(|(z, w)| Cap::Plane(z, w)),
+            Surface::Plane(_) | Surface::Nurbs(_) => {
+                flat(face, tick).map(|(z, w)| Cap::Plane(z, w))
+            }
             Surface::Sphere(s) => Some(Cap::Ball(s.frame().origin(), s.radius().mm())),
             Surface::Cylinder(c) => {
                 let axis = c.frame().z().as_vec();
@@ -1018,6 +1029,7 @@ fn rail_meeting(
     ids: &BTreeMap<FaceId, usize>,
     p: Point3,
     n: Vec3,
+    tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<(Meeting, [FaceId; 2])> {
     let f = b.face(id)?;
     let edges = f.loops().next()?.uses();
@@ -1037,10 +1049,11 @@ fn rail_meeting(
         let face = b.face(other)?;
         *side = Some((
             other,
-            End::new((face, [u.start().point(), u.end().point()])),
+            End::new((face, [u.start().point(), u.end().point()]), tick),
         ));
         match face.surface() {
-            Surface::Plane(_) if straight(edge) => *rail = outward_plane(face),
+            Surface::Plane(_) if straight(edge) => *rail = flat(face, tick),
+            Surface::Nurbs(_) if straight(edge) => *rail = Some(flat(face, tick)?),
             Surface::Sphere(_) => curved = true,
             Surface::Cylinder(c) => {
                 let axis = c.frame().z().as_vec();
@@ -2131,9 +2144,12 @@ mod tests {
             along: Vec3::Y,
             supports,
             across: Vec3::Y,
-            ends: ends
-                .each_ref()
-                .map(|(b, id)| End::new((b.face(*id).unwrap(), [Point3::new(0., 1000., 0.); 2]))),
+            ends: ends.each_ref().map(|(b, id)| {
+                End::new(
+                    (b.face(*id).unwrap(), [Point3::new(0., 1000., 0.); 2]),
+                    &mut || Some(()),
+                )
+            }),
         };
         let zone = Document::default().resolution().zone().mm();
         meeting.reached(&target, p, n, deep.signum(), zone)

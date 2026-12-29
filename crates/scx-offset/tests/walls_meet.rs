@@ -80,7 +80,7 @@ fn tapered(lean: f64, high: f64) -> Brep {
         let sides = block
             .faces()
             .filter(|f| f.outward_flat().unwrap().1.z.abs() < 0.5);
-        let sides: Vec<FaceId> = sides.map(|f| f.id()).collect();
+        let sides: Vec<FaceId> = sides.map(scx_brep::Face::id).collect();
         draft_faces(&block, &sides, &level(0.0), UnitVec3::Z, lean, cx)
             .unwrap()
             .body
@@ -95,7 +95,11 @@ fn copies(b: &Brep) -> Vec<(&'static str, Brep)> {
         assert_eq!(made.rewritten.len() + keep.len(), b.faces().len());
         made.body
     };
-    let rest: Vec<FaceId> = b.faces().map(|f| f.id()).filter(|&f| f != top).collect();
+    let rest: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|&f| f != top)
+        .collect();
     vec![
         ("planes", b.clone()),
         ("spline copy", twin(&[])),
