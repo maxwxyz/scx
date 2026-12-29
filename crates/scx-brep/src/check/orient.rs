@@ -667,6 +667,7 @@ fn cap_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], reach: f64) 
     let (o, x, y) = plane_axes(plane);
     let n = x.cross(y);
     let project = |v: Vec3| v.map(Ivl::from).dot(n.map(Ivl::from));
+    let offset = |p: Vec3| (p.map(Ivl::from) - o.map(Ivl::from)).dot(n.map(Ivl::from));
     let mut heights = Ivl::from(0.0);
     let mut far = 0.0_f64;
     let mut scale = reach.max(o.max_dimension());
@@ -675,23 +676,31 @@ fn cap_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], reach: f64) 
             continue;
         }
         let rec = t.faces.get(id)?;
-        let (f, sense, r, k) = wall(&rec.surface)?;
-        let v = rec.uv_enclosure()?.y_interval();
-        let v = Ivl::new(v.min(), v.max());
-        // The radial direction is X cos(theta) + Y sin(theta), for every seam.
-        let radial = project(*f.x()).mag() + project(*f.y()).mag();
-        let radius = Ivl::from(r) + Ivl::from(k) * v;
-        let base = (f.origin().to_vec().map(Ivl::from) - o.map(Ivl::from)).dot(n.map(Ivl::from));
-        let axis = project(*f.z()) * Ivl::from(sense.sign());
-        let h = base + axis * v + Ivl::new(-radial, radial) * radius;
+        let uv = rec.uv_enclosure()?;
+        let v = Ivl::new(uv.min().y, uv.max().y);
+        let h = if let Surface::Plane(other) = &rec.surface {
+            // Include every other cap. Its height is affine in the two trim
+            // coordinates, so a cap crossing this plane rules out support.
+            let (p, du, dv) = plane_axes(other);
+            let u = Ivl::new(uv.min().x, uv.max().x);
+            scale = scale.max(p.max_dimension()).max(u.mag()).max(v.mag());
+            offset(p) + project(du) * u + project(dv) * v
+        } else {
+            let (f, sense, r, k) = wall(&rec.surface)?;
+            // The radial direction is X cos(theta) + Y sin(theta), for every seam.
+            let radial = project(*f.x()).mag() + project(*f.y()).mag();
+            let radius = Ivl::from(r) + Ivl::from(k) * v;
+            let axis = project(*f.z()) * Ivl::from(sense.sign());
+            scale = scale
+                .max(f.origin().max_dimension())
+                .max(v.mag())
+                .max(radius.mag());
+            offset(f.origin().to_vec()) + axis * v + Ivl::new(-radial, radial) * radius
+        };
         if !h.is_finite() {
             return None;
         }
         heights = heights.hull(h);
-        scale = scale
-            .max(f.origin().max_dimension())
-            .max(v.mag())
-            .max(radius.mag());
         for u in rec.loops.iter().flat_map(|lp| &lp.uses) {
             let p = t.vertices.get(t.edges.get(u.edge)?.ends[0])?.point;
             let d = (p.to_vec() - o).dot(n);
@@ -1181,18 +1190,24 @@ fn knots_on(curve: &Curve2, lo: f64, hi: f64) -> Vec<f64> {
     at
 }
 
-/// Rounding estimate for a straight generator. With L = |O - c|, the two
-/// coefficients in [`Turned::meridian`] satisfy |a| <= 2L and |b| <= L.
-/// At either endpoint the first primitive has scale v (r + |k| v) and
-/// the second an extra factor r + |k| L. Allow for both rounded endpoints
-/// and the products and sums in each, even if their difference vanishes.
-fn meridian_rounding(surface: &Surface, c: Point3, angle: f64, v: f64) -> f64 {
+/// Rounding of a straight generator's two primitives in [`Turned::meridian`].
+/// The first is multiplied by a dot product with a difference of radial
+/// vectors. Only the transverse offset multiplies the endpoint errors.
+/// The dot product itself can round at the full offset, but multiplies the
+/// *difference* of the primitives, at most max |radius| times the span.
+/// The second primitive includes the axial offset only through the slope.
+fn meridian_rounding(surface: &Surface, c: Point3, angle: f64, a: f64, b: f64) -> f64 {
     let Some((frame, _, r, k)) = wall(surface) else {
         return 0.0;
     };
-    let l = (frame.origin() - c).length();
-    let first = v * (r + k.abs() * v);
-    32.0 * f64::EPSILON * first * (2.0 * l + angle * (r + k.abs() * l))
+    let local = frame.to_local(c);
+    let transverse = local.x.abs() + local.y.abs();
+    let distance = (frame.origin() - c).length();
+    let v = a.abs().max(b.abs());
+    let radius = r + k.abs() * v;
+    let span = (b - a).abs() + f64::EPSILON * v;
+    let endpoints = v * (2.0 * transverse + angle * (r + k.abs() * distance));
+    32.0 * f64::EPSILON * radius * (endpoints + 2.0 * distance * span)
 }
 
 /// The integral of `h` over a cylinder, cone, sphere or torus face's uv domain, in closed
@@ -1249,12 +1264,8 @@ fn revolved_flux(face: &FaceRecord, rev: Turned, c: Vec3, level: Level) -> Optio
                     let theta = rev.theta(p.x);
                     let (pa, pb) = (rev.phi(p.y).0, rev.phi(q.y).0);
                     value += sign * rev.meridian(c, theta0, theta, pa, pb);
-                    error += meridian_rounding(
-                        &face.surface,
-                        c,
-                        theta0.abs() + theta.abs(),
-                        pa.abs().max(pb.abs()),
-                    );
+                    error +=
+                        meridian_rounding(&face.surface, c, theta0.abs() + theta.abs(), pa, pb);
                     continue;
                 }
             }
@@ -1527,6 +1538,100 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Moving just the origin of the wall along its axis must not turn a
+    /// short cylinder into an undecided one, even with two planar caps.
+    #[test]
+    fn a_cylinder_keeps_its_side_with_a_distant_wall_frame() {
+        use crate::{Document, Draft, EdgeGeom, FinishCause, ShellRecord, VertexRecord};
+        use Sense::{Forward, Reversed};
+        use core::f64::consts::{PI, TAU};
+        use scx_curve::{Circle, Line};
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::cert::Proofs;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Length;
+        use scx_surface::{Cylinder, Plane};
+
+        let doc = Document::default();
+        for (r, h, by) in [(1.0, 0.001, 1e6), (2.0, 10.0, 1e9)] {
+            let mut d = Draft::new();
+            let solid = d.add_region(true).unwrap();
+            let inner = d.add_shell(ShellRecord::new(solid)).unwrap();
+            let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+            let frame =
+                |z, up| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z * up, Vec3::X).unwrap();
+            let point = |z| Point3::new(r, 0.0, z);
+            let bottom = d.add_vertex(VertexRecord::new(point(0.0))).unwrap();
+            let top = d.add_vertex(VertexRecord::new(point(h))).unwrap();
+            let mut edge = |curve, end, ends| {
+                let interval = Extent1d::new(0.0, end).unwrap();
+                d.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+                    .unwrap()
+            };
+            let radius = Length::from_mm(r);
+            let rim = |z| Curve::Circle(Circle::new(frame(z, 1.0), radius, Forward).unwrap());
+            let low = edge(rim(0.0), TAU, [bottom, bottom]);
+            let high = edge(rim(h), TAU, [top, top]);
+            let line = Curve::Line(Line::new(point(0.0), Vec3::Z * h).unwrap());
+            let seam = edge(line, 1.0, [bottom, top]);
+            let wall = Surface::Cylinder(Cylinder::new(frame(by, 1.0), radius, Forward).unwrap());
+            let around = vec![
+                (low, Forward),
+                (seam, Forward),
+                (high, Reversed),
+                (seam, Reversed),
+            ];
+            for (surface, uses) in [
+                (wall, around),
+                (
+                    Surface::Plane(Plane::new(frame(0.0, -1.0))),
+                    vec![(low, Reversed)],
+                ),
+                (
+                    Surface::Plane(Plane::new(frame(h, 1.0))),
+                    vec![(high, Forward)],
+                ),
+            ] {
+                let (loops, _) = d
+                    .fitted_loops(
+                        &surface,
+                        &[uses],
+                        &[],
+                        &doc,
+                        Proofs::Prove,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                d.add_face(FaceRecord::new(surface, [outer, inner], loops))
+                    .unwrap();
+            }
+            let body = d.finish(&doc).unwrap().0;
+            let t = body.tables();
+            let faces = shell_faces(t);
+            let parts = faces.get(inner).unwrap();
+            let m = measure(t, parts, LEVELS[0]).unwrap();
+            let exact = PI * r * r * h;
+            assert!(m.error > 0.0 && SAFETY * m.error < exact, "{m:?}");
+            assert!((m.volume - exact).abs() <= m.error, "{m:?}");
+            assert!(matches!(m.verdict, Verdict::Positive), "{m:?}");
+            // Check the geometric fallback independently of the integral.
+            assert_eq!(cap_support(t, parts, h.max(2.0 * r)), Some(true));
+            let mut inverted = body.edit();
+            for f in body.faces() {
+                inverted.face_mut(f.id()).unwrap().sides.swap(0, 1);
+            }
+            let err = inverted.finish_checking_all(&doc).unwrap_err();
+            assert!(
+                matches!(
+                    err.cause,
+                    FinishCause::Orientation(OrientationCause::Inward { .. })
+                ),
+                "{err}"
+            );
         }
     }
 
