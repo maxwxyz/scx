@@ -3520,7 +3520,10 @@ fn chord_corner(
                 || !(crate::turn::chord_turn(body, plan, corner)
                     || crate::turn::chamfer_side_turn(body, plan, corner)
                     || crate::turn::nets_side_turn(body, plan, corner)
-                    || crate::turn::chamfer_net_side_turn(body, plan, corner))
+                    || crate::turn::chamfer_net_side_turn(body, plan, corner)
+                    // one of the two off its face: the overflow's own trim caps both on the
+                    // mitre
+                    || crate::cone_wall::turns(body, plan, asks, corner))
         } else {
             sharp == 1 && !chord_turn_reaches(body, plan, asks, corner)
         })
