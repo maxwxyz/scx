@@ -125,11 +125,12 @@ An `Id` with `xId`, a list of persistent identifiers or a file reference stays
 unresolved. No other document is opened. The reader performs no statistical
 evaluation.
 
-For a subgroup check, give two simple study plans twelve samples each
-and subgroup sizes two and three. Link a result with subgroup size four
-to the second plan. Switching the link to the first plan changes the
-planned size alone. An absent size and a stated size of zero exercise
-different cases, even when both records list all the expected reports.
+A simple plan and its result each have an optional `subgroup_size`. For
+example, twelve samples can be planned in groups of three and reported
+in groups of four. Neither size supplies the other or affects input
+completeness. An omitted size gives `None`. A zero, unreadable or repeated
+size also gives `None` and is named in `Results::skipped` with the record
+ID and the path `SimpleStudyPlan/SubgroupSize` or `SimpleStudyResults/SubgroupSize`.
 
 ## How it fits
 
