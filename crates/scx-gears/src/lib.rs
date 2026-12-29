@@ -15,6 +15,7 @@
 //! - [`FeatureError`] is the failure as data: which [`StepName`] failed and a typed cause.
 //! - [`Params`] is a gear feature's parameters as a canonical record (R24): [`Canonical::of`]
 //!   writes them behind this crate's own [`MAGIC`] (`SCXG`) and the [`Feature`] tag.
+//!   [`GearParams::build`] regenerates the teeth from the saved rack in a caller-supplied frame.
 //!
 //! The crate depends on the plain-value crates and its own [`Kernel`] only, never on another
 //! feature crate (research 89) nor on a kernel crate's bodies or operations.
