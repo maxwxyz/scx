@@ -21,9 +21,9 @@ use scx_surface::{BlendSurface, Definition, Surface};
 
 use super::{Carried, Route, Walls, normal_at};
 
-/// The first wall on each support of the round `b` where a support is in several faces, none of them on
-/// both, and has a closed form. `None` for any other: one with a wall each is read by it, and one with
-/// none on a support is not this body's round.
+/// The first wall on each support of the round `b`, a ball rolled on walls with closed forms, where a
+/// support is in several faces and none of them lies on both. `None` for any other: one with a wall each
+/// is read by it, and one with none on a support is not this body's round.
 pub(super) fn walls(b: &BlendSurface, [one, two]: &Walls) -> Option<[FaceId; 2]> {
     let first = [*one.first_key_value()?.0, *two.first_key_value()?.0];
     let apart = one.keys().all(|g| !two.contains_key(g));

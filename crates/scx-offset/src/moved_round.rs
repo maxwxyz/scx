@@ -204,7 +204,7 @@ fn unfolded(round: &Surface, at: Point2, d: f64) -> Result<(), OffsetSurfaceErro
     }
 }
 
-/// The rounds among the faces of `asks` that a fit will not do for (module docs, "In pieces"): one with
+/// The rounds among the faces of `asks` that a fit may not do for (module docs, "In pieces"): one with
 /// two faces or more along one side, and one that goes on into another stored round of `asks`.
 pub(crate) fn in_pieces(body: &Brep, asks: &[(FaceId, Length)]) -> BTreeSet<FaceId> {
     let rounds: BTreeSet<FaceId> = (asks.iter().map(|&(f, _)| f))
@@ -225,7 +225,8 @@ pub(crate) fn in_pieces(body: &Brep, asks: &[(FaceId, Length)]) -> BTreeSet<Face
 }
 
 /// The round `face`, one of [`in_pieces`], moved by `along` its natural normal as the ball of the moved
-/// radius on its moved walls; `Err` inside where its net is not proved within `aim`.
+/// radius on its moved walls. `None` where a wall has no closed form or its net is not proved within
+/// `aim`: the round then takes the fit of any other ([`moved_round`]).
 ///
 /// # Errors
 ///
@@ -236,11 +237,11 @@ pub(crate) fn rolled_again(
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Result<MovedRound, NetWhy>, OffsetSurfaceError> {
+) -> Result<Option<MovedRound>, OffsetSurfaceError> {
     let (round, d) = (face.surface(), along.mm());
     let made = crate::surface::round_on_moved_walls(round, d, (AIM * aim, aim), budget, stop)?;
     let Some(made) = made else {
-        return Ok(Err(NetWhy::Apart));
+        return Ok(None);
     };
     let net = made.net();
     let face_box = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
@@ -254,7 +255,7 @@ pub(crate) fn rolled_again(
             }
         }
     }
-    Ok(Ok(MovedRound {
+    Ok(Some(MovedRound {
         rails: rails(face, net),
         net: Surface::Nurbs(Arc::clone(made.shared_net())),
         proved: true,

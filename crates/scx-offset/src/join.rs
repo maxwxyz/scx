@@ -1602,12 +1602,14 @@ fn replaced_on_nets(
     );
     let in_pieces = moved_round::in_pieces(body, asks);
     let made = offsets_by(body, asks, stop, |face, along| {
+        if in_pieces.contains(&face.id())
+            && !revolved.contains_key(&face.id())
+            && let Some(round) = moved_round::rolled_again(face, along, aim, budget, stop)?
+        {
+            return Ok(Meet::Round(round));
+        }
         match revolved.remove(&face.id()) {
             Some(meet) => Ok(meet),
-            None if in_pieces.contains(&face.id()) => {
-                let made = moved_round::rolled_again(face, along, aim, budget, stop)?;
-                Ok(made.map_or_else(Meet::No, Meet::Round))
-            }
             None => meet_surface(
                 face,
                 along,
