@@ -20,6 +20,10 @@
 //! touch where no vertex they share holds it ([`scx_check::faces_touch_pairs`], the check's test
 //! of shells apart).
 //!
+//! Two faces that lie on each other cross by that test, and bodies made to stand against each other
+//! touch. So what is found is asked again of the solids the filling would leave
+//! ([`standing`](super::standing)): a crossing that is none there is passed over.
+//!
 //! **Closed sets.** Sheets that close on their own come as loosely ([`Build::kept_apart`]): two
 //! closed sets through each other would be two solids that count the overlap twice. Their faces
 //! are asked the same way, but bodies may stand against each other, and there the check finds
@@ -42,6 +46,7 @@ use scx_num::units::{Length, Resolution};
 use scx_surface::{Aim, Short, same_surface};
 
 use super::loose::side_of;
+use super::standing::Lumps;
 use super::{Plan, Unit, is_sheet, lost, not_solid, unit_alone};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported};
 use crate::stitch::Build;
@@ -56,11 +61,13 @@ impl Build<'_> {
     /// of `sets`, but for two faces one solid came with, which the stitch did not bring
     /// together. Faces that lie on each other over an area cross; in a line or a point they only
     /// touch, which is not settled between a sheet and a solid of `sets` where no edge or vertex
-    /// they share holds it.
+    /// they share holds it. Neither is a fault where `lumps` prove that the one only stands against
+    /// the other.
     pub(super) fn crossed(
         &self,
         body: &Brep,
         sets: &BTreeSet<FaceId>,
+        lumps: &mut Lumps<'_>,
         cx: &Cx<'_>,
         budget: &mut Budget,
     ) -> Result<Option<StitchError>, StitchError> {
@@ -89,37 +96,44 @@ impl Build<'_> {
             }
         }
         let [cross, touch] = pairs.map(|p| p.into_iter().collect::<Vec<_>>());
-        let (mut found, mut open) =
-            scx_check::faces_cross_pairs(body, &cross, budget, cx.stop).map_err(failed)?;
-        let (f, o) = scx_check::faces_touch_pairs(body, &touch, budget, cx.stop).map_err(failed)?;
-        found.extend(f);
-        open.extend(o);
-        // the sheet's face of the two, for the solid's stood before it
-        let named = |a: FaceId, b: FaceId| -> Result<_, StitchError> {
-            let at = if is_sheet(&self.draft, a)? { a } else { b };
-            let (operand, face) = self.name_face(at);
-            Ok((operand, Entity::Face(face)))
-        };
-        for f in &found {
-            if let Finding::FacesCross { a, b, .. } = *f {
-                let (operand, at) = named(a, b)?;
-                return Ok(Some(not_solid(operand, at, SolidFault::Crossing)));
+        let zone = cx.doc.resolution().zone();
+        let mut met = answers(
+            scx_check::faces_cross_pairs(body, &cross, budget, cx.stop),
+            zone,
+        )?;
+        let touch = scx_check::faces_touch_pairs(body, &touch, budget, cx.stop);
+        met.extend(answers(touch, zone)?);
+        // a crossing first, then what touches, then what is not settled
+        met.sort_by_key(|m| (m.how, m.a, m.b));
+        for m in &met {
+            if lumps.stand_apart(m.a, m.b, cx, budget)? || lumps.ends_on(m)? {
+                continue;
             }
+            // the sheet's face of the two, for the solid's stood before it
+            let at = if is_sheet(&self.draft, m.a)? {
+                m.a
+            } else {
+                m.b
+            };
+            return Ok(Some(self.at_fault(at, m.how)));
         }
-        let (a, b) = match (found.first(), open.first()) {
-            (Some(Finding::ShellsTouch { a, b, .. }), _) => (*a, *b),
-            (None, Some(u)) => undecided_faces(u).ok_or_else(lost)?,
-            (None, None) => return Ok(None),
-            // the pairs' tests leave nothing else
-            _ => return Err(lost()),
-        };
-        let (operand, at) = named(a, b)?;
-        Ok(Some(StitchError::Unsupported(StitchUnsupported::Nesting {
+        Ok(None)
+    }
+
+    /// The face `f` where two cross, or where it is not settled that they do not.
+    pub(super) fn at_fault(&self, f: FaceId, how: How) -> StitchError {
+        let (operand, face) = self.name_face(f);
+        let at = Entity::Face(face);
+        if how == How::Cross {
+            return not_solid(operand, at, SolidFault::Crossing);
+        }
+        StitchError::Unsupported(StitchUnsupported::Nesting {
             operand,
             at,
             why: NestingPending::Touching,
-        })))
+        })
     }
+
     // perf: the full check's crossing test on each pair of faces of two closed sets whose boxes
     // meet, before the result is given; and where one pair meets, one contact search of the two
     // sets (issue 1059)
@@ -160,31 +174,18 @@ impl Build<'_> {
                 }
             }
         }
-        let (found, open) =
-            scx_check::faces_touch_pairs(body, &pairs, budget, cx.stop).map_err(failed)?;
         // Each two sets that meet, by the faces that do.
-        let mut met: BTreeMap<(usize, usize), Vec<Met>> = BTreeMap::new();
+        let mut sets: BTreeMap<(usize, usize), Vec<Met>> = BTreeMap::new();
         let zone = cx.doc.resolution().zone();
-        let found = found.iter().map(|f| match *f {
-            Finding::FacesCross { a, b, allowed, .. } => Some((a, b, How::Cross, allowed)),
-            Finding::ShellsTouch { a, b, allowed, .. } => Some((a, b, How::Touch, allowed)),
-            // the pairs' test finds nothing else
-            _ => None,
-        });
-        let open = open.iter().map(|u| {
-            let (a, b) = undecided_faces(u)?;
-            Some((a, b, How::Open, zone))
-        });
-        for m in found.chain(open) {
-            let (a, b, how, allowed) = m.ok_or_else(lost)?;
-            let [Some(&i), Some(&j)] = [a, b].map(|f| of.get(&f)) else {
+        let touch = scx_check::faces_touch_pairs(body, &pairs, budget, cx.stop);
+        for m in answers(touch, zone)? {
+            let [Some(&i), Some(&j)] = [m.a, m.b].map(|f| of.get(&f)) else {
                 return Err(lost());
             };
-            let m = Met { a, b, how, allowed };
-            met.entry((i.min(j), i.max(j))).or_default().push(m);
+            sets.entry((i.min(j), i.max(j))).or_default().push(m);
         }
         let mut alone: BTreeMap<usize, (Brep, RegionId)> = BTreeMap::new();
-        for (&(i, j), met) in &met {
+        for (&(i, j), met) in &sets {
             cx.stop.check()?;
             for k in [i, j] {
                 if let Entry::Vacant(at) = alone.entry(k) {
@@ -229,29 +230,19 @@ impl Build<'_> {
                     through = met.first();
                 }
             }
-            let (m, crosses) = match (through, open) {
-                (Some(m), _) => (m, true),
-                (None, Some(m)) => (m, false),
-                (None, None) => continue,
-            };
-            let (operand, face) = self.name_face(m.a);
-            let at = Entity::Face(face);
-            return Err(if crosses {
-                not_solid(operand, at, SolidFault::Crossing)
-            } else {
-                StitchError::Unsupported(StitchUnsupported::Nesting {
-                    operand,
-                    at,
-                    why: NestingPending::Touching,
-                })
-            });
+            if let Some(m) = through {
+                return Err(self.at_fault(m.a, How::Cross));
+            }
+            if let Some(m) = open {
+                return Err(self.at_fault(m.a, How::Open));
+            }
         }
         Ok(apart)
     }
 }
 
 /// How two solids lie against each other.
-enum Insides {
+pub(super) enum Insides {
     /// Their faces are proved clear of each other.
     Clear,
     /// Their faces meet, or may: whether the insides overlap.
@@ -260,7 +251,7 @@ enum Insides {
 
 /// How `a` and `b` lie against each other; [`Interiors::Undecided`] too where the search ends
 /// without an answer.
-fn insides(
+pub(super) fn insides(
     a: &Brep,
     b: &Brep,
     zone: Length,
@@ -323,8 +314,8 @@ fn sides(
 }
 
 /// How two faces meet.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum How {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum How {
     /// Into both, or on each other.
     Cross,
     /// On the boundary of one, or in a tangent curve or a point.
@@ -334,16 +325,16 @@ enum How {
 }
 
 /// Two faces that meet, the lower first, and the allowance they were asked to.
-struct Met {
-    a: FaceId,
-    b: FaceId,
-    how: How,
-    allowed: Length,
+pub(super) struct Met {
+    pub(super) a: FaceId,
+    pub(super) b: FaceId,
+    pub(super) how: How,
+    pub(super) allowed: Length,
 }
 
 impl Met {
     /// Whether the two lie on one surface where both are, within the allowance.
-    fn on_one_surface(&self, body: &Brep) -> Result<bool, StitchError> {
+    pub(super) fn on_one_surface(&self, body: &Brep) -> Result<bool, StitchError> {
         let [Some(a), Some(b)] = [self.a, self.b].map(|f| body.face(f)) else {
             return Err(lost());
         };
@@ -356,21 +347,34 @@ impl Met {
     }
 }
 
-fn failed(e: CheckError) -> StitchError {
-    match e {
+/// What the pairs' tests answer, the found first: `zone` is the allowance of what they leave open.
+fn answers(
+    answer: Result<(Vec<Finding>, Vec<Undecided>), CheckError>,
+    zone: Length,
+) -> Result<Vec<Met>, StitchError> {
+    let (found, open) = answer.map_err(|e| match e {
         CheckError::Exhausted { limit } => StitchError::Exhausted { limit },
         CheckError::Cancelled => StitchError::Cancelled,
         _ => lost(),
-    }
-}
-
-/// The two faces of an answer the pairs' tests leave open; they leave no other.
-fn undecided_faces(u: &Undecided) -> Option<(FaceId, FaceId)> {
-    match *u {
+    })?;
+    let found = found.iter().map(|f| match *f {
+        Finding::FacesCross { a, b, allowed, .. } => Some((a, b, How::Cross, allowed)),
+        Finding::ShellsTouch { a, b, allowed, .. } => Some((a, b, How::Touch, allowed)),
+        _ => None,
+    });
+    let open = open.iter().map(|u| match *u {
         Undecided::FacesCross { a, b, .. }
         | Undecided::SsiRefused { a, b, .. }
         | Undecided::FacesTangent { a, b, .. }
-        | Undecided::ShellsTouch { a, b, .. } => Some((a, b)),
+        | Undecided::ShellsTouch { a, b, .. } => Some((a, b, How::Open, zone)),
         _ => None,
-    }
+    });
+    found
+        .chain(open)
+        .map(|m| {
+            // the pairs' tests leave nothing else
+            let (a, b, how, allowed) = m.ok_or_else(lost)?;
+            Ok(Met { a, b, how, allowed })
+        })
+        .collect()
 }

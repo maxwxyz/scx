@@ -312,8 +312,9 @@ pub enum NestingPending {
     /// Every vertex of the inner sheet lies on the outer one or is known too loosely to be off
     /// it, or the containers do not nest: the sheets touch. Of a body, a lone vertex or a wire
     /// beside a space a sheet closes off: it is not proved clear of the space's faces, which it
-    /// may touch or cross. Of a sheet's face at such a space, or of two closed sets of sheets: it is
-    /// not settled whether it crosses another, or, at such a space, it meets a face of the solid where no vertex they share holds it.
+    /// may touch or cross, nor, of a body, to stand against them only. Of a sheet's face at such a
+    /// space, or of two closed sets of sheets: it is not settled whether it crosses another; at such
+    /// a space, too, it meets a face of the solid where no vertex they share holds it.
     Touching,
     /// A body, a lone vertex or a wire lies in the space a sheet closes off with a solid it is
     /// not joined to: made material, the space would bury it (row PF6547). The same of a closed
