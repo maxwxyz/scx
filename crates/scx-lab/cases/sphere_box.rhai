@@ -106,9 +106,10 @@ let ox = -0.5 * w * c + 0.5 * d * sn;
 let oy = -0.5 * w * sn - 0.5 * d * c;
 let b = box(frame([ox, oy, bottom], [0.0, 0.0, 1.0], [c, sn, 0.0]), w, d, top - bottom);
 if fillet_top == "on" {
-    // a round as wide as the box's narrower side would leave no flat top
-    if 2.0 * top_fillet >= (if w < d { w } else { d }) {
-        throw `the top fillet ${top_fillet} is half the box's narrower side or more`;
+    // at exactly half the narrower side two opposite rounds meet along a line and leave no flat
+    // top; past it they would cross
+    if 2.0 * top_fillet > (if w < d { w } else { d }) {
+        throw `the top fillet ${top_fillet} is more than half the box's narrower side`;
     }
     b = round(b, in_plane(b, [0.0, 0.0, top], [0.0, 0.0, 1.0]), top_fillet);
 }
