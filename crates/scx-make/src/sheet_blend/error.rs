@@ -41,6 +41,12 @@ pub enum SheetBlendRefusal {
         /// How many were asked for or given.
         count: usize,
     },
+    /// Too few stations round a closed edge: the last is the first again, and fewer than three
+    /// others lie on one line, which goes round nothing.
+    RingStations {
+        /// How many.
+        count: usize,
+    },
     /// A point or direction that is not finite, or a polyline of no length.
     NotFinite,
     /// A body with a solid region: the operation takes sheets.
@@ -200,6 +206,7 @@ impl SheetBlendError {
                 SheetBlendRefusal::NoSupport => "sheet_blend_no_support",
                 SheetBlendRefusal::NoWay => "sheet_blend_no_way",
                 SheetBlendRefusal::Stations { .. } => "sheet_blend_stations",
+                SheetBlendRefusal::RingStations { .. } => "sheet_blend_ring_stations",
                 SheetBlendRefusal::NotFinite => "sheet_blend_not_finite",
                 SheetBlendRefusal::NotSheet { .. } => "sheet_blend_not_sheet",
                 SheetBlendRefusal::OtherDocument { .. } => "sheet_blend_other_document",
@@ -250,6 +257,10 @@ impl fmt::Display for SheetBlendRefusal {
                 "the way an edge of the chain runs is not determined on a knot of its face's surface",
             ),
             Self::Stations { count } => write!(f, "{count} stations or points; at least 2"),
+            Self::RingStations { count } => write!(
+                f,
+                "{count} stations round a closed edge; at least 4, the last the first again"
+            ),
             Self::NotFinite => f.write_str("a point or direction is not finite, or has no length"),
             Self::NotSheet { operand } => write!(f, "operand {operand} is not a sheet"),
             Self::OtherDocument { operand } => {
@@ -401,6 +412,7 @@ impl scx_brep::Located for SheetBlendRefusal {
             | Self::NoSupport
             | Self::NoWay
             | Self::Stations { .. }
+            | Self::RingStations { .. }
             | Self::NotFinite
             | Self::NotSheet { .. }
             | Self::OtherDocument { .. }
