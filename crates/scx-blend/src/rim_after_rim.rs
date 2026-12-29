@@ -28,15 +28,16 @@
 //! ball, and one whose region would change a face that is neither beside the picks nor beside
 //! the rounds they end on.
 
+use scx_base::error::ErrorKind;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin};
 use scx_curve::Curve;
 use scx_make::sphere;
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Sphere, Surface};
@@ -89,7 +90,7 @@ fn rounds_a_rim(body: &Brep, f: FaceId, ball: &Sphere, zone: f64) -> bool {
     let w = t.frame().origin() - ball.frame().origin();
     let z = Vec3::from(t.frame().z());
     let up = w.dot(z);
-    let deep = up.hypot(t.major().mm());
+    let deep = fmath::hypot(up, t.major().mm());
     (w - z * up).length() <= zone && (deep + t.minor().mm() - ball.radius().mm()).abs() <= zone
 }
 
