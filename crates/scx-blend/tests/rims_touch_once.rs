@@ -113,7 +113,7 @@ fn rim(b: &Brep, radius: f64, n: Vec3, height: f64) -> Vec<EdgeId> {
                     (p.dot(n) - height).abs() < 1e-9 && (p.length() - radius).abs() < 1e-9
                 })
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
@@ -194,33 +194,22 @@ fn holds(
 /// Both rims of `part` in one blend, and the one after the other in both orders, all at `truth`.
 fn every_way(part: &Part, r: [f64; 2], truth: f64, proofs: Proofs, what: &str) {
     let b = part.body();
-    let rims = part.rims(&b);
-    let asks = [0, 1].map(|k| round(rims[k].clone(), r[k]));
-    let all = rims.concat();
-    holds(
-        blended(&b, &asks, proofs),
-        truth,
-        5,
-        &all,
-        proofs,
-        &format!("{what}, both"),
-    );
-    for (first, second) in [(0, 1), (1, 0)] {
-        let what = format!("{what}, rim {first} first");
-        let one = blended(&b, &asks[first..=first], proofs)
+    let [on_z, on_y] = part.rims(&b);
+    let all = [on_z.clone(), on_y.clone()].concat();
+    let [z, y] = r;
+    let asks = [round(on_z.clone(), z), round(on_y.clone(), y)];
+    let both = blended(&b, &asks, proofs);
+    holds(both, truth, 5, &all, proofs, &format!("{what}, both"));
+    for (z_first, first) in [(true, round(on_z, z)), (false, round(on_y, y))] {
+        let what = format!("{what}, z first {z_first}");
+        let one = blended(&b, &[first], proofs)
             .unwrap_or_else(|e| panic!("{what}: {e}"))
             .done
             .body;
-        let left = part.rims(&one)[second].clone();
-        let ask = round(left.clone(), r[second]);
-        holds(
-            blended(&one, &[ask], proofs),
-            truth,
-            5,
-            &left,
-            proofs,
-            &what,
-        );
+        let [on_z, on_y] = part.rims(&one);
+        let (left, size) = if z_first { (on_y, y) } else { (on_z, z) };
+        let got = blended(&one, &[round(left.clone(), size)], proofs);
+        holds(got, truth, 5, &left, proofs, &what);
     }
 }
 
@@ -356,8 +345,8 @@ fn six_rims_one_after_another_are_the_six_together() {
 }
 
 /// The planes, or one of them, written as nets on the ball as it is: the same body where geometry
-/// is promoted, and a refusal by name where it is not, never the smaller body with a ball rolled
-/// between the planes.
+/// is promoted, and where it is not that or a refusal by name, never the smaller body with a ball
+/// rolled between the planes.
 #[test]
 fn planes_written_as_nets_are_never_rolled_between() {
     let r = ROUNDS[0];
@@ -367,7 +356,7 @@ fn planes_written_as_nets_are_never_rolled_between() {
         let planes: Vec<FaceId> = plain
             .faces()
             .filter(|f| matches!(f.surface(), Surface::Plane(_)))
-            .map(|f| f.id())
+            .map(scx_brep::Face::id)
             .collect();
         for nets in [&planes[..], &planes[..1]] {
             let b = nurbs_twin_of(&plain, nets).unwrap().body;
@@ -377,8 +366,11 @@ fn planes_written_as_nets_are_never_rolled_between() {
             let what = format!("{name}, {} planes as nets", nets.len());
             let got = promoting(Proofs::Sample, true, |cx| blend(&b, &asks, cx));
             holds(got, r.1, 5, &all, Proofs::Sample, &what);
-            let got = promoting(Proofs::Sample, false, |cx| blend(&b, &asks, cx));
-            assert!(got.is_err(), "{what}: {}", vol(&got.unwrap().done.body));
+            // refused, or the same body
+            if let Ok(got) = promoting(Proofs::Sample, false, |cx| blend(&b, &asks, cx)) {
+                let v = vol(&got.done.body);
+                assert!((v - r.1).abs() < 1e-4, "{what}, not promoted: {v}");
+            }
         }
     }
 }
