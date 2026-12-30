@@ -504,7 +504,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`leaning-post-corner-jumps-off-the-upright-one`](#leaning-post-corner-jumps-off-the-upright-one): where a straight round meets the round about a post, the volume jumps by 0.0015 mm3 as soon as the post leans.
 - [`loft-swells-at-a-narrow-corner`](#loft-swells-at-a-narrow-corner): a loft with an end angle swells far outside its sections where a section has a very narrow corner, on solidcore and scx alike.
-- [`loft-changes-at-a-smooth-split`](#loft-changes-at-a-smooth-split): a smooth vertex in the middle of a section's side changes a loft, most with an end angle, on solidcore and scx alike.
+- [`loft-changes-at-a-smooth-split`](#loft-changes-at-a-smooth-split): a smooth vertex in the middle of a section's side changes a loft, most with an end angle; fixed in scx for the arcs of a circle and of an ellipse.
 - [`loft-section-crosses-itself`](#loft-section-crosses-itself): a loft of an outline that crosses itself is built as a body whose walls cross.
 - [`oblique-g2-corner-weight`](#oblique-g2-corner-weight): a curvature-continuous corner where the edges meet at different angles may be slightly off.
 - [`tray-fillet-volume-low`](#tray-fillet-volume-low): a filleted tray may lose 1.4e-4 of its volume.
@@ -2203,7 +2203,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Input: a 20 x 10 rectangle on XY from the origin along x, lofted (degree 1) to the same rectangle on XY turned 45 degrees about X (SolidCraft's `a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedge`, T-156); the same to two half discs of radius 10 sharing their diameter from the origin to (20, 0); and the 20 x 10 rectangle to a 15 x 10 one on the turned plane (scx `sc_b13::loft` tests, row `PF3059`).
 - Truth: the wedge, `20 * 1/2 * 10 * 10 * sin 45` = 707.10678118655 (each cross-section across x the triangle of sides 10, 45 degrees apart); the half-disc wedge, `1/2 sin 45 * 4000 / 3` = 471.40452079103; for the 15 x 10 one, 618.71843353823 by the divergence theorem over the four ruled walls (Gauss-Legendre, exact for the bilinear walls), the wall on the x axis of no area, so no face of a valid body unless the caps' sides are split where the shorter one ends.
 - solidcore (ba1011fe0d, probe of `solidcore_ops::sweep::loft`): the wedge and the half-disc wedge refused `Status(1001)`; the 15 x 10 one built, volume 618.7184335382291, 6 faces, with `SmTrimmingTools` tests 3 and 4 failing ("Face Loop has bad orientation", "Face Loop has zero area") in its own check. Two triangles sharing one corner build right (166.666666666667, check clean).
-- scx: the wedges built, Full clean, the shared side's wall collapsed onto the edge the caps share (polygons through `loft::flat`'s polyhedron, curved sections through the skin with the shared corners one vertex each); the 15 x 10 one built with that wall left out and the longer side split where the shorter ends (issue 1477, `loft_shared_side.rs`): 5 faces, 618.71843353823. Sides on the common line that share no stretch of it are refused by name (`LoftRefusal::Folded`), and so is a wall that bows off the line where a section between has a curve there.
+- scx: the wedges built, Full clean, the shared side's wall collapsed onto the edge the caps share (polygons through `loft::flat`'s polyhedron, curved sections through the skin with the shared corners one vertex each); the 15 x 10 one built with that wall left out and the longer side split where the shorter ends (issue 1477, `loft_shared_side.rs`): 5 faces, 618.71843353823. Sides on the common line that share no stretch of it are refused by name (`LoftRefusal::Folded`).
 - Evidence: research 88, "PF3059 as built".
 - Seen: current pin.
 
@@ -4685,11 +4685,11 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 
 ### `loft-changes-at-a-smooth-split`
 
-**A smooth vertex in the middle of a section's side changes a loft, though it does not change the section.** A user may not expect it: a sketch line that touches an arc at its middle cuts the arc in two, and turning that line into a construction line changes the solid. scx does the same, on purpose (ruled by Brett, 12-21, row PF6127: keep the pin's answer).
+**A smooth vertex in the middle of a section's side changes a loft, though it does not change the section.** A user may not expect it: a sketch line that touches an arc at its middle cuts the arc in two, and turning that line into a construction line changes the solid. scx did the same until 2026-12-30 (row PF6127) and makes one solid of both since (issue 1497).
 
 - Input: a 20 x 20 square of concave arcs (each side one arc, `sag` deep at its middle) at z 0, lofted to a circle of radius 5 at z 20, leaving at 15 degrees and arriving at 30, strength 1; and the same square with each arc cut at its middle.
-- Truth: none settled. The two sections are the same curve, so a user expects one solid; neither answer is proved to leave at exactly the asked angle along the whole section. Left free (no end angle) the two differ less, but they do differ: at sag 2, 3539.690248 whole and 3548.631142 cut (+0.25%), on both kernels to every digit given. The whole one is the ruled skin of the exact arcs, each one rational quadratic, integrated independently to 3539.690247847.
-- solidcore (through SolidCraft's loft, 12-20) and scx, leaving at 15 and 30 degrees, volumes in mm^3 (one number where the two agree to every digit given):
+- Truth: the loft of the whole arcs (issue 1497: a loft depends on the curves, not on how a section is drawn). Left free (no end angle) the two differ less, but they do differ: at sag 2, 3539.690248 whole and 3548.631142 cut (+0.25%), on both kernels to every digit given. The whole one is the ruled skin of the exact arcs, each one rational quadratic, integrated independently to 3539.690247847.
+- solidcore (through SolidCraft's loft, 12-20) and scx as it was, leaving at 15 and 30 degrees, volumes in mm^3 (one number where the two agree to every digit given):
 
   | sag | sides cut: scx / solidcore | sides whole | cut against whole |
   |---|---|---|---|
@@ -4701,9 +4701,10 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 
   At sag 4 the square's corners are 2.8 degrees, and the corner's leave (`bug:loft-swells-at-a-narrow-corner`) adds to the difference.
 - Cause: two parts. The skin blends the sections' rational control rows, so cutting an arc in two changes the weights and which points of the two sections are joined (this alone moves the free loft). Then `skin_ends.rs` `skin_leaving` turns the free skin's derivative control point by control point, each about the section's tangent at that point's own parameter. The cut adds control points and a knot, so other coefficients are turned about other tangents. scx's `loft/leave.rs` is its port.
-- scx since the angle holds at every point of an end: sides whole at sag 2, 5177.184734; cut, 5158.620948 (each integrated apart from the kernel). The two differ by 0.36%, where the pin's differ by 3.3%.
-- Row: PF6390 (tier X) is the later design: an incidental smooth split leaves the shape alone. It has to settle the free skin as well as the leave.
-- Evidence: `scx-make/tests/loft_leave.rs::a_smooth_split_in_a_section_changes_the_loft`.
+- scx: 5177.184734 at sag 2, whole and cut anywhere, and 3539.690248 left free (integrated apart from the kernel). Neighbouring arcs of one circle, or of one ellipse, are put together before the sections are matched, so the skin and the leave are those of the whole arc; each part keeps a face of its own, cut out along the skin's line through the vertex. A loft saved before keeps its shape by `SectionRule::Drawn`: cut, 5158.620948 and 3548.631142.
+- Not put together: collinear lines, parts of a spline, and the arcs all round an ellipse, which has no one segment. Lofts along rails, guides and centerlines, and open sheets, read their sections as they are drawn.
+- Row: PF6390 (an incidental smooth split leaves the shape alone, the free skin and the leave).
+- Evidence: `scx-make/tests/loft_leave.rs::a_smooth_split_in_a_section_keeps_the_loft`, `loft_section_rule.rs`.
 - Seen: SolidCraft's solidcore of 12-20 (the volumes); the rule read in the source at pin 784a872481.
 
 ### `loft-section-crosses-itself`

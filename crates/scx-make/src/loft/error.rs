@@ -609,8 +609,7 @@ pub enum LoftRefusal {
         count: usize,
     },
     /// A curve of a lofted sheet's section does not end where the next one starts, within the
-    /// resolution, or no longer does once the curves between them that are points are left out; the
-    /// last of a closed section's then is to end where the first starts.
+    /// resolution.
     Gap {
         /// Which section.
         section: usize,
@@ -649,8 +648,7 @@ pub enum LoftRefusal {
     /// than that. A wall where neither is settled is built and owes
     /// [`Owed::FlatWallFold`](scx_num::cert::Owed::FlatWallFold) (PF6572). A loft's solid is refused so where a wall with no area
     /// touches a corner the sections share, or a wall collapses onto a curve the sections share
-    /// in some bands only (PF3059). And where a wall's sides all lie on one line, unless the wall
-    /// does too and its two sections share a stretch of it (issue 1477).
+    /// in some bands only (PF3059).
     Folded {
         /// The parameters of the skin at the wall's low corner.
         at: [f64; 2],
@@ -1639,8 +1637,6 @@ impl scx_brep::Located for LoftError {
         match self {
             Self::Refused(
                 LoftRefusal::PassesThrough { place, .. }
-                | LoftRefusal::WallsCross { place, .. }
-                | LoftRefusal::WallsFold { place, .. }
                 | LoftRefusal::RailMeetsMiddle { place, .. },
             ) => place.loci(),
             _ => Vec::new(),
