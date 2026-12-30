@@ -25,6 +25,16 @@
 //! leave no line that closes the gap and are refused as the walls they are
 //! ([`BetweenError::Wall`]).
 //!
+//! **Sides of several faces.** A straight side may turn corners: flat faces and faces of
+//! cylinders along one axis, each running smoothly into the next, such as the wall of a boss with
+//! a slot's outline, one with rounded corners, or a rib and the fillets it leaves a boss in. Square
+//! to the axis such a side is a chain of lines and arcs. The ball touches one of them, not
+//! always the same in front as behind, and the filling runs along all that lie between the two
+//! contacts. Name every face the filling touches: where a side goes on smoothly past the
+//! faces named and the filling would lie on the next, the refusal names it
+//! ([`BetweenError::RunsOn`]). Faces of a side that do not run smoothly into each other are
+//! refused ([`BetweenError::SeveralWalls`]).
+//!
 //! **Variable radius.** One rolling radius law can supply both rounds between separate
 //! cylinders with square ends ([`BetweenAsk::size`]). For centre `C(h)` and radius `r(h)`
 //! at axial height `h`, a point `P` of the envelope satisfies both `|P - C|² = r²` and
@@ -124,6 +134,7 @@ use crate::{MadeBlend, Size};
 
 mod apart;
 mod blocks;
+mod chain;
 mod crest;
 mod error;
 mod flats;
@@ -189,10 +200,12 @@ pub struct BlendedBetween {
     /// behind: a point has nothing to choose, and two sizes are refused
     /// ([`BetweenError::AskedTwice`]). That holds too where the round is cut off along a ridge
     /// over the gap, which leaves it in several faces, each with the round's ask and names. Two
-    /// straight boss walls, or one and a flat wall along its axis, always have two separate rounds.
-    /// Two flat walls have one for each stretch they stand across from each other, and no front and
-    /// behind. Read each round by [`MadeBetween::ask`] and [`MadeBetween::between`], not by its
-    /// place.
+    /// straight boss walls, or one and a flat wall along its axis, always have two separate rounds,
+    /// and so have sides of several faces: there `B - A` is the way across the gap where it is
+    /// narrowest, and `z` the axis of the first round face of side A, or of side B where A has
+    /// none. Two flat walls have one for each stretch they stand across from each other, and no
+    /// front and behind. Read each round by [`MadeBetween::ask`] and [`MadeBetween::between`], not
+    /// by its place.
     pub made: Vec<MadeBetween>,
 }
 
@@ -520,6 +533,19 @@ fn rounds_asked(
             wall::Stands::Along(Vec::new()),
         ]
     };
+    let in_front =
+        |at: Point3, budget: &mut Budget| wall::is_in_front(&stood, at, zone, budget, stop);
+    named_rounds(in_front, gap, asks, budget)
+}
+
+/// The ask of the round in front and of the one behind. `in_front` tells which a point is near,
+/// `None` where it does not.
+fn named_rounds(
+    in_front: impl Fn(Point3, &mut Budget) -> Result<Option<bool>, BetweenError>,
+    gap: &[Asked],
+    asks: &[BetweenAsk],
+    budget: &mut Budget,
+) -> Result<[usize; 2], BetweenError> {
     let same = |a: usize, b: usize| {
         if radius(asks, a).to_bits() == radius(asks, b).to_bits() {
             Ok(())
@@ -534,9 +560,8 @@ fn rounds_asked(
             both.push(ask);
             continue;
         };
-        let in_front = wall::is_in_front(&stood, at, zone, budget, stop)?
-            .ok_or(BetweenError::NearBoth { at })?;
-        let slot = if in_front { &mut front } else { &mut behind };
+        let first = in_front(at, budget)?.ok_or(BetweenError::NearBoth { at })?;
+        let slot = if first { &mut front } else { &mut behind };
         match *slot {
             None => *slot = Some(ask),
             Some(before) => same(before, ask)?,
@@ -653,7 +678,19 @@ fn fill_as_asked(
     }
     let zone = body.resolution().zone().mm();
     let [a, b] = sides;
-    let (wall_a, wall_b) = (Wall::read(body, a)?, Wall::read(body, b)?);
+    let (wall_a, wall_b) = match (Wall::read(body, a), Wall::read(body, b)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (
+            Err(e @ (BetweenError::SeveralWalls { .. } | BetweenError::Wall { .. })),
+            Ok(_) | Err(BetweenError::SeveralWalls { .. } | BetweenError::Wall { .. }),
+        )
+        | (Ok(_), Err(e @ (BetweenError::SeveralWalls { .. } | BetweenError::Wall { .. })))
+            if a.len().max(b.len()) > 1 =>
+        {
+            return chain::fill(body, sides, e, gap, asks, budget, cx);
+        }
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
     if [&wall_a, &wall_b].iter().all(|w| w.shape() == Shape::Flat) {
         let shared = shared_edges(body, a, b).first().copied();
         if wall_a.solid != wall_b.solid {
