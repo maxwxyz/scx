@@ -22,21 +22,25 @@ Centres of section 2: A (-2.614672, 29.885841, 0), B (-3.65608, 29.776385, 0), C
 
 **What comes out**
 
-One solid, no warning:
+0.6.0 and #2672 make the same body in all five cases. Neither says anything: there is no warning, the list of the loft's remarks is empty and the check of the body calls it a sound solid.
 
-| Case | Expected | With #2672 | Off by | main |
-|---|---:|---:|---:|---|
-| A | 4252.313 | 4536.396 | +6.7 % | the same |
-| B | 4252.313 | 3903.888 | -8.2 % | the same |
-| C | 4252.313 | 3554.458 | -16.4 % | the same |
-| D | 3755.352 | 2615.593 | -30.4 % | the same |
-| E | 1417.438 | 1184.328 | -16.4 % | not run |
+| Case | Expected | 0.6.0 | With #2672 | Off by |
+|---|---:|---:|---:|---:|
+| A | 4252.313 | 4536.396 | 4536.396 | +6.7 % |
+| B | 4252.313 | 3903.888 | 3903.888 | -8.2 % |
+| C | 4252.313 | 3554.458 | 3554.458 | -16.4 % |
+| D | 3755.352 | 2615.593 | 2615.593 | -30.4 % |
+| E | 1417.438 | 1184.328 | 1184.328 | -16.4 % |
+
+On 0.6.0 this is part of a larger fault, #2607: there a corner is rounded off whether the rail goes round the pipe or not. #2672 mends that. What this issue is about is the rest that stays with #2672, where the rail goes round as well.
 
 The expected volume, by hand: the middle of the pipe is L long on both sides of the corner, and what the mitre takes off inside it adds outside. The rail is straight between its points, so between them it is nearer to the middle than 5, and `RailFit::Scale` sizes the pipe by that. With w the angle it goes round on one leg, the square of its distance is 25 (1 - 4 f (1 - f) sin²(w/2)) at the share f of the way. That gives π 25 · 2 L · (1 - (1 - cos w)/3).
 
 **When it happens**
 
-Measured with the rail about eight places round the pipe and 24 corners from 0.5 to 60 degrees:
+Measured with the rail about eight places round the pipe, 45 degrees apart, and 24 corners from 0.5 to 60 degrees. Wrong is more than 0.5 % off.
+
+With #2672:
 
 | The rail goes round by | L = 30: wrong up to θ = | worst | L = 10: wrong up to θ = | worst |
 |---:|---:|---:|---:|---:|
@@ -48,7 +52,16 @@ Measured with the rail about eight places round the pipe and 24 corners from 0.5
 
 It goes on longest where the rail crosses the inside of the corner. With L = 10 and 90 degrees round, it ends at 12 degrees for a rail about the outside, at 25 for one 45 degrees from the inside, and is still there at 60 for one about the inside.
 
-On main, with L = 30, it is wrong for every corner tried from 0.5 degrees on, also with the rail only 5 degrees round. #2672 leaves this rest, and none of its values there is worse than main's.
+On 0.6.0, the worst of the eight places at some of the corners:
+
+| The rail goes round by | L | θ = 1° | 5° | 20° | 60° |
+|---:|---:|---:|---:|---:|---:|
+| 10° | 30 | 1.8 % | 9.1 % | 40.2 % | 144.7 % |
+| 90° | 30 | 1.8 % | 9.3 % | 41.6 % | 151.1 % |
+| 10° | 10 | 0.6 % | 2.9 % | 12.2 % | 38.5 % |
+| 90° | 10 | 0.6 % | 3.0 % | 12.5 % | 39.1 % |
+
+There the angle round makes next to no difference. With L = 30 some place is wrong at every corner from 0.5 degrees on, with L = 10 from 1 degree on. Past that only a rail about the top or the bottom comes out right, up to 5 degrees at least with L = 30 and up to 20 with L = 10. None of the 1920 lofts is further off with #2672 than on 0.6.0. 16 of them, all 134 degrees round at corners from 25 degrees on, are refused by name with #2672 (`loft_turn_undecided`).
 
 **How to notice it**
 
@@ -74,4 +87,4 @@ What the rail goes round on each leg is known: `Along::own_ways` already takes i
 - What can't be told is refused by name, as a rail more than 135 degrees round is now.
 - Level sections that a rail only sizes keep the loft they have today.
 
-Seen on `9d933c0baf` and with #2672 at its four last commits.
+Seen on 0.6.0 (`623d5272bd`) and with #2672 at `f58d3a8dee`.

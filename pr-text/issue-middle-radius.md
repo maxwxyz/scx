@@ -8,7 +8,7 @@ A smooth round of a given middle radius is refused beside a round wall though th
 
 Two cylinders of radius 15, 30 high, their axes 28 apart, united. One of the two upright edges between them, rounded with `blend`, a radius of 10 and `SmoothOrder::G2`:
 
-| Fullness | Middle radius of that section (mm) | Result |
+| Fullness | Middle radius of that section (mm) | Result on 0.6.0 |
 |---|---:|---|
 | `EqualArea` | not asked | built, 662.526 mm³ added |
 | `Unimodal` | not asked | built, 488.811 mm³ added |
@@ -35,6 +35,6 @@ The section on the falling side, so the one with the smaller weight, for every r
 
 It needs the least radius first. One way is to go up from the bottom as now and stop at the first weight whose radius is below the one asked for, or at the least radius.
 
-Seen on `9d933c0baf`. The same function serves `blend_between`, where [the other sections](https://github.com/tangency-labs/scx/issues/610) are being added.
+Seen on 0.6.0 (`623d5272bd`). The same function serves `blend_between`, where [the other sections](https://github.com/tangency-labs/scx/issues/610) are being added.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
