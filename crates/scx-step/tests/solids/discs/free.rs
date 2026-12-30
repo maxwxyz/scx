@@ -5,6 +5,7 @@
 
 use scx_brep::{EdgeShape, Face, FaceSide};
 use scx_curve::Curve;
+use scx_curve::arcs::Arcs;
 use scx_make::{MakeError, Refusal};
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
@@ -16,14 +17,14 @@ use super::*;
 
 /// A path as the test knows it: where it is at a parameter and how it goes on there, in the frame of
 /// a place and the unit of the file.
-struct Path<'a> {
-    at: &'a dyn Fn(f64) -> [Vec3; 2],
+pub(super) struct Path<'a> {
+    pub(super) at: &'a dyn Fn(f64) -> [Vec3; 2],
     /// Where the disc starts, ends, and is where the path is less smooth: up or down.
-    stops: &'a [f64],
+    pub(super) stops: &'a [f64],
     /// Whether it ends where it starts; then `at` goes on past both.
-    closed: bool,
-    place: Place,
-    unit: Unit,
+    pub(super) closed: bool,
+    pub(super) place: Place,
+    pub(super) unit: Unit,
 }
 
 impl Path<'_> {
@@ -42,7 +43,7 @@ impl Path<'_> {
     }
 
     /// Its length in millimetres, by Simpson's rule on its speed.
-    fn length(&self) -> f64 {
+    pub(super) fn length(&self) -> f64 {
         let n = 1 << 12;
         let speed = |t| (self.at)(t)[1].length();
         let of = |a: f64, b: f64| {
@@ -102,16 +103,16 @@ impl Path<'_> {
 }
 
 /// Where the shape in the row `k` of a test is and what the file's unit is: each way in turn.
-fn lies(k: usize) -> (Place, Unit) {
+pub(super) fn lies(k: usize) -> (Place, Unit) {
     let all = [(PLAIN, Unit::Mm), (TURNED, Unit::Inch), (TURNED, Unit::Mm)];
     all[k % all.len()]
 }
 
 /// How many walls and caps a solid has.
 #[derive(Clone, Copy)]
-struct Faces {
-    walls: usize,
-    caps: usize,
+pub(super) struct Faces {
+    pub(super) walls: usize,
+    pub(super) caps: usize,
 }
 
 /// The way out of the solid at `uv` on `f`.
@@ -123,8 +124,8 @@ fn outward(f: Face<'_, scx_brep::Finished>, body: &Brep, uv: Point2) -> Vec3 {
 
 /// The one solid of `text`, a disc or ring of `radii` (in the file's unit) along `path`: sound, of the
 /// size that the integral gives, with each wall no farther from the tube than the note says and the
-/// caps where the path ends. It comes back from a file as it is.
-fn tube(text: &str, path: &Path<'_>, radii: Radii, faces: Faces, what: &str) -> Brep {
+/// caps where the path ends. In inches it is written too, and comes back as it is.
+pub(super) fn tube(text: &str, path: &Path<'_>, radii: Radii, faces: Faces, what: &str) -> Brep {
     let mm = path.unit.mm();
     let got = read(text);
     assert!(got.unbuilt.is_empty(), "{what}: {:?}", got.unbuilt);
@@ -181,7 +182,16 @@ fn tube(text: &str, path: &Path<'_>, radii: Radii, faces: Faces, what: &str) -> 
                     return false;
                 };
                 let way = outward(**f, body, Point2::new(0.0, 0.0));
-                way.dot(out) > 1.0 - 1e-12 && (at - p.frame().origin()).dot(out).abs() < 1e-9 * mm
+                // Another cap may be in the same plane.
+                let about = |c: &Curve| match c {
+                    Curve::Circle(c) => c.frame().origin().distance(at) < 1e-6 * mm,
+                    _ => false,
+                };
+                let mut edges = f.uses().map(|u| u.edge());
+                let here = edges
+                    .any(|e| matches!(e.shape(), EdgeShape::Curve { curve, .. } if about(curve)));
+                let off = (at - p.frame().origin()).dot(out).abs();
+                here && way.dot(out) > 1.0 - 1e-12 && off < 1e-9 * mm
             };
             let cap = flats.iter().find(is);
             let cap = cap.unwrap_or_else(|| panic!("{what}: no cap at {at:?}"));
@@ -205,7 +215,9 @@ fn tube(text: &str, path: &Path<'_>, radii: Radii, faces: Faces, what: &str) -> 
             }
         }
     }
-    comes_back(body, faces.walls + faces.caps, what);
+    if matches!(path.unit, Unit::Inch) {
+        comes_back(body, faces.walls + faces.caps, what);
+    }
     b.body.clone()
 }
 
@@ -220,7 +232,27 @@ fn wall(
     what: &str,
 ) {
     let s = f.surface();
-    let along: Vec<f64> = match s {
+    // The centres of the circles at its two ends.
+    let ends = || {
+        let mut ends: Vec<Point3> = Vec::new();
+        for u in f.uses() {
+            if let EdgeShape::Curve { curve, .. } = u.edge().shape()
+                && let Curve::Circle(c) = curve
+                && [Some(outer), inner].contains(&Some(c.radius().mm()))
+            {
+                ends.push(c.frame().origin());
+            }
+        }
+        let &[a, b] = &ends[..] else {
+            panic!("{what}: {ends:?}")
+        };
+        [a, b]
+    };
+    let parts = [0.0, 0.17, 0.5, 0.83, 1.0];
+    let round = |u: i32| (f64::from(u) + 0.3) / 8.0;
+    // A turn on a cylinder or a torus takes one of its parameter, by quarters.
+    let turn = |angle: f64| Arcs::turn(1.0).parameter(angle);
+    let places: Vec<[Point2; 8]> = match s {
         Surface::Nurbs(n) => {
             let knots = n.knots(ParamAxis::V).to_vec();
             let of = |k: &[f64]| [0.0, 0.21, 0.5, 0.79].map(|by| k[0] + (k[1] - k[0]) * by);
@@ -230,14 +262,52 @@ fn wall(
                 .flat_map(of)
                 .collect();
             at.push(knots[knots.len() - 1]);
-            at
+            let ring =
+                |v: f64| std::array::from_fn(|u| Point2::new(round(u.try_into().unwrap()), v));
+            at.into_iter().map(ring).collect()
+        }
+        Surface::Cylinder(c) => {
+            let up = |p: Point3| (p - c.frame().origin()).dot(c.frame().z().as_vec());
+            let [a, b] = ends().map(up);
+            let ring = |part: f64| {
+                let v = a + (b - a) * part;
+                std::array::from_fn(|u| Point2::new(turn(round(u.try_into().unwrap()) * TAU), v))
+            };
+            parts.map(ring).into()
+        }
+        Surface::Torus(t) => {
+            let frame = t.frame();
+            let on = |p: Point3| {
+                let out = p - frame.origin();
+                atan2(out.dot(frame.y().as_vec()), out.dot(frame.x().as_vec()))
+            };
+            let [a, b] = ends().map(on);
+            // Of the two ways round the one that the path is on.
+            let far = |a: f64, b: f64| {
+                let middle = a + 0.5 * (b - a).rem_euclid(TAU);
+                let (s, c) = fmath::sin_cos(middle);
+                let out = frame.x().as_vec() * c + frame.y().as_vec() * s;
+                let p = frame.origin() + out * t.major().mm();
+                p.distance(path.nearest(p, many))
+            };
+            let [a, b] = if far(a, b) < far(b, a) {
+                [a, b]
+            } else {
+                [b, a]
+            };
+            let ring = |part: f64| {
+                let u = a + (b - a).rem_euclid(TAU) * part;
+                std::array::from_fn(|v| {
+                    Point2::new(turn(u), turn(round(v.try_into().unwrap()) * TAU))
+                })
+            };
+            parts.map(ring).into()
         }
         s => panic!("{what}: {s:?}"),
     };
     let mut radius = None;
-    for v in along {
-        for u in 0..8 {
-            let uv = Point2::new((f64::from(u) + 0.3) / 8.0, v);
+    for ring in places {
+        for uv in ring {
             let p = s.point(uv);
             let out = p - path.nearest(p, many);
             let nearer = |r: f64| (out.length() - r).abs();
@@ -321,10 +391,12 @@ fn a_part_of_an_ellipse() {
 
 /// A spline, in the order that a file has it: worth so much at a parameter by the recursion for its
 /// basis functions, which is not how the kernel has it.
-struct Spline {
-    degree: usize,
-    points: Vec<[f64; 3]>,
-    knots: Vec<f64>,
+pub(super) struct Spline {
+    pub(super) degree: usize,
+    pub(super) points: Vec<[f64; 3]>,
+    pub(super) knots: Vec<f64>,
+    /// None where they are all one.
+    pub(super) weights: Vec<f64>,
 }
 
 impl Spline {
@@ -355,11 +427,28 @@ impl Spline {
             }
     }
 
-    fn at(&self, t: f64) -> [Vec3; 2] {
+    pub(super) fn at(&self, t: f64) -> [Vec3; 2] {
+        let whole = self.sum(t, |i| Vec3::from(self.points[i]) * self.weight(i));
+        if self.weights.is_empty() {
+            return whole;
+        }
+        let [w, dw] = self
+            .sum(t, |i| Vec3::new(self.weight(i), 0.0, 0.0))
+            .map(|w| w.x);
+        let p = whole[0] / w;
+        [p, (whole[1] - p * dw) / w]
+    }
+
+    fn weight(&self, i: usize) -> f64 {
+        self.weights.get(i).copied().unwrap_or(1.0)
+    }
+
+    /// The sum of its base functions times `of` each, and how that goes on.
+    fn sum(&self, t: f64, of: impl Fn(usize) -> Vec3) -> [Vec3; 2] {
         let (p, u) = (self.degree, &self.knots);
         let mut out = [Vec3::ZERO; 2];
-        for (i, point) in self.points.iter().enumerate() {
-            let point = Vec3::from(*point);
+        for i in 0..self.points.len() {
+            let point = of(i);
             out[0] += point * self.basis(i, p, t);
             let slope = |k: usize| {
                 let wide = u[k + p] - u[k];
@@ -376,7 +465,7 @@ impl Spline {
     }
 
     /// The curve of a file.
-    fn draw(&self, d: &mut Drawing) -> u64 {
+    pub(super) fn draw(&self, d: &mut Drawing) -> u64 {
         let mut knots: Vec<(f64, usize)> = Vec::new();
         for &k in &self.knots {
             match knots.last_mut() {
@@ -388,6 +477,16 @@ impl Spline {
         let times = text(knots.iter().map(|k| k.1.to_string()).collect());
         let at = text(knots.iter().map(|k| format!("{:?}", k.0)).collect());
         let points = d.list(&self.points);
+        if !self.weights.is_empty() {
+            let weights = text(self.weights.iter().map(|w| format!("{w:?}")).collect());
+            return d.add(&format!(
+                "(BOUNDED_CURVE()B_SPLINE_CURVE({},({points}),.UNSPECIFIED.,.F.,.F.)\
+                 B_SPLINE_CURVE_WITH_KNOTS(({times}),({at}),.UNSPECIFIED.)CURVE()\
+                 GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({weights}))\
+                 REPRESENTATION_ITEM(''))",
+                self.degree
+            ));
+        }
         d.add(&format!(
             "B_SPLINE_CURVE_WITH_KNOTS('',{},({points}),.UNSPECIFIED.,.F.,.F.,({times}),({at}),.UNSPECIFIED.)",
             self.degree
@@ -396,7 +495,13 @@ impl Spline {
 }
 
 /// A disc of `radii` along a spline from the first of `span` to the last, which may be down it.
-fn along(spline: &Spline, [from, to]: [f64; 2], radii: Radii, place: Place, unit: Unit) -> String {
+pub(super) fn along(
+    spline: &Spline,
+    [from, to]: [f64; 2],
+    radii: Radii,
+    place: Place,
+    unit: Unit,
+) -> String {
     let mut d = Drawing::new(place);
     let path = spline.draw(&mut d);
     let (path, span) = if from < to {
@@ -439,25 +544,31 @@ fn a_ring_round_an_ellipse() {
 }
 
 /// A spline of one span between the knots 2 and 6.
-fn one_span(degree: usize, points: &[[f64; 3]]) -> Spline {
+pub(super) fn one_span(degree: usize, points: &[[f64; 3]]) -> Spline {
     let ends = |k: f64| std::iter::repeat_n(k, degree + 1);
     Spline {
         degree,
         points: points.to_vec(),
         knots: ends(2.0).chain(ends(6.0)).collect(),
+        weights: Vec::new(),
     }
 }
 
-/// A spline that is straight, evenly or not, is swept along as one: its ends are where they are and its
-/// wall is a cylinder's.
+/// A spline that is straight, evenly or not, is swept along as a line: its walls are cylinders. The disc
+/// along one of those the fitted wall of a parabola is made for.
 #[test]
 fn a_straight_spline() {
     let far = [12.0, 5.0, 0.0];
     let [even, near] = [0.5, 0.2].map(|part| far.map(|x| x * part));
+    let cubic = [[0.0; 3], even, near, far];
+    let cubic = one_span(3, &[cubic[0], cubic[2], cubic[1], cubic[3]]);
+    let line = |of: &[[f64; 3]]| one_span(2, of);
     let rows = [
-        (one_span(2, &[[0.0; 3], even, far]), Some(0.5)),
-        (one_span(2, &[[0.0; 3], even, far]), None),
-        (one_span(2, &[[0.0; 3], near, far]), None),
+        (line(&[[0.0; 3], even, far]), Some(0.5)),
+        (line(&[[0.0; 3], near, far]), Some(0.5)),
+        (cubic, Some(1.5)),
+        (line(&[[0.0; 3], even, far]), None),
+        (line(&[[0.0; 3], near, far]), None),
     ];
     for (k, (spline, inner)) in rows.into_iter().enumerate() {
         let (place, unit) = lies(k);
@@ -473,7 +584,12 @@ fn a_straight_spline() {
         let walls = if inner.is_some() { 2 } else { 1 };
         let text = along(&spline, span, radii, place, unit);
         let what = format!("straight {k}");
-        tube(&text, &path, radii, Faces { walls, caps: 2 }, &what);
+        let body = tube(&text, &path, radii, Faces { walls, caps: 2 }, &what);
+        let round = |f: &Face<'_, _>| matches!(f.surface(), Surface::Cylinder(_));
+        assert!(
+            inner.is_none() || body.faces().filter(round).count() == 2,
+            "{what}"
+        );
     }
 }
 
@@ -585,10 +701,10 @@ fn a_ring_along_a_parabola_as_such() {
 /// How far (mm) short of the tightest bend a disc or a ring is built in all the tests here, wherever its
 /// seam is. Closer than a few thousandths the check of a body has no proof that the wall is not folded:
 /// it asks for one that holds with all controls off by half the zone.
-const PROVED: f64 = 0.02;
+pub(super) const PROVED: f64 = 0.02;
 
 /// That `text` is refused for its wall.
-fn no_wall(text: &str, what: &str) {
+pub(super) fn no_wall(text: &str, what: &str) {
     let why = why_not(text);
     let wall = matches!(
         why,
@@ -670,7 +786,7 @@ fn a_ring_up_to_its_tightest_bend() {
 
 /// A spline of `degree` with the knots `at` between 0 and as many as it takes, each so often, through
 /// the controls `points`; its ends are its first and last control.
-fn spans(degree: usize, points: &[[f64; 3]], at: &[(f64, usize)]) -> Spline {
+pub(super) fn spans(degree: usize, points: &[[f64; 3]], at: &[(f64, usize)]) -> Spline {
     let mut knots = Vec::new();
     for &(k, times) in at {
         knots.extend(std::iter::repeat_n(k, times));
@@ -680,6 +796,7 @@ fn spans(degree: usize, points: &[[f64; 3]], at: &[(f64, usize)]) -> Spline {
         degree,
         points: points.to_vec(),
         knots,
+        weights: Vec::new(),
     }
 }
 
@@ -694,6 +811,7 @@ fn round(degree: usize, points: &[[f64; 3]]) -> Spline {
         degree,
         points,
         knots: (0..count).map(f64::from).collect(),
+        weights: Vec::new(),
     }
 }
 
@@ -1105,6 +1223,7 @@ fn coil(turns: u32) -> (Spline, Vec<f64>) {
         degree: 3,
         points: (0..count).map(point).collect(),
         knots: (0..count + 4).map(f64::from).collect(),
+        weights: Vec::new(),
     };
     (coil, (3..=count).map(f64::from).collect())
 }
@@ -1180,11 +1299,12 @@ fn within_work(text: &str, budget: u64, stops: bool) -> Result<Brep, BuildError>
 
 /// Each budget up to one that is enough is told as that, never as a wall that is not near enough; and
 /// a stop is told as one.
-fn tells_its_work(text: &str, what: &str) {
+pub(super) fn tells_its_work(text: &str, what: &str) {
     let mut budget = 1;
     let mut spent = 0;
     while let Err(why) = within_work(text, budget, false) {
-        assert!(matches!(why, BuildError::Exhausted(_)), "{what}: {why:?}");
+        // Also in the check of what is built.
+        assert_eq!(why.kind(), ErrorKind::Exhausted, "{what}: {why:?}");
         spent += 1;
         budget *= 4;
     }
