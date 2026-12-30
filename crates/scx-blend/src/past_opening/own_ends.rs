@@ -100,7 +100,7 @@ impl Pieces {
         let named: Vec<&Piece> = self.0.iter().filter(|p| among.contains(&p.pick)).collect();
         let past = |p: &Piece| {
             let until = p.until(&named, body, cx);
-            at.iter().all(|x| p.past(&until, *x))
+            p.past(&until, at)
         };
         let own: Vec<EdgeId> = named.iter().filter(|p| !past(p)).map(|p| p.pick).collect();
         if own.is_empty() { among.to_vec() } else { own }
@@ -233,16 +233,25 @@ impl Piece {
         until
     }
 
-    /// Whether `x` is past the piece. Past a straight one is past any of its planes. On an arc a plane
-    /// tells only what is nearer to its end than to the other: farther round it turns back.
-    fn past(&self, until: &[(Point3, Until)], x: Point3) -> bool {
-        until.iter().any(|&(end, (on, normal, near))| {
-            let nearest = || {
-                let mut ends = self.ends.iter();
-                ends.all(|e| x.distance(end) <= x.distance(e.at))
-            };
-            (x - on).dot(normal) > near && (self.straight || nearest())
-        })
+    /// Whether what goes through the points `at` is past the piece.
+    ///
+    /// Past a straight one is past one of its planes with all of them: what has a point past each of
+    /// two runs across the piece between them. On an arc a plane tells only what is nearer to its end
+    /// than to the other, and farther round it turns back. What goes round from past one end to past
+    /// the other is past the arc, so each point is told by itself there.
+    fn past(&self, until: &[(Point3, Until)], at: &[Point3]) -> bool {
+        let beyond = |(on, normal, near): Until, x: Point3| (x - on).dot(normal) > near;
+        if self.straight {
+            return until
+                .iter()
+                .any(|&(_, plane)| at.iter().all(|x| beyond(plane, *x)));
+        }
+        let nearest = |end: Point3, x: Point3| {
+            let mut ends = self.ends.iter();
+            ends.all(|e| x.distance(end) <= x.distance(e.at))
+        };
+        at.iter()
+            .all(|&x| (until.iter()).any(|&(end, plane)| beyond(plane, x) && nearest(end, x)))
     }
 }
 

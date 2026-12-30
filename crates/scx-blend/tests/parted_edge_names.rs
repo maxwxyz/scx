@@ -488,6 +488,64 @@ fn the_edges_along_the_blend_go_with_the_pieces_they_run_along() {
     }
 }
 
+/// A block 16 long with slots 1 wide and 3 deep across the edge, all pieces picked but the last. The
+/// blend runs on under the slots and its lower edge is one from the block's side to the last slot. It
+/// ends past both ends of each piece between two slots, and so does its middle, but it runs along
+/// them too.
+#[test]
+fn an_edge_along_the_blend_goes_with_a_piece_it_runs_across() {
+    for (slots, order) in [
+        (vec![2.0, 4.0, 12.0], vec![0, 1, 2]),
+        (vec![2.0, 4.0, 12.0], vec![1, 2, 0]),
+        (vec![2.0, 4.0, 6.0, 15.0], vec![0, 1, 2, 3]),
+    ] {
+        let slot = |x: f64| block([x - 0.5, -1.0, 12.0], [1.0, 40.0, 10.0]);
+        let body = slots
+            .iter()
+            .fold(block([0.0; 3], [16.0, 25.0, 15.0]), |b, x| {
+                cut(&b, &slot(*x))
+            });
+        let on = pieces(&body);
+        let n = slots.len();
+        assert_eq!(on.len(), n + 1);
+        let end = slots[n - 1] - 0.5;
+        // over a piece a triangle of 8 by 8, under a slot what is left of it below, one of 5 by 5
+        let under = f64::from(u32::try_from(n - 1).unwrap());
+        let want = 32.0 * (end - under) + 12.5 * under;
+        for proofs in MODES {
+            let case = format!("slots at {slots:?}, picks {order:?} {proofs:?}");
+            let picks = order.iter().map(|&i| on[i]).collect();
+            let done = blended(&case, &body, &[chamfer_ask(picks, 8.0)], proofs);
+            let out = &done.done.body;
+            let took = vol(&body) - vol(out);
+            assert!((took - want).abs() < 1e-6, "{case}: {took}, not {want}");
+            // the pieces that lead to the edge between two points
+            let led = |p: [f64; 3], q: [f64; 3]| -> Vec<usize> {
+                let is = |x: Point3, y: [f64; 3]| x.distance(p3(y)) < 1e-6;
+                let has = |e: &EdgeId| {
+                    let [a, _, b] = places(out, *e);
+                    (is(a, p) && is(b, q)) || (is(a, q) && is(b, p))
+                };
+                (0..=n)
+                    .filter(|&i| leads(&done, on[i]).iter().any(has))
+                    .collect()
+            };
+            let all: Vec<usize> = (0..n).collect();
+            assert_eq!(led([0.0, 0.0, 7.0], [end, 0.0, 7.0]), all, "{case}: foot");
+            for i in 0..n {
+                let from = i.checked_sub(1).map_or(0.0, |k| slots[k] + 0.5);
+                let to = slots[i] - 0.5;
+                let own = led([from, 8.0, 15.0], [to, 8.0, 15.0]);
+                assert_eq!(own, [i], "{case}: the rail from {from}");
+                if i + 1 < n {
+                    let own = led([to, 5.0, 12.0], [to + 1.0, 5.0, 12.0]);
+                    assert_eq!(own, [i, i + 1], "{case}: under the slot at {to}");
+                }
+            }
+        }
+    }
+}
+
 /// A disc's rim in three arcs, by three upright bites of radius 5 whose axes lie 28 from its own: each
 /// arc leads to the two bites it ends at, and not to the third. The bites stand apart evenly, and
 /// close together, where one arc is longer than half the rim. A chamfer of 8 runs on past them; past a
