@@ -2803,7 +2803,6 @@ pub(crate) fn rims_meet(
         || !asks
             .iter()
             .all(|a| a.section == Section::Circle && matches!(a.size, Size::Radius(_)))
-        || (count == 2 && matches!(asks, [a, b] if a.size == b.size))
     {
         return Ok(false);
     }
@@ -10349,7 +10348,9 @@ fn changed_off(
 /// The cut did not reach that plane if its whole boundary is the same:
 /// each changed edge must cover precisely the consecutive parameter
 /// intervals it replaces on the very same circle, in traversal order.
-/// No allowance for a gap, a change of side or a different arc.
+/// No allowance for a gap, a change of side or a different arc. An arc that runs on over the
+/// circle's own start is counted on from there by a whole turn, exactly (#649: the disc's seam, where
+/// its circle starts, goes with its wall).
 /// `charge` pays for each loop and each edge before it is read.
 fn joined_arcs(
     at: &Brep,
@@ -10418,9 +10419,13 @@ fn joined_arcs(
                     return Ok(false);
                 };
                 let (start, end) = span(part);
-                if piece.sense() != now.sense() || c != circle || start != from {
+                let turn = [0.0, std::f64::consts::TAU, -std::f64::consts::TAU];
+                let turn = turn.into_iter().find(|t| start + t == from);
+                let Some(turn) = turn.filter(|_| piece.sense() == now.sense() && c == circle)
+                else {
                     return Ok(false);
-                }
+                };
+                let end = end + turn;
                 retained |= piece.edge().id() == now.edge().id();
                 if end == to {
                     if !retained || piece.end().id() != now.end().id() {
