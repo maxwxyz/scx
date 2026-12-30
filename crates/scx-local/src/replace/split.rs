@@ -88,7 +88,8 @@
 //! Moved by 0.2, the two smooth edges miss each other by 0.008, and each corner is within the
 //! tolerance of the face it is not on. The crossing that places the vertex is then on every face and
 //! off an edge that ends there, which no curve could reach. Such a corner is split as one with no
-//! place is ([`Work::came_apart`]).
+//! place is ([`Work::came_apart`]). How high its two corners stand over a face tells nothing there, so
+//! a plane face is asked for its tangent edges as a curved one is: the end may lean either way.
 //!
 //! A given edge whose curve misses its vertex's new place (row `PF2667`, a chord a Boolean's
 //! lens collapse left within its stated accuracy of one face but not on it, moved by the
@@ -256,6 +257,18 @@ impl Work<'_, '_> {
         v: VertexId,
         curves: &BTreeMap<EdgeId, NewCurve>,
         corners: &[Point3; 8],
+    ) -> Result<Option<Split>, LocalError> {
+        self.split_of(v, curves, corners, false)
+    }
+
+    /// [`Self::split`], also for a corner on every face (`near`): how high its two corners stand over
+    /// a face tells nothing there, so a plane face is asked for its tangent edges too.
+    fn split_of(
+        &mut self,
+        v: VertexId,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        corners: &[Point3; 8],
+        near: bool,
     ) -> Result<Option<Split>, LocalError> {
         let body = self.body;
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
@@ -440,7 +453,8 @@ impl Work<'_, '_> {
                 }
                 // A curved face continued past its own tangent edge is not the body there: a
                 // corner past it is not reached by the face (module docs).
-                if odd.is_none() && matches!(new.get(i % 4), Some(Side::Curved(_))) {
+                let curved = matches!(new.get(i % 4), Some(Side::Curved(_)));
+                if odd.is_none() && (curved || near) {
                     let (f, ends) = (at(i)?, [edge(i + 3)?, edge(i)?]);
                     for (e, other) in [(ends[0], ends[1]), (ends[1], ends[0])] {
                         if me.past_tangent(v, f, [e, other], x, curves)? == Some(true) {
@@ -523,7 +537,7 @@ impl Work<'_, '_> {
         if shared_corner::on_edges(edges, at, &mut self.feet, self.budget, self.stop)? {
             return Ok(None);
         }
-        self.split(v, curves, corners)
+        self.split_of(v, curves, corners, true)
     }
 
     /// Whether the corner `v` at `old` with a curved face is one of the air (module docs): on which side

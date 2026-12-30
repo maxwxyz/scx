@@ -144,18 +144,21 @@ fn off_the_wall(b: &Brep, shell: &Brep, wall: f64) -> f64 {
     worst
 }
 
-/// The rows of the issue. The volumes are the body's less the cavity's, each an integral over y of the
+/// The rows of the issue: a lean, a wall and the shell's volume; and the same with the end leaning the
+/// other way. The volumes are the body's less the cavity's, each an integral over y of the
 /// section's area worked out from the sizes alone, outside the kernel (Gauss' rule on every smooth
 /// piece): the planes and the round's cylinder moved in by the wall, and the chamfer's part along the
 /// round moved in along the normals of the lines between its feet, each foot 0.6 straight from the
 /// edge's point in the plane square to the edge there.
-const ROWS: [(f64, f64, f64); 6] = [
+const ROWS: [(f64, f64, f64); 8] = [
     (2.0, 0.2, 431.797_115_3),
     (1.0, 0.2, 431.635_234_0),
     (2.0, 0.5, 1_057.057_349_6),
     (1.0, 0.5, 1_056.702_924_2),
     (2.0, 1.0, 2_040.618_426_7),
     (1.0, 1.0, 2_040.069_067_5),
+    (-2.0, 0.2, 431.560_850_6),
+    (-2.0, 0.5, 1_056.625_016_4),
 ];
 
 /// Makes the rows of wall `wall` for each of `bars`, a bar for each lean.
@@ -170,7 +173,10 @@ fn rows(wall: f64, bars: &[fn(f64) -> Bar]) {
                 );
                 let body = bar.chamfered(k);
                 let made = hollow(k, &body, wall);
-                let Some(made) = wrong.solid((&what, k), made, (want, 2e-5), Some(19)) else {
+                // each of the body's but its bottom twice, and the rim; leaning back, the chamfer has
+                // a part more
+                let faces = if lean < 0.0 { 21 } else { 19 };
+                let Some(made) = wrong.solid((&what, k), made, (want, 2e-5), Some(faces)) else {
                     continue;
                 };
                 let off = off_the_wall(&body, &made, wall);
@@ -237,6 +243,9 @@ fn the_corner_comes_apart_by_little_or_much() {
         (2.0, [0.01, 0.05, 0.4]),
         (0.3, [0.01, 0.2, 0.8]),
         (0.05, [0.01, 0.05, 0.2]),
+        (-0.05, [0.05, 0.2, 1.0]),
+        (-0.3, [0.01, 0.2, 1.0]),
+        (-4.0, [0.01, 0.05, 0.2]),
     ] {
         let body = Bar::leaning(lean).chamfered(k);
         for wall in walls {
