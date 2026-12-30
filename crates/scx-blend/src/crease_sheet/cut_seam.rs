@@ -265,8 +265,9 @@ fn parting(
         } else {
             continue;
         };
-        // the section before: the root of how far the supports are apart, and the feet's depths
-        let mut before: Option<[f64; 3]> = None;
+        // the section before: the root of how far the supports are apart, and the feet's depths. The
+        // change is the first: a rim so long that the next section is past the end face has no other
+        let mut before = [0.0, changed, other];
         let mut apart_there = false;
         for &(_, [u, v]) in &next.met {
             budget.charge(1)?;
@@ -278,7 +279,7 @@ fn parting(
             };
             let x1 = on.foot().point.distance(foot).sqrt();
             let (y1, z1) = (depth(foot), depth(kept.surface().point(v)));
-            let [x0, y0, z0] = before.unwrap_or([0.0, y1, z1]);
+            let [x0, y0, z0] = before;
             for k in 0..=BETWEEN {
                 let w = k as f64 / BETWEEN as f64;
                 let at = |from: f64, to: f64| from + w * (to - from);
@@ -292,7 +293,7 @@ fn parting(
                 };
                 apart_there |= part * apart * apart > tol;
             }
-            before = Some([x1, y1, z1]);
+            before = [x1, y1, z1];
         }
         most = most.max(match (apart_there, cuts) {
             (true, cuts) => cuts,

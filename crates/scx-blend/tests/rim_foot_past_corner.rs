@@ -324,6 +324,40 @@ fn a_rims_blend_where_its_foot_change_comes_to_the_side() {
     }
 }
 
+/// A rim so long that the last piece, from the change to the side, holds no section of the march but
+/// the one past the side: the change's own section tells the flat and the round apart there. The
+/// change's section is past the side from `10.21 * 10.88 / sqrt(10.21^2 - 4.14^2) - 10.21`, 1.692.
+#[test]
+fn a_large_rims_foot_changes_in_a_short_last_piece() {
+    let (big, r, a, h) = (10.0, 10.21, 10.88, 4.14);
+    for (size, [hole, hole_round, boss, boss_round]) in [
+        (1.45, [44.318_136, 18.961_944, 44.186_707, 18.636_353]),
+        (1.46, [44.943_962, 19.232_541, 44.807_705, 18.894_317]),
+        (1.5, [47.492_978, 20.335_861, 47.336_211, 19.943_661]),
+        (1.6, [54.186_753, 23.242_362, 53.969_879, 22.689_277]),
+        (1.7, [61.342_311, 26.364_467, 61.051_703, 25.609_185]),
+    ] {
+        for (of, truths) in [
+            (Of::Hole, [hole, hole_round]),
+            (Of::Boss, [boss, boss_round]),
+        ] {
+            let rim = Rim { of, big, r, a, h };
+            for seam in [90.0, 195.0] {
+                let (body, ring) = part(rim, seam);
+                for (section, truth) in SECTIONS.into_iter().zip(truths) {
+                    let out = blended(&body, ring.clone(), (size, section), Proofs::Prove)
+                        .unwrap_or_else(|e| panic!("{rim:?} {section:?} {size}: {e:?}"));
+                    let got = moved(of, &body, &out);
+                    assert!(
+                        (got - truth).abs() < 3e-5,
+                        "{rim:?} {section:?} {size}, seam at {seam}: {got}, not {truth}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The hole's or boss's seam within the rim near either end of it, in its middle, and off the body.
 #[test]
 fn a_rims_foot_changes_wherever_the_seam_is() {
