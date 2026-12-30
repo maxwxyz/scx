@@ -81,10 +81,10 @@ pub enum Place {
 /// An end of a line as [`Region::holds_lines`] holds it: where, its name, and whether it is
 /// a joint of the loops.
 #[derive(Clone, Copy)]
-pub(crate) struct End {
-    pub(crate) at: Point2,
-    pub(crate) name: u32,
-    pub(crate) joint: bool,
+struct End {
+    at: Point2,
+    name: u32,
+    joint: bool,
 }
 
 /// The ends of `lines` as [`Region::holds_lines`] holds them beside the region's segments
@@ -92,7 +92,7 @@ pub(crate) struct End {
 /// each other, or through others of that name, are one: held at the loops' joint where one of them
 /// is on it, else at the least of their points, by x and then y. `None` where that is not one
 /// place: an end near two joints, or one further than `res` from where it would be held.
-pub(crate) fn held_ends(loops: &[Segment], lines: &[InnerLine], res: f64) -> Option<Vec<[End; 2]>> {
+fn held_ends(loops: &[Segment], lines: &[InnerLine], res: f64) -> Option<Vec<[End; 2]>> {
     /// An end as given: where, its name, and the loops' joint it is on.
     type Given = (Point2, u32, Option<Point2>);
     let near = |a: Point2, b: Point2| a.distance(b) <= res;
@@ -411,6 +411,30 @@ impl Region {
         res: Resolution,
     ) -> Result<Self, PlanarError> {
         Self::build(outer, holes, res, false)
+    }
+
+    /// [`Region::new`] for a caller that pays for its work: `go_on` is asked for every segment
+    /// before anything is read of them, and as the pairs of segments that may touch are looked for
+    /// and settled, a list that can grow as the square of the segments.
+    ///
+    /// # Errors
+    ///
+    /// The outer error is `go_on`'s, given as soon as it fails; the inner is as [`Region::new`]'s.
+    pub fn new_until<E>(
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        res: Resolution,
+        mut go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<Self, PlanarError>, E> {
+        for _ in outer.iter().chain(holes.iter().flatten()) {
+            go_on()?;
+        }
+        let mut pay = |units: u64| (0..units).try_for_each(|_| go_on());
+        match Self::paid(outer, holes, res, false, &mut pay) {
+            Ok(region) => Ok(Ok(region)),
+            Err(Halt::Refused(why)) => Ok(Err(why)),
+            Err(Halt::Ended(e)) => Err(e),
+        }
     }
 
     /// [`Region::new`], where loops may also meet at pinches (PF1656): a hole touching the

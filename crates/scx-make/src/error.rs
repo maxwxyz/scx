@@ -12,7 +12,7 @@ use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::parameter_line::ParameterLineError;
-use scx_planar::{CrossError, LinesFault, PlanarError, RegionBooleanError, SegmentRef};
+use scx_planar::{CrossError, PlanarError, RegionBooleanError, SegmentRef};
 use scx_surface::SurfaceError;
 
 use crate::blended_revolve::BlendedFault;
@@ -24,7 +24,7 @@ use crate::nurbs_solid::NurbsSolidFault;
 use crate::polyhedron::PolyhedronFault;
 use crate::screw::ScrewFault;
 use crate::sewn::{SewFault, SewUnsupported};
-use crate::spline_body::SplineBodyFault;
+use crate::spline_body::{CavityCause, SplineBodyFault};
 use crate::sweep::{LawFault, Needed};
 
 /// Which size of a constructor is meant.
@@ -122,9 +122,6 @@ pub enum Refusal {
     ZeroRadii,
     /// A prism or sheet of no regions.
     NoRegions,
-    /// Lines drawn on a sheet ([`sheet_with_lines`](crate::sheet_with_lines)) that its region does
-    /// not hold, or that would cut it in two.
-    Lines(LinesFault),
     /// A face's uv box that is empty, not finite, longer than a period of the surface, or
     /// past its domain (a sphere's `v` outside `[0, 1]`, a cone's beyond its apex).
     UvBox {
@@ -483,9 +480,16 @@ pub enum Unsupported {
         /// The path piece.
         piece: usize,
     },
-    /// The cut runs of an open sweep through a corner next to an arc piece were not
-    /// stitched into one sheet (module `sweep::cornered`, "Sheets"): the stitch's cause,
-    /// whose kind it keeps, by its name.
+    /// A sweep through a sharp corner of its path beside an arc, whose profile reaches inside the
+    /// corner: the two runs meet there on a curve, and the cut made, on the plane halving the
+    /// corner, would leave out or add material (PF10913).
+    CornerCurved {
+        /// The corner.
+        corner: usize,
+    },
+    /// The cut runs of a sweep through a corner next to an arc piece were not stitched into one
+    /// sheet (module `sweep::cornered`, "Sheets") or, along the wall that cut both, into one
+    /// solid: the stitch's cause, whose kind it keeps, by its name.
     CornerSew {
         /// The stitch's kind.
         kind: ErrorKind,
@@ -600,6 +604,11 @@ impl MakeError {
             Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Defect)) => {
                 ErrorKind::Defect
             }
+            // where a cavity lies was not answered: the question's own kind
+            Self::SplineBody(SplineBodyFault::Cavity {
+                cause: CavityCause::Query(e),
+                ..
+            }) => e.kind(),
             Self::Refused(_) | Self::SplineBody(_) | Self::Sew(_) => ErrorKind::Refused,
             Self::Unsupported(_) | Self::SewUnsupported(_) => ErrorKind::Unsupported,
             Self::Defect(
@@ -625,7 +634,6 @@ impl MakeError {
             Self::Refused(Refusal::Annulus { .. }) => "annulus",
             Self::Refused(Refusal::ZeroRadii) => "zero_radii",
             Self::Refused(Refusal::NoRegions) => "no_regions",
-            Self::Refused(Refusal::Lines(_)) => "lines",
             Self::Unsupported(Unsupported::RegionsMeet { .. }) => "regions_meet",
             Self::Unsupported(Unsupported::RegionsTouch { .. }) => "regions_touch",
             Self::Unsupported(Unsupported::RegionUnion(_)) => "region_union",
@@ -678,6 +686,7 @@ impl MakeError {
             Self::Unsupported(Unsupported::CrossingWork(e)) => e.name(),
             Self::Unsupported(Unsupported::BendCut(_)) => "bend_cut",
             Self::Unsupported(Unsupported::CornerWallLost { .. }) => "corner_wall_lost",
+            Self::Unsupported(Unsupported::CornerCurved { .. }) => "corner_curved",
             Self::Unsupported(Unsupported::CornerSew { .. }) => "corner_sew",
             Self::Unsupported(Unsupported::CornerSeamOpen { .. }) => "corner_seam_open",
             Self::Unsupported(Unsupported::BlendedJoin { .. }) => "blended_join",
@@ -747,7 +756,6 @@ impl fmt::Display for MakeError {
             ),
             Self::Refused(Refusal::ZeroRadii) => write!(f, "both radii of the cone are zero"),
             Self::Refused(Refusal::NoRegions) => write!(f, "no regions were given"),
-            Self::Refused(Refusal::Lines(e)) => write!(f, "{e}"),
             Self::Unsupported(Unsupported::RegionsMeet { first, second }) => write!(
                 f,
                 "regions {first} and {second} overlap, touch or cross: merging them is not done yet"
@@ -959,6 +967,10 @@ impl fmt::Display for MakeError {
                 f,
                 "the wall along path piece {piece} is lost to a mitre of a sweep through a corner next to an arc piece"
             ),
+            Self::Unsupported(Unsupported::CornerCurved { corner }) => write!(
+                f,
+                "inside corner {corner} of the path, beside an arc, the walls of a sweep meet on a curve, which is not cut yet"
+            ),
             Self::Unsupported(Unsupported::BlendedJoin { name, .. }) => write!(
                 f,
                 "the walls and caps of a blended revolve were not stitched into a solid: {name}"
@@ -1159,6 +1171,7 @@ impl scx_brep::Located for Unsupported {
             | Self::EndsWallLost { .. }
             | Self::BendCut(..)
             | Self::CornerWallLost { .. }
+            | Self::CornerCurved { .. }
             | Self::CornerSew { .. }
             | Self::CornerSeamOpen { .. }
             | Self::BlendedJoin { .. } => Vec::new(),
