@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{OpeningWall, PastEnd};
 use scx_brep::op::{Cx, Done, Warning, WarningKind};
-use scx_brep::{Brep, Changes, EdgeId, Entity, Face, FaceId, Origin, Origins, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, Entity, Face, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
@@ -49,8 +49,8 @@ use scx_surface::Surface;
 
 use super::{
     Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike, built,
-    columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, plan_over_at,
-    slot::Slot, support,
+    columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, own_ends::disown,
+    plan_over_at, slot::Slot, support,
 };
 use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError};
@@ -187,6 +187,12 @@ pub(super) struct Notch {
 }
 
 impl Notch {
+    /// The plane the pick ends at: a point, the unit normal on past the pick, and how near is near.
+    pub(super) fn until(&self) -> Option<(Point3, Vec3, f64)> {
+        let (on, normal) = self.end;
+        Some((on, normal.normalized()?.into(), self.near))
+    }
+
     /// The new faces of `cut`, the filled part less the notch, off the end's plane: a blend
     /// that comes to one is not the undrilled edge's.
     pub(super) fn others(&self, new: &[FaceId], cut: &Brep) -> Vec<FaceId> {
@@ -2062,25 +2068,7 @@ fn own_pieces(changes: &mut Changes, out: &Brep, body: &Brep, ends: &[LoneEnd]) 
                     ends.filter_map(|v| out.vertex(v)).all(|v| on(v.point()))
                 })
         };
-        let from = Origin::Edge(next);
-        for (id, os) in &mut changes.edges.created {
-            if os.contains(from) && !own(*id) {
-                *os = Origins::new(os.iter().copied().filter(|o| *o != from).collect());
-            }
-        }
-        for split in changes.edges.split.iter_mut().filter(|s| s.from == next) {
-            split.pieces.retain(|p| own(*p));
-        }
-        // one piece left is that edge with a new name, which its origin says
-        changes
-            .edges
-            .split
-            .retain(|s| s.from != next || s.pieces.len() > 1);
-        for m in &mut changes.edges.merged {
-            if m.taken.contains(&from) && !own(m.survivor) {
-                m.taken.retain(|o| *o != from);
-            }
-        }
+        disown(changes, next, own);
     }
 }
 
