@@ -364,8 +364,10 @@
 //! So the ball is sized over the pass-through vertices it reaches: the edges past them that
 //! the passages read ([`chain`]) are left out of the cap ([`run_on`]), and an edge ends where
 //! its run does ([`far_end`]). Where the ball so sized stops short of one of these vertices it
-//! is sized again without it, so every edge left out is one a passage reads. Three things may
-//! lie at `S`:
+//! is sized again without it, so every edge left out is one a passage reads. Only the ball's own
+//! size counts here: where a band asks for a wider one, it still ends at the next vertex, as before.
+//! Run on over that too, the balls at two crossed bores' walls on nets grew from 0.10 to 0.52 mm,
+//! and an edge's run was no longer shown to leave them. Three things may lie at `S`:
 //! - The start of a circle's or an ellipse's parameters, where the face's seam ran: the run
 //!   goes on over it a turn on ([`continued`]).
 //! - Another curve: the first stretch of the edge two rounds share follows one's rim, up to
@@ -3885,7 +3887,7 @@ pub(super) fn local(
         );
     }
     // A pass-through vertex and a seam this near are read over (module doc, "A seam beside the vertex").
-    let near = least_ball(claim + allowed).max(least);
+    let near = least_ball(claim + allowed);
     let Some(mut at) = at_vertex(body, [a, b], [sa, sb], vertex, near, true, true) else {
         return Local::Open;
     };
@@ -4022,11 +4024,12 @@ pub(super) fn local(
             _ => r,
         }
     };
-    // Over the pass-through vertices the ball reaches: the edges left out of the cap are those the
+    // Over the pass-through vertices the ball reaches at its own size, not at the `least` a band asks
+    // for (module doc, "A seam beside the vertex"): the edges left out of the cap are those the
     // passages read ([`Chain`]), so a ball that stops short of one is sized again without it.
     // perf: a walk of the faces' loops per edge from the vertex, and one more sizing per vertex passed
     // that the ball stops short of, at most `THROUGH` an edge.
-    let mut near = (beat / rim).max((4.0 * reach).min(chart)).max(least);
+    let mut near = (beat / rim).max((4.0 * reach).min(chart));
     let r = loop {
         let on = run_on([a, b], vertex, v, near);
         let r = sized(&on, near);
