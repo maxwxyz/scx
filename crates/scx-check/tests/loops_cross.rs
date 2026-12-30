@@ -19,9 +19,11 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, RegionId, ShellRecord,
     VertexId, VertexRecord,
 };
-use scx_check::{CheckError, Finding, Findings, Scope, Undecided, Why, check, loops_cross};
+use scx_check::{
+    CheckError, Finding, Findings, Scope, Undecided, Why, check, loops_cross, loops_cross_beside,
+};
 use scx_curve::{Circle, Curve, Hyperbola, Line, Parabola};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -473,6 +475,113 @@ fn touched(turn: f64) -> Brep {
 fn a_contact_cut_short_by_a_vertex_is_no_overlap() {
     for turn in [5e-3, -5e-3, 1e-2, -1e-2] {
         clean(&touched(turn));
+    }
+}
+
+/// The same plate, its hole one whole circle from the touch round to it or, `halves`, split across from
+/// the touch too. The bottom has a vertex `x` beside the touch and goes on from there along itself or,
+/// `down`, square to itself, a turn at that vertex. The hole leans by `lean` radians about the touch, so
+/// that it crosses the bottom there and again `20 sin(lean)` on.
+fn touched_whole(x: f64, lean: f64, down: bool, halves: bool, forward: bool) -> Brep {
+    let r = 10.0;
+    let side = x.signum();
+    let far = if down { [x, -5.0] } else { [20.0 * side, 0.0] };
+    let c = [r * fmath::sin(lean), r * fmath::cos(lean), 0.0];
+    let at = -0.25 * TAU - lean;
+    let mut points = vec![
+        [-20.0 * side, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [x, 0.0, 0.0],
+        [far[0], far[1], 0.0],
+        [20.0 * side, if down { far[1] } else { 10.0 }, 0.0],
+        [20.0 * side, 30.0, 0.0],
+        [-20.0 * side, 30.0, 0.0],
+    ];
+    if halves {
+        points.push([2.0 * c[0], 2.0 * c[1], 0.0]);
+    }
+    let mut s = Sheet::new(&points);
+    s.acc = Some(1e-3);
+    let back = |u: Vec<Use>| -> Vec<Use> {
+        let turned = |(e, sense)| match sense {
+            Sense::Forward => (e, Sense::Reversed),
+            Sense::Reversed => (e, Sense::Forward),
+        };
+        u.into_iter().rev().map(turned).collect()
+    };
+    // the hole counter-clockwise from the touch, whichever way its circle runs
+    let up = if halves {
+        let half = 0.5 * TAU;
+        vec![
+            s.arc(c, r, at, at + half, 1, 7),
+            s.arc(c, r, at + half, at + TAU, 7, 1),
+        ]
+    } else if forward {
+        vec![s.arc(c, r, at, at + TAU, 1, 1)]
+    } else {
+        let f = Frame::new(Point3::new(c[0], c[1], 0.0), -Vec3::Z, Vec3::X).unwrap();
+        let round = Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+        vec![(s.edge(round, -at, TAU - at, 1, 1), Sense::Reversed)]
+    };
+    // the outline from the far corner on the other side, by the touch, the hole and the vertex
+    let hole = if side > 0.0 { back(up) } else { up };
+    let mut ring = vec![s.line(0, 1)];
+    ring.extend(hole);
+    ring.extend([[1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 0]].map(|[a, b]| s.line(a, b)));
+    let ring = if side > 0.0 { ring } else { back(ring) };
+    s.on(&plane(), &[ring])
+}
+
+/// The piece of the bottom from the touch to the vertex lies within the hole's reach all along, and starts
+/// where the whole circle both starts and ends: a contact still (row PF11409, two rounds that touch one
+/// edge from its two faces).
+#[test]
+fn a_contact_with_a_whole_circle_cut_short_by_a_vertex_is_no_overlap() {
+    for x in [0.05, 0.1, -0.05, -0.1] {
+        for (halves, forward) in [(true, true), (false, true), (false, false)] {
+            clean(&touched_whole(x, 0.0, false, halves, forward));
+        }
+    }
+}
+
+/// And what is wrong at a whole circle's own vertex is found as it is with the circle split across from
+/// it: a hole that leans over the bottom crosses it, on the piece or past it (4.5e-3 deep at the least,
+/// where 2e-3 is allowed; a piece of 0.02 lies within the hole's reach whole), and a boundary that turns
+/// where the piece ends lies along the hole up to there.
+#[test]
+fn what_is_wrong_at_a_whole_circles_own_vertex_is_found() {
+    for side in [1.0, -1.0] {
+        for (x, lean) in [(0.02, 0.03), (0.05, 0.05), (3.0, 0.05), (3.0, 0.03)] {
+            for forward in [true, false] {
+                let told = |halves| {
+                    found(&touched_whole(
+                        x * side,
+                        lean * side,
+                        false,
+                        halves,
+                        forward,
+                    ))
+                };
+                let (whole, split) = (told(false), told(true));
+                let crosses = |f: &Findings| {
+                    let is = |x: &&Finding| matches!(x, Finding::LoopsCross { .. });
+                    f.list.iter().filter(is).count()
+                };
+                let case =
+                    format!("vertex {x}, lean {lean}, side {side}: {whole:?}, split {split:?}");
+                assert!(crosses(&whole) > 0, "{case}");
+                assert_eq!(crosses(&whole), crosses(&split), "{case}");
+            }
+        }
+        for forward in [true, false] {
+            let told = |halves| overlaps(&touched_whole(0.1 * side, 0.0, true, halves, forward));
+            let (whole, split) = (told(false), told(true));
+            assert_eq!(
+                (whole.len(), split.len()),
+                (1, 1),
+                "side {side}: {whole:?} {split:?}"
+            );
+        }
     }
 }
 
@@ -1156,6 +1265,38 @@ fn dipped_and_crossed() -> Brep {
     let back = (s.edge(poly, 0.0, 1.0, 3, 2), Sense::Reversed);
     let close = s.line(3, 0);
     s.on(&plane(), &[vec![side, up, back, close]])
+}
+
+/// The same hidden crossing, asked of the one face: the finding or an error at every grant, never an empty list.
+#[test]
+fn beside_a_face_a_share_spent_is_an_error() {
+    let b = dipped_and_crossed();
+    let face = b.faces().next().unwrap();
+    let ask = |grant: u64| {
+        let mut budget = Budget::new(grant);
+        let found = loops_cross_beside(&b, face, &mut budget, &Stop::new());
+        found.map(|(list, _)| (list, budget.used()))
+    };
+    let (whole, work) = ask(1 << 30).unwrap();
+    assert_eq!(whole.len(), found(&b).list.len());
+    assert!(!whole.is_empty());
+    let mut short = 0;
+    for grant in
+        core::iter::successors(Some(1_u64), |l| Some(l + l / 16 + 1)).take_while(|&l| l < 16 * work)
+    {
+        match ask(grant) {
+            Ok((list, _)) => assert!(!list.is_empty(), "{grant}"),
+            Err(e) => {
+                assert!(matches!(e, CheckError::Exhausted { .. }));
+                short += 1;
+            }
+        }
+    }
+    assert!(short > 0);
+    let stop = Stop::new();
+    stop.set();
+    let stopped = loops_cross_beside(&b, face, &mut Budget::new(1 << 30), &stop);
+    assert_eq!(stopped.unwrap_err(), CheckError::Cancelled);
 }
 
 /// A pair open first for its geometry, whose share of the budget then runs out before its

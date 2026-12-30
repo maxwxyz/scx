@@ -54,7 +54,8 @@ use crate::faceface::{read_spindles, spindle_torus};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
 use crate::over_seam::{OverSeams, SeamMemo};
-use crate::own_crossing::OwnCrossings;
+use crate::own_crossing::{OwnCrossings, SeamPast};
+use crate::past_rim::Places;
 use crate::reading::Readings;
 use crate::sampled;
 use crate::together::together;
@@ -347,6 +348,14 @@ impl Contact {
                 Side::A => a,
                 Side::B => b,
             } = Some(edge);
+        }
+        self
+    }
+
+    /// The contact, made on the strength of `touch`: it owes what the touch does beside its own.
+    pub(crate) fn resting_on(mut self, touch: &Self) -> Self {
+        for (own, theirs) in self.sampled.iter_mut().zip(touch.sampled) {
+            *own = own.or(theirs);
         }
         self
     }
@@ -2039,6 +2048,137 @@ fn touches_on_lying(
     Ok(out)
 }
 
+/// The touch past `g` of the edge of the span `s`, which ends at its parameter `end` (the point `p`)
+/// inside the boundary edge `g`, `foot` at `g`'s parameter: where the edge goes on over `g` along the
+/// one face of `g` that holds no span of it, proved within the touch's own coincidence of that face and
+/// inside its trim all the way to the touch, apart from the starting allowance
+/// ([`crate::past_rim::stays_in`]). The touch's place in `found`. `None` leaves the end as it was:
+/// where the span is only sampled, where another face of `g` holds none either, where the edge's next
+/// place is anything but such a touch, and where the way is not proved.
+// perf: read for the ends of spans near a boundary edge the other operand holds one side of: the
+// index once a call of [`unnamed_crossings`], then a search in the edge's own contacts, its own spans
+// on the faces of the two edges, and one gap search and one pass over the face's rim where a touch is
+// found.
+#[expect(clippy::too_many_arguments, reason = "one place of one span")]
+fn touch_past_rim(
+    ops: Operands<'_>,
+    found: &Found,
+    places: &Places,
+    s: &Span,
+    (end, p): (f64, Point3),
+    (g, t2, foot): (EdgeId, f64, Point3),
+    reach: f64,
+    scanned: &mut Scanned,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<usize>, BooleanError> {
+    let fside = s.side.other();
+    let (Some(ed), Some(gd)) = (ops.of(s.side).edge(s.edge), ops.of(fside).edge(g)) else {
+        return Ok(None);
+    };
+    let (EdgeShape::Curve { curve, interval }, EdgeShape::Curve { curve: rim, .. }) =
+        (ed.shape(), gd.shape())
+    else {
+        return Ok(None);
+    };
+    if s.ranged {
+        return Ok(None);
+    }
+    // the fins of both edges, each asked once below
+    scanned.pass(gd.fins().len() + ed.fins().len(), budget)?;
+    let mut beyond = None;
+    for fin in gd.fins() {
+        stop.check()?;
+        let on = (s.side, s.edge, fin.face);
+        if fin.face == s.face || places.lies(on, (curve, end, p), reach, scanned, budget, stop)? {
+            continue;
+        }
+        if beyond.is_some_and(|f| f != fin.face) {
+            return Ok(None);
+        }
+        beyond = Some(fin.face);
+    }
+    let Some(beyond) = beyond else {
+        return Ok(None);
+    };
+    let way = (curve, *interval);
+    let touch = places.touch_past(
+        &found.contacts,
+        s,
+        way,
+        end,
+        beyond,
+        reach,
+        scanned,
+        budget,
+        stop,
+    )?;
+    let Some((t, k)) = touch else {
+        return Ok(None);
+    };
+    let (Some(face), Some(touch)) = (ops.of(fside).face(beyond), found.contacts.get(k)) else {
+        return Ok(None);
+    };
+    for fin in ed.fins() {
+        stop.check()?;
+        let on = (fside, g, fin.face);
+        if !places.lies(on, (rim, t2, foot), reach, scanned, budget, stop)? {
+            return Ok(None);
+        }
+    }
+    let way = [end, t];
+    let within = touch.reach;
+    let on = crate::past_rim::runs_on(curve, way, face.surface(), within, budget, stop)?
+        && crate::past_rim::stays_in(
+            ops,
+            (fside, face),
+            (curve, way),
+            (gd, t2, foot),
+            [reach, within],
+            scanned,
+            budget,
+            stop,
+        )?;
+    Ok(on.then_some(k))
+}
+
+/// The contacts of an end of the edge `g` (`ends`), which may touch the edge `e` of `side` there, where none
+/// of `contacts` names the crossing of the two within `r` of `p`. `None` where one does: the pass ends at
+/// it. Each contact is paid for, and the stop read every 64.
+pub(crate) fn unnamed<'c>(
+    (side, e, (p, r)): (Side, EdgeId, (Point3, f64)),
+    (g, ends): (EdgeId, Option<[VertexId; 2]>),
+    contacts: impl Iterator<Item = &'c Contact>,
+    scanned: &mut Scanned,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<&'c Contact>>, BooleanError> {
+    let mut held = Vec::new();
+    for (k, c) in contacts.enumerate() {
+        if k % 64 == 0 {
+            stop.check()?;
+        }
+        scanned.pass(1, budget)?;
+        let [ma, mb] = c.members;
+        let (mine, theirs) = match side {
+            Side::A => (ma, mb),
+            Side::B => (mb, ma),
+        };
+        if matches!(mine.on, On::Edge { edge, .. } if edge == e)
+            && matches!(theirs.on, On::Edge { edge, .. } if edge == g)
+            && c.mid().distance(p) <= r
+        {
+            return Ok(None);
+        }
+        if let (On::Vertex(v), Some(ends)) = (theirs.on, ends)
+            && ends.contains(&v)
+        {
+            held.push(c);
+        }
+    }
+    Ok(Some(held))
+}
+
 /// The crossings no edge-face hit names (PF1876): an edge `e` lying on a face `f` of the other
 /// side over a span whose end is on `f`'s boundary inside a boundary edge `g`, where `g` lies
 /// along every face of `e` there and `e` along every face of `g`. Two pairs of coplanar faces,
@@ -2048,7 +2188,7 @@ fn touches_on_lying(
 /// edge-edge contact of `e` and `g`, as a hit near the boundary makes in [`ef`], unless a
 /// contact of the two names that place already. Anywhere an edge has a face no span of the
 /// other side lies on, the edge-face test of that face names the crossing, and nothing is
-/// added.
+/// added, except where that test found `e` touching the face beside `g` ([`touch_past_rim`]).
 ///
 /// A span with an end near no boundary entity (PF2074 (2)) may run on past a crossing at a
 /// small angle, over the band where the two edges are within reach: its edge's crossings
@@ -2066,6 +2206,7 @@ fn unnamed_crossings(
     stop: &Stop,
 ) -> Result<Vec<Contact>, BooleanError> {
     let mut out: Vec<Contact> = Vec::new();
+    let (mut places, mut scanned) = (None, Scanned::default());
     // perf: a pass over the spans; boundary feet only at the ends of an edge whose every face
     // holds a span of the other side; one crossing search (`band_crossings`) per boundary edge
     // of the face where such an end is near none of it (PF2074), and for every such span on a
@@ -2143,26 +2284,48 @@ fn unnamed_crossings(
                 Near::Vertex(..) => continue,
             };
             for (g, t2, foot, r, owed) in near {
-                if !all_lain(fside, g)
-                    || !along_all(fside, g, t2, foot, s.edge, r)
-                    || !along_all(s.side, s.edge, end, p, g, r)
-                {
-                    continue;
-                }
-                let named = found.contacts.iter().chain(&out).any(|c| {
-                    let [ma, mb] = c.members;
-                    let (mine, theirs) = match s.side {
-                        Side::A => (ma, mb),
-                        Side::B => (mb, ma),
+                // The touch past `g` the crossing rests on, where a face of `g` holds no span.
+                let mut past = None;
+                if all_lain(fside, g) {
+                    if !along_all(fside, g, t2, foot, s.edge, r)
+                        || !along_all(s.side, s.edge, end, p, g, r)
+                    {
+                        continue;
+                    }
+                } else {
+                    let places = match &mut places {
+                        Some(places) => places,
+                        none => none.insert(Places::of(
+                            &found.contacts,
+                            &found.spans,
+                            &mut scanned,
+                            budget,
+                            stop,
+                        )?),
                     };
-                    matches!(mine.on, On::Edge { edge, .. } if edge == s.edge)
-                        && matches!(theirs.on, On::Edge { edge, .. } if edge == g)
-                        && c.mid().distance(p) <= r
-                });
-                if named {
-                    continue;
+                    let rim = (g, t2, foot);
+                    past = touch_past_rim(
+                        ops,
+                        found,
+                        places,
+                        s,
+                        (end, p),
+                        rim,
+                        r,
+                        &mut scanned,
+                        budget,
+                        stop,
+                    )?;
+                    if past.is_none() {
+                        continue;
+                    }
                 }
-                let held: Vec<&Contact> = found.contacts.iter().chain(&out).collect();
+                let ends = ops.of(fside).edge(g).map(Edge::ends);
+                let own = (s.side, s.edge, (p, r));
+                let all = found.contacts.iter().chain(&out);
+                let Some(held) = unnamed(own, (g, ends), all, &mut scanned, budget, stop)? else {
+                    continue;
+                };
                 if crate::points::touch_of_vertex(
                     ops,
                     &held,
@@ -2175,25 +2338,27 @@ fn unnamed_crossings(
                 )? {
                     continue;
                 }
-                out.push(
-                    Contact::of(
-                        s.side,
-                        Member {
-                            on: On::Edge {
-                                edge: s.edge,
-                                t: end,
-                            },
-                            point: p,
+                let mut made = Contact::of(
+                    s.side,
+                    Member {
+                        on: On::Edge {
+                            edge: s.edge,
+                            t: end,
                         },
-                        Member {
-                            on: On::Edge { edge: g, t: t2 },
-                            point: foot,
-                        },
-                        r,
-                        false,
-                    )
-                    .owing(owed, fside, g),
-                );
+                        point: p,
+                    },
+                    Member {
+                        on: On::Edge { edge: g, t: t2 },
+                        point: foot,
+                    },
+                    r,
+                    false,
+                )
+                .owing(owed, fside, g);
+                if let Some(touch) = past.and_then(|k| found.contacts.get(k)) {
+                    made = made.resting_on(touch);
+                }
+                out.push(made);
             }
         }
         let edges: &[EdgeId] = match touched.parts(fside, s.face) {
@@ -2866,7 +3031,7 @@ fn meet(
 /// Every stage that asks whether that vertex is on that edge reads this answer (the vertex
 /// test [`ve`], and [`boundary_near`] at a point that is the vertex), so none measures the
 /// pair again from a point of its own a rounding away.
-fn vertex_on_edge(
+pub(crate) fn vertex_on_edge(
     ops: Operands<'_>,
     side: Side,
     v: VertexId,
@@ -3533,7 +3698,7 @@ fn net_corners(
 /// The sphere `v` is a pole of, and its point: a collapsed edge ends there and every face
 /// about it is on that one sphere. `None` for any other vertex, a cone's apex and a torus's
 /// pole among them (not smooth).
-fn pole_of(body: &Brep, v: VertexId) -> Option<(&Sphere, Point3)> {
+pub(crate) fn pole_of(body: &Brep, v: VertexId) -> Option<(&Sphere, Point3)> {
     let vx = body.vertex(v)?;
     if !vx
         .edges()
@@ -4946,6 +5111,21 @@ fn on_face(
             .map(|met| (c, met)),
         _ => None,
     };
+    // PF11783: a seam whose whole stretch on a plane is as far from it as the reach, nearly, stands
+    // farther from the circle the ball and the plane cross in, by a second order in the reach. Its ends
+    // at the poles are asked by that circle ([`pole_apart`]), and so is the stretch between them. `surface`
+    // may be read off a net it stands up to `gap` from, by which it was found the farther. A stretch not
+    // proved clear stays.
+    // perf: the seam's surface for a circle that lies on a plane, and for a ball's a few exact sums.
+    if let (Curve::Circle(c), Surface::Plane(p)) = (curve, &*surface)
+        && let Some(Surface::Sphere(k)) = seam_surface(ops.of(side), ed)
+        && let Some(ring) = Ring::on_plane(k, p, reach, zone)
+    {
+        hits.retain(|h| {
+            !matches!(h, CurveSurfaceHit::Overlap { t }
+                if ring.clear_of_stretch(k, (c, *t), p, reach + gap))
+        });
+    }
     if let Some((c, met)) = met {
         let slack = reach / c.radius().mm();
         let dip = match met {
@@ -5320,18 +5500,27 @@ fn on_face(
     } else {
         false
     };
-    // PF10947: a cylinder's own seam over the neck of its section with a nearly equal cylinder. The
-    // branches pass farther apart there than the reach, so the seam is cut where each crosses it.
-    // Read as one touch it ran on uncut through the piece the other body takes away.
-    // perf: once per seam of a cylinder with a touch on another: arithmetic on the two frames.
+    // A seam can dip less than the reach between two branches of the section (#698): it is
+    // split where each crosses it. One that passes as close outside, the section off it, meets
+    // nothing: a place on it there would be on neither body's edge.
+    let past = if let (Curve::Line(l), Surface::Cylinder(_)) = (curve, fc.surface()) {
+        (touched.apart()).seam_past(ops, (side, ed), (l, *interval), fc, reach, budget, stop)?
+    } else {
+        None
+    };
+    let clear = past == Some(SeamPast::Clear);
+    // PF10947: `seam_past` leaves walls that lean by no more than a hundredth to what is read of them here. Such a seam
+    // over the neck of the section is cut too where each branch crosses it, farther apart than the reach.
+    // perf: once per seam of a cylinder with a touch on another that leans so little: arithmetic on the two frames.
     // A seam has two fins, both of its one face; an open edge has one. No radial list is walked.
     let mut fins = ed.fins();
-    let seam_wall = match (line_touches, fins.len(), fins.next(), fins.next()) {
-        (true, 2, Some(x), Some(y)) if x.face == y.face => ops.of(side).face(x.face),
+    let slight_wall = match (line_touches, fins.len(), fins.next(), fins.next()) {
+        (true, 2, Some(x), Some(y)) if x.face == y.face => (ops.of(side).face(x.face))
+            .filter(|g| crate::own_crossing::lean_slightly(g.surface(), fc.surface())),
         _ => None,
     };
     let seam_crossed = |t: f64| {
-        seam_wall
+        slight_wall
             .and_then(|g| Some((g.surface(), g.uv_box()?)))
             .is_some_and(|(wall, over)| {
                 scx_ssi::analytic::seam_crossed(
@@ -5347,8 +5536,11 @@ fn on_face(
         let (Curve::Line(l), Surface::Cylinder(k)) = (curve, fc.surface()) else {
             return None;
         };
-        if !planes_cross && !seam_crossed(t) {
+        if !planes_cross && !matches!(past, Some(SeamPast::Cuts { .. })) && !seam_crossed(t) {
             return None;
+        }
+        if let Some(SeamPast::Cuts { at: Some(at), .. }) = past {
+            return crate::faceface::told_crossings(l, *interval, at, t, reach);
         }
         crate::faceface::proved_cylinder_crossings(l, *interval, k, t, reach)
     };
@@ -5443,6 +5635,30 @@ fn on_face(
             rim_crossings.extend(read.map(|x| (t, x)));
         }
     }
+    // PF10296: a ball's own seam past a post a hair off touching the ball from inside. The section
+    // of the two crosses the seam on both sides of the touch, so the seam is cut there.
+    if let (Curve::Circle(c), Surface::Cylinder(post)) = (curve, fc.surface()) {
+        let mut fins = ed.fins();
+        if let (Some(one), Some(two), None) = (fins.next(), fins.next(), fins.next())
+            && one.face == two.face
+            && let Some(g) = ops.of(side).face(one.face)
+            && let Surface::Sphere(ball) = g.surface()
+        {
+            for h in &hits {
+                budget.charge(1)?;
+                if let CurveSurfaceHit::Point {
+                    t,
+                    contact: HitContact::Tangent,
+                    ..
+                } = *h
+                {
+                    let ts =
+                        scx_ssi::analytic::seam_crossings((ball, post), c, *interval, t, reach);
+                    rim_crossings.extend(ts.map(|ts| (t, ts)));
+                }
+            }
+        }
+    }
     // PF3410: a circle edge of a cone or cylinder touching the other across the crescent the
     // pair is one touch over meets it where it meets their generator ([`crate::crescent`]).
     let mut crescent_touches: Vec<(f64, CurveSurfaceHit)> = Vec::new();
@@ -5490,6 +5706,10 @@ fn on_face(
     let hits: Vec<CurveSurfaceHit> = hits
         .into_iter()
         .flat_map(|h| match h {
+            CurveSurfaceHit::Point {
+                contact: HitContact::Tangent,
+                ..
+            } if clear => vec![],
             CurveSurfaceHit::Point {
                 t,
                 contact: HitContact::Tangent,
@@ -5561,7 +5781,25 @@ fn on_face(
         .collect();
     // PF9899: which crossings of a run that ends in a touch are places of their own on this face.
     let hits = crate::returning::one_touch(ops, ed, (fside, fc), hits, reach, budget, stop)?;
-    for h in hits {
+    // PF11523: an edge between two spindles crosses a third where the three walls meet.
+    let (hits, owing) = crate::three_spindles::placed(
+        ops,
+        (side, ed),
+        (curve, interval),
+        (fc, &uv_box),
+        hits,
+        reach,
+        budget,
+        stop,
+    )?;
+    let mut owing = owing.into_iter().peekable();
+    // Where the contacts of the last hit start, if its place on the edge owes a proof.
+    let mut from: Option<usize> = None;
+    for (i, h) in hits.into_iter().enumerate() {
+        if let Some(from) = from.take() {
+            owe_the_foot(&mut contacts, from, (side, e), budget, stop)?;
+        }
+        from = owing.next_if_eq(&i).map(|_| contacts.len());
         match h {
             CurveSurfaceHit::Point {
                 t,
@@ -5716,6 +5954,8 @@ fn on_face(
                 // the axes, dropped).
                 // PF6253: a seam through the face beside its rim, apart from the wall that rim
                 // bounds, is on neither the rim nor a vertex of it.
+                // PF9974: but where that rim is a seam that crosses this one's wall at the same place, the
+                // two and the section meet in it, and the point is on both.
                 // PF7022: but where both walls end in a chamfer there, the two chamfers' own edges cross
                 // the curve the lens closes on, and may cross it at one place by both corners.
                 let past_both = touched.apart().meets_past_both(side, ed, fc);
@@ -5728,6 +5968,7 @@ fn on_face(
                             let rim = ops.of(fside).edge(x.0);
                             let walls = rim.iter().flat_map(|r| r.fins()).map(|fin| fin.face);
                             !touched.apart().edge(side, e, walls)
+                                || (touched.apart()).cross_at_one(ops, side, [e, x.0], point, x.3)
                         });
                         list.is_empty()
                     }
@@ -5943,7 +6184,27 @@ fn on_face(
             }
         }
     }
+    if let Some(from) = from {
+        owe_the_foot(&mut contacts, from, (side, e), budget, stop)?;
+    }
     Ok((contacts, spans, apart))
+}
+
+/// Marks the contacts from `from` on, those of a crossing moved along `edge` of `side` to a foot on it
+/// (PF11523), as owing that foot's proof.
+fn owe_the_foot(
+    contacts: &mut [Contact],
+    from: usize,
+    (side, edge): (Side, EdgeId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    stop.check()?;
+    budget.charge(contacts.len().saturating_sub(from) as u64)?;
+    for c in contacts.iter_mut().skip(from) {
+        *c = c.owing(Some(Owed::NurbsEdgeFoot), side, edge);
+    }
+    Ok(())
 }
 
 /// The contact at the end `t` of a span of edge `e` (of `side`) on face `f` of the other side,

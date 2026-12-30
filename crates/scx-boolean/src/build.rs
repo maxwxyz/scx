@@ -32,6 +32,7 @@
 use core::f64::consts::TAU;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use scx_brep::op::{
@@ -69,7 +70,7 @@ use scx_surface::{
 };
 
 use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
-use crate::classify::{Class, Classes, Joins, material_back};
+use crate::classify::{Class, Classes, Joins, material_back, step};
 use crate::contact::size_of;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, flat_within, one_run, poles};
@@ -84,6 +85,7 @@ mod bystander;
 mod caps;
 mod crumb;
 mod cusp;
+mod frame;
 mod handles;
 mod lens;
 mod partition;
@@ -91,6 +93,7 @@ mod run_on;
 mod seam_off;
 mod wafer;
 mod wedge;
+mod whole;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
 pub(crate) const SAME_UV: f64 = 1e-7;
@@ -103,7 +106,7 @@ const PARALLEL: f64 = 0.5;
 /// lamina, the one kind both its sides are (solid for a wall, void for a lamina). A wall
 /// or lamina is kept facing as its operand face did: `back` is that face's material side.
 #[derive(Debug, Clone, Copy)]
-struct Kept {
+pub(crate) struct Kept {
     side: Side,
     of: FaceId,
     back: bool,
@@ -413,16 +416,14 @@ pub(crate) fn build(
 /// keep ([`Classes::apart`]) read as one place, a strip ([`Classes::strips`], each piece
 /// [`Class::On`] the other with the materials on one side); `None` where there is none.
 ///
-/// Each strip takes its witness's class, so the selection keeps both only where one piece
-/// is out of the other operand and the other in it, and the operation keeps the first's
-/// outside and the second's inside (`a - b` where `a`'s strip stands over `b`'s): then the
-/// two bound, between them, a lump of the first operand that their edges close, every point
-/// of it within the zone of both planes (each strip's vertices lie within the intersection
-/// tolerance of the other's plane). Kept, the pieces meet their neighbours four to an edge;
-/// as a strip it is gone with its record ([`crate::removed::strip_copies`]), as any lump
-/// thinner than the zone (12-12). In every other selection one piece or none is kept and
-/// the witnesses' classes stand.
-fn kept_apart(
+/// Each strip has the class of its side of the other ([`crate::plane_strip`]), so a Boolean keeps
+/// both only where one piece is out of the other operand and the other in it, and the operation
+/// keeps the first's outside and the second's inside (`a - b` where `a`'s strip stands over
+/// `b`'s): then the two bound, between them, a lump of the first operand that their edges close,
+/// as thick as [`Classes::strip_gaps`] says at most. That is the coincidence the strip was read
+/// in, past the zone where a face's own accuracy widens it. Kept, the pieces meet their neighbours
+/// four to an edge; as a strip it is gone with its record ([`crate::removed::strip_copies`]).
+pub(crate) fn kept_apart(
     ops: Operands<'_>,
     cls: &Classes,
     rule: &Rule<'_>,
@@ -430,29 +431,214 @@ fn kept_apart(
 ) -> Result<Option<Classes>, BooleanError> {
     let defect = || BooleanError::Defect(BooleanDefect::Build);
     let mut out: Option<Classes> = None;
-    for &([pa, pb], i) in &cls.apart {
-        let mut kept = true;
+    for apart in &cls.apart {
+        let [pa, pb] = apart.pieces;
+        let mut read = 0;
         for p in [pa, pb] {
             let &(side, of) = cls.owner.get(&p).ok_or_else(defect)?;
             let c = cls.class.get(&p).copied().ok_or_else(defect)?;
             let back = material_back(ops.of(side), of)?;
-            kept &= labels
+            let picked = labels
                 .sides(ops, side, of, c, back)?
-                .and_then(|sides| pick(rule, sides, back))
-                .is_some();
+                .and_then(|sides| pick(rule, sides, back));
+            read += usize::from(picked.is_some());
         }
-        if !kept {
+        if read < 2 {
             continue;
         }
         let settled = out.get_or_insert_with(|| cls.clone());
-        if !settled.strips.contains(&[pa, pb]) {
-            settled.strips.push([pa, pb]);
+        // (a pair is read once, as one place or as two, so it is not in the list)
+        settled.strips.push([pa, pb]);
+        settled.strip_edges.extend(&apart.lying);
+        // one place loses the lump on either side of the crossing
+        if apart.contrary.is_some() {
+            settled.crossed.insert([pa, pb]);
         }
-        settled.strip_edges.insert(i);
         for [p, q] in [[pa, pb], [pb, pa]] {
             settled.class.insert(p, Class::On { same: true });
             let &(_, g) = cls.owner.get(&q).ok_or_else(defect)?;
             settled.hosts.insert(p, g);
+        }
+    }
+    Ok(out)
+}
+
+/// A strip of two planes ([`Classes::strips`], [`Classes::apart`]) whose far edge lies on a third
+/// face as well, one of the operand whose wall the strip runs along: that operand is there not
+/// established to be thicker than the coincidence past the edge (PF11324). The edge was read as on
+/// both walls, and the
+/// operand's thin end between them is gone from the draft.
+pub(crate) struct ThirdWall {
+    /// The strip's faces, `a`'s then `b`'s, named in the refusal.
+    faces: [FaceId; 2],
+    /// The strip's two pieces.
+    strip: [FaceId; 2],
+    /// The pieces at the edge, one reading for all the third faces there.
+    at: Rc<AtEdge>,
+    /// The third face's piece there.
+    piece: FaceId,
+    /// Whether the strip's piece is proved under the resolution off the strip's wall, and the two walls
+    /// are the resolution or more apart at the edge.
+    narrowed: bool,
+}
+
+/// Every piece at an edge, once and in order, with the normal of one that is a plane's.
+type AtEdge = BTreeMap<FaceId, Option<Vec3>>;
+
+impl ThirdWall {
+    /// `n` of this one at an edge of the pieces `at`.
+    #[cfg(test)]
+    pub(crate) fn fan(&self, n: usize, at: &[FaceId]) -> Vec<Self> {
+        let at: Rc<AtEdge> = Rc::new(at.iter().map(|&f| (f, None)).collect());
+        let one = || Self {
+            faces: self.faces,
+            strip: self.strip,
+            at: Rc::clone(&at),
+            piece: self.piece,
+            narrowed: self.narrowed,
+        };
+        (0..n).map(|_| one()).collect()
+    }
+
+    /// Whether the pieces `kept`, those of them `at` the edge, would show the operand's end thinner than
+    /// it may be: two planes alone that leave the edge one way, with no order between them
+    /// ([`pinch::TIED`]); or, where the end is cut away with both pieces of the strip, the solids either side nearer than the
+    /// resolution where the gap it leaves is not.
+    fn pinches(&self, at: &[FaceId], kept: &BTreeMap<FaceId, Kept>) -> bool {
+        // The way out of the material, of a plane that bounds it on one side.
+        let out = |f: &FaceId| {
+            let k = kept.get(f).filter(|k| k.both.is_none())?;
+            let n = (*self.at.get(f)?)?;
+            Some(if k.back { n } else { -n })
+        };
+        if let [f, g] = at
+            && let (Some(f), Some(g)) = (out(f), out(g))
+            && f.dot(g) < 0.0
+            && f.cross(g).length() <= pinch::TIED
+        {
+            return true;
+        }
+        self.narrowed
+            && kept.contains_key(&self.piece)
+            && !self.strip.iter().any(|f| kept.contains_key(f))
+    }
+}
+
+/// The first of `walls` that the pieces `kept` would pinch ([`ThirdWall::pinches`]): the pieces at an
+/// edge are read once for all the third faces there, which stand next to each other in the list.
+pub(crate) fn pinched<'w>(
+    walls: &'w [ThirdWall],
+    kept: &BTreeMap<FaceId, Kept>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<&'w ThirdWall>, BooleanError> {
+    let mut read: Option<&Rc<AtEdge>> = None;
+    let mut at = Vec::with_capacity(3);
+    for wall in walls {
+        step(budget, stop)?;
+        if !read.is_some_and(|r| Rc::ptr_eq(r, &wall.at)) {
+            read = Some(&wall.at);
+            at.clear();
+            for f in wall.at.keys() {
+                step(budget, stop)?;
+                if kept.contains_key(f) {
+                    at.push(*f);
+                    // three say as much as more
+                    if at.len() == 3 {
+                        break;
+                    }
+                }
+            }
+        }
+        if wall.pinches(&at, kept) {
+            return Ok(Some(wall));
+        }
+    }
+    Ok(None)
+}
+
+/// Each [`ThirdWall`] of the strips of two planes, read before the selection removes a piece.
+///
+/// perf: per strip, its outline twice (its height off the wall where a third face is found) and its
+/// edges' faces; a foot at each end of an edge a third face is at. Each is paid for before it is read.
+pub(crate) fn third_walls(
+    ops: Operands<'_>,
+    m: &Imprint,
+    cls: &Classes,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<ThirdWall>, BooleanError> {
+    let zone = ops.a.resolution().zone().mm();
+    let mut out = Vec::new();
+    // A pair of two places whose pieces a cut keeps as one is in both lists.
+    let mut pairs = BTreeSet::new();
+    for strip in (cls.strips.iter().copied()).chain(cls.apart.iter().map(|a| a.pieces)) {
+        step(budget, stop)?;
+        pairs.insert(strip);
+    }
+    for strip in pairs {
+        let [Some(&(_, ga)), Some(&(_, gb))] = strip.map(|p| cls.owner.get(&p)) else {
+            return Err(BooleanError::Defect(BooleanDefect::Build));
+        };
+        for (p, side, g) in [(strip[0], Side::B, gb), (strip[1], Side::A, ga)] {
+            let (Some(piece), Some(wall)) = (m.draft.face(p), ops.of(side).face(g)) else {
+                return Err(BooleanError::Defect(BooleanDefect::Build));
+            };
+            let (Surface::Plane(_), Surface::Plane(w)) = (piece.surface(), wall.surface()) else {
+                continue;
+            };
+            let mut under = None;
+            for u in piece.uses() {
+                step(budget, stop)?;
+                let (Some(e), Some(s), Some(z)) = (u.edge(), u.start(), u.end()) else {
+                    continue;
+                };
+                let mut at = AtEdge::new();
+                for x in e.fins() {
+                    step(budget, stop)?;
+                    at.entry(x.face).or_insert_with(|| {
+                        match m.draft.face(x.face).map(scx_brep::Face::surface) {
+                            Some(Surface::Plane(t)) => Some(t.frame().z().as_vec()),
+                            _ => None,
+                        }
+                    });
+                }
+                let at = Rc::new(at);
+                for &f in at.keys() {
+                    step(budget, stop)?;
+                    let Some(&(on, h)) = cls.owner.get(&f) else {
+                        continue;
+                    };
+                    if on != side || h == g || strip.contains(&f) {
+                        continue;
+                    }
+                    let Some(third) = ops.of(side).face(h) else {
+                        continue;
+                    };
+                    let under = if let Some(known) = under {
+                        known
+                    } else {
+                        for _ in piece.uses() {
+                            step(budget, stop)?;
+                        }
+                        let read = crate::guard::piece_within_plane(wall.surface(), piece, zone);
+                        *under.insert(read.is_some())
+                    };
+                    let mut apart = 0.0_f64;
+                    for x in [s.point(), z.point()] {
+                        let (_, _, off) = crate::geom::surface_foot(third, side, x, budget, stop)?;
+                        let height = (x - w.frame().origin()).dot(w.frame().z().as_vec()).abs();
+                        apart = apart.max(height + off);
+                    }
+                    out.push(ThirdWall {
+                        faces: [ga, gb],
+                        strip,
+                        at: Rc::clone(&at),
+                        piece: f,
+                        narrowed: under && apart >= zone,
+                    });
+                }
+            }
         }
     }
     Ok(out)
@@ -722,6 +908,80 @@ impl Place {
                     .any(|b| b.min_distance(&at) <= reach)
             }),
         }
+    }
+}
+
+/// What the records and warnings above a strip's lump say already, each read once (PF9846): the
+/// pieces a record names, with its pair of faces, and the removals said of each entity.
+///
+/// A record covers what goes with the dropped copy of a strip where it is on the strip's pair and
+/// names that piece, and so is of all it held. One at one place of the pair ([`Place::Ball`]: a
+/// weld's, a dip's) or on other pieces of it is of another lump.
+///
+/// Each entry and each question is charged, and the stop asked, before it is read.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    pieces: BTreeSet<([FaceId; 2], FaceId)>,
+    removals: BTreeSet<(Entity, Removal)>,
+}
+
+impl Told {
+    pub(crate) fn read(
+        recorded: &[([FaceId; 2], Place)],
+        warnings: &[Warning],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BooleanError> {
+        let mut told = Self::default();
+        for (pair, place) in recorded {
+            step(budget, stop)?;
+            let Place::Pieces(named) = place else {
+                continue;
+            };
+            for &p in named {
+                step(budget, stop)?;
+                told.pieces.insert((*pair, p));
+            }
+        }
+        for w in warnings {
+            step(budget, stop)?;
+            if let WarningKind::FeatureRemoved { how } = w.kind {
+                told.removals.insert((w.entity, how));
+            }
+        }
+        Ok(told)
+    }
+
+    /// Whether a record on the pair `faces` names the dropped piece `goes`.
+    pub(crate) fn covers(
+        &self,
+        faces: [FaceId; 2],
+        goes: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        step(budget, stop)?;
+        Ok(self.pieces.contains(&(faces, goes)))
+    }
+
+    /// Says after `warnings` that `piece` went, `how`, unless that is said already.
+    pub(crate) fn say(
+        &mut self,
+        warnings: &mut Vec<Warning>,
+        piece: FaceId,
+        how: Removal,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        step(budget, stop)?;
+        let entity = Entity::Face(piece);
+        if self.removals.insert((entity, how)) {
+            warnings.push(Warning {
+                entity,
+                kind: WarningKind::FeatureRemoved { how },
+            });
+        }
+        Ok(())
     }
 }
 
@@ -1020,6 +1280,35 @@ fn selected(
     }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
+    // PF11324: each flat strip's film, for either of its pieces with the face across: both lie on
+    // the film's two sides, so where either is within a bound of the other's plane the whole film
+    // is between two planes that far apart. A wedge 1e-5 across at its open end stands so far off
+    // the wall and less off its own leaning side, and is thinner than the resolution.
+    // perf: two corner reads per strip of two planes.
+    let mut flat_films: BTreeMap<FaceId, (FaceId, f64)> = BTreeMap::new();
+    for &[pa, pb] in &cls.strips {
+        let [Some(&(_, ga)), Some(&(_, gb))] = [pa, pb].map(|p| cls.owner.get(&p)) else {
+            return Err(defect());
+        };
+        let (Some(sa), Some(sb)) = (ops.a.face(ga), ops.b.face(gb)) else {
+            return Err(defect());
+        };
+        let zone = ops.a.resolution().zone().mm();
+        let bound = [(pa, sb.surface()), (pb, sa.surface())]
+            .into_iter()
+            .filter_map(|(p, to)| {
+                let piece = m.draft.face(p)?;
+                matches!(piece.surface(), Surface::Plane(_))
+                    .then(|| crate::guard::piece_within_plane(to, piece, zone))?
+            })
+            .reduce(f64::min);
+        if let (Some(bound), Surface::Plane(_), Surface::Plane(_)) =
+            (bound, sa.surface(), sb.surface())
+        {
+            flat_films.insert(pa, (gb, bound));
+            flat_films.insert(pb, (ga, bound));
+        }
+    }
     // PF2784: each piece on a face of the other side (a coincident pair's) the selection
     // drops, read before it goes.
     let mut dropped: Vec<crate::guard::Dropped> = Vec::new();
@@ -1037,6 +1326,7 @@ fn selected(
             }
         }
     }
+    let third_walls = third_walls(ops, &m, cls, budget, stop)?;
     // Each draft face's edges, read before the selection removes any (the crevice roof
     // below reads the walls it dropped).
     let face_edges: BTreeMap<FaceId, Vec<EdgeId>> = if unites && !ff.opened.is_empty() {
@@ -1075,18 +1365,9 @@ fn selected(
     // PF3958: the copy of each strip that stands for it, where the cells beside it differ in
     // kind: the one whose face goes on past the strip, of either operand
     // ([`crate::removed::strip_copies`]).
-    let strip_copies = crate::removed::strip_copies(
-        ops,
-        &m.draft,
-        (&cls.strips, &cls.strip_gaps),
-        &cls.owner,
-        &cls.class,
-        &m.pieces,
-        rule,
-        labels,
-        budget,
-        stop,
-    )?;
+    let strip_copies =
+        crate::removed::strip_copies(ops, &m.draft, cls, &m.pieces, rule, labels, budget, stop)?;
+    let contrary = crate::removed::contrary_parts(ops, &m.draft, cls, rule, labels, budget, stop)?;
     // `b`'s pieces standing for a strip, each with `a`'s piece and whether `b`'s normal is with
     // `a`'s; `a`'s pieces they stand for go as `b`'s copy of a coincident pair does.
     // PF5236: likewise `b`'s copy of a parted pair where it, not `a`'s, bounds the exact
@@ -1257,6 +1538,10 @@ fn selected(
                             off.insert(g, bound);
                             continue;
                         }
+                        if let Some(&(_, bound)) = (flat_films.get(&f)).filter(|b| b.0 == g) {
+                            off.insert(g, bound);
+                            continue;
+                        }
                         // perf: one more corner read, for a flat piece across a cylinder.
                         if let Some(bound) =
                             crate::guard::flat_within_wall(face.surface(), piece, zone)
@@ -1335,6 +1620,11 @@ fn selected(
             }
             m.draft.remove_face(f);
         }
+    }
+    if let Some(wall) = pinched(&third_walls, &kept, budget, stop)? {
+        return Err(BooleanError::Refused(
+            BooleanRefusal::ThinnerThanResolution { faces: wall.faces },
+        ));
     }
     if unites {
         for (pair, f, side, area) in crevice_roof(
@@ -1874,42 +2164,59 @@ fn selected(
         }
     }
     // PF3958 (the 12-12 sub-resolution rule): each strip's lump goes, a solid one left out
-    // and a void one filled ([`crate::removed::strip_copies`]). Where no reading above named
-    // a dropped copy (a dent's, PF3875, a tangent strip's, PF3006) or recorded the same pair
-    // of faces, the dropped copies are named and the result records the lumps of each pair of
-    // faces once, their areas summed, the volume bounded as a film's (PF7598), as thick as the
-    // strips' own gap where that is past the zone (PF6749). A removal named on another piece of
-    // either face (a corner's sliver, PF3279) does not stand for the lump.
+    // and a void one filled ([`crate::removed::strip_copies`]). But for a lump a record above
+    // covers ([`Told`]: a film's, a dent's, PF3875), the dropped copies are named and the
+    // result records the lumps of each pair of faces once, their areas summed, the volume
+    // bounded as a film's (PF7598), as thick as the strips' own gap where that is past the zone
+    // (PF6749). A removal named on another piece of either face (a corner's sliver, PF3279), or
+    // in one place of the pair, does not stand for the lump.
     let mut lumps: BTreeMap<([FaceId; 2], Removal), Lumps> = BTreeMap::new();
+    // So does the part of a strip of two places that stands the other way round (PF11324).
+    let mut told = if strip_copies.is_empty() && contrary.is_empty() {
+        Told::default()
+    } else {
+        Told::read(&recorded, &warnings, budget, stop)?
+    };
     for copy in &strip_copies {
-        let Some(how) = copy.how else {
-            continue;
-        };
         let [pa, pb] = copy.pieces;
         let (stands, goes) = if copy.b_stands { (pb, pa) } else { (pa, pb) };
         if !kept.contains_key(&stands) || kept.contains_key(&goes) {
             continue;
         }
-        let lump = lumps
-            .entry((copy.faces, how))
-            .or_insert(([0.0; 2], zone, Vec::new()));
-        for (sum, area) in lump.0.iter_mut().zip(copy.areas) {
+        // Read before any lump is noted: a pair may lose one lump and have another filled, where
+        // its planes cross inside a strip (PF9846), and each has a record.
+        if said.contains(&copy.faces) || told.covers(copy.faces, goes, budget, stop)? {
+            continue;
+        }
+        for how in copy.how.into_iter().flatten() {
+            let lump = lumps
+                .entry((copy.faces, how))
+                .or_insert(([0.0; 2], zone, Vec::new()));
+            for (sum, area) in lump.0.iter_mut().zip(copy.areas) {
+                *sum += area;
+            }
+            lump.1 = lump.1.max(copy.gap);
+            lump.2.push(goes);
+        }
+    }
+    for part in &contrary {
+        step(budget, stop)?;
+        let Some((goes, how)) = part.lost(|p| kept.contains_key(&p)) else {
+            continue;
+        };
+        if said.contains(&part.faces) || told.covers(part.faces, goes, budget, stop)? {
+            continue;
+        }
+        let lump = (lumps.entry((part.faces, how))).or_insert(([0.0; 2], zone, Vec::new()));
+        for (sum, area) in lump.0.iter_mut().zip(part.areas) {
             *sum += area;
         }
-        lump.1 = lump.1.max(copy.gap);
         lump.2.push(goes);
     }
     for ((faces, how), (areas, depth, goes)) in lumps {
-        let named = goes
-            .iter()
-            .any(|p| warnings.iter().any(|w| w.entity == Entity::Face(*p)));
-        if named || recorded.iter().any(|(pair, _)| *pair == faces) {
-            continue;
+        for &p in &goes {
+            told.say(&mut warnings, p, how, budget, stop)?;
         }
-        warnings.extend(goes.iter().map(|&p| Warning {
-            entity: Entity::Face(p),
-            kind: WarningKind::FeatureRemoved { how },
-        }));
         recorded.push((faces, Place::Pieces(goes)));
         lump_volume(ops, faces, areas, depth).note(&mut m.draft, how, areas.iter().sum());
     }
@@ -2873,16 +3180,20 @@ fn merge(
         // An edge of a face absorbed goes onto the survivor's surface, up to the coincidence from its
         // own: what it states holds there too before its use is written (PF8592).
         let on = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
+        // Read once: which faces lie on it, for every step below.
+        let frame = frame::Frame::read(m, &faces, survivor, kept, budget, stop)?;
         let mut moved: BTreeSet<EdgeId> = BTreeSet::new();
         for &f in &faces {
-            if m.draft.face(f).is_some_and(|v| *v.surface() != on) {
+            if !frame.holds(f) {
                 moved.extend(edges_of(m, f));
             }
         }
         for e in moved {
             standing::restate(&mut m.draft, e, &on, zone, budget, stop)?;
         }
-        let loops = splice(ops, m, &faces, survivor, kept, doc, zone, budget, stop)?;
+        let loops = splice(
+            ops, m, &faces, survivor, kept, &frame, doc, zone, budget, stop,
+        )?;
         for &f in &faces {
             if f != survivor {
                 m.draft.merge_face(f, survivor).ok_or_else(defect)?;
@@ -4021,6 +4332,7 @@ fn splice(
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
+    frame: &frame::Frame,
     doc: Document,
     zone: f64,
     budget: &mut Budget,
@@ -4038,6 +4350,7 @@ fn splice(
             faces,
             survivor,
             kept,
+            frame,
             doc,
             Seams::Kept,
             &slits,
@@ -4047,43 +4360,61 @@ fn splice(
         )?
         .map_err(refused);
     }
+    // Read and paid once: every step below looks its edges up here.
+    let group = whole::Group::read(m, faces, budget, stop)?;
     // A group in which every edge is inside covers its whole surface: walked across them all it
     // would have no loop left. Its seam is kept as a period-apart twin wherever one lies
     // (`Seams::KeptOnNet`), decided from its topology up front (PF3109: a ball inscribed in a
     // torus's tube, its face cut along the contact circle into two halves meeting a period apart
     // off the ball's own seam), as the pin completes a merged face's seam
     // (`complete_merged_face_seam`).
-    if closes_whole(m, faces) {
+    //
+    // Pieces in frames of their own share no uv to read a period in: the seam of a face that comes
+    // to both poles of its surface is made of their edges ([`whole::Group::seam`], PF11801,
+    // PF11845). So is that of a face on a ball whose pieces lie in one frame: walked across, or
+    // with the edges on the seam line alone kept, a pole inside it may close a loop of its own.
+    let one = frame.one();
+    let on_net = one && on_one_net(m, faces, survivor, kept, budget, stop)?;
+    let seam = if one && (on_net || group.closes()) {
+        None
+    } else {
+        group.seam(m, faces, survivor, frame, zone, budget, stop)?
+    };
+    // Where the pieces' one seam runs on along its own line, that is the seam, as the pin's is
+    // ([`run_on`]); along other edges only where it does not.
+    if !group.closes()
+        && seam.is_some()
+        && let run_on::Route::Cut(cut) =
+            run_on::plan(m, faces, survivor, group.inside(), zone, doc)?
+    {
         budget.charge(1)?;
+        let cut = cut.map_err(refused)?;
+        let slits = cut.edges.iter().copied().collect();
         return spliced(
             ops,
             m,
             faces,
             survivor,
             kept,
+            frame,
             doc,
-            Seams::KeptOnNet,
-            &[],
-            None,
+            Seams::Kept,
+            &slits,
+            Some(&cut),
             budget,
             stop,
         )?
         .map_err(refused);
     }
-    if on_one_net(m, faces, survivor, kept) {
+    let chosen = match seam {
+        Some(run) => Some((Seams::Cut, run)),
+        None if group.closes() || on_net => Some((Seams::KeptOnNet, BTreeSet::new())),
+        None => None,
+    };
+    if let Some((seams, slits)) = chosen {
         budget.charge(1)?;
         return spliced(
-            ops,
-            m,
-            faces,
-            survivor,
-            kept,
-            doc,
-            Seams::KeptOnNet,
-            &[],
-            None,
-            budget,
-            stop,
+            ops, m, faces, survivor, kept, frame, doc, seams, &slits, None, budget, stop,
         )?
         .map_err(refused);
     }
@@ -4093,9 +4424,10 @@ fn splice(
         faces,
         survivor,
         kept,
+        frame,
         doc,
         Seams::Joined,
-        &[],
+        &BTreeSet::new(),
         None,
         budget,
         stop,
@@ -4112,9 +4444,10 @@ fn splice(
         faces,
         survivor,
         kept,
+        frame,
         doc,
         Seams::Kept,
-        &[],
+        &BTreeSet::new(),
         None,
         budget,
         stop,
@@ -4124,19 +4457,20 @@ fn splice(
     };
     // The pin's route where it applies (`complete_merged_face_seam`): the seam run on to the
     // group's boundary, decided before any slit is tried.
-    match run_on::plan(m, faces, survivor, zone, doc)? {
+    match run_on::plan(m, faces, survivor, group.inside(), zone, doc)? {
         run_on::Route::NotShape => {}
         run_on::Route::Unproved => return r.map_err(refused),
         run_on::Route::Cut(cut) => {
             budget.charge(1)?;
             let cut = cut.map_err(refused)?;
-            let slits = cut.edges.clone();
+            let slits = cut.edges.iter().copied().collect();
             let got = spliced(
                 ops,
                 m,
                 faces,
                 survivor,
                 kept,
+                frame,
                 doc,
                 Seams::Kept,
                 &slits,
@@ -4147,13 +4481,18 @@ fn splice(
             return late(m, got).map_err(refused);
         }
     }
-    let edges = inside(m, faces);
-    let singles = edges.iter().map(|&e| vec![e]);
+    let edges: Vec<EdgeId> = group.inside().iter().copied().collect();
+    let singles = edges.iter().map(|&e| BTreeSet::from([e]));
     let pairs = edges
         .iter()
         .enumerate()
         .filter(|_| edges.len() <= SLIT_PAIRS)
-        .flat_map(|(i, &e)| edges.iter().skip(i + 1).map(move |&d| vec![e, d]));
+        .flat_map(|(i, &e)| {
+            edges
+                .iter()
+                .skip(i + 1)
+                .map(move |&d| BTreeSet::from([e, d]))
+        });
     for slits in singles.chain(pairs) {
         budget.charge(1)?;
         match spliced(
@@ -4162,6 +4501,7 @@ fn splice(
             faces,
             survivor,
             kept,
+            frame,
             doc,
             Seams::Kept,
             &slits,
@@ -4176,51 +4516,166 @@ fn splice(
     r.map_err(refused)
 }
 
-/// Whether the group `faces` is two operands' pieces on one surface, turned alike (one uv),
-/// whose pieces meet a period apart only within one operand face's pieces, at one edge at
+/// Whether the group `faces`, on one surface and turned alike (one uv: [`frame::Frame::one`], asked
+/// first), is two operands' pieces, whose pieces meet a period apart only within one operand face's pieces, at one edge at
 /// least: the seam is that face's, split among its pieces, and the other operand's pieces
 /// join them at their own places (PF970: a thread's crest, winding round the shank's
 /// cylinder in one face, merged with the cylinder's pieces cut along its seam). Decided from
 /// the pieces' uses before any walk; the merge keeps that seam ([`Seams::KeptOnNet`]).
+///
+/// Only where the group goes round the surface ([`goes_round`]): elsewhere a period between two
+/// pieces is only how they are written, and the edge there is a cut like any other (PF11590: two
+/// sectors of a disc with a ball groove, the one's side cutting the other's piece of the ball).
 fn on_one_net(
     m: &Imprint,
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
-) -> bool {
-    if one_operand_face(faces, kept) || !one_surface(m, faces, survivor, kept) {
-        return false;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    if one_operand_face(faces, kept) {
+        return Ok(false);
     }
     let owner = |f: FaceId| kept.get(&f).map(|k| (k.side, k.of));
     let mut uses: BTreeMap<EdgeId, Vec<(FaceId, Option<Point2>)>> = BTreeMap::new();
     for &f in faces {
         let Some(v) = m.draft.face(f) else {
-            return false;
+            return Ok(false);
         };
-        for u in v.uses() {
+        // Pieces pass a pole each at its own place along the pole's line: that edge says nothing
+        // of where one lies from the other.
+        for u in v.uses().filter(|u| !is_collapsed(m, u.record().edge)) {
             uses.entry(u.record().edge)
                 .or_default()
                 .push((f, use_mid(u.geom())));
         }
     }
     let mut seam_owner = None;
-    for (&e, at) in &uses {
+    for at in uses.values() {
         let (Some(&(f, Some(p))), Some(&(g, Some(q))), 2) = (at.first(), at.get(1), at.len())
         else {
             continue;
         };
-        if f == g || p.distance(q) <= SAME_UV || is_collapsed(m, e) {
+        if f == g || p.distance(q) <= SAME_UV {
             continue;
         }
         let (Some(of), true) = (owner(f), owner(f) == owner(g)) else {
-            return false;
+            return Ok(false);
         };
         if seam_owner.is_some_and(|o| o != of) {
-            return false;
+            return Ok(false);
         }
         seam_owner = Some(of);
     }
-    seam_owner.is_some()
+    let Some(on) = m.draft.face(survivor).filter(|_| seam_owner.is_some()) else {
+        return Ok(false);
+    };
+    let domain = on.surface().domain();
+    let mut poll = || stop.check().map_err(BooleanError::from);
+    goes_round([domain.u, domain.v], &uses, budget, &mut poll)
+}
+
+/// The most periods between two pieces that are read ([`whole_turns`]): any sum over fewer than
+/// `2^33` of them, a face each, is exact in an `i64`.
+const MOST_TURNS: f64 = (1_u64 << 30) as f64;
+
+/// The steps of a walk between two polls of the caller's stop.
+const POLL: usize = 1024;
+
+/// The whole periods of `d` from `a` to `b`, `None` where they are no whole number of periods
+/// apart to [`SAME_UV`] or so far out that this cannot be told.
+///
+/// What rounding may hide, in the two places, their difference and the periods taken off it, is
+/// under `2^-51` of `|a| + |b|` and a period, and is counted against the places.
+fn whole_turns(d: &ParamDomain, a: f64, b: f64) -> Option<i64> {
+    let period = d.period().unwrap_or(0.0);
+    let turns = match d.period() {
+        // a period this short would hold any two places together
+        Some(w) if w <= 4.0 * SAME_UV => return None,
+        Some(w) => ((b - a) / w).round(),
+        None => 0.0,
+    };
+    let hidden = 4.0 * f64::EPSILON * (a.abs() + b.abs() + period);
+    let met = (b - a - turns * period).abs() + hidden <= SAME_UV;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a whole number, at most `MOST_TURNS`"
+    )]
+    (met && turns.abs() <= MOST_TURNS).then_some(turns as i64)
+}
+
+/// Whether the pieces of one surface with the edges `uses` (each with the faces using it and the
+/// middle of each use in uv) go round the surface: moved by whole periods, no places for the
+/// pieces bring the two uses of every edge between them together. Some ring of pieces then comes
+/// back to its start a period on, and the face they make needs a seam. Where such places exist
+/// the face lies in one unrolled copy of the surface, across the seam line or not, and needs none.
+///
+/// The periods are whole numbers and their sums exact, so the answer rests on no order of the
+/// pieces or edges: such places exist or they do not. Where the surface closes both ways (a torus)
+/// the periods along `u` and `v` are counted apart.
+///
+/// A piece that keeps a seam of its own goes round by itself. Two uses apart by no whole period (a
+/// net that closes without recording one, [`on_seam`]), or too far out to tell ([`whole_turns`]),
+/// are taken for a seam: on doubt it is kept.
+///
+/// Charges a unit for each edge before the walk's first step, whatever it answers, and asks `poll`
+/// then and every [`POLL`] steps, within one piece's edges too.
+fn goes_round(
+    domain: [ParamDomain; 2],
+    uses: &BTreeMap<EdgeId, Vec<(FaceId, Option<Point2>)>>,
+    budget: &mut Budget,
+    poll: &mut dyn FnMut() -> Result<(), BooleanError>,
+) -> Result<bool, BooleanError> {
+    poll()?;
+    budget.charge(uses.len() as u64)?;
+    let mut steps = 0_usize;
+    let mut step = || {
+        steps += 1;
+        if steps.is_multiple_of(POLL) {
+            poll()
+        } else {
+            Ok(())
+        }
+    };
+    let [du, dv] = &domain;
+    let mut beside: BTreeMap<FaceId, Vec<(FaceId, [i64; 2])>> = BTreeMap::new();
+    for at in uses.values() {
+        step()?;
+        let &[(f, Some(p)), (g, Some(q))] = at.as_slice() else {
+            continue;
+        };
+        let (Some(u), Some(v)) = (whole_turns(du, p.x, q.x), whole_turns(dv, p.y, q.y)) else {
+            return Ok(true);
+        };
+        beside.entry(f).or_default().push((g, [u, v]));
+        beside.entry(g).or_default().push((f, [-u, -v]));
+    }
+    // Each piece's place, in whole periods from the first piece of its connected set.
+    let mut place: BTreeMap<FaceId, [i64; 2]> = BTreeMap::new();
+    for &first in beside.keys() {
+        step()?;
+        if place.contains_key(&first) {
+            continue;
+        }
+        place.insert(first, [0; 2]);
+        let mut next = vec![(first, [0; 2])];
+        while let Some((f, [u, v])) = next.pop() {
+            for &(g, [du, dv]) in beside.get(&f).into_iter().flatten() {
+                step()?;
+                let to = [u + du, v + dv];
+                match place.entry(g) {
+                    Entry::Vacant(e) => {
+                        e.insert(to);
+                        next.push((g, to));
+                    }
+                    Entry::Occupied(e) if *e.get() != to => return Ok(true),
+                    Entry::Occupied(_) => {}
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// How [`spliced`] treats edges inside a merged group whose two uses lie a period apart.
@@ -4231,26 +4686,12 @@ enum Seams {
     /// Kept as the face's seam where the group is one operand face's pieces.
     Kept,
     /// Kept also where the group is two operands' pieces on one surface ([`on_one_net`]),
-    /// and wherever the group covers its whole surface ([`closes_whole`]): any twin a period
+    /// and wherever the group covers its whole surface ([`whole::Group::closes`]): any twin a period
     /// apart is then a seam.
     KeptOnNet,
-}
-
-/// Whether every face of the group `faces` lies on `survivor`'s surface, turned as it is:
-/// the faces share one uv.
-fn one_surface(
-    m: &Imprint,
-    faces: &[FaceId],
-    survivor: FaceId,
-    kept: &BTreeMap<FaceId, Kept>,
-) -> bool {
-    let Some(surface) = m.draft.face(survivor).map(|v| v.surface().clone()) else {
-        return false;
-    };
-    faces.iter().all(|&f| {
-        kept.get(&f).map(|k| k.back) == kept.get(&survivor).map(|k| k.back)
-            && m.draft.face(f).is_some_and(|v| *v.surface() == surface)
-    })
+    /// The slits alone: a seam one of the faces has is an edge inside like any other where it is
+    /// none of them ([`whole::Group::seam`]).
+    Cut,
 }
 
 /// A merged face's loops written by a step of [`splice`]'s chain after its first walk was
@@ -4280,40 +4721,6 @@ fn one_operand_face(faces: &[FaceId], kept: &BTreeMap<FaceId, Kept>) -> bool {
 /// The most edges inside a merged group whose pairs [`splice`] tries as slits.
 const SLIT_PAIRS: usize = 16;
 
-/// The edges each used once by two faces of the group `faces`, in edge order: the edges
-/// inside the group a slit may keep ([`splice`]).
-/// Whether every use in the loops of the group `faces` is of an edge [`inside`] it or of a
-/// collapsed edge (a pole): the group then covers its whole surface.
-fn closes_whole(m: &Imprint, faces: &[FaceId]) -> bool {
-    let inner = inside(m, faces);
-    faces.iter().all(|&f| {
-        m.draft.face(f).is_some_and(|v| {
-            v.record()
-                .loops
-                .iter()
-                .flat_map(|l| &l.uses)
-                .all(|u| inner.contains(&u.edge) || is_collapsed(m, u.edge))
-        })
-    })
-}
-
-fn inside(m: &Imprint, faces: &[FaceId]) -> Vec<EdgeId> {
-    let mut by_edge: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
-    for &f in faces {
-        let Some(view) = m.draft.face(f) else {
-            continue;
-        };
-        for u in view.record().loops.iter().flat_map(|l| &l.uses) {
-            by_edge.entry(u.edge).or_default().push(f);
-        }
-    }
-    by_edge
-        .into_iter()
-        .filter(|(e, fs)| matches!(fs.as_slice(), [p, q] if p != q) && !is_collapsed(m, *e))
-        .map(|(e, _)| e)
-        .collect()
-}
-
 /// [`splice`], keeping the seam where `seams` and the edges `slits` as slits; the exact writer's refusal is returned for
 /// [`splice`] to read.
 /// A refused try may leave pole edges ([`pole_use`]) no face bounds; [`edges`] sweeps them.
@@ -4325,9 +4732,10 @@ fn spliced(
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
+    frame: &frame::Frame,
     doc: Document,
     seams: Seams,
-    slits: &[EdgeId],
+    slits: &BTreeSet<EdgeId>,
     cut: Option<&run_on::Cut>,
     budget: &mut Budget,
     stop: &Stop,
@@ -4357,14 +4765,14 @@ fn spliced(
     // places, which no writer could tell apart from the edge alone.
     // On the last step that holds for two operands' pieces on any surface ([`Seams::KeptOnNet`]).
     let one_net = one_face
-        || (seams == Seams::KeptOnNet || matches!(surface, Surface::Nurbs(_)))
-            && one_surface(m, faces, survivor, kept);
+        || (seams == Seams::KeptOnNet || matches!(surface, Surface::Nurbs(_))) && frame.one();
     let net = seams == Seams::KeptOnNet;
+    let cuts = seams == Seams::Cut;
     let seams = seams != Seams::Joined;
     let mut seam_kept = false;
     // On a ball only ([`pole_to_pole`]): a cylinder's or cone's seam runs on along its ruling
     // ([`run_on`]), and elsewhere the pieces between group faces go as before.
-    let through = if cut.is_none() && pole_to_pole(&surface) {
+    let through = if cut.is_none() && !cuts && pole_to_pole(&surface) {
         seam_through(m, &by_edge, &members, slits, &record)
     } else {
         BTreeSet::new()
@@ -4390,7 +4798,7 @@ fn spliced(
         }
         // Uses on two faces of the group are twins; a collapsed edge's are the pole's
         // (below).
-        if p.0 == q.0 || slits.contains(&e) || through.contains(&e) {
+        if p.0 == q.0 && !cuts || slits.contains(&e) || through.contains(&e) {
             continue;
         }
         let fins_inside = m
@@ -4403,14 +4811,20 @@ fn spliced(
         // A collapsed edge (a sphere's pole) inside: the two pieces' uses are parts of
         // the pole's line in uv, which the merged face keeps as one use, so its loops are
         // made again with the edge once where the walk crosses it.
-        if m.draft
-            .edge(e)
-            .is_some_and(|v| matches!(v.shape(), Some(EdgeShape::Collapsed)))
-        {
-            poles.insert(p);
-            poles.insert(q);
+        // Where the group's seams are kept, each piece passes the pole by itself, and the passes in a
+        // row are made one below: pieces with a seam or another piece between them there do not run
+        // on into each other. Beside a cut the pieces about the pole are passed in their order: from
+        // one use to the other the walk would leave out those between.
+        if is_collapsed(m, e) {
             shifted = true;
-        } else if one_net {
+            if !net && !cuts {
+                poles.extend([p, q]);
+                twin.insert(p, q);
+                twin.insert(q, p);
+            }
+            continue;
+        }
+        if one_net {
             let (Some(rp), Some(rq)) = (record(p), record(q)) else {
                 return Err(defect());
             };
@@ -4429,7 +4843,7 @@ fn spliced(
                 // group's walk then winds and goes on to the slit search (Owed::ScxRetry,
                 // PF1251), about 117 single-slit walks on the capture: 59,575M to 61,454M
                 // instructions for the op (+3.2%; pin not measured).
-                if seams && (net || one_face && at_period_seam(&surface, mp)) {
+                if seams && !cuts && (net || one_face && at_period_seam(&surface, mp)) {
                     continue;
                 }
                 shifted = true;
@@ -4516,7 +4930,7 @@ fn spliced(
         });
         shifted = true;
     }
-    if (one_face || seam_kept) && !shifted && slits.is_empty() {
+    if (one_face || seam_kept) && !shifted && slits.is_empty() && !cuts {
         let mut loops = cycles
             .into_iter()
             .map(|c| {
@@ -4695,10 +5109,9 @@ fn spliced(
                 Err(e) => Err(e),
             };
         }
-        let Err(PcurveWriteError::OffSurface { edge, miss, .. }) = &got else {
+        let Some((edge, miss)) = got.as_ref().err().and_then(crate::imprint::found_off) else {
             break (got, fitted);
         };
-        let (edge, miss) = (*edge, *miss);
         let zone = doc.resolution().zone().mm();
         if recorded.contains(&edge)
             || !crate::imprint::record_off(
@@ -4773,7 +5186,7 @@ fn seam_through(
     m: &Imprint,
     by_edge: &BTreeMap<EdgeId, Vec<At>>,
     members: &BTreeSet<FaceId>,
-    slits: &[EdgeId],
+    slits: &BTreeSet<EdgeId>,
     record: &dyn Fn(At) -> Option<EdgeUse>,
 ) -> BTreeSet<EdgeId> {
     // The parameter two uses lie apart along (`true` for u), `None` at one place.
@@ -5767,8 +6180,95 @@ pub(crate) fn lines_run_on(
     // On the kept line: its parameter at the far end of the other.
     let t =
         |p: Point3| (p - line.origin()).dot(line.direction()) / line.direction().length_squared();
-    let (s, e) = (t(l0.point(i0.min())), t(l1.point(i1.max())));
+    // Keep the surviving trim exactly. Projecting its own rounded
+    // point back onto a distant line can change the parameter at a
+    // cut shared with the next piece, so those pieces no longer run on.
+    let (s, e) = if keep_a {
+        (i0.min(), t(ends[3]))
+    } else {
+        (t(ends[0]), i1.max())
+    };
     Some((*line, Extent1d::new(s, e)?))
+}
+
+/// The line two pieces join on, its interval, and whether it is the first piece's. `pieces` are the
+/// one running into their vertex and the one out of it, `outer` the vertices at their other ends.
+///
+/// Where the faces are two planes that cross (`planes`), it is the line that stands nearer to both
+/// over the joined length, the kept edge's own (the first's if `first_kept`) at a tie; else the
+/// kept edge's own. The heights compared are rounded: they rank the two and bound nothing.
+///
+/// A line whose interval can't hold the other piece's end is no candidate ([`holds_end`]), however
+/// near the planes it runs: a line written from an origin `2^40` mm away has no parameter for an
+/// end between its roundings, and [`line_gap`] says nothing of a length lost along the line.
+pub(crate) fn joined_line(
+    pieces: [(&scx_curve::Line, Extent1d); 2],
+    outer: [Point3; 2],
+    first_kept: bool,
+    planes: Option<[(Point3, Vec3); 2]>,
+    reach: f64,
+) -> Option<(scx_curve::Line, Extent1d, bool)> {
+    let [a, b] = pieces;
+    let on = |first: bool| {
+        let (line, i) = lines_run_on(a, b, first, reach)?;
+        // The end projected is the other piece's outer one.
+        let holds = if first {
+            holds_end((&line, i.max()), (b.0, b.1.max()), outer[1], reach)
+        } else {
+            holds_end((&line, i.min()), (a.0, a.1.min()), outer[0], reach)
+        };
+        holds.then_some((line, i, first))
+    };
+    let own = on(first_kept);
+    let Some(planes) = planes else {
+        return own;
+    };
+    let off = |(line, i, _): &(scx_curve::Line, Extent1d, bool)| {
+        let ends = [line.point(i.min()), line.point(i.max())];
+        let heights = planes
+            .iter()
+            .flat_map(|&(o, n)| ends.map(|p| (p - o).dot(n).abs()));
+        heights.fold(0.0, f64::max)
+    };
+    match (own, on(!first_kept)) {
+        (Some(a), Some(b)) if off(&b) < off(&a) => Some(b),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Whether `line` at the parameter stored for an end is no farther from its vertex, `outer`, than
+/// `reach`, or than the piece the end is of, `own`, was there.
+///
+/// Asked twice, of the point as it is evaluated and of the exact one, each against the same reading
+/// of `own`: far from a line's origin the two part, and neither's old miss is leave for the other
+/// to grow. The exact misses are compared as sums of squares, without rounding.
+fn holds_end(
+    (line, t): (&scx_curve::Line, f64),
+    own: (&scx_curve::Line, f64),
+    outer: Point3,
+    reach: f64,
+) -> bool {
+    let evaluated = |(l, t): (&scx_curve::Line, f64)| l.point(t).distance(outer);
+    let miss = evaluated((line, t));
+    if !(miss <= reach || miss <= evaluated(own)) {
+        return false;
+    }
+    let exact = |(l, t): (&scx_curve::Line, f64)| {
+        let (o, d, t) = (l.origin(), l.direction(), Expansion::of(t));
+        let off = |o, d, p| Expansion::difference(o, p).add(&Expansion::of(d).mul(&t));
+        [
+            off(o.x, d.x, outer.x),
+            off(o.y, d.y, outer.y),
+            off(o.z, d.z, outer.z),
+        ]
+    };
+    let off = exact((line, t));
+    let [x, y, z] = off.each_ref().map(Expansion::enclosure);
+    if Vec3::new(x, y, z).norm().hi <= reach {
+        return true;
+    }
+    let square = |[x, y, z]: &[Expansion; 3]| x.mul(x).add(&y.mul(y)).add(&z.mul(z));
+    square(&off).sub(&square(&exact(own))).sign() <= 0
 }
 
 /// How far any point of `a` over `t` is from the line `b`, at most: farthest at an end. Zero where
@@ -5954,6 +6454,21 @@ pub(crate) fn same_sides(
     (!kept.is_empty() && kept == other).then_some(kept)
 }
 
+/// The faces of `sides` where they are two planes that cross, and so have one line in common: a
+/// point and the normal of each.
+fn planes_cross(m: &Imprint, sides: &[(FaceId, bool)]) -> Option<[(Point3, Vec3); 2]> {
+    let &[(a, _), (b, _)] = sides else {
+        return None;
+    };
+    let plane = |f| match m.draft.face(f)?.surface() {
+        Surface::Plane(p) => Some((p.frame().origin(), p.frame().z().as_vec())),
+        _ => None,
+    };
+    let [p, q] = [plane(a)?, plane(b)?];
+    p.1.cross(q.1).normalized()?;
+    Some([p, q])
+}
+
 /// How `e0` and `e1` become one at `v`, if they run on there.
 ///
 /// Which way an edge is stored says nothing about the solid: a section line runs along the
@@ -6061,9 +6576,28 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         // plane, the other recorded its gap off it) and the distance between the lines, which
         // is in neither (row PF8402).
         let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
-        let (line, i) = lines_run_on((l0, *i0), (l1, *i1), runs_in, reach)?;
+        // Which edge keeps its name says nothing about which line is the better one: a short
+        // piece's carried on over the whole joined length is off by its slope times that length.
+        // Where the faces are two planes that cross, they have one line in common and both pieces
+        // are of it, so the line that stands nearer to both planes over the joined length is
+        // taken, whichever edge is kept (row PF11094); the kept edge's own at a tie, and wherever
+        // a face is curved ([`joined_line`]).
+        //
+        // perf: PF11094: a second reading of four points, two ends and four heights over a plane a
+        // join.
+        let outer = [
+            m.draft.vertex(ends[0])?.point(),
+            m.draft.vertex(ends[1])?.point(),
+        ];
+        let (line, i, first_kept) = joined_line(
+            [(l0, *i0), (l1, *i1)],
+            outer,
+            runs_in,
+            planes_cross(m, &fa),
+            reach,
+        )?;
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
-        let (gone, over) = if runs_in { (l1, i1) } else { (l0, i0) };
+        let (gone, over) = if first_kept { (l1, i1) } else { (l0, i0) };
         by = line_gap(gone, *over, &line);
         (Curve::Line(line), i)
     } else {
@@ -6555,6 +7089,224 @@ pub(crate) fn unused(m: &mut Imprint, claimed: &BTreeSet<ShellId>) {
         .collect();
     for r in gone {
         m.draft.remove_region(r);
+    }
+}
+
+#[cfg(test)]
+mod goes_round_tests {
+    use super::{BTreeMap, BTreeSet, POLL, goes_round};
+    use crate::error::BooleanError;
+    use scx_brep::{EdgeId, FaceId};
+    use scx_num::budget::Budget;
+    use scx_num::domain::ParamDomain;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector2d::Point2;
+
+    /// An edge between two pieces, by number, and how many periods along `u` and `v` its use on
+    /// the second lies from its use on the first.
+    type Between = (u32, u32, [f64; 2]);
+
+    /// The caller's poll: heard `left` times, then a stop.
+    fn stop_after(left: &mut usize) -> impl FnMut() -> Result<(), BooleanError> + '_ {
+        move || {
+            *left = left.checked_sub(1).ok_or(BooleanError::Cancelled)?;
+            Ok(())
+        }
+    }
+
+    fn asked(
+        edges: &[Between],
+        budget: &mut Budget,
+        polls: &mut usize,
+    ) -> Result<bool, BooleanError> {
+        let round = |period| ParamDomain::periodic(period, 0.0).unwrap();
+        let uses: BTreeMap<_, _> = (0..)
+            .zip(edges)
+            .map(|(e, &(f, g, [u, v]))| {
+                let (p, q) = (Point2::new(0.25, 0.5), Point2::new(0.25 + u, 0.5 + 2.0 * v));
+                let at = vec![
+                    (FaceId::from_raw(f), Some(p)),
+                    (FaceId::from_raw(g), Some(q)),
+                ];
+                (EdgeId::from_raw(e), at)
+            })
+            .collect();
+        goes_round(
+            [round(1.0), round(2.0)],
+            &uses,
+            budget,
+            &mut stop_after(polls),
+        )
+    }
+
+    /// Both directions of the surface, the pieces numbered in every order (up to four of them), the
+    /// edges as given and reversed, each as given and turned about: one answer.
+    fn answer(edges: &[Between]) -> bool {
+        let mut got = BTreeSet::new();
+        for n in 0..256_u32 {
+            let name = [n & 3, (n >> 2) & 3, (n >> 4) & 3, n >> 6];
+            if BTreeSet::from(name).len() < 4 {
+                continue;
+            }
+            for way in 0..8 {
+                let mut e: Vec<Between> = edges
+                    .iter()
+                    .map(|&(f, g, [u, v])| {
+                        let (f, g) = (name[f as usize], name[g as usize]);
+                        let [u, v] = if way & 1 == 0 { [u, v] } else { [v, u] };
+                        if way & 2 == 0 {
+                            (f, g, [u, v])
+                        } else {
+                            (g, f, [-u, -v])
+                        }
+                    })
+                    .collect();
+                if way & 4 != 0 {
+                    e.reverse();
+                }
+                got.insert(asked(&e, &mut Budget::unlimited(), &mut 9).unwrap());
+            }
+        }
+        assert_eq!(got.len(), 1, "{edges:?}: both answers");
+        got.contains(&true)
+    }
+
+    #[test]
+    fn pieces_in_a_row_do_not_go_round_however_they_are_written() {
+        assert!(!answer(&[(0, 1, [0.0, 0.0]), (1, 2, [0.0, 0.0])]));
+        assert!(!answer(&[(0, 1, [-1.0, 0.0]), (1, 2, [0.0, 0.0])]));
+        assert!(!answer(&[(0, 1, [-1.0, 2.0]), (1, 2, [3.0, -1.0])]));
+    }
+
+    #[test]
+    fn a_ring_goes_round_where_a_period_is_left_over() {
+        // four pieces about one point, one of them written a period on
+        let hole = [
+            (0, 1, [1.0, 0.0]),
+            (1, 2, [-1.0, 0.0]),
+            (2, 3, [0.0; 2]),
+            (3, 0, [0.0; 2]),
+        ];
+        assert!(!answer(&hole));
+        assert!(answer(&[
+            (0, 1, [0.0; 2]),
+            (1, 2, [0.0; 2]),
+            (2, 0, [1.0, 0.0])
+        ]));
+        // two halves of a band, and one piece with a seam of its own
+        assert!(answer(&[(0, 1, [0.0; 2]), (0, 1, [1.0, 0.0])]));
+        assert!(answer(&[(0, 0, [1.0, 0.0]), (0, 1, [0.0; 2])]));
+    }
+
+    #[test]
+    fn a_torus_is_asked_along_both_its_parameters() {
+        assert!(answer(&[(0, 1, [0.0; 2]), (0, 1, [0.0, 1.0])]));
+        assert!(answer(&[(0, 1, [1.0, 0.0]), (0, 1, [0.0, 1.0])]));
+        assert!(!answer(&[(0, 1, [1.0; 2]), (0, 1, [1.0; 2])]));
+    }
+
+    /// Pieces written many periods off: exact while a place can be told from its neighbour a period
+    /// on, and past that a seam on doubt, whichever piece the walk starts from. In floating point the
+    /// ring by `2^54` came out closed from one piece and a period on from another.
+    #[test]
+    fn a_far_ring_is_told_whichever_piece_is_first() {
+        let two_to = |n: i32| (0..n).fold(1.0, |x: f64, _| 2.0 * x);
+        for far in [3.0, 1e3, f64::from(1 << 20)] {
+            assert!(answer(&[
+                (0, 1, [far, 0.0]),
+                (1, 2, [1.0, 0.0]),
+                (2, 0, [-far, 0.0])
+            ]));
+            assert!(!answer(&[
+                (0, 1, [far, 0.0]),
+                (1, 2, [1.0, 0.0]),
+                (2, 0, [-far - 1.0, 0.0])
+            ]));
+            assert!(!answer(&[
+                (0, 1, [far, -far]),
+                (1, 2, [1.0, 2.0]),
+                (2, 0, [-far - 1.0, far - 2.0])
+            ]));
+        }
+        for far in [two_to(40), two_to(50), two_to(54), 1e300, f64::INFINITY] {
+            assert!(answer(&[
+                (0, 1, [far, 0.0]),
+                (1, 2, [1.0, 0.0]),
+                (2, 0, [-far, 0.0])
+            ]));
+            // half a period lost in the difference is no whole number of periods
+            assert!(answer(&[(0, 1, [far + 0.5, 0.0])]));
+        }
+    }
+
+    #[test]
+    fn a_step_that_is_no_whole_period_is_a_seam_no_move_takes_away() {
+        assert!(answer(&[(0, 1, [0.5, 0.0])]));
+        let ends = ParamDomain::Bounded(Extent1d::new(0.0, 1.0).unwrap());
+        let tiny = ParamDomain::periodic(1e-8, 0.0).unwrap();
+        let at = |f, u| (FaceId::from_raw(f), Some(Point2::new(u, 0.5)));
+        let uses = BTreeMap::from([(EdgeId::from_raw(0), vec![at(0, 0.0), at(1, 1.0)])]);
+        for domain in [[ends, ends], [tiny, ends]] {
+            assert!(goes_round(domain, &uses, &mut Budget::new(1), &mut || Ok(())).unwrap());
+        }
+    }
+
+    /// A unit an edge, the same for either answer; one short is refused, and a stop is heard first.
+    #[test]
+    fn the_walk_is_paid_and_polled_before_it_starts() {
+        for edges in [
+            [(0, 1, [0.0; 2]), (0, 1, [1.0, 0.0])],
+            [(0, 1, [1.0, 0.0]), (1, 2, [0.0; 2])],
+        ] {
+            let mut budget = Budget::new(2);
+            asked(&edges, &mut budget, &mut 1).unwrap();
+            assert_eq!(budget.used(), 2);
+            let short = asked(&edges, &mut Budget::new(1), &mut 1);
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { .. })),
+                "{short:?}"
+            );
+            let stopped = asked(&edges, &mut Budget::new(1), &mut 0);
+            assert!(
+                matches!(stopped, Err(BooleanError::Cancelled)),
+                "{stopped:?}"
+            );
+        }
+    }
+
+    /// Many pieces in a row, and many about one: the places agree, one link more leaves a period
+    /// over, and a stop is heard however late it comes, within the one piece's edges too.
+    #[test]
+    fn a_large_group_is_told_and_stopped_on_the_way() {
+        let n = 5 * POLL as u32;
+        let place = |f: u32| f64::from(f * 7 % 11) - 5.0;
+        let link = |f: u32, g: u32| (f, g, [place(g) - place(f), place(f) - place(g)]);
+        let row: Vec<Between> = (0..n).map(|f| link(f, f + 1)).collect();
+        let star: Vec<Between> = (1..=n).map(|g| link(0, g)).collect();
+        for edges in [row, star] {
+            let mut left = usize::MAX;
+            let units = u64::from(n);
+            assert!(!asked(&edges, &mut Budget::new(units), &mut left).unwrap());
+            let polls = usize::MAX - left;
+            // the first, and one in each block of the edges, the pieces and each edge from both sides
+            assert_eq!(polls, 1 + (4 * n as usize + 1) / POLL);
+            for heard in 0..polls {
+                let stopped = asked(&edges, &mut Budget::new(units), &mut { heard });
+                assert!(
+                    matches!(stopped, Err(BooleanError::Cancelled)),
+                    "{heard}: {stopped:?}"
+                );
+            }
+            let short = asked(&edges, &mut Budget::new(units - 1), &mut { polls });
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { .. })),
+                "{short:?}"
+            );
+            let mut ring = edges;
+            let (f, g, [u, v]) = link(n, 1);
+            ring.push((f, g, [u + 1.0, v]));
+            assert!(asked(&ring, &mut Budget::unlimited(), &mut { usize::MAX }).unwrap());
+        }
     }
 }
 

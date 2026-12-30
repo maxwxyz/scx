@@ -5,6 +5,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use scx_curve::Curve;
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -13,7 +15,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cone, Cylinder, Sphere, Surface, Torus};
 
-use super::super::{Intersection, intersect};
+use super::super::{Intersection, Rims, intersect, intersect_rims};
 
 fn up(o: [f64; 3]) -> Frame {
     Frame::new(
@@ -174,6 +176,262 @@ fn a_cylinder_snapped_onto_an_axis_is_one_surface_only_within_the_tolerance_less
             !matches!(got, Kind::Coincident(_) | Kind::Mixed),
             "{d}: {got:?}"
         );
+    }
+}
+
+/// PF11682: two round walls whose axes meet at height 0 and lean apart by `lean`. Over the one unit
+/// of height both reach they stand up to `lean` apart, though the longer one runs 100 high: one
+/// surface where that is within the 1e-5 resolution, over just that unit, and two walls where it is
+/// not. The short wall below or beside the start of the long one shares a rim with it at the most. So
+/// for walls that face each other, a post's and a hole's; two that face one way cross, as before.
+#[test]
+fn walls_that_lean_by_a_hair_are_one_over_the_heights_both_reach() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let r = 2.0;
+    let round = core::f64::consts::TAU * r;
+    let faced = |facing| Rims {
+        facing,
+        ..Rims::default()
+    };
+    let long =
+        Surface::Cylinder(Cylinder::new(up([0.0, 0.0, 0.0]), mm(r), Sense::Forward).unwrap());
+    let le = ext([0.0, round], [0.0, 100.0]);
+    let short = |lean: f64, z: f64, dir: f64| {
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(lean * dir, 0.0, dir),
+            Vec3::new(1.0, 0.0, -lean),
+        )
+        .unwrap();
+        let s = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+        let v = if dir > 0.0 {
+            [z, z + 1.0]
+        } else {
+            [-z - 1.0, -z]
+        };
+        (s, ext([0.0, round], v))
+    };
+    let ask = |lean: f64, z: f64, dir: f64| {
+        let (s, se) = short(lean, z, dir);
+        // (leaning 1e-6 or less, the short one moved onto the long one's axis moves by less than the
+        // resolution, and the two were one already)
+        let one_way = intersect_rims(&long, &le, &s, &se, [t, t], res, faced(false));
+        assert!(
+            lean < 2e-6 || !matches!(kind(&one_way), Kind::Coincident(_)),
+            "{lean:e} {z}: one wall, though both face one way"
+        );
+        let ab = intersect_rims(&long, &le, &s, &se, [t, t], res, faced(true));
+        let ba = intersect_rims(&s, &se, &long, &le, [t, t], res, faced(true));
+        assert_eq!(
+            kind(&ab),
+            kind(&ba),
+            "{lean:e} {z}: the answer depends on the order"
+        );
+        ab
+    };
+    for dir in [1.0, -1.0] {
+        for lean in [1e-7, 1e-6, 5e-6, 9e-6, 9.9e-6] {
+            let Closed::Solved(Intersection::Coincident(o)) = ask(lean, 0.0, dir) else {
+                panic!("{lean:e}: not one wall");
+            };
+            // the whole of the short wall, and as much of the long one
+            let area = |p: &[Point2]| {
+                let next = p.iter().cycle().skip(1);
+                let twice: f64 = p.iter().zip(next).map(|(a, b)| a.x * b.y - a.y * b.x).sum();
+                0.5 * twice.abs()
+            };
+            let (on_long, on_short) = o.iter().fold((0.0, 0.0), |(p, q), o| {
+                (p + area(&o.on_a), q + area(&o.on_b))
+            });
+            for got in [on_long, on_short] {
+                assert!((got - round).abs() < 1e-3, "{lean:e}: {got} of {round}");
+            }
+        }
+        // 1.2e-5 apart at the top of the stretch; the same lean ten up, 1.1e-5 apart all along it
+        for (lean, z) in [(1.2e-5, 0.0), (1e-6, 10.0)] {
+            assert!(
+                !matches!(kind(&ask(lean, z, dir)), Kind::Coincident(_)),
+                "{lean:e} from {z}: one wall"
+            );
+        }
+        // end to end: a rim and no wall
+        if let Closed::Solved(Intersection::Coincident(o)) = ask(9e-6, -1.0, dir) {
+            panic!("end to end: {o:?}");
+        }
+    }
+}
+
+/// PF11682: how much of two walls that face each other is shared is counted on both, and without the
+/// room their ends are given. A wall `long` high that leans 9e-6 beside one 100 high: their heights
+/// slide by 1.8e-5 on a radius of 2, and with the resolution four times that is 1.12e-4.
+#[test]
+fn a_wall_too_short_to_tell_is_read_alike_in_both_orders() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let faced = Rims {
+        facing: true,
+        ..Rims::default()
+    };
+    let round = core::f64::consts::TAU * 2.0;
+    let wall = |z: Vec3, x: Vec3| {
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+        Surface::Cylinder(Cylinder::new(f, mm(2.0), Sense::Forward).unwrap())
+    };
+    let tall = wall(Vec3::Z, Vec3::X);
+    let te = ext([0.0, round], [0.0, 100.0]);
+    let low = wall(Vec3::new(9e-6, 0.0, 1.0), Vec3::new(1.0, 0.0, -9e-6));
+    for (long, one) in [
+        (6e-5, false),
+        (9e-5, false),
+        (1e-4, false),
+        (1.1e-4, false),
+        (1.2e-4, true),
+        (1e-3, true),
+    ] {
+        let le = ext([0.0, round], [0.0, long]);
+        let ab = intersect_rims(&tall, &te, &low, &le, [t, t], res, faced);
+        let ba = intersect_rims(&low, &le, &tall, &te, [t, t], res, faced);
+        for got in [ab, ba] {
+            assert_eq!(
+                matches!(kind(&got), Kind::Coincident(_)),
+                one,
+                "{long:e} long: {got:?}"
+            );
+        }
+    }
+}
+
+/// PF11682: the axes of two walls that face each other part by the radii's difference on the heights
+/// both have, or the walls do not cross. The second wall is a tenth high, leans 4e-6 and is `wider`:
+/// the axes part by 4e-7 there, so 3e-6 wider it clears the first all the way, though the two would
+/// cross a little farther up, and is read as if they faced one way; 3e-7 wider it does not. Wherever its own origin lies, `out` down its axis.
+#[test]
+fn walls_that_face_each_other_cross_only_where_both_are() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let faced = |facing| Rims {
+        facing,
+        ..Rims::default()
+    };
+    let round = core::f64::consts::TAU * 2.0;
+    let tall =
+        Surface::Cylinder(Cylinder::new(up([0.0, 0.0, 0.0]), mm(2.0), Sense::Forward).unwrap());
+    let te = ext([0.0, round], [0.0, 100.0]);
+    for out in [0.0, 200_000.0] {
+        for (wider, one) in [(3e-6, false), (3e-7, true)] {
+            let n = *Vec3::new(4e-6, 0.0, 1.0).normalized().unwrap();
+            let f = Frame::new(
+                Point3::new(0.0, 0.0, 0.0) - n * out,
+                n,
+                Vec3::new(1.0, 0.0, -4e-6),
+            )
+            .unwrap();
+            let r = 2.0 + wider;
+            let low = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+            let le = ext([0.0, core::f64::consts::TAU * r], [out, out + 0.1]);
+            for swap in [false, true] {
+                let ask = |facing| {
+                    let rims = faced(facing);
+                    if swap {
+                        intersect_rims(&low, &le, &tall, &te, [t, t], res, rims)
+                    } else {
+                        intersect_rims(&tall, &te, &low, &le, [t, t], res, rims)
+                    }
+                };
+                let got = ask(true);
+                let what = format!("{wider:e} wider, {out} out, swapped {swap}: {got:?}");
+                assert_eq!(matches!(kind(&got), Kind::Coincident(_)), one, "{what}");
+                if !one {
+                    assert_eq!(kind(&got), kind(&ask(false)), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// PF11682: two walls whose origins lie `out` down their axes, which meet where the walls begin and lean
+/// 1e-6 apart. The second is a tenth high, where the axes part by 1e-7, and `wider`: 1e-6 or 3e-6 wider
+/// it stands clear all round. From 2^33 out the axes, read by taking a height that large off a place,
+/// seemed 1.9e-6 apart, and the gap a crossing.
+#[test]
+fn a_gap_all_round_is_no_crossing_however_far_the_origins() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let wall = |angle: f64, r: f64, out: f64, long: f64| {
+        let along = Vec3::new(fmath::sin(angle), 0.0, fmath::cos(angle));
+        let zero = Point3::new(0.0, 0.0, 0.0);
+        let n = Frame::new(zero, along, Vec3::Y).unwrap().z().as_vec();
+        let f = Frame::new(zero - n * out, along, Vec3::Y).unwrap();
+        assert_eq!(f.z().as_vec(), n);
+        let s = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+        let round = core::f64::consts::TAU * r;
+        (s, ext([0.0, round], [out, out + long]))
+    };
+    for out in [4_294_967_296.0, 8_589_934_592.0] {
+        let (a, ae) = wall(0.1, 2.0, out, 100.0);
+        for wider in [1e-6, 3e-6] {
+            let (b, be) = wall(0.1 + 1e-6, 2.0 + wider, out, 0.1);
+            for (one, one_e, other, other_e) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
+                let ask = |facing| {
+                    let rims = Rims {
+                        facing,
+                        ..Rims::default()
+                    };
+                    kind(&intersect_rims(
+                        one,
+                        one_e,
+                        other,
+                        other_e,
+                        [t, t],
+                        res,
+                        rims,
+                    ))
+                };
+                let got = ask(true);
+                let what = format!("{wider:e} wider, {out} out: {got:?}");
+                assert!(!matches!(got, Kind::Coincident(_)), "{what}");
+                assert_eq!(got, ask(false), "{what}");
+            }
+        }
+    }
+}
+
+/// PF11682: how far two walls that face each other may stand apart and still be one goes by their
+/// size. A post in a hole as deep as half its radius, the hole leaning so that they stand `apart` at
+/// its end: one wall at half the zone a part of that diameter is read at, two at 4e-6, though that is
+/// within the resolution.
+#[test]
+fn small_walls_are_one_only_within_the_zone_of_their_size() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let faced = Rims {
+        facing: true,
+        ..Rims::default()
+    };
+    for (r, zone) in [(0.1, 1e-6), (0.01, 1e-6), (2e-3, 1e-7)] {
+        let deep = 0.5 * r;
+        let round = core::f64::consts::TAU * r;
+        let post =
+            Surface::Cylinder(Cylinder::new(up([0.0, 0.0, 0.0]), mm(r), Sense::Forward).unwrap());
+        let pe = ext([0.0, round], [0.0, 1000.0 * r]);
+        for (apart, one) in [(0.5 * zone, true), (4e-6, false)] {
+            let lean = apart / deep;
+            let f = Frame::new(
+                Point3::new(0.0, 0.0, 0.0),
+                Vec3::new(lean, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, -lean),
+            )
+            .unwrap();
+            let hole = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+            let he = ext([0.0, round], [0.0, deep]);
+            let got = intersect_rims(&post, &pe, &hole, &he, [t, t], res, faced);
+            assert_eq!(
+                matches!(kind(&got), Kind::Coincident(_)),
+                one,
+                "radius {r}, {apart:e} apart: {got:?}"
+            );
+        }
     }
 }
 
@@ -530,5 +788,371 @@ fn a_flat_cone_near_a_cylinders_end_is_not_told_apart() {
     for (s, se, t, te) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
         let got = kind(&intersect(s, se, t, te, [Accuracy::ZERO; 2], res));
         assert!(got != Kind::Empty, "{got:?}");
+    }
+}
+
+/// PF10961 (PR #1071): a post of radius 10 whose axis stands `d` off the axis of the wall it
+/// crosses, a cone of 45 degrees (`rho + h = 26.25`) or a ball of radius 12. The crossing rises
+/// and falls round the axis, and the circle given for it is off one of the walls: it states at
+/// least how far, and no more than the offset asks for. How far out the two stand, along their
+/// axis or square to it, changes nothing: a rounding of the place that is not theirs is not in it.
+/// Two axes that are one give a circle that states nothing.
+///
+/// The distances are read of the circle's centre and radius from the walls' origins, whose
+/// differences are exact: no place of a point enters them.
+#[test]
+fn a_circle_of_two_axes_that_differ_states_how_far_it_stands_off_the_walls() {
+    let turn = core::f64::consts::TAU;
+    let t = Accuracy::new(mm(1e-7)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let unit = |v: Vec3| v * (1.0 / v.length());
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    let lean = (
+        unit(Vec3::new(1.0, 2.0, 3.0)),
+        unit(Vec3::new(3.0, 0.0, -1.0)),
+    );
+    let far = f64::from(1_u32 << 31);
+    let at = Point3::new;
+    // the axis, the seams' direction and the wall's origin; whether the post is shifted along the
+    // seam or square to it
+    let places = [
+        ((z, x), at(0.0, 0.0, 0.0)),
+        ((z, x), at(1e5, -7e4, 3e4)),
+        ((z, x), at(0.0, far, 0.0)),
+        ((y, x), at(0.0, far, 0.0)),
+        ((y, x), at(50.0, far, 0.0)),
+        ((y, x), at(-0.3, -far, 7.1)),
+        (lean, at(0.0, 0.0, 0.0)),
+        (lean, at(1e5, -7e4, 3e4)),
+        (lean, Point3::ORIGIN + lean.0 * far),
+    ];
+    for ((z, x), o) in places {
+        let round = f64::EPSILON * o.to_vec().length();
+        for (d, along) in [0.0, 1e-9, 1e-7, 4e-6, 9e-6]
+            .into_iter()
+            .flat_map(|d| [(d, true), (d, false)])
+        {
+            let from = o + if along { x } else { z.cross(x) } * d;
+            let post = Cylinder::new(Frame::new(from, z, x).unwrap(), mm(10.0), Sense::Forward);
+            let post = Surface::Cylinder(post.unwrap());
+            let pe = ext([0.0, turn * 10.0], [0.0, 17.0]);
+            let foot = Frame::new(o, z, x).unwrap();
+            let half = -core::f64::consts::FRAC_PI_4;
+            let cone = Cone::new(foot, mm(26.25), half, Sense::Forward).unwrap();
+            let ball = Sphere::new(foot, mm(12.0), Sense::Forward).unwrap();
+            let walls = [
+                (Surface::Cone(cone), ext([0.0, 1.0], [0.0, 17.0]), 1.0),
+                (Surface::Sphere(ball), ext([0.0, 1.0], [0.0, 1.0]), 2.0),
+            ];
+            // how far the axes stand apart as stored
+            let apart = z.cross(from - o).length();
+            for (wall, we, most) in &walls {
+                for (a, ae, b, be) in [(&post, &pe, wall, we), (wall, we, &post, &pe)] {
+                    let tag = format!("{o:?} {z:?} {d:e} {along} {most}");
+                    let Closed::Solved(Intersection::Pieces { curves, .. }) =
+                        intersect(a, ae, b, be, [t, t], res)
+                    else {
+                        panic!("{tag}: no circle")
+                    };
+                    assert!(!curves.is_empty(), "{tag}");
+                    for c in &curves {
+                        let Curve::Circle(k) = &c.curve else {
+                            panic!("{tag}: {:?}", c.curve)
+                        };
+                        let (f, r) = (k.frame(), k.radius().mm());
+                        let off = |i: u32| {
+                            let s = turn * f64::from(i) / 64.0;
+                            let round =
+                                f.x().as_vec() * fmath::cos(s) + f.y().as_vec() * fmath::sin(s);
+                            let p = |c: Point3| (f.origin() - c) + round * r;
+                            let split = |w: Vec3| {
+                                let h = w.dot(z);
+                                (h, (w - z * h).length())
+                            };
+                            let (h, rho) = split(p(o));
+                            let wall = if *most > 1.0 {
+                                p(o).length() - 12.0
+                            } else {
+                                (rho + h - 26.25) * core::f64::consts::FRAC_1_SQRT_2
+                            };
+                            wall.abs().max((split(p(from)).1 - 10.0).abs())
+                        };
+                        let off = (0..64).map(off).fold(0.0, f64::max);
+                        let near = c.near.mm();
+                        if near == 0.0 {
+                            assert_eq!(c.on_surfaces, None, "{tag}");
+                            // at most the spacing of the place, as of any closed form
+                            assert!(off <= round.min(1e-8) + 1e-13, "{tag}: {off:e}");
+                        } else {
+                            assert_eq!(c.on_surfaces, Some(c.near), "{tag}");
+                            assert!(off <= near + 1e-13, "{tag}: {off:e} past {near:e}");
+                            assert!(apart > 0.0 || round > 1e-8, "{tag}: {near:e}");
+                            assert!(near <= most * apart + round + 1e-12, "{tag}: {near:e}");
+                        }
+                        // the whole numbers of these heights are stored as they are
+                        if *most == 1.0 && z == Vec3::Y {
+                            assert!((near - d).abs() <= 1e-3 * d, "{tag}: {near:e}");
+                        }
+                        // so is the offset along X of a pair 2^31 out along Y
+                        if *most == 1.0 && z == Vec3::Z && o.y > 1e9 && along && d > 1e-8 {
+                            assert!((near - d).abs() <= 1e-3 * d, "{tag}: {near:e}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// PF10961 (PR #1071): a cone all but flat (a slope of 10000), its reference radius from 30 up to
+/// 1e11 while the piece of it asked about has radii from 1 to 22, against a ball of radius 12 or a
+/// post of radius 10 that stands `d` off its axis. The circle's radius is no reference radius less
+/// a number as large: the circle stands on both walls to within what it states, and to within 1e-8
+/// where it states nothing. Read from the reference circle it was 3.6e-5 off the ball at 1e11.
+#[test]
+fn a_circle_on_a_flat_cone_far_from_its_reference_circle_is_on_both_walls() {
+    let turn = core::f64::consts::TAU;
+    let t = Accuracy::new(mm(1e-7)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let half = fmath::atan(-10000.0);
+    let k = -fmath::tan(half);
+    for r in [30.0, 1e5, 1e9, 1e11] {
+        let cone = Cone::new(up([0.0; 3]), mm(r), half, Sense::Forward).unwrap();
+        let cone = Surface::Cone(cone);
+        let ce = ext([0.0, 1.0], [(r - 22.0) / k, (r - 1.0) / k]);
+        for d in [0.0, 1e-9, 1e-7] {
+            let h = (r - 10.0) / k - 1.0;
+            let ball = Sphere::new(up([d, 0.0, h]), mm(12.0), Sense::Forward).unwrap();
+            let post = Cylinder::new(up([d, 0.0, h]), mm(10.0), Sense::Forward).unwrap();
+            let others = [
+                (Surface::Sphere(ball), ext([0.0, 1.0], [0.0, 1.0]), true),
+                (
+                    Surface::Cylinder(post),
+                    ext([0.0, turn * 10.0], [0.0, 2.0]),
+                    false,
+                ),
+            ];
+            for (wall, we, is_ball) in &others {
+                for (a, ae, b, be) in [(&cone, &ce, wall, we), (wall, we, &cone, &ce)] {
+                    let tag = format!("{r:e} {d:e} {is_ball}");
+                    let Closed::Solved(Intersection::Pieces { curves, .. }) =
+                        intersect(a, ae, b, be, [t, t], res)
+                    else {
+                        panic!("{tag}: no circle")
+                    };
+                    assert!(!curves.is_empty(), "{tag}");
+                    for c in &curves {
+                        let Curve::Circle(circle) = &c.curve else {
+                            panic!("{tag}: {:?}", c.curve)
+                        };
+                        let (o, radius) = (circle.frame().origin(), circle.radius().mm());
+                        // the axes are parallel: the circle is farthest off a wall at +X or -X
+                        let on_x = [o.x + radius, o.x - radius];
+                        let other = on_x.map(|x| {
+                            if *is_ball {
+                                fmath::hypot(x - d, o.z - h) - 12.0
+                            } else {
+                                (x - d).abs() - 10.0
+                            }
+                        });
+                        // the cone's own radius at that height, its products and sums exact
+                        let (fall, lost) = two_prod(-k, o.z);
+                        let (rho, rest) = two_sum(r, fall);
+                        let on_cone =
+                            on_x.map(|x| ((x.abs() - rho) - (rest + lost)) / fmath::hypot(1.0, k));
+                        let off = other
+                            .into_iter()
+                            .chain(on_cone)
+                            .fold(0.0, |m: f64, x| m.max(x.abs()));
+                        let near = c.near.mm();
+                        let stated = if near == 0.0 {
+                            assert_eq!(c.on_surfaces, None, "{tag}");
+                            1e-8
+                        } else {
+                            assert_eq!(c.on_surfaces, Some(c.near), "{tag}");
+                            near
+                        };
+                        assert!(off <= stated + 1e-13, "{tag}: {off:e} past {near:e}");
+                        assert!(near <= 2.0 * d + 1e-7, "{tag}: {near:e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// PF10961 (PR #1071): a post of radius 10 through the top of a ball so large that its own radius
+/// rounds. The circle states how far it may stand off the ball; where that is past the tolerance it
+/// is not given, and the general route has the pair.
+#[test]
+fn a_circle_on_a_ball_too_large_to_place_it_is_left_to_the_general_route() {
+    let turn = core::f64::consts::TAU;
+    let t = Accuracy::new(mm(1e-7)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let post = Cylinder::new(up([0.0, 0.0, -1.0]), mm(10.0), Sense::Forward).unwrap();
+    let post = Surface::Cylinder(post);
+    let pe = ext([0.0, turn * 10.0], [0.0, 2.0]);
+    for (r, given) in [(1e3, true), (1e9, true), (1e12, false)] {
+        let ball = Sphere::new(up([0.0, 0.0, -r]), mm(r), Sense::Forward).unwrap();
+        let ball = Surface::Sphere(ball);
+        let be = ext([0.0, 1.0], [0.0, 1.0]);
+        for (a, ae, b, be) in [(&post, &pe, &ball, &be), (&ball, &be, &post, &pe)] {
+            match intersect(a, ae, b, be, [t, t], res) {
+                Closed::Solved(Intersection::Pieces { curves, .. }) if given => {
+                    assert!(!curves.is_empty(), "{r:e}");
+                    for c in &curves {
+                        let Curve::Circle(circle) = &c.curve else {
+                            panic!("{r:e}: {:?}", c.curve)
+                        };
+                        // how far the ball's top falls at the post's wall, less the circle's height
+                        let fall = 100.0 / (r + (r * r - 100.0).sqrt());
+                        let off = (circle.frame().origin().z + fall).abs();
+                        assert_eq!(circle.radius().mm(), 10.0, "{r:e}");
+                        assert!(off <= c.near.mm().max(1e-8), "{r:e}: {off:e}");
+                    }
+                }
+                Closed::General if !given => {}
+                other => panic!("{r:e}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// The answers of [`intersect`] at the resolution 1e-5, `a` first and `b` first.
+fn either_first(a: &(Surface, Extent2d), b: &(Surface, Extent2d)) -> [Closed<Intersection>; 2] {
+    let t = Accuracy::new(mm(1e-7)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    [(a, b), (b, a)].map(|(a, b)| intersect(&a.0, &a.1, &b.0, &b.1, [t, t], res))
+}
+
+/// A post of radius 10 with its origin at height `o`, and a cone of `slope` at `at` of reference
+/// radius `r`, each over its heights.
+fn post_and_cone(
+    (o, v): (f64, [f64; 2]),
+    (at, r, slope, w): (f64, f64, f64, [f64; 2]),
+) -> [(Surface, Extent2d); 2] {
+    let post = Cylinder::new(up([0.0, 0.0, o]), mm(10.0), Sense::Forward).unwrap();
+    let half = fmath::atan(slope);
+    let cone = Cone::new(up([0.0, 0.0, at]), mm(r), half, Sense::Forward).unwrap();
+    [
+        (
+            Surface::Cylinder(post),
+            ext([0.0, core::f64::consts::TAU * 10.0], v),
+        ),
+        (Surface::Cone(cone), ext([0.0, 1.0], w)),
+    ]
+}
+
+/// PF10961 (PR #1071): a post whose origin is 2^40 below a cone crosses it 1.5e-5 above the cone's
+/// low end. In the post's heights that end rounds to the far side of the crossing, where the two
+/// look apart all along: the crossing is not lost, but left to the general route. With the cone's
+/// low end at 0.01 they are apart by 1e-2, which is proved however far the origins stand. Near by,
+/// the same pair gives its circle.
+#[test]
+fn a_crossing_by_the_end_of_a_wall_far_from_its_origin_is_not_lost() {
+    let far = f64::from(1_u32 << 20) * f64::from(1_u32 << 20);
+    let e = f64::from(1_u32 << 15).recip();
+    for (h, low, circles) in [
+        (far, -1.5 * e, None),
+        (far, 0.01, Some(0)),
+        (0.0, -1.5 * e, Some(1)),
+        (0.0, 0.01, Some(0)),
+    ] {
+        let [post, cone] =
+            post_and_cone((-h, [h - 1.0, h + 1.0]), (0.0, 10.0 + e, 1.0, [low, 0.25]));
+        for got in either_first(&post, &cone) {
+            let right = match circles {
+                None => Kind::General,
+                Some(0) => Kind::Empty,
+                Some(n) => Kind::Pieces(n, 0),
+            };
+            assert_eq!(kind(&got), right, "{h:e} {low:e}: {got:?}");
+        }
+    }
+}
+
+/// PF10961 (PR #1071): the two of the test above with both origins at 2^40. They cross where they
+/// stand, but the circle's centre is stored 3.1e-5 off the crossing, past the tolerance: the
+/// general route has the pair. Up to 2^31 the circle is given, on both walls to what it states.
+#[test]
+fn a_circle_whose_centre_is_stored_off_the_walls_is_not_given() {
+    let big = f64::from(1_u32 << 20);
+    let e = f64::from(1_u32 << 15).recip();
+    for (h, given) in [
+        (0.0, true),
+        (big, true),
+        (big * 2048.0, true),
+        (big * big, false),
+    ] {
+        let [post, cone] = post_and_cone((h, [-1.0, 1.0]), (h, 10.0 + e, 1.0, [-1.0, 1.0]));
+        for got in either_first(&post, &cone) {
+            match got {
+                Closed::Solved(Intersection::Pieces { curves, .. }) if given => {
+                    assert_eq!(curves.len(), 1, "{h:e}");
+                    let Curve::Circle(circle) = &curves[0].curve else {
+                        panic!("{h:e}: {:?}", curves[0].curve)
+                    };
+                    let (z, r) = (circle.frame().origin().z - h, circle.radius().mm());
+                    let off = ((r - (10.0 + e + z)) * core::f64::consts::FRAC_1_SQRT_2)
+                        .abs()
+                        .max((r - 10.0).abs());
+                    assert!(off <= curves[0].near.mm().max(1e-8), "{h:e}: {off:e}");
+                }
+                Closed::General if !given => {}
+                other => panic!("{h:e}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// PF10961 (PR #1071): walls all but parallel, whose crossing is far off in no known place. Apart by
+/// more than the tolerance at both ends of the heights they share, they meet nowhere; where the
+/// place of the crossing is not known to the tolerance and it may be on the walls, it is not lost.
+#[test]
+fn walls_all_but_parallel_are_apart_only_where_that_is_proved() {
+    for (gap, slope) in [(1.5e-5, 1e-13), (1.5e-5, -1e-13), (-1.5e-5, 1e-13)] {
+        let [post, cone] = post_and_cone((0.0, [0.0, 3.0]), (0.0, 10.0 + gap, slope, [0.0, 3.0]));
+        for got in either_first(&post, &cone) {
+            assert_eq!(kind(&got), Kind::Empty, "{gap:e} {slope:e}: {got:?}");
+        }
+    }
+    // a crossing 1e-4 above the cone's low end, the post's origin 2^30 below; the slope of 1e-3
+    // makes a height rounded there move the crossing by a thousand times as much as the walls
+    let h = f64::from(1_u32 << 30);
+    let [post, cone] = post_and_cone(
+        (-h - 0.3, [h - 200.0, h + 200.0]),
+        (0.0, 10.0, 1e-3, [-1e-4, 150.0]),
+    );
+    for got in either_first(&post, &cone) {
+        assert!(
+            matches!(kind(&got), Kind::General | Kind::Pieces(1, 0)),
+            "{got:?}"
+        );
+    }
+}
+
+/// PF10961 (PR #1071): a post whose origin is 2^40 down its leaning axis, and a cone all but a
+/// cylinder whose axis stands 2^-14 to the side. The difference of the two origins rounds that
+/// shift away: read on one axis the walls look apart by 2.5e-5 all along, yet their circles cross
+/// twice at every height. The pair is left to the general route. With no shift the axes are proved
+/// one, and the walls apart.
+#[test]
+fn a_sideways_shift_lost_far_out_does_not_make_walls_apart() {
+    let far = f64::from(1_u32 << 20) * f64::from(1_u32 << 20);
+    let shift = f64::from(1_u32 << 14).recip();
+    let (x, z) = (Vec3::new(0.8, -0.6, 0.0), Vec3::new(0.6, 0.8, 0.0));
+    let at = |v: Vec3| Frame::from_axes(Point3::ORIGIN + v, x, z).unwrap();
+    for (s, right) in [(shift, Kind::General), (0.0, Kind::Empty)] {
+        let post = Cylinder::new(at(z * -far), mm(10.0), Sense::Forward).unwrap();
+        let half = fmath::atan(1e-5);
+        let cone = Cone::new(at(x * s), mm(10.0 + 0.5 * shift), half, Sense::Forward).unwrap();
+        let post = (
+            Surface::Cylinder(post),
+            ext([0.0, core::f64::consts::TAU * 10.0], [far - 1.0, far + 1.0]),
+        );
+        let cone = (Surface::Cone(cone), ext([0.0, 1.0], [-0.5, 0.5]));
+        for got in either_first(&post, &cone) {
+            assert_eq!(kind(&got), right, "{s:e}: {got:?}");
+        }
     }
 }

@@ -57,7 +57,7 @@
 //!   or `cargo test` with a warning when nextest is missing). With
 //!   `--changed-since`, the three slow tests (`SLOW_DIFF`, minutes each) run only when a file
 //!   changed since `REV` (the working tree against it) is one their subject can change:
-//!   `scx-algo`, `scx-nurbs`, `scx-nurbs-surface`, `scx-num`, `scx-testkit` (their exact
+//!   `scx-algo`, `scx-base`, `scx-nurbs`, `scx-nurbs-surface`, `scx-num`, `scx-testkit` (their exact
 //!   references), the difftest crate's files for them and the manifests. The skipped tests are
 //!   named in the output; CI runs every test every push.
 //! - `corpus fetch | verify [prefix ...]`: the STEP corpus (research 74 §7): every file of
@@ -78,6 +78,8 @@
 //!   `tests/` directory (`test_programs.rs`); `lint` fails on a test file it does not list.
 //! - `located`: the `lint` rule alone that an error naming a place implements
 //!   `scx_brep::Located` (PF5415, `located_lint.rs`).
+//! - `publish-manifests`: write what the manifests of the published crates have to say, and their
+//!   licence copies; `lint` checks it. `release VERSION`: prepare a release commit (`publish.rs`).
 //! - `solidcore-bugs`: slugs used in code or documents with no entry in the catalogue of
 //!   solidcore's bugs (`docs/12-solidcore-bugs.md`), and entries nothing names (`bugs.rs`). Run
 //!   by hand, outside the gate.
@@ -90,6 +92,7 @@
 //! as `layers.txt` `[tool-external]` allows.
 
 mod api;
+mod base_lint;
 mod bugs;
 mod corpus;
 mod display_lint;
@@ -100,6 +103,7 @@ mod located_lint;
 mod parity;
 mod pin_cases;
 mod pin_ledger;
+mod publish;
 mod sc_calls;
 mod site_lint;
 mod test_programs;
@@ -144,12 +148,14 @@ fn main() -> ExitCode {
         Some("api") => api::run(&root, args.get(1..).unwrap_or(&[])),
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("pin-ledger") => pin_ledger::run(&root, args.get(1..).unwrap_or(&[])),
+        Some("publish-manifests") => publish::write(&root),
+        Some("release") => publish::release(&root, args.get(1..).unwrap_or(&[])),
         Some("solidcore-bugs") => bugs::run(&root),
         Some("located") => located_lint::check(&root),
         Some("parity-table") => parity::run(&root, args.get(1..).unwrap_or(&[])),
         Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | lint-static | diff [--changed-since rev] | tests [--no-run | --list FILE | --doc] [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | lint-static | diff [--changed-since rev] | tests [--no-run | --list FILE | --doc] [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | publish-manifests | release <version> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -1364,6 +1370,7 @@ const SLOW_DIFF: &[&str] = &[
 ];
 const SLOW_DIFF_PATHS: &[&str] = &[
     "crates/scx-algo/",
+    "crates/scx-base/",
     "crates/scx-nurbs/",
     "crates/scx-nurbs-surface/",
     "crates/scx-num/",
@@ -1778,15 +1785,17 @@ fn lint_static(root: &Path) -> Result<String, String> {
 fn static_checks(root: &Path) -> Result<(), String> {
     let width = lint_width();
     let reports = syntax::checks(root, width)?;
-    let checks: [(&str, Check); 9] = [
+    let checks: [(&str, Check); 11] = [
         ("fmt outside the workspace", fmt_own_workspaces),
         ("solidcraft calls", sc_calls::check),
         ("layers", layers),
         ("display", display_lint::check),
         ("headers", headers),
+        ("published crates", publish::check),
         ("own workspaces' lints", own_workspace_lints),
         ("composed reports", composed_reports),
         ("values", value_lint::check),
+        ("base imports", base_lint::check),
         ("test programs", test_programs::check),
     ];
     run_checks(root, &checks, width, reports)

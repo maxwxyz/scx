@@ -95,6 +95,11 @@ fn binary(groups: &[(i32, V)], wide: bool) -> Vec<u8> {
             b.push(*c as u8);
         }
         match (value_kind(*c).unwrap(), v) {
+            // a binary chunk: a length, then the bytes themselves
+            (ValueKind::Text, V::T(t)) if matches!(c, 310..=319 | 1004) => {
+                b.push(u8::try_from(t.len()).unwrap());
+                b.extend(t.as_bytes());
+            }
             (ValueKind::Text, V::T(t)) => {
                 b.extend(t.as_bytes());
                 b.push(0);
@@ -320,6 +325,80 @@ fn lines_and_causes_are_typed() {
     );
 }
 
+/// A binary chunk (310 to 319 and 1004) of a binary file is a length byte and that many bytes,
+/// zeros and what would be group codes among them, in both code widths; the group after it is
+/// read where the chunk ends. A code beside them is text up to its zero, as before.
+#[test]
+fn a_binary_chunk_is_its_length_and_its_bytes() {
+    let head = b"AutoCAD Binary DXF\r\n\x1a\0";
+    let all: Vec<u8> = (0..=254).rev().collect();
+    let chunks: [&[u8]; 6] = [
+        b"",
+        b"\0",
+        // the first bytes of a bitmap's header
+        &[40, 0, 0, 0, 180, 0, 0, 0],
+        b"\0\0ENDSEC\0",
+        &[255; 17],
+        &all,
+    ];
+    for wide in [true, false] {
+        let code = |b: &mut Vec<u8>, c: u16| match (wide, u8::try_from(c)) {
+            (false, Ok(c)) if c != 255 => b.push(c),
+            (false, _) => {
+                b.push(255);
+                b.extend(c.to_le_bytes());
+            }
+            (true, _) => b.extend(c.to_le_bytes()),
+        };
+        let text = |b: &mut Vec<u8>, c: u16, t: &[u8]| {
+            code(b, c);
+            b.extend(t);
+            b.push(0);
+        };
+        let mut b = head.to_vec();
+        let mut want: Vec<(i32, Vec<u8>)> = Vec::new();
+        text(&mut b, 0, b"SECTION");
+        want.push((0, b"SECTION".to_vec()));
+        for c in [310_u16, 311, 319, 1004] {
+            for chunk in chunks {
+                code(&mut b, c);
+                b.push(u8::try_from(chunk.len()).unwrap());
+                b.extend(chunk);
+                want.push((i32::from(c), chunk.to_vec()));
+            }
+        }
+        for c in [309_u16, 320, 1003, 1005] {
+            text(&mut b, c, b"8F");
+            want.push((i32::from(c), b"8F".to_vec()));
+        }
+        text(&mut b, 0, b"EOF");
+        want.push((0, b"EOF".to_vec()));
+        let mut t = Tokens::new(&b).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut got = Vec::new();
+        while let Some(Group { code, value }) = t.next_group(&mut budget, &stop).unwrap() {
+            let Value::Text(v) = value else {
+                panic!("{code} {value:?}");
+            };
+            got.push((code, v.to_vec()));
+        }
+        assert_eq!(got, want, "wide: {wide}");
+
+        // cut before the length, and before the last byte it counts
+        for tail in [&[][..], &[3], &[3, 1, 2]] {
+            let mut b = head.to_vec();
+            text(&mut b, 0, b"SECTION");
+            code(&mut b, 310);
+            b.extend(tail);
+            let cut = DxfError {
+                line: 2,
+                cause: DxfCause::Malformed(Malformed::Truncated),
+            };
+            assert_eq!(err(&b), cut, "wide: {wide}, {tail:?}");
+        }
+    }
+}
+
 #[test]
 fn binary_errors_are_typed_and_placed_by_group() {
     let head = b"AutoCAD Binary DXF\r\n\x1a\0";
@@ -386,6 +465,102 @@ fn the_budget_and_the_stop_end_a_read_typed() {
     stop.set();
     let e = t.next_group(&mut Budget::unlimited(), &stop).unwrap_err();
     assert_eq!(e.cause, DxfCause::Cancelled);
+}
+
+/// An error leaves the tokenizer at the group it is about: asking again gives the same error,
+/// not a group made of what follows, whatever part of the group was read before it.
+#[test]
+fn an_error_leaves_the_tokenizer_where_it_was() {
+    let cut = |wide: bool, tail: &[u8]| {
+        let mut b = b"AutoCAD Binary DXF\r\n\x1a\0".to_vec();
+        b.extend(if wide {
+            &b"\0\0SECTION\0"[..]
+        } else {
+            &b"\0SECTION\0"[..]
+        });
+        b.extend(tail);
+        b
+    };
+    let nan = f64::NAN.to_le_bytes();
+    let mut wide_nan = vec![10, 0];
+    wide_nan.extend(nan);
+    let mut narrow_nan = vec![10];
+    narrow_nan.extend(nan);
+    // What follows each cut would read as a record start, `0` and an empty text.
+    let cases: Vec<(Vec<u8>, Malformed)> = vec![
+        (cut(true, &[10, 0, 0, 0, 0]), Malformed::Truncated),
+        (cut(true, &[90, 0, 0, 0, 0]), Malformed::Truncated),
+        (cut(true, &[160, 0, 0, 0, 0]), Malformed::Truncated),
+        (cut(true, &[34, 1]), Malformed::Truncated),
+        (cut(true, &[10]), Malformed::Truncated),
+        (cut(true, &wide_nan), Malformed::BadReal),
+        (cut(true, &[1, 0, 65, 66]), Malformed::UnterminatedText),
+        (
+            cut(true, &[103, 0, 0, 0, 0]),
+            Malformed::UnknownGroup { code: 103 },
+        ),
+        (cut(false, &[10, 0, 0]), Malformed::Truncated),
+        (cut(false, &[70, 0]), Malformed::Truncated),
+        (cut(false, &[255, 4]), Malformed::Truncated),
+        (cut(false, &[255, 34, 1]), Malformed::Truncated),
+        (cut(false, &narrow_nan), Malformed::BadReal),
+        (b"0\nSECTION\nx\n0\nEOF\n".to_vec(), Malformed::BadCode),
+        (b"0\nSECTION\n10\nx\n0\nEOF\n".to_vec(), Malformed::BadReal),
+        (
+            b"0\nSECTION\n70\nx\n0\nEOF\n".to_vec(),
+            Malformed::BadInteger,
+        ),
+        (b"0\nSECTION\n0".to_vec(), Malformed::MissingValue),
+    ];
+    let stop = Stop::new();
+    for (bytes, why) in &cases {
+        let mut b = Budget::unlimited();
+        let mut t = Tokens::new(bytes).unwrap();
+        assert!(t.next_group(&mut b, &stop).unwrap().is_some(), "{bytes:?}");
+        let at = t.line();
+        for turn in 0..3 {
+            let e = t.next_group(&mut b, &stop);
+            let want = DxfError {
+                line: at,
+                cause: DxfCause::Malformed(*why),
+            };
+            assert_eq!(e, Err(want), "{bytes:?} {turn}");
+            assert_eq!(t.line(), at, "{bytes:?} {turn}");
+        }
+    }
+    // Out of budget or stopped, the read goes on with the group it stopped at.
+    for bytes in [
+        ascii(&drawing(), "\n"),
+        binary(&drawing(), false),
+        binary(&drawing(), true),
+    ] {
+        let mut t = Tokens::new(&bytes).unwrap();
+        let mut got = Vec::new();
+        // the stop is looked at every so many groups, the first among them
+        let stopped = Stop::new();
+        stopped.set();
+        let e = t.next_group(&mut Budget::unlimited(), &stopped);
+        assert_eq!(e.unwrap_err().cause, DxfCause::Cancelled);
+        loop {
+            let at = t.line();
+            let e = t.next_group(&mut Budget::new(0), &stop);
+            if e != Ok(None) {
+                assert_eq!(e.unwrap_err().cause, DxfCause::Exhausted);
+            }
+            assert_eq!(t.line(), at);
+            match t.next_group(&mut Budget::unlimited(), &stop).unwrap() {
+                Some(g) => got.push(format!("{g:?}")),
+                None => break,
+            }
+        }
+        let mut whole = Tokens::new(&bytes).unwrap();
+        let mut want = Vec::new();
+        while let Some(g) = whole.next_group(&mut Budget::unlimited(), &stop).unwrap() {
+            want.push(format!("{g:?}"));
+        }
+        assert_eq!(got, want);
+        assert_eq!(got.len(), drawing().len());
+    }
 }
 
 /// A small xorshift: the same bytes on every run.
@@ -647,9 +822,9 @@ proptest! {
     #[test]
     fn any_recipe_round_trips_in_every_form(
         recipe in proptest::collection::vec(
-            (0usize..10, any::<i32>(), any::<f64>(), "[ -~]{0,12}"), 0..40),
+            (0usize..12, any::<i32>(), any::<f64>(), "[ -~]{0,12}"), 0..40),
     ) {
-        const CODES: [i32; 10] = [0, 1, 10, 20, 70, 90, 160, 290, 1000, 1071];
+        const CODES: [i32; 12] = [0, 1, 10, 20, 70, 90, 160, 290, 1000, 1071, 310, 1004];
         let groups: Vec<(i32, V)> = recipe
             .iter()
             .map(|(k, i, r, t)| {

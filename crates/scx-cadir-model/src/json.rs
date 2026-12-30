@@ -1,16 +1,16 @@
 // Written for solidcorex. Apache-2.0.
-//! The model as JSON text, written and read back with the standard library only (PF4968).
+//! The model as JSON text, written and read back with the standard library only.
 //!
-//! [`write`] gives a [`Model`] as one line of JSON; [`read`] gives it back, the same value
-//! bit for bit. The form is every field of every type, named as the type names it, so the
-//! text reads as the Rust does. It is SolidCraft's interim `kernel::cadir::json` form (format
-//! `scx-cadir-model/1`), moved here so an application need not keep its own.
+//! [`write()`] gives a [`Model`] as one line of JSON, or refuses it ([`WriteError`]); from that
+//! text [`read`] gives the same model back, every number to the bit. The form is every field of
+//! every type, named as the type names it, so the text reads as the Rust does.
 //!
 //! # The form
 //!
 //! - The model is an object: `"format": "scx-cadir-model/1"` ([`FORMAT`]), then `units`,
 //!   `tolerance`, `description`, `bodies`, `regions`, `shells`, `faces`, `loops`, `coedges`,
-//!   `edges`, `vertices`, `curves`, `surfaces`, each entity an object of its fields.
+//!   `edges`, `vertices`, `curves`, `surfaces`, each entity an object of its fields; and
+//!   `sources`, where there are any, in the second form ("Definitions").
 //! - A struct is an object with one key per field, in the field order of the type.
 //! - An enum is `{"<variant>": <data>}` with the variant's name in lower case (`"line"`,
 //!   `"bounded"`, `"classified"`); a variant with no data is its name alone (`"free"`,
@@ -22,7 +22,7 @@
 //!   numbers; a placement is its three rows; a NURBS net and its weights are arrays of rows.
 //! - A length, a parameter or a weight is a JSON number: the shortest decimal that reads back to
 //!   the same `f64` (as `serde_json` writes it: `1.0`, `0.25`, `1e-7`, `-0.0`). A degree is an
-//!   integer. JSON has no infinity or NaN: [`write`] refuses a model holding one
+//!   integer. JSON has no infinity or NaN: [`write()`] refuses a model holding one
 //!   ([`WriteError`]), naming where.
 //! - Strings are JSON strings; `"`, `\` and control characters are escaped, everything else is
 //!   written as it is (UTF-8).
@@ -31,13 +31,14 @@
 //! text of [`FORMAT`], and takes a missing optional field as `None`. It refuses with a
 //! [`ReadError`] naming where (`faces[3].loops`) anything else: text that is not JSON, nesting
 //! past [`MAX_DEPTH`], a key given twice, another format, a required field missing or of the
-//! wrong kind, a variant name it does not know, a number out of `f64`'s range. It checks the
-//! shape only, as the model's types do: ids may dangle and numbers may be hostile; scx-cadir's
-//! reader judges the model.
+//! wrong kind, a variant name it does not know (it never becomes
+//! [`crate::CurveCarrier::Other`]), data on a variant that has none, a number out of `f64`'s
+//! range. It checks the shape only, as the model's types do: ids may dangle and numbers may be
+//! hostile; scx-cadir's reader judges the model.
 //!
 //! # Definitions
 //!
-//! A surface with a definition ([`crate::Defined`], PF10818) is `{"defined": {"net": ..,
+//! A surface with a definition ([`crate::Defined`]) is `{"defined": {"net": ..,
 //! "weighted": .., "definition": {"<kind>": ..}, "source": .., "placement": .., "map": ..,
 //! "claim": ..}}`, and a curve held by the net of a line, a circle or an ellipse
 //! ([`crate::definition::CurveForm`]) `{"form": {"exact": .., "net": .., "weighted": ..,
@@ -45,16 +46,16 @@
 //! multiplied by their weights, sources), is written as [`FORMAT_2`], which a reader from before
 //! refuses by name; any other is [`FORMAT`], byte for byte as it always was.
 //!
-//! In a text of [`FORMAT_2`] nothing is ignored: a key [`read`] does not know refuses it by name,
-//! in the records [`FORMAT`] has too. So whatever is added needs a format of its own, and a
-//! reader of this one can misread nothing. What a text says may still be wrong or name nothing
-//! ([`crate::definition::faults`]).
+//! In a text of [`FORMAT_2`] a key [`read`] does not know refuses the text by name, in the records
+//! [`FORMAT`] has too. So whatever is added gets a format name of its own, which a reader that
+//! does not know it refuses. What a text says may still be wrong or name nothing
+//! ([`crate::definition::faults`] finds some of it).
 //!
-//! Differences from SolidCraft's `serde_json` form: none in the value. Keys are written in the
-//! type's field order (`serde_json`'s map writes them sorted); a key given twice is refused
-//! (`serde_json` keeps the last); nesting is limited to [`MAX_DEPTH`] (`serde_json`: 128).
+//! Any JSON library reads the text. [`read`] is stricter than most: a key given twice is refused,
+//! and nesting is limited to [`MAX_DEPTH`].
 
 use core::fmt::{self, Write as _};
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 mod definition;
@@ -78,14 +79,14 @@ pub const FORMAT_2: &str = "scx-cadir-model/2";
 /// How deep arrays and objects may nest in text [`read`] takes. Without a
 /// definition the deepest the form writes is 8 (a NURBS surface's control point: the model, its
 /// surfaces, a surface, its carrier, the `nurbs` data, the net, a row, the point), and with one
-/// 16 (a control point of a support's foot, in a source); anything much deeper is not this form, and the
-/// limit keeps hostile text from exhausting the stack.
+/// 15 (a control point of a support's foot, in a source); anything much deeper is not this form,
+/// and the limit keeps hostile text from exhausting the stack.
 pub const MAX_DEPTH: usize = 32;
 
 /// The most sources a model's text may hold.
 pub const MAX_SOURCES: usize = 4096;
 
-/// Why [`write`] gave no text.
+/// Why [`write()`] gave no text.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WriteError {
@@ -119,7 +120,9 @@ impl core::error::Error for WriteError {}
 /// Why [`read`] gave no model: where, and what is wrong there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReadError {
-    /// Where, as `faces[3].loops` (empty for the model itself or for text that is not JSON).
+    /// A field path such as `faces[3].loops`, empty for the model itself or for invalid JSON.
+    /// For [a repeated key](ReadCause::DuplicateKey), `byte N` gives the zero-based offset
+    /// of the second key's opening quote in the input.
     pub at: String,
     /// What is wrong there.
     pub cause: ReadCause,
@@ -205,6 +208,7 @@ impl core::error::Error for ReadError {}
 /// # Errors
 ///
 /// [`WriteError::NotFinite`]: a number that is infinite or NaN, naming where.
+/// [`WriteError::Sources`]: more than [`MAX_SOURCES`] sources.
 pub fn write(model: &Model) -> Result<String, WriteError> {
     let mut w = Writer::default();
     w.model(model)?;
@@ -927,6 +931,21 @@ fn fail<T>(at: &str, cause: ReadCause) -> Result<T, ReadError> {
     })
 }
 
+/// Whether `key` is one of `fields`' keys. The few keys of an object of the form are compared one
+/// by one; past [`SCANNED`] they are kept in `seen`, so a long object takes a search for each key
+/// and not a pass over all of those before it.
+fn repeats(fields: &[Member], seen: &mut BTreeSet<String>, key: &str) -> bool {
+    /// More keys than any object of the form has.
+    const SCANNED: usize = 32;
+    if fields.len() < SCANNED {
+        return fields.iter().any(|m| m.key == key);
+    }
+    if seen.is_empty() {
+        seen.extend(fields.iter().map(|m| m.key.clone()));
+    }
+    !seen.insert(key.to_owned())
+}
+
 impl Parser<'_> {
     fn syntax(&self, expected: &'static str) -> ReadError {
         ReadError {
@@ -1004,6 +1023,7 @@ impl Parser<'_> {
                 }
                 self.pos += 1;
                 let mut fields: Vec<Member> = Vec::new();
+                let mut seen = BTreeSet::new();
                 self.space();
                 if self.peek() == Some(b'}') {
                     self.pos += 1;
@@ -1014,9 +1034,13 @@ impl Parser<'_> {
                     if self.peek() != Some(b'"') {
                         return Err(self.syntax("a key"));
                     }
+                    let offset = self.pos;
                     let key = self.string()?;
-                    if fields.iter().any(|m| m.key == key) {
-                        return fail("", ReadCause::DuplicateKey(key));
+                    if repeats(&fields, &mut seen, &key) {
+                        return Err(ReadError {
+                            at: format!("byte {offset}"),
+                            cause: ReadCause::DuplicateKey(key),
+                        });
                     }
                     self.space();
                     self.eat(b':', "`:`")?;
@@ -1383,9 +1407,17 @@ fn sources_of(v: &Value, at: &str) -> R<Vec<Source>> {
     }
 }
 
+/// `x`, a variant that holds nothing: `inner`, what the text gives with it, is nothing too.
+fn alone<T>(x: T, inner: &Value, at: &str) -> R<T> {
+    match inner {
+        Value::Null => Ok(x),
+        _ => fail(at, ReadCause::Expected("no data")),
+    }
+}
+
 fn units_of(v: &Value, at: &str) -> R<LengthUnit> {
     let (tag, inner, at) = variant_of(v, at)?;
-    Ok(match tag {
+    let unit = match tag {
         "millimetre" => LengthUnit::Millimetre,
         "centimetre" => LengthUnit::Centimetre,
         "metre" => LengthUnit::Metre,
@@ -1393,13 +1425,14 @@ fn units_of(v: &Value, at: &str) -> R<LengthUnit> {
         "foot" => LengthUnit::Foot,
         "other" => {
             let o = obj(inner, &at)?;
-            LengthUnit::Other {
+            return Ok(LengthUnit::Other {
                 name: req(o, "name", &at, string_of)?,
                 millimetres: req(o, "millimetres", &at, f64_of)?,
-            }
+            });
         }
         t => return unknown(&at, t),
-    })
+    };
+    alone(unit, inner, &at)
 }
 
 fn body_of(v: &Value, at: &str) -> R<Body> {
@@ -1540,7 +1573,7 @@ fn edge_of(v: &Value, at: &str) -> R<Edge> {
     let carrier = req(o, "carrier", at, |v, at| {
         let (tag, inner, at) = variant_of(v, at)?;
         match tag {
-            "free" => Ok(EdgeCarrier::Free),
+            "free" => alone(EdgeCarrier::Free, inner, &at),
             "endpoints" => Ok(EdgeCarrier::Endpoints(fixed(inner, &at)?)),
             "curve" => Ok(EdgeCarrier::Curve(string_of(inner, &at)?)),
             "bounded" => {

@@ -20,8 +20,8 @@
 //! | meridian over an interval that crosses a pole | [`PcurveError::CrossesPole`]: split it there |
 //! | any other curve on a cylinder, cone, sphere or torus (a tilted circle on a sphere, a cone's conic section) | [`OnChart`]: the curve through the surface's chart inverse, at its own parameter (73 SM1) |
 //! | such a curve through a pole or a cone's apex inside the interval | [`PcurveError::CrossesPole`]: split it there |
-//! | such a curve whose certified axis or band check (interval subdivision) can neither pass nor fail | [`PcurveError::Undecided`] |
-//! | such a curve meeting the axis at an end, or whose angle spans a band three quarters of a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
+//! | such a curve whose certified axis or band check (interval subdivision) can neither pass nor fail, the band check only where the angle spans less than three quarters of a period about the line below | [`PcurveError::Undecided`] |
+//! | such a curve meeting the axis at an end, or whose angle spans a band a period wide or more about the straight line between its ends'. A narrower band is eligible for the proof and no more: from three quarters of a period on, one the bounded band check does not clear has no closed form either | [`PcurveError::NoClosedForm`] |
 //! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
 //! | a line within the tolerance of a NURBS surface's straight iso curve, at a parameter affine in the surface's (certified the same way, PF1794) | [`Line2`]: `t -> (f, a + s t)` or `(a + s t, f)` |
 //! | a NURBS curve within the tolerance of a NURBS surface over the whole interval, by the bound of `on_net` (nets close to linear in `(u, v)`) | the NURBS curve of its control points carried into `uv` |
@@ -81,9 +81,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use crate::chart_check::{Verdict, certify};
+use crate::chart_check::{Most, Verdict, certify};
 use crate::common::Axes;
+use crate::fit_pcurve::PcurveStart;
 use crate::invert::Closest;
+use crate::part_foot::Parts;
 use crate::procedural::TURN;
 use crate::{Cone, Definition, Generator, Motion, Plane, Pole, Procedural, Revolution, Surface};
 
@@ -98,10 +100,18 @@ const NEAR: f64 = 1e-6;
 /// The samples [`on_chart`] unwraps the angle across, ends included.
 pub(crate) const DENSE: usize = 64;
 
-/// The widest band, in parts of a period, that [`on_chart`] tries a curve's sampled lift in: three
-/// eighths each side of the line at the samples. That says nothing of the lift between them: that it
-/// stays strictly inside half a period of the line over the whole span is for [`certify`] to prove.
-const BAND: f64 = 0.75;
+/// The band, in parts of a period, from which [`on_chart`] does not try a curve's sampled lift: half a
+/// period each side of the line, where no line serves. A narrower band is eligible for proof, no
+/// more: that the lift stays strictly inside half a period of the line between the samples too is for
+/// [`certify`] to prove, over the whole span.
+const BAND: f64 = 1.0;
+
+/// The band, in parts of a period, from which the proof is an attempt with the fit to fall back on
+/// (`PF11013`): its boxes are bounded in all ([`Most::whole`]) and a band it does not clear is no
+/// closed form. Under it a band that cannot be decided is [`PcurveError::Undecided`]. A large bar's
+/// section with a bar a hair off it goes round the wall but for 4e-5 of a turn beside a seam it
+/// does not cross: fitted, the pair took 14 times the work.
+const WIDE: f64 = 0.75;
 
 /// How many times [`on_chart`] may halve a step that turns too fast (near the axis).
 const MAX_HALVINGS: usize = 40;
@@ -371,7 +381,8 @@ impl std::error::Error for PcurveError {}
 /// module's table); [`PcurveError::CrossesPole`] for a meridian across a pole;
 /// [`PcurveError::Inexact`] when the closed form fails the lifting check;
 /// [`PcurveError::Undecided`] when a curve through the chart passes the sampled checks but
-/// not their certified forms.
+/// not their certified forms (the band's only where the samples span less than three quarters of a
+/// period; a wider one not proved is [`PcurveError::NoClosedForm`]).
 pub fn pcurve_of(
     curve: &Curve,
     surface: &Surface,
@@ -773,6 +784,66 @@ pub fn pcurve_standing(
     over: Extent1d,
     res: Resolution,
 ) -> Result<(Curve2, Standing), PcurveError> {
+    pcurve_standing_from(curve, surface, over, None, res)
+}
+
+/// [`pcurve_standing`] for a curve known to run on `surface` at `start`: on a net that passes
+/// the curve twice, the row there and not the other one.
+///
+/// # Errors
+///
+/// As [`pcurve_standing`].
+pub fn pcurve_standing_from(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    start: Option<PcurveStart>,
+    res: Resolution,
+) -> Result<(Curve2, Standing), PcurveError> {
+    let made = standing_from(curve, surface, over, start, res)?;
+    let net = match surface {
+        Surface::Nurbs(n) => Some(&**n),
+        Surface::Procedural(p) => p.exact_net(),
+        _ => None,
+    };
+    let (Some(start), Some(n)) = (start, net) else {
+        return Ok(made);
+    };
+    // The form's place where the curve is known is on the known place's part, and the form turns
+    // back nowhere on its way to both ends: a line of the net may run over a turn of it and back, its two
+    // ends facing as the known place does. The fit follows the curve otherwise.
+    let form = &made.0;
+    let uv = form.point(start.at.clamp(over.min(), over.max()));
+    let tol = res.approx().mm();
+    let (mut budget, stop) = (Budget::new(ISO_BUDGET), Stop::new());
+    let no_form = PcurveError::NoClosedForm {
+        curve: CurveKind::of(curve),
+        surface: SurfaceKind::of(surface),
+    };
+    // a net whose poles are not worked out in that work is followed by the fit, on the caller's budget
+    let Ok(parts) = Parts::with_poles(surface, n, &mut budget, &stop) else {
+        return Err(no_form);
+    };
+    // On a pole the place comes back on another line: the same point, the way it faces to be alike.
+    let there = matches!(
+        parts.same_part((start.uv, uv), tol, &mut budget, &stop),
+        Ok(Some(at)) if at == uv || parts.alike(at, uv)
+    );
+    let ends = (over.min(), over.max());
+    if there && parts.unturned(form, ends, &mut budget, &stop) == Ok(true) {
+        return Ok(made);
+    }
+    Err(no_form)
+}
+
+/// [`pcurve_standing_from`] before its form is held to the known place's part.
+fn standing_from(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    start: Option<PcurveStart>,
+    res: Resolution,
+) -> Result<(Curve2, Standing), PcurveError> {
     let tol = res.approx().mm();
     if over.min() >= over.max() {
         return Err(PcurveError::EmptyInterval { at: over.min() });
@@ -780,6 +851,10 @@ pub fn pcurve_standing(
     let no_form = PcurveError::NoClosedForm {
         curve: CurveKind::of(curve),
         surface: SurfaceKind::of(surface),
+    };
+    let known = match surface {
+        Surface::Nurbs(n) => start.and_then(|s| known_foot(n, curve.point(s.at), s.uv, tol)),
+        _ => None,
     };
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
@@ -796,7 +871,7 @@ pub fn pcurve_standing(
         let periodic = |a: ParamAxis| seamed(s, a);
         // the iso line is told first, for its simpler form; any other curve's form holds by its
         // bound over the whole interval, not by the samples
-        let Some(iso) = iso_line(c, s, periodic, points[0], over, tol) else {
+        let Some(iso) = iso_line(c, s, periodic, (points[0], known), over, tol) else {
             let (pc, off) = on_net(c, s, over, tol).ok_or(no_form)?;
             let exact = off <= lift_rounding(curve, surface, &points);
             let standing = if exact {
@@ -813,7 +888,14 @@ pub fn pcurve_standing(
     // iso line its degree-1 form is, when it lifts onto the line; otherwise as before.
     if let (Curve::Line(_), Surface::Nurbs(s)) = (curve, surface)
         && let Ok(form) = curve.nurbs_over(over)
-        && let Some(iso) = iso_line(&form, s, |a: ParamAxis| seamed(s, a), points[0], over, tol)
+        && let Some(iso) = iso_line(
+            &form,
+            s,
+            |a: ParamAxis| seamed(s, a),
+            (points[0], known),
+            over,
+            tol,
+        )
         && let Ok(fit) = held(iso)
     {
         return Ok(fit);
@@ -821,7 +903,7 @@ pub fn pcurve_standing(
     // The same row run at another pace: the line's parameter affine in the row's but not
     // equal to it (PF1794: a sheet's side line over `t in [0, 1]` on a row of `v in [0, 10]`).
     if let (Curve::Line(l), Surface::Nurbs(s)) = (curve, surface)
-        && let Some(iso) = affine_iso(l, s, over, tol)
+        && let Some(iso) = affine_iso(l, s, known, over, tol)
         && let Ok(fit) = held(iso)
     {
         return Ok(fit);
@@ -859,7 +941,7 @@ pub fn pcurve_standing(
                 ParamAxis::U => s.domain().u.period().is_some(),
                 ParamAxis::V => s.domain().v.period().is_some(),
             },
-            points[0],
+            (points[0], None),
             over,
             tol,
         )
@@ -1711,14 +1793,60 @@ pub fn circle_row_gap(
         .into_iter()
         .filter_map(|form| form(c, s, over, tol))
         .find(|row| row.pcurve == *pc)?;
-    let off = row.off_circle(c)?;
-    let knots = row.iso.domain();
-    let (s0, s1) = (knots.min(), knots.max());
-    let made = gamma(64)
-        * (1.0 + over.min().abs().max(over.max().abs()) + (s0.abs() + s1.abs()) / (s1 - s0));
-    // the image and the circle each leave the arcs' end by at most the angle past it
-    let radii = (off + 2.0 * row.past + made) * (1.0 + gamma(8));
-    Some(Length::from_mm(c.radius().mm() * radii))
+    row.gap(c, over)
+}
+
+/// The pcurve of `curve`, a circle, over `over` along the row of the NURBS `surface` at `u`, in the
+/// circle's own angle, and how far the two stand apart at most, as [`circle_row_gap`]. The forms are
+/// [`pcurve_of`]'s along a control row: one rational quadratic arc at a side of the domain, or up to
+/// four quarter arcs from parameter 0. `None` where the surface has no such row there, or it is not
+/// told for the circle's within `res.approx()`. That is the tolerance of telling the row; the gap
+/// given back also counts the travel of the ends and the rounding, and may be more: the caller holds
+/// it against its own allowance.
+///
+/// For a caller that knows the row: it is found from its knot, and no other is read.
+///
+/// perf: a binary search of the knots in `u`, and one row of at most nine points.
+#[must_use]
+pub fn circle_on_row(
+    curve: &Curve,
+    surface: &Surface,
+    u: f64,
+    over: Extent1d,
+    res: Resolution,
+) -> Option<(Curve2, Length)> {
+    let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface) else {
+        return None;
+    };
+    let (axis, tol) = (ParamAxis::U, res.approx().mm());
+    let along = s.knot_vector(other(axis));
+    let turn = turn_layout(along);
+    let count = match turn {
+        Some((_, n)) => 2 * n + 1,
+        None if one_arc(s, axis) => 3,
+        None => return None,
+    };
+    let i = passed_row(s.knot_vector(axis), u)?;
+    let (net, w) = (s.points(), s.weights()?);
+    let row = (0..count)
+        .map(|k| net.get(i, k).copied().zip(w.get(i, k).copied()))
+        .collect::<Option<Vec<_>>>()?;
+    // as `pcurve_of` asks them: at a side the one arc first, whose turn need not be a quarter
+    let side = i == 0 || i + 1 == s.knot_vector(axis).point_count();
+    let arc = match row.as_slice() {
+        &[(p0, w0), (p1, w1), (p2, w2)] if side => arc_pcurve(
+            c,
+            (&[p0, p1, p2], &[w0, w1, w2]),
+            along,
+            (axis, u),
+            over,
+            tol,
+        ),
+        _ => None,
+    };
+    let row = arc.or_else(|| turn_pcurve(c, &row, along, turn?, (axis, u), over, tol))?;
+    let gap = row.gap(c, over)?;
+    Some((row.pcurve, gap))
 }
 
 /// The pcurve of `curve`'s closest-point projection onto `surface` over `over`, for a curve
@@ -2101,7 +2229,7 @@ fn nurbs_iso(
     curve: &NurbsCurve<3>,
     surface: &NurbsSurface<3>,
     periodic: impl Fn(ParamAxis) -> bool,
-    start: Point3,
+    (start, known): (Point3, Option<Point2>),
     over: Extent1d,
     tol: f64,
 ) -> Option<Iso> {
@@ -2132,6 +2260,11 @@ fn nurbs_iso(
             .flatten()
             .and_then(|pc| Iso::new(pc, d, &iso, [over.min(), over.max()]))
     };
+    if let Some(known) = known {
+        return axes
+            .into_iter()
+            .find_map(|axis| on(axis, fixed(axis, known)));
+    }
     for &axis in &axes {
         let sides = surface.knot_vector(axis).domain();
         match (on(axis, sides.min()), on(axis, sides.max())) {
@@ -2160,13 +2293,25 @@ fn nurbs_iso(
     )
     .ok()?
     .into_foot();
-    axes.into_iter().find_map(|axis| {
-        let f = match axis {
-            ParamAxis::U => foot.at.x,
-            ParamAxis::V => foot.at.y,
-        };
-        on(axis, f)
-    })
+    axes.into_iter()
+        .find_map(|axis| on(axis, fixed(axis, foot.at)))
+}
+
+/// The coordinate of `at` that is constant along the iso lines of `axis`.
+fn fixed(axis: ParamAxis, at: Point2) -> f64 {
+    match axis {
+        ParamAxis::U => at.x,
+        ParamAxis::V => at.y,
+    }
+}
+
+/// [`Surface::known_foot`] on a net under a budget of its own; `None` where it runs out.
+fn known_foot(n: &Arc<NurbsSurface<3>>, p: Point3, uv: Point2, tol: f64) -> Option<Point2> {
+    let mut budget = Budget::new(ISO_BUDGET);
+    Surface::Nurbs(n.clone())
+        .known_foot(p, (uv, Length::from_mm(tol)), &mut budget, &Stop::new())
+        .ok()
+        .flatten()
 }
 
 /// A line on a straight iso curve of a NURBS surface whose parameter is affine in the
@@ -2181,13 +2326,17 @@ fn nurbs_iso(
 /// to the fit, as [`nurbs_iso`] leaves it. `None` where no row holds the line.
 fn affine_iso(
     line: &scx_curve::Line,
-    surface: &NurbsSurface<3>,
+    surface: &Arc<NurbsSurface<3>>,
+    known: Option<Point2>,
     over: Extent1d,
     tol: f64,
 ) -> Option<Iso> {
     let (t0, t1) = (over.min(), over.max());
     let ends = [line.point(t0), line.point(t1)];
     let foot = |p: Point3| {
+        if let Some(known) = known {
+            return known_foot(surface, p, known, tol);
+        }
         crate::nurbs_invert::invert(
             surface,
             p,
@@ -2200,10 +2349,6 @@ fn affine_iso(
         .map(|i| i.into_foot().at)
     };
     let feet = [foot(ends[0])?, foot(ends[1])?];
-    let fixed = |axis: ParamAxis, at: Point2| match axis {
-        ParamAxis::U => at.x,
-        ParamAxis::V => at.y,
-    };
     // The pcurve on the row `f` of `axis`, when that row holds the line.
     let on = |axis: ParamAxis, f: f64| -> Option<Iso> {
         let iso = surface.iso(axis, f).ok()?;
@@ -2211,6 +2356,7 @@ fn affine_iso(
         let at = |p: Point3, foot: Point2| {
             [d.min(), d.max()]
                 .into_iter()
+                .filter(|_| known.is_none())
                 .find(|&e| {
                     let side = if e == d.max() {
                         Approach::Below
@@ -2245,7 +2391,12 @@ fn affine_iso(
             .ok()
             .and_then(|l| Iso::new(Curve2::Line(l), dist, &iso, [lo, hi]))
     };
-    for axis in [ParamAxis::U, ParamAxis::V] {
+    let sided = if known.is_none() {
+        [ParamAxis::U, ParamAxis::V].as_slice()
+    } else {
+        &[]
+    };
+    for &axis in sided {
         let sides = surface.knot_vector(axis).domain();
         match (on(axis, sides.min()), on(axis, sides.max())) {
             (Some(pc), Some(_)) if surface.period(axis).is_some() => return Some(pc),
@@ -2422,6 +2573,19 @@ fn passed_rows(kv: &KnotVector) -> impl Iterator<Item = (usize, f64)> + '_ {
     })
 }
 
+/// The one of [`passed_rows`] at the knot `f`, found by its place; `None` where there is none. A net
+/// has at most one: no knot inside it is repeated more than the degree.
+fn passed_row(kv: &KnotVector, f: f64) -> Option<usize> {
+    let (k, p) = (kv.knots(), kv.degree());
+    // a clamped start has one knot more before the row's own
+    let first = k.partition_point(|&x| x < f).max(1);
+    let run = k.get(first..first + p)?;
+    if p == 0 || first > kv.point_count() || run.iter().any(|&x| x != f) {
+        return None;
+    }
+    Some(first - 1)
+}
+
 /// [`turn_iso`] for one control row `row` (points and weights) on the knots `kv`, laid out as
 /// the `n` quarter arcs `arcs`, at `f` along `axis`.
 fn turn_pcurve(
@@ -2525,6 +2689,18 @@ struct RowArc {
 }
 
 impl RowArc {
+    /// How far the row stands from `circle` over `over` at most ([`circle_row_gap`]).
+    fn gap(&self, circle: &Circle, over: Extent1d) -> Option<Length> {
+        let off = self.off_circle(circle)?;
+        let knots = self.iso.domain();
+        let (s0, s1) = (knots.min(), knots.max());
+        let made = gamma(64)
+            * (1.0 + over.min().abs().max(over.max().abs()) + (s0.abs() + s1.abs()) / (s1 - s0));
+        // the image and the circle each leave the arcs' end by at most the angle past it
+        let radii = (off + 2.0 * self.past + made) * (1.0 + gamma(8));
+        Some(Length::from_mm(circle.radius().mm() * radii))
+    }
+
     /// The form as an iso curve's, and how far it stands from the circle of radius `r`: past the
     /// row's ends the image and the circle each go on by at most the angle past them.
     fn held(self, r: Length) -> Option<Iso> {
@@ -2686,11 +2862,11 @@ fn iso_line(
     curve: &NurbsCurve<3>,
     surface: &NurbsSurface<3>,
     periodic: impl Fn(ParamAxis) -> bool + Copy,
-    start: Point3,
+    (start, known): (Point3, Option<Point2>),
     over: Extent1d,
     tol: f64,
 ) -> Option<Iso> {
-    if let Some(pc) = nurbs_iso(curve, surface, periodic, start, over, tol) {
+    if let Some(pc) = nurbs_iso(curve, surface, periodic, (start, known), over, tol) {
         return Some(pc);
     }
     let back = Extent1d::new(-over.max(), -over.min())?;
@@ -2701,7 +2877,14 @@ fn iso_line(
     if !held {
         return None;
     }
-    let iso = nurbs_iso(&curve.reversed(), surface, periodic, start, back, tol)?;
+    let iso = nurbs_iso(
+        &curve.reversed(),
+        surface,
+        periodic,
+        (start, known),
+        back,
+        tol,
+    )?;
     match iso.pc {
         Curve2::Line(l) => {
             let v = l.direction();
@@ -2851,7 +3034,8 @@ fn closed_form(
 /// branch rule `OnChart` lifts by, nearest to the band's centre line, is not sure there);
 /// [`PcurveError::CrossesPole`] where the curve meets the axis (a pole, an apex) inside the
 /// interval; [`PcurveError::NoClosedForm`] (as `None`) where it meets it at an end, where
-/// the angle has no value.
+/// the angle has no value. From [`WIDE`] periods on the band is certified within a bounded walk, and
+/// `Ok(None)` too where that does not clear it.
 ///
 /// The angle is unwrapped across `DENSE` samples, each step halved until it turns less than
 /// an eighth of the period; the axis is found from the samples' distances to it, each local
@@ -2908,6 +3092,7 @@ fn on_chart(
     // while the band's half-width is under half a period, which `certify` proves: a curve that
     // goes half way round and back, as two equal bars' section does, has its exact pcurve.
     let mut reference = [start, end];
+    let mut wide = false;
     for (k, p) in periods.iter().enumerate() {
         let Some(p) = *p else { continue };
         let (a, b) = (coord(start, k), coord(end, k));
@@ -2920,6 +3105,7 @@ fn on_chart(
         if high - low >= BAND * p {
             return Ok(None);
         }
+        wide |= high - low >= WIDE * p;
         let mid = 0.5 * (low + high);
         for r in &mut reference {
             if let Some(c) = r.get_mut(k) {
@@ -2931,9 +3117,25 @@ fn on_chart(
     let Ok(pc) = OnChart::new(curve.clone(), chart, over, [r0, r1]) else {
         return Ok(None);
     };
-    match certify(curve, &pc, &axes, over, tol, axis, periods)? {
-        Verdict::Clear => Ok(Some(Curve2::from(pc))),
-        Verdict::Band => Ok(None),
+    // perf: a wide band's walk, uncharged, is bounded before it starts.
+    // perf: where the fit is short the exact form costs more: bars of radius 5 take twice the work,
+    // two unlike cylinders under Sample 1.14 to 1.28 times (under Prove a quarter to a thirteenth).
+    let most = if wide {
+        let Some(most) = Most::whole(curve, over) else {
+            return Ok(None);
+        };
+        most
+    } else {
+        Most::EachSpan
+    };
+    match certify(curve, &pc, &axes, over, tol, axis, periods, most) {
+        Ok(Verdict::Clear) => Ok(Some(Curve2::from(pc))),
+        Ok(Verdict::Band | Verdict::Spent) => Ok(None),
+        // A wide band not proved gives no exact form, as one proved too wide.
+        Err(PcurveError::Undecided {
+            check: Check::Band, ..
+        }) if wide => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -4291,9 +4493,9 @@ mod tests {
     use super::*;
     use crate::{Cylinder, Sphere, Torus};
     use core::f64::consts::FRAC_PI_2;
+    use scx_base::hash::Rng;
     use scx_curve::{Circle, Ellipse, Hyperbola, Line, Parabola};
     use scx_num::frame::Frame;
-    use scx_num::hash::Rng;
     use scx_num::math::PI;
     use scx_num::units::Length;
     use scx_nurbs::Approach;
@@ -5338,9 +5540,9 @@ mod tests {
         Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
     }
 
-    /// Row `PF10324`: a curve that goes round a wall and back has its exact pcurve while it goes
-    /// under three quarters of the turn, half of it and either side of that included; one that
-    /// goes farther has none. A cylinder, a cone down to 1e-3 of its tip and a ball up to 1e-3 of
+    /// Rows `PF10324` and `PF11013`: a curve that goes round a wall and back has its exact pcurve
+    /// where its certificate proves the lift, here at every swing under a whole turn, half of it and
+    /// either side of that included; one that goes farther is not eligible and has none. A cylinder, a cone down to 1e-3 of its tip and a ball up to 1e-3 of
     /// its pole; either way round; from beside the seam, and with the seam amid the way. The
     /// pcurve is the curve's own place at every knot, on one lift all along.
     #[test]
@@ -5373,7 +5575,9 @@ mod tests {
                 (0.5, true),
                 (0.51, true),
                 (0.74, true),
-                (0.76, false),
+                (0.76, true),
+                (0.999, true),
+                (1.001, false),
             ] {
                 for way in [1.0, -1.0] {
                     for start in [0.05, -0.5 * swing * way] {
@@ -5441,11 +5645,159 @@ mod tests {
                 let over = span(0.0, 1.0);
                 let level = Point2::new(turn * 0.05, 0.0);
                 let pc = OnChart::new(c.clone(), chart, over, [level; 2]).unwrap();
-                let got = certify(&c, &pc, &axes, over, 1e-5, false, chart.periods());
+                let got = certify(
+                    &c,
+                    &pc,
+                    &axes,
+                    over,
+                    1e-5,
+                    false,
+                    chart.periods(),
+                    Most::EachSpan,
+                );
                 assert_eq!(got.unwrap(), want, "{swing} by {way}");
                 let got = pcurve_of(&c, &wall, over, res(1e-5));
                 assert_eq!(got.is_ok(), swing < BAND, "{swing} by {way}: {got:?}");
             }
+        }
+    }
+
+    /// A curve round the cylinder of radius 1 about z that goes up to `swing` of a turn and back
+    /// over `[0, 1]`, in cubics, its plateau at the middle held from 0.4 to 0.95, and out by `past`
+    /// of a turn more and back within one cubic near the end of that, between two of [`on_chart`]'s
+    /// samples: of what it visits only the plateau is seen.
+    fn past_the_plateau(swing: f64, past: f64) -> Curve {
+        let place = |part: f64, t: f64| {
+            let (y, x) = fmath::sin_cos(TAU * part);
+            Point3::new(x, y, t)
+        };
+        let line = |a: Point3, b: Point3| [a, a + (b - a) / 3.0, a + (b - a) * (2.0 / 3.0)];
+        let mut ts = vec![0.0];
+        let mut points = Vec::new();
+        let mut at = place(0.0, 0.0);
+        let mut to = |t: f64, part: f64, bulge: Option<f64>| {
+            let next = place(part, t);
+            let [p0, p1, p2] = line(at, next);
+            // the middle of a cubic with both inner points at `q` is `(p0 + p3) / 8 + 3 q / 4`
+            let q = bulge.map(|b| {
+                let tip = place(part + b, t).to_vec();
+                Point3::ORIGIN + (tip - (at.to_vec() + next.to_vec()) / 8.0) * (4.0 / 3.0)
+            });
+            points.extend([p0, q.unwrap_or(p1), q.unwrap_or(p2)].map(Point3::to_array));
+            ts.push(t);
+            at = next;
+        };
+        let (n, m) = (400_u32, 63.0);
+        for i in 1..=n {
+            let part = f64::from(i) / f64::from(n);
+            to(0.4 * part, swing * part, None);
+        }
+        to(58.25 / m, swing, None);
+        to(58.75 / m, swing, Some(past));
+        to(0.95, swing, None);
+        for i in 1..=n {
+            let part = f64::from(i) / f64::from(n);
+            to(0.95 + 0.05 * part, swing * (1.0 - part), None);
+        }
+        points.push(at.to_array());
+        let (first, last) = (ts.first().copied().unwrap(), ts.last().copied().unwrap());
+        let inner = ts.iter().flat_map(|&t| [t; 3]);
+        let knots = core::iter::once(first).chain(inner).chain([last]).collect();
+        let knots = KnotVector::new(3, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    /// Row `PF11013`: a band the certificate can neither pass nor fail, late on the curve. Under
+    /// three quarters of a period it stays [`PcurveError::Undecided`], as it was; from there on the
+    /// proof was an attempt, and the curve has no closed form, as where the band is proved too wide.
+    #[test]
+    fn a_late_band_not_decided_is_an_error_only_where_it_was_one() {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let wall = Surface::Cylinder(Cylinder::new(f, mm(1.0), Sense::Forward).unwrap());
+        let (chart, axes) = (wall.chart().unwrap(), Axes::new(&f, Sense::Forward));
+        let over = span(0.0, 1.0);
+        for (swing, wide) in [(0.7, false), (0.9, true)] {
+            // the middle of what the samples see: the arc parameter is not the angle's own
+            let (y, x) = fmath::sin_cos(TAU * swing);
+            let seen = in_window(chart.inverse(Point3::new(x, y, 0.0)).x, wall.domain().u);
+            let walked = |past: f64, most: Most| {
+                let c = past_the_plateau(swing, past);
+                let level = Point2::new(0.5 * seen, 0.0);
+                let pc = OnChart::new(c.clone(), chart, over, [level; 2]).unwrap();
+                certify(&c, &pc, &axes, over, 1.0, false, chart.periods(), most)
+            };
+            // The lift is clear while it stays under half a turn from the middle and past the band
+            // beyond; the halving comes on the hair between, which is neither.
+            let (mut low, mut high) = (0.4 - 0.5 * swing, 0.6 - 0.5 * swing);
+            assert_eq!(walked(low.max(0.01), Most::EachSpan), Ok(Verdict::Clear));
+            assert_eq!(walked(high, Most::EachSpan), Ok(Verdict::Band));
+            let hair = (0..60).find_map(|_| {
+                let mid = 0.5 * (low + high);
+                match walked(mid, Most::EachSpan) {
+                    Ok(Verdict::Clear) => low = mid,
+                    Ok(_) => high = mid,
+                    Err(e) => return Some((mid, e)),
+                }
+                None
+            });
+            let (past, e) = hair.unwrap();
+            let PcurveError::Undecided { at, check } = e else {
+                panic!("{swing}: {e:?}");
+            };
+            assert_eq!(check, Check::Band);
+            assert!((58.25 / 63.0..58.75 / 63.0).contains(&at), "{swing}: {at}");
+            // the walk of all is bounded, and one that runs out says so and nothing else
+            let c = past_the_plateau(swing, past);
+            assert_eq!(walked(past, Most::whole(&c, over).unwrap()), Err(e));
+            assert_eq!(walked(past, Most::Whole(100)), Ok(Verdict::Spent));
+            let got = pcurve_of(&c, &wall, over, res(1.0));
+            if wide {
+                let none = matches!(got, Err(PcurveError::NoClosedForm { .. }));
+                assert!(none, "{swing}: {got:?}");
+            } else {
+                assert_eq!(got.unwrap_err(), e, "{swing}");
+            }
+            let got = pcurve_of(&past_the_plateau(swing, 0.04), &wall, over, res(1.0));
+            assert!(matches!(got, Ok(Curve2::OnChart(_))), "{swing}: {got:?}");
+        }
+    }
+
+    /// Row `PF11013`: a wide band's walk is bounded by the spans it covers and not by the curve's.
+    /// Of a polyline of 65536 chords a part of 4096 that goes 0.9 of a turn and back has its exact
+    /// pcurve, within a box or so a span; the same way over all of them is not tried, and fitted.
+    #[test]
+    fn a_wide_band_is_tried_for_the_spans_it_covers() {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let wall = Surface::Cylinder(Cylinder::new(f, mm(1.0), Sense::Forward).unwrap());
+        let (chart, axes) = (wall.chart().unwrap(), Axes::new(&f, Sense::Forward));
+        let turn = wall.domain().u.period().unwrap();
+        let there_and_back = |from: f64, to: f64| {
+            let at = move |t: f64| {
+                let part = ((t - from) / (to - from)).clamp(0.0, 1.0);
+                Point2::new(turn * (0.02 + 1.8 * part.min(1.0 - part)), t)
+            };
+            chords(&wall, 1 << 16, at)
+        };
+        let part = span(0.5, 0.5 + 1.0 / 16.0);
+        let c = there_and_back(part.min(), part.max());
+        assert!(Most::whole(&c, part).is_some() && Most::whole(&c, span(0.0, 1.0)).is_none());
+        let got = pcurve_of(&c, &wall, part, res(1e-5));
+        assert!(matches!(got, Ok(Curve2::OnChart(_))), "{got:?}");
+        let level = Point2::new(turn * 0.47, 0.0);
+        let pc = OnChart::new(c.clone(), chart, part, [level; 2]).unwrap();
+        let walked = |most| certify(&c, &pc, &axes, part, 1e-5, false, chart.periods(), most);
+        assert_eq!(walked(Most::Whole(4095)), Ok(Verdict::Spent));
+        assert_eq!(walked(Most::Whole(4096 + 64)), Ok(Verdict::Clear));
+
+        let all = there_and_back(0.0, 1.0);
+        let got = pcurve_of(&all, &wall, span(0.0, 1.0), res(1e-5));
+        let none = matches!(got, Err(PcurveError::NoClosedForm { .. }));
+        assert!(none, "{got:?}");
+        // a span more than the boxes allowed, and as many
+        let step = 1.0 / 65536.0;
+        for (spans, tried) in [(16384.0, true), (16385.0, false)] {
+            let over = span(0.25, 0.25 + spans * step);
+            assert_eq!(Most::whole(&c, over).is_some(), tried, "{spans}");
         }
     }
 
@@ -5788,14 +6140,14 @@ mod tests {
         for (half, want) in [(0.5 - 1e-6, Verdict::Clear), (0.5 + 1e-6, Verdict::Band)] {
             let over = span(0.0, TAU * half);
             let pc = OnChart::new(c.clone(), chart, over, [start, start]).unwrap();
-            let got = certify(&c, &pc, &axes, over, 1e-9, true, periods).unwrap();
+            let got = certify(&c, &pc, &axes, over, 1e-9, true, periods, Most::EachSpan).unwrap();
             assert_eq!(got, want, "{half}");
         }
         let c = about(0.7, 0.7);
         let over = span(-1.0, 1.5);
         let r = chart.inverse(c.point(-1.0));
         let pc = OnChart::new(c.clone(), chart, over, [r, r]).unwrap();
-        let e = certify(&c, &pc, &axes, over, 1e-9, true, periods).unwrap_err();
+        let e = certify(&c, &pc, &axes, over, 1e-9, true, periods, Most::EachSpan).unwrap_err();
         let PcurveError::CrossesPole { at } = e else {
             panic!("{e:?}");
         };
@@ -6750,5 +7102,60 @@ mod tests {
             let l = AngleLine2::new(arcs, AngleAxis::U, 0.0, Sense::Forward, 0.0, 0.0).unwrap();
             assert_eq!(lifts_in_kind(&Curve2::AngleLine(l), &ring, &wall), want);
         }
+    }
+
+    /// #798: the circle on a known row of a net of many rows. The last row, one inside and the first
+    /// give the form and the gap [`pcurve_of`] and [`circle_row_gap`] find by their search; a row
+    /// that is not the circle's and a knot between two rows give none.
+    #[test]
+    fn a_circle_on_a_known_row_is_read_on_that_row_alone() {
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let radius = |i: usize| 1.0 + 1e-3 * i as f64;
+        // a quarter round `Z` at each height, a hair wider from row to row, its rows at the knots of
+        // `ku`
+        let net = |ku: KnotVector| {
+            let rows = ku.point_count();
+            let points = (0..rows).flat_map(|i| {
+                let (z, r) = (i as f64, radius(i));
+                [[r, 0.0, z], [r, r, z], [0.0, r, z]]
+            });
+            let weights = (0..rows).flat_map(|_| [1.0, c, 1.0]).collect();
+            let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = scx_nurbs_surface::Net::new(rows, 3, points.collect()).unwrap();
+            let weights = scx_nurbs_surface::Net::new(rows, 3, weights).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(ku, kv, points, Some(weights)).unwrap(),
+            ))
+        };
+        let ring = |i: usize| {
+            let at = Frame::new(Point3::new(0.0, 0.0, i as f64), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(at, mm(radius(i)), Sense::Forward).unwrap())
+        };
+        let (over, res) = (span(0.1, 1.4), res(1e-6));
+
+        let last = 4000;
+        let mut ku = vec![0.0, 0.0];
+        ku.extend((1..last).map(|k| k as f64));
+        ku.extend([last as f64; 2]);
+        let dense = net(KnotVector::new(1, ku).unwrap());
+        for i in [last, 1234, 0] {
+            let (pc, gap) = circle_on_row(&ring(i), &dense, i as f64, over, res).unwrap();
+            assert_eq!(pcurve_of(&ring(i), &dense, over, res).unwrap(), pc);
+            let searched = circle_row_gap(&ring(i), &pc, &dense, over, res).unwrap();
+            assert_eq!(searched.mm().to_bits(), gap.mm().to_bits());
+            assert!(gap.mm() < 1e-11);
+        }
+        let none = |i: usize, u: f64| circle_on_row(&ring(i), &dense, u, over, res).is_none();
+        assert!(none(last, last as f64 - 1.0));
+        assert!(none(last, last as f64 + 1.0));
+        assert!(none(1234, 1234.5));
+        assert!(none(1234, f64::NAN));
+        assert!(none(0, -1.0));
+
+        // of degree two a row is passed only at a double knot
+        let ku = vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+        let smooth = net(KnotVector::new(2, ku).unwrap());
+        assert!(circle_on_row(&ring(3), &smooth, 2.0, over, res).is_some());
+        assert!(circle_on_row(&ring(2), &smooth, 1.0, over, res).is_none());
     }
 }

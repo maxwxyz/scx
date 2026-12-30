@@ -125,10 +125,16 @@ pub enum Malformed {
     /// A unit without a name, with a factor that is no number above 0, or beside another of its
     /// kind.
     Unit,
+    /// A product's `ScaleCoefficient` that is no number above 0 that a double holds: how large its
+    /// lengths are the document does not say.
+    Scale,
     /// A second element of this name where one is meant.
     Repeated(&'static str),
     /// Text beside elements, where the schemas have one or the other.
     Mixed,
+    /// This attribute on a reference that the schema gives none, as an assembly path on a
+    /// plan's link to a fixture. What it would refer to is not known.
+    Attribute(&'static str),
 }
 
 impl Malformed {
@@ -141,8 +147,10 @@ impl Malformed {
             Self::RepeatedId => "qif_repeated_id",
             Self::Uuid => "qif_uuid",
             Self::Unit => "qif_unit",
+            Self::Scale => "qif_scale",
             Self::Repeated(_) => "qif_repeated",
             Self::Mixed => "qif_mixed",
+            Self::Attribute(_) => "qif_attribute",
         }
     }
 }
@@ -227,8 +235,14 @@ impl fmt::Display for ReadError {
                     Malformed::RepeatedId => f.write_str("the id is used before"),
                     Malformed::Uuid => f.write_str("the QPId is not a UUID"),
                     Malformed::Unit => f.write_str("the unit has no name or a wrong factor"),
+                    Malformed::Scale => {
+                        f.write_str("the ScaleCoefficient is not a finite number above 0")
+                    }
                     Malformed::Repeated(name) => write!(f, "a second {name}"),
                     Malformed::Mixed => f.write_str("text beside elements"),
+                    Malformed::Attribute(name) => {
+                        write!(f, "{name} on a reference that has none in QIF")
+                    }
                 }
             }
         }

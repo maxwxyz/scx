@@ -28,7 +28,10 @@
 //!   rim edges whose walls are one plane share one wall face, so a bracket's side is one face
 //!   across its crease.
 //!
-//! A closed sheet (no rim) bounds a void: the inner layer faces a cavity. The records carry
+//! A closed sheet (no rim) bounds a void: the inner layer faces a cavity. Where the sheet's record
+//! already parts the space inside from the outside (a solid with its material taken out, rows
+//! `PF11421`, `PF11450`), the sheet is not built in layers: it is the shell of the solid it encloses
+//! ([`crate::closed`]). The records carry
 //! their lineage: the new layer's records are [`Origin::Offset`] of the sheet's, each wall
 //! [`Origin::Edge`] of its first rim edge and each edge between the layers
 //! [`Origin::Vertex`] of its vertex. [`Thicken::Both`] moves the sheet's own records to the
@@ -39,6 +42,9 @@
 //! checked for faces crossing, as any sheet not on one surface is. A crease between a spline
 //! face and another is met on their nets by the general intersector, its image's pcurves
 //! fitted.
+//!
+//! A sheet with an edge of three or more faces, a floor with a rib on it, is thickened as one
+//! piece where the wall is the same on both sides (row `PF7243`, `crate::shared_edge`).
 //!
 //! **Not built** (research 74 §91 Open): a crease whose offsets meet past a spline face's
 //! net (the convex side of a crease beside a spline face: the net is not extended); a spline
@@ -71,8 +77,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind, record_owed};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
-    Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
-    VertexRecord,
+    FirstUses, Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, UvSide,
+    VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::Proofs;
@@ -92,6 +98,7 @@ use scx_surface::{
     WholeBox,
 };
 
+use crate::closed;
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
     Part, SheetWhy,
@@ -106,28 +113,38 @@ use crate::thick_tip::{self, Tip};
 
 /// Which way, and how far, a sheet is thickened: along its up side (`Out`: the faces'
 /// natural normals, which face one way), against it (`In`), or both.
+///
+/// **A sheet that records its inside.** Where every face lies between one shell of the outside and one
+/// shell of another empty region (a solid with its material taken out, or its faces stitched), the up
+/// side is the outside, whichever way the faces look: after a mirror or a turn of the normals `Out`
+/// still adds outside, and in a bore, which is outside too, so the bore gets narrower. A closed sheet
+/// with one shell round both sides of its faces records no inside, and its up side is its faces'.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Thicken {
-    /// The solid on the natural normal's side of the sheet, this thick.
+    /// The solid on the natural normal's side of the sheet, this thick; outside a sheet that records
+    /// its inside.
     Out(Length),
-    /// The solid on the other side, this thick.
+    /// The solid on the other side, this thick; inside a sheet that records its inside.
     In(Length),
     /// The solid on the side of the sheet that `point` is on (read at the sheet's point
     /// nearest it), this thick. The side is named by a place, not by the surface's natural
     /// normal, so the result moves with the sheet: a mirror turns the natural normal to the
     /// image of the old back side (a sheet records no side of its own), but the image of
-    /// `point` is on the image of the side.
+    /// `point` is on the image of the side. For a sheet that records its inside the side is the space
+    /// `point` is in, inside or outside, wherever the sheet's nearest point to it is.
     Toward {
-        /// A point off the sheet's plane, by more than the resolution.
+        /// A point off the sheet's plane, by more than the resolution; for a sheet that records its
+        /// inside, off its faces.
         point: Point3,
         /// The thickness.
         thickness: Length,
     },
-    /// The solid on both sides: `out` along the natural normal, `inside` against it.
+    /// The solid on both sides: `out` along the natural normal, `inside` against it; `out` outside
+    /// and `inside` inside a sheet that records its inside.
     Both {
-        /// The part along the natural normal.
+        /// The part along the natural normal, or outside.
         out: Length,
-        /// The part against it.
+        /// The part against it, or inside.
         inside: Length,
     },
 }
@@ -212,7 +229,10 @@ enum Moved {
 /// [`Join::Round`] is refused.
 ///
 /// The work in the report is one unit per record written (the sheet's own records, moved
-/// back for [`Thicken::Both`], are not counted).
+/// back for [`Thicken::Both`], are not counted). For a sheet with an edge of three or more faces it
+/// is that of its parts and of their unions, with the units reading the sheet and taking it apart
+/// were charged; for a sheet that records its inside, all that its shell, offsets and differences
+/// took, and the reads between them.
 ///
 /// # Errors
 ///
@@ -255,10 +275,25 @@ pub fn thicken(
     // noted their own.
     let mut budget = cx.budget();
     let mut nested = 0;
-    let made = metered_thicken(sheet_body, how, &mut budget, &mut nested, cx);
+    let mut made = metered_thicken(sheet_body, how, &mut budget, &mut nested, cx);
+    // Three or more faces on an edge, found by the walk every sheet takes ([`one_way`]): the
+    // sheet is thickened part by part and joined.
+    if let Err(e) = &made
+        && many_faced(sheet_body, e)
+    {
+        made = crate::shared_edge::thickened(sheet_body, how, join, &mut budget, &mut nested, cx);
+    }
     cx.scratch
         .note_charged(budget.used().saturating_sub(nested));
     made
+}
+
+/// Whether `e` is the refusal of a sheet for an edge three or more of its faces meet in.
+fn many_faced(body: &Brep, e: &OffsetError) -> bool {
+    let OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Edge { edge })) = e else {
+        return false;
+    };
+    (body.edge(*edge)).is_some_and(|e| crate::shared_edge::shared(&e))
 }
 
 /// [`thicken`] of a sheet whose arguments passed, on the operation's `budget`; `nested`
@@ -286,24 +321,39 @@ fn metered_thicken(
         None
     };
     let sheet_body = read_as.as_ref().unwrap_or(sheet_body);
+    // A closed sheet that says what it encloses is the shell of that solid, with the shell's own
+    // refusals, its room's among them.
+    if let Some(region) = closed::enclosed_region(sheet_body, budget, cx.stop)? {
+        return closed::thicken_closed(sheet_body, region, how, (budget, nested), cx);
+    }
     let made = thickened(sheet_body, how, budget, nested, cx);
     // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s
     // `bare_room`, `NoRoom`); here the room is read only on the refusal path, so no thicken
     // that builds pays for it. Argument refusals, a round join, a defect, and running out
-    // keep their own names.
+    // keep their own names, and so does a sheet that is not one piece facing one way: it has no
+    // one inside to read the room of.
     match made {
         Err(e)
-            if !matches!(
-                e,
-                OffsetError::Thickness { .. }
-                    | OffsetError::OtherDocument
-                    | OffsetError::NotSheet
-                    | OffsetError::SideOnPlane { .. }
-                    | OffsetError::Unsupported(OffsetUnsupported::Join { .. })
-            ) && !matches!(
-                e.kind(),
-                ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
-            ) =>
+            if !many_faced(sheet_body, &e)
+                && !matches!(
+                    e,
+                    OffsetError::Thickness { .. }
+                        | OffsetError::OtherDocument
+                        | OffsetError::NotSheet
+                        | OffsetError::SideOnPlane { .. }
+                        | OffsetError::Unsupported(
+                            OffsetUnsupported::Join { .. }
+                                | OffsetUnsupported::Sheet(
+                                    SheetWhy::Pieces { .. }
+                                        | SheetWhy::FacingApart { .. }
+                                        | SheetWhy::NotOrientable { .. }
+                                )
+                        )
+                )
+                && !matches!(
+                    e.kind(),
+                    ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
+                ) =>
         {
             match no_room(sheet_body, how, budget, cx)? {
                 Some(no_room) => Err(no_room),
@@ -612,11 +662,8 @@ fn thickened(
     // each of the sheet's. Grown both ways with a face collapsing on the low side only (a
     // bend thickened both ways, its axis's side by its radius or more, row `PF5777`), the
     // high layer is the one kept and the low one is mated across the collapse. This is scx's
-    // choice: the pin's symmetric thicken (`solidcore_ops::offset::thicken`) takes a fixed
-    // signed half step back and shells across, which loses the bend at the other sign
-    // (docs/12 `symmetric-thicken-past-a-bend-loses-the-bend`); scx keeps whichever layer
-    // keeps every face, at either sign and unequal distances. A collapse on both sides
-    // stays the refusal.
+    // choice: scx keeps whichever layer keeps every face, at either sign and unequal
+    // distances. A collapse on both sides stays the refusal.
     let (kept, new) = if kept != 0.0
         && !kept_layer.collapse.faces.is_empty()
         && new_layer.collapse.faces.is_empty()
@@ -770,6 +817,39 @@ fn same_dir(a: Vec3, b: Vec3) -> bool {
     (a - b).length() <= SAME
 }
 
+/// The one point of `crease` where every one of `joints` crosses it, all within `zone`: the
+/// crossings along the crease, and each joint's distance there. Joints that leave the crease at
+/// small slants pass close to one another's crossing while the crossings lie far apart, so that
+/// distance alone does not tell. The middle of the crossings, whichever joint is given first.
+///
+/// `None` where they do not agree, there is no joint, or a joint runs so nearly along the crease
+/// that the rounding of its stored place moves its crossing by more than `zone`.
+fn crossing(crease: &Line, joints: &[Line], zone: f64) -> Option<Point3> {
+    let (at, d) = (crease.origin(), crease.direction());
+    let off = |w: Vec3, d: Vec3| w - d * (w.dot(d) / d.dot(d));
+    let far = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let mut span: Option<[f64; 2]> = None;
+    for joint in joints {
+        let j = joint.direction();
+        let across = off(d, j);
+        let sine = across.length() / d.length();
+        if sine <= SAME {
+            return None;
+        }
+        // the crease's point nearest the joint's line
+        let t = off(joint.origin() - at, j).dot(across) / across.dot(across);
+        let p = at + d * t;
+        let size = far(at).max(far(joint.origin())).max(far(p));
+        let rounding = scx_num::tol::rounding_of_copies(size).mm();
+        if off(p - joint.origin(), j).length() > zone || rounding > zone * sine {
+            return None;
+        }
+        span = Some(span.map_or([t, t], |[lo, hi]| [lo.min(t), hi.max(t)]));
+    }
+    let [lo, hi] = span?;
+    ((hi - lo) * d.length() <= zone).then(|| at + d * (lo + (hi - lo) / 2.0))
+}
+
 /// How an edge of the sheet is thickened.
 #[derive(Debug, Clone, Copy)]
 enum Kind {
@@ -885,6 +965,8 @@ struct Read {
     /// first of the faces it is joined to so, through one or several: those take one offset
     /// ([`shared_offsets`]).
     shared: BTreeMap<FaceId, FaceId>,
+    /// Where each edge and corner lies on its faces.
+    first: FirstUses,
 }
 
 /// One layer of the solid: the sheet's records moved to a height along the up side.
@@ -1216,18 +1298,20 @@ fn deferred_fit(made: &crate::surface::SurfaceOffset) -> Option<LayerFit> {
 /// Whether the two faces of every edge of a sheet of revolution have one normal at its middle: along
 /// an edge about the axis, or on a ruling, that is all of it.
 fn smooth_joins(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    let first = first_uses(body, budget, stop)?;
     for e in body.edges() {
         let fins: Vec<Fin> = e.fins().collect();
-        let (EdgeShape::Curve { curve, interval }, [a, b]) = (e.shape(), fins.as_slice()) else {
+        let (EdgeShape::Curve { interval, .. }, [a, b]) = (e.shape(), fins.as_slice()) else {
             continue;
         };
         if a.face == b.face {
             continue;
         }
-        let mid = curve.point(interval.min() + 0.5 * interval.length());
+        let mid = interval.min() + 0.5 * interval.length();
         let mut up = |f: FaceId| {
-            let s = body.face(f).ok_or_else(defect)?.surface();
-            normal_at(s, mid, budget, stop)
+            let face = body.face(f).ok_or_else(defect)?;
+            normal_along(&first, face, e, mid, zone, budget, stop)
         };
         if !same_dir(up(a.face)?, up(b.face)?) {
             return Ok(false);
@@ -1250,7 +1334,37 @@ fn normal_at(
     stop: &Stop,
 ) -> Result<Vec3, OffsetError> {
     let foot = foot_on(s, p, budget, stop)?.ok_or_else(defect)?;
-    s.normal(foot.at, [Approach::Above; 2])
+    natural_normal(s, foot.at)
+}
+
+/// The natural normal of `face` at `p`, a point of its edge or corner whose place on it is `uv`
+/// and whose accuracy is `acc`: at the foot on that part of the surface. Two normals are held
+/// alike to [`SAME`], which a pcurve's own place does not give. Where the foot is not proved on that
+/// part the sheet is refused by `why`: another part may face the other way.
+fn normal_by(
+    face: scx_brep::Face<'_>,
+    (p, uv): (Point3, Point2),
+    acc: Option<Accuracy>,
+    (zone, why): (f64, SheetWhy),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec3, OffsetError> {
+    let s = face.surface();
+    let tol = Length::from_mm(zone.max(acc.map_or(0.0, |a| a.length().mm())));
+    let at = s
+        .foot_by(p, (uv, tol), budget, stop)
+        .map_err(|e| match e {
+            SurfaceError::Stopped => OffsetError::Stopped,
+            SurfaceError::Exhausted(_) => OffsetError::Exhausted,
+            _ => defect(),
+        })?
+        .ok_or_else(|| sheet(why))?;
+    natural_normal(s, at)
+}
+
+/// The natural normal of `s` at `uv`.
+fn natural_normal(s: &Surface, uv: Point2) -> Result<Vec3, OffsetError> {
+    s.normal(uv, [Approach::Above; 2])
         .map(scx_num::vector3d::UnitVec3::as_vec)
         .ok_or_else(defect)
 }
@@ -1285,30 +1399,48 @@ fn poles_round(v: scx_brep::Vertex<'_>) -> Result<Vec<(FaceId, Vec3)>, OffsetErr
     Ok(out)
 }
 
-/// The normal of `s` along `curve` at its parameter `t`: at a cone's tip, where the surface has
-/// none, that of the ruling `curve` runs along.
+/// Where the edges and corners of every face of `body` lie on it, charged a unit for each use.
+fn first_uses(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<FirstUses, OffsetError> {
+    let mut first = FirstUses::default();
+    for face in body.faces() {
+        first.read(face, || {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            budget.charge(1).map_err(|_| OffsetError::Exhausted)
+        })?;
+    }
+    Ok(first)
+}
+
+/// The normal of `face` along its edge `e` at the parameter `t`, by the edge's own place on it
+/// (`first`): at a cone's tip, where the surface has none, that of the ruling the edge runs along.
 fn normal_along(
-    s: &Surface,
-    curve: &Curve,
-    interval: Extent1d,
+    first: &FirstUses,
+    face: scx_brep::Face<'_>,
+    e: scx_brep::Edge<'_>,
     t: f64,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec3, OffsetError> {
-    let p = curve.point(t);
-    let p = if matches!(curve, Curve::Line(_)) && thick_tip::at_tip(s, p, zone) {
-        curve.point(interval.min() + interval.length() / 2.0)
-    } else {
-        p
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Err(defect());
     };
-    normal_at(s, p, budget, stop)
+    let s = face.surface();
+    let t = if matches!(curve, Curve::Line(_)) && thick_tip::at_tip(s, curve.point(t), zone) {
+        interval.min() + interval.length() / 2.0
+    } else {
+        t
+    };
+    let uv = first.uv_on_edge(face, e.id(), t).ok_or_else(defect)?;
+    let acc = e.accuracy().map(|r| r.acc);
+    let why = (zone, SheetWhy::Edge { edge: e.id() });
+    normal_by(face, (curve.point(t), uv), acc, why, budget, stop)
 }
 
 /// Reads [`Tip::sides`]: every other edge at the tip `v` leaves along the first or the last
 /// ruling's normal, on each of its faces.
 fn tip_sides(
-    body: &Brep,
+    (body, first): (&Brep, &FirstUses),
     v: scx_brep::Vertex<'_>,
     tip: &mut Tip,
     budget: &mut Budget,
@@ -1317,7 +1449,7 @@ fn tip_sides(
     let fail = || sheet(SheetWhy::Corner { vertex: v.id() });
     let zone = body.resolution().zone().mm();
     for e in v.edges().filter(|e| e.id() != tip.edge) {
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
             return Err(fail());
         };
         let [a, b] = e.ends();
@@ -1328,8 +1460,8 @@ fn tip_sides(
         };
         let mut side = None;
         for fin in e.fins() {
-            let s = body.face(fin.face).ok_or_else(defect)?.surface();
-            let n = normal_along(s, curve, *interval, t, zone, budget, stop)?;
+            let face = body.face(fin.face).ok_or_else(defect)?;
+            let n = normal_along(first, face, e, t, zone, budget, stop)?;
             let of = tip
                 .ups
                 .iter()
@@ -1522,6 +1654,7 @@ impl Read {
             && body
                 .faces()
                 .all(|f| matches!(f.surface(), Surface::Plane(_)));
+        let first = first_uses(body, budget, stop)?;
         let splines = spline_groups(body);
         let one_surface = matches!(splines.as_slice(), [g] if g.len() == faces.len());
         // The up direction at every vertex, on each face round it.
@@ -1542,7 +1675,10 @@ impl Read {
                         continue;
                     }
                     let face = body.face(fin.face).ok_or_else(defect)?;
-                    let n = match normal_at(face.surface(), v.point(), budget, stop) {
+                    let at = first.uv_at_corner(face, v.id()).ok_or_else(defect)?;
+                    let acc = v.accuracy().map(|r| r.acc);
+                    let why = (zone, SheetWhy::Corner { vertex: v.id() });
+                    let n = match normal_by(face, (v.point(), at), acc, why, budget, stop) {
                         // a surface of another kind drawn to a point (a cone's net) has none there
                         Err(OffsetError::Defect(OffsetDefect::Geometry))
                             if fin_collapsed(v, fin.face) =>
@@ -1556,7 +1692,7 @@ impl Read {
             }
             ups.insert(v.id(), round);
             if let Some(mut tip) = tip {
-                tip_sides(body, v, &mut tip, budget, stop)?;
+                tip_sides((body, &first), v, &mut tip, budget, stop)?;
                 // Both layers moved, one of them folds there.
                 if low < 0.0 && high > 0.0 {
                     return Err(sheet(SheetWhy::Corner { vertex: v.id() }));
@@ -1613,17 +1749,10 @@ impl Read {
                                 let limit = end
                                     .filter(|&v| poles.contains(&(v, f.id())))
                                     .and_then(|v| ups.get(&v)?.iter().find(|u| u.0 == f.id()));
-                                match limit {
-                                    Some(&(_, up)) => Ok(up),
-                                    None => normal_along(
-                                        f.surface(),
-                                        curve,
-                                        *interval,
-                                        t,
-                                        zone,
-                                        budget,
-                                        stop,
-                                    ),
+                                if let Some(&(_, up)) = limit {
+                                    Ok(up)
+                                } else {
+                                    normal_along(&first, f, e, t, zone, budget, stop)
                                 }
                             };
                             let (na, nb) = (at_face(fa)?, at_face(fb)?);
@@ -1751,6 +1880,7 @@ impl Read {
             parted,
             reach,
             shared: shared_offsets(&parting_uv),
+            first,
         };
         read.chains(body, budget, stop)?;
         Ok(read)
@@ -2179,13 +2309,17 @@ impl Read {
         let Some(Kind::Rim(f)) = self.kinds.get(&rim.edge).copied() else {
             return Err(defect());
         };
-        let surface = body.face(f).ok_or_else(defect)?.surface().clone();
+        let face = body.face(f).ok_or_else(defect)?;
+        let surface = face.surface().clone();
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(defect());
         };
+        // The face's up side at the rim's parameter `t`.
+        let zone = body.resolution().zone().mm();
+        let up_at =
+            |t: f64, budget: &mut Budget| normal_along(&self.first, face, e, t, zone, budget, stop);
         let fail = || sheet(SheetWhy::Wall { edge: rim.edge });
         let sign = rim.travel.sign();
-        let zone = body.resolution().zone().mm();
         // Four samples along the edge (the last is the first again on a closed one).
         let ts: [f64; 4] = core::array::from_fn(|k| {
             interval.min() + interval.length() * f64::from(u8::try_from(k).unwrap_or(0)) / 3.0
@@ -2224,7 +2358,7 @@ impl Read {
             }
         } else {
             for (u, &t) in ups.iter_mut().zip(&ts) {
-                *u = normal_along(&surface, curve, *interval, t, zone, budget, stop)?;
+                *u = up_at(t, budget)?;
             }
         }
         match curve {
@@ -2262,7 +2396,7 @@ impl Read {
                 }
                 let mid_t = interval.min() + interval.length() / 2.0;
                 let mid = curve.point(mid_t);
-                let mid_up = normal_at(&surface, mid, budget, stop)?;
+                let mid_up = up_at(mid_t, budget)?;
                 let mid_along = turn.cross((mid - o) * (1.0 / r)) * sign;
                 let outward = mid_along.cross(mid_up);
                 let x = from - o;
@@ -2730,7 +2864,8 @@ impl Read {
                     }
                 }
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval }) => {
-                    let surface = body.face(f).ok_or_else(defect)?.surface();
+                    let face = body.face(f).ok_or_else(defect)?;
+                    let surface = face.surface();
                     let start = curve.point(interval.min());
                     // The up side at the curve's own start, not at its vertex: an edge curve
                     // held within its accuracy of the vertex (a traced rim) starts off it, and
@@ -2738,15 +2873,7 @@ impl Read {
                     // take the start to (row `PF5015`, a spot mark cut by a column).
                     // the face's up side, read at the start
                     // (a cone's tip has one along each ruling)
-                    let n = normal_along(
-                        surface,
-                        curve,
-                        *interval,
-                        interval.min(),
-                        zone,
-                        budget,
-                        stop,
-                    )?;
+                    let n = normal_along(&self.first, face, e, interval.min(), zone, budget, stop)?;
                     let up = match self.tips.get(&a) {
                         Some(_) => n,
                         None => self.up(a, f)?,
@@ -3052,27 +3179,59 @@ impl Read {
             return Err(fail());
         };
         let round = self.ups.get(&v).ok_or_else(defect)?;
-        let target = match self.walls_at.get(&v) {
+        let first = match self.walls_at.get(&v) {
             Some(w) => Some(w),
             None => round
                 .iter()
                 .find(|(k, _)| *k != f && *k != g)
                 .and_then(|(k, _)| faces.get(k)),
         };
-        // A closed crease met only by smooth edges (a seam of each face beside it, as round
-        // a hexagonal ring's crease circles, row `PF2720`): no wall or third face ends it, so
-        // the vertex's offset is where a smooth edge's image (a line on its face's offset)
-        // crosses the crease's image, in closed form.
-        let p = if let Some(target) = target {
+        // Where the crease's image crosses `target`, if that is on every face's offset round `v`.
+        let mut on_target = |target: &Surface| -> Result<Option<Point3>, OffsetError> {
             let Surface::Plane(pl) = target else {
-                return Err(fail());
+                return Ok(None);
             };
-            on_plane(curve, pl, vertex.point(), body.resolution(), budget, stop)?
-                .ok_or_else(fail)?
-        } else {
-            self.seam_on_crease(body, v, curve, edges)
-                .ok_or_else(fail)?
+            let near = vertex.point();
+            let Some(p) = on_plane(curve, pl, near, body.resolution(), budget, stop)? else {
+                return Ok(None);
+            };
+            for (k, _) in round {
+                let s = faces.get(k).ok_or_else(defect)?;
+                if !on(s, p, zone, budget, stop)? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(p))
         };
+        if let Some(first) = first {
+            if let Some(p) = on_target(first)? {
+                return Ok(p);
+            }
+            // A plane that runs on from `f` or `g` holds a straight crease's image: it ends
+            // nothing. Another face round the vertex may, or the joints there.
+            if self.walls_at.contains_key(&v) || !matches!(curve, Curve::Line(_)) {
+                return Err(fail());
+            }
+            let up_on = |k: FaceId| round.iter().find(|(o, _)| *o == k).map(|&(_, up)| up);
+            let ups = [up_on(f), up_on(g)];
+            let ends = |&&(k, up): &&(FaceId, Vec3)| {
+                let holds = matches!(faces.get(&k), Some(Surface::Plane(_)))
+                    && ups.iter().flatten().any(|&u| same_dir(u, up));
+                k != f && k != g && !holds
+            };
+            if let Some(next) = round.iter().find(ends).and_then(|(k, _)| faces.get(k)) {
+                return on_target(next)?.ok_or_else(fail);
+            }
+        }
+        // A closed crease met only by smooth edges (a seam of each face beside it, as round
+        // a hexagonal ring's crease circles, row `PF2720`), or a straight one that runs on through
+        // the joint of two flat halves: no wall or third face ends it, so the vertex's offset is
+        // where a smooth edge's image (a line on its face's offset) crosses the crease's image, in
+        // closed form.
+        let p = self
+            .seam_on_crease(body, v, curve, edges)
+            .or_else(|| self.joint_on_crease(body, v, curve, edges, zone))
+            .ok_or_else(fail)?;
         for (k, _) in round {
             let s = faces.get(k).ok_or_else(defect)?;
             if !on(s, p, zone, budget, stop)? {
@@ -3272,6 +3431,36 @@ impl Read {
         Ok(true)
     }
 
+    /// Where a straight crease runs on through `v`, at the joint of two faces that are one plane
+    /// (a floor in two halves with a wall along its end, row `PF7243`): where the images of the
+    /// smooth edges at `v`, all lines, cross its image `crease` ([`crossing`]). `None` where one of
+    /// them is no line.
+    fn joint_on_crease(
+        &self,
+        body: &Brep,
+        v: VertexId,
+        crease: &Curve,
+        edges: &BTreeMap<EdgeId, EdgeShape>,
+        zone: f64,
+    ) -> Option<Point3> {
+        let Curve::Line(crease) = crease else {
+            return None;
+        };
+        let joints = body
+            .vertex(v)?
+            .edges()
+            .filter(|e| matches!(self.kinds.get(&e.id()), Some(Kind::Smooth(_))))
+            .map(|e| match edges.get(&e.id()) {
+                Some(EdgeShape::Curve {
+                    curve: Curve::Line(joint),
+                    ..
+                }) => Some(*joint),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        crossing(crease, &joints, zone)
+    }
+
     /// Where the image of a smooth edge at `v` (a line on its face's offset) crosses the
     /// image `crease` of the closed crease there, a circle or an ellipse: the conic's point on
     /// the plane through the line and the conic's centre (a line meeting a conic lies in
@@ -3344,13 +3533,17 @@ impl Read {
 /// such edge), not turned to agree: a stitched sheet already faces one way (the stitch turns
 /// its faces, row `PF3566`), and a sheet given with a face turned on purpose keeps it. A seam
 /// whose two fins on one face run one way is [`SheetWhy::NotOrientable`]; faces not joined
-/// across their edges are [`SheetWhy::Pieces`].
+/// across their edges are [`SheetWhy::Pieces`]. An edge of three or more faces has no one way:
+/// [`SheetWhy::Edge`], on which [`thicken`] takes the sheet part by part.
 fn one_way(body: &Brep, faces: &[FaceId]) -> Result<(), OffsetError> {
     let twins = |e: &scx_brep::Edge<'_>| match e.fins().collect::<Vec<Fin>>().as_slice() {
         [a, b] => Some((*a, *b)),
         _ => None,
     };
     for e in body.edges() {
+        if crate::shared_edge::shared(&e) {
+            return Err(sheet(SheetWhy::Edge { edge: e.id() }));
+        }
         if let Some((a, b)) = twins(&e)
             && a.face != b.face
             && a.sense == b.sense
@@ -4328,8 +4521,7 @@ fn build(
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
     let pcurve = |e| OffsetError::Defect(OffsetDefect::Pcurve(e));
     let [kept, new] = layers;
-    let first = body.faces().next().ok_or_else(defect)?;
-    let outside = first.record().sides[0];
+    let outside = body.faces().next().ok_or_else(defect)?.record().sides[0];
     let region: RegionId = draft.add_region(true).map_err(table)?;
     let solid: ShellId = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
     let mut work: u64 = 2;
@@ -4338,9 +4530,10 @@ fn build(
     let closed = read.chains.is_empty();
     let (material, cavity) = if closed {
         let material = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
+        work += 1;
         let void = draft.add_region(false).map_err(table)?;
         let cavity = draft.add_shell(ShellRecord::new(void)).map_err(table)?;
-        work += 3;
+        work += 2;
         (material, cavity)
     } else {
         (solid, outside)
@@ -4817,6 +5010,115 @@ mod tests {
     use super::*;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// A flat sheet: a face of `n` sides and `n` faces round it, one across each side.
+    fn ringed(n: usize) -> Brep {
+        let at = |r: f64, k: usize| {
+            let a = core::f64::consts::TAU * (k % n) as f64 / n as f64;
+            Point2::new(r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a))
+        };
+        let doc = scx_brep::Document::default();
+        let piece = |corners: Vec<Point2>| {
+            let next = corners.iter().cycle().skip(1);
+            let sides = corners.iter().zip(next);
+            let sides = sides.map(|(a, b)| scx_planar::Segment::line(*a, *b));
+            let region = scx_planar::Region::new(sides.collect(), vec![], doc.resolution());
+            let mut cx = scx_brep::op::PlainCx::new();
+            scx_make::sheet(&[region.unwrap()], &Frame::WORLD, &mut cx.cx(&doc))
+                .unwrap()
+                .body
+        };
+        let mut parts = vec![piece((0..n).map(|k| at(1.0, k)).collect())];
+        parts.extend(
+            (0..n).map(|k| piece(vec![at(1.0, k), at(2.0, k), at(2.0, k + 1), at(1.0, k + 1)])),
+        );
+        let parts: Vec<&Brep> = parts.iter().collect();
+        let mut cx = scx_brep::op::PlainCx::new();
+        scx_stitch::stitch(&parts, scx_stitch::Want::Sheets, &mut cx.cx(&doc))
+            .unwrap()
+            .done
+            .body
+    }
+
+    /// Two joints 0.001 mm apart along the crease, each within 1.1e-6 mm of the other's crossing
+    /// (review 1379S), are no one place, whichever is given first; two that cross in one are.
+    #[test]
+    fn joints_that_cross_a_crease_apart_give_no_corner() {
+        let line = |at: [f64; 3], d: [f64; 3]| {
+            let [x, y, z] = at;
+            let [a, b, c] = d;
+            Line::new(Point3::new(x, y, z), Vec3::new(a, b, c)).unwrap()
+        };
+        let crease = line([0.0, 1.0, 1.0], [1.0, 0.0, 0.0]);
+        let zone = 1e-5;
+        let on_floor = line([0.0, 0.0, 1.0], [1000.0, 1.0, 0.0]);
+        let apart = line([0.0, 1.0, 0.0], [1000.001, 0.0, 1.0]);
+        let same = line([0.0, 1.0, 0.0], [1000.0, 0.0, 1.0]);
+        // 2e-6 apart: one place, between the two
+        let near = line([0.0, 1.0, 0.0], [1_000.000_002, 0.0, 1.0]);
+        for turn in [false, true] {
+            let at =
+                |a: Line, b: Line| crossing(&crease, &if turn { [b, a] } else { [a, b] }, zone);
+            assert_eq!(at(on_floor, apart), None);
+            for (other, x) in [(same, 1000.0), (near, 1_000.000_001)] {
+                let p = at(on_floor, other).unwrap();
+                assert!((p - Point3::new(x, 1.0, 1.0)).length() < 1e-9, "{p:?}");
+            }
+        }
+        // each alone crosses, and one beside the crease or along it does not
+        assert!(crossing(&crease, &[apart], zone).is_some());
+        let beside = line([0.0, 0.0, 1.0001], [1000.0, 1.0, 0.0]);
+        assert_eq!(crossing(&crease, &[beside], zone), None);
+        assert_eq!(crossing(&crease, &[crease], zone), None);
+        // so slight a slant that the stored place of the joint does not tell where
+        let slight = line([0.0, 1.0 - 1e-4, 1.0], [1000.0, 2e-5, 0.0]);
+        assert_eq!(crossing(&crease, &[slight], zone), None);
+        assert_eq!(crossing(&crease, &[], zone), None);
+    }
+
+    /// Where the edges of a sheet lie on its faces is found in one walk of each face, however many
+    /// edges ask: `n` joins on one face cost a unit for each use of the sheet, not the square of
+    /// them, and the walk ends at the budget and at a stop (review 1344F).
+    #[test]
+    fn a_face_of_many_joins_is_walked_once() {
+        let mut each = Vec::new();
+        for n in [12_usize, 48] {
+            let sheet = ringed(n);
+            let uses = sheet.faces().flat_map(scx_brep::Face::uses).count();
+            assert_eq!((sheet.faces().count(), uses), (n + 1, 5 * n));
+            let read = |budget: &mut Budget, stop: &Stop| smooth_joins(&sheet, budget, stop);
+            let mut budget = Budget::unlimited();
+            assert_eq!(read(&mut budget, &Stop::new()), Ok(true));
+            assert_eq!(budget.used(), uses as u64);
+            assert_eq!(
+                read(&mut Budget::new(budget.used() - 1), &Stop::new()),
+                Err(OffsetError::Exhausted)
+            );
+            let stop = Stop::new();
+            stop.set();
+            let mut none = Budget::unlimited();
+            assert_eq!(read(&mut none, &stop), Err(OffsetError::Stopped));
+            assert_eq!(none.used(), 0);
+
+            let how = Thicken::Out(Length::from_mm(0.25));
+            let whole = |budget: &mut Budget, stop: &Stop| {
+                Read::of(&sheet, how, Proofs::Prove, budget, stop).map(|r| r.kinds.len())
+            };
+            let mut budget = Budget::unlimited();
+            assert_eq!(whole(&mut budget, &Stop::new()), Ok(3 * n));
+            each.push((budget.used(), n as u64));
+            assert_eq!(
+                whole(&mut Budget::unlimited(), &stop),
+                Err(OffsetError::Stopped)
+            );
+            assert_eq!(
+                whole(&mut Budget::new(uses as u64 - 1), &Stop::new()),
+                Err(OffsetError::Exhausted)
+            );
+        }
+        // four times the joins, four times the work
+        assert_eq!(each[0].0 * each[1].1, each[1].0 * each[0].1);
+    }
 
     /// A point on a spline sheet: a budget that runs out, or a stop, before its foot is found
     /// is the answer, not that the point is off the sheet.

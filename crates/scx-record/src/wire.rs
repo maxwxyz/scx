@@ -267,6 +267,9 @@ pub trait Sink {
     fn f64(&mut self, v: f64) -> Result<(), WriteError>;
     /// Write an enum's tag.
     fn tag<T: Tag>(&mut self, t: T);
+    /// How many surfaces the next field lies inside, kept by [`Surface`](scx_surface::Surface)'s
+    /// record alone; 0 in a new sink.
+    fn depth(&mut self) -> &mut u32;
     /// Start the next field on a new line. Layout only: binary writes nothing, and the
     /// reader states the same breaks with [`Source::line`].
     fn line(&mut self);
@@ -391,6 +394,9 @@ pub trait Source {
     fn f64(&mut self) -> Result<f64, ReadError>;
     /// Read an enum's tag, refusing one that names no variant.
     fn tag<T: Tag>(&mut self) -> Result<T, ReadError>;
+    /// How many surfaces the next field lies inside, kept by [`Surface`](scx_surface::Surface)'s
+    /// record alone; 0 in a new source.
+    fn depth(&mut self) -> &mut u32;
     /// The next field starts on a new line, as the writer's [`Sink::line`].
     fn line(&mut self);
     /// The record is over: refuse anything after it ([`ReadCause::Trailing`]).
@@ -413,6 +419,19 @@ pub trait Source {
     /// Read a flag.
     fn bool(&mut self) -> Result<bool, ReadError> {
         self.tag()
+    }
+
+    /// Read an `f64` that says nothing: a field the value has no number for (one left out, or
+    /// one its kind does not have), which the writer writes as `+0.0`. Anything else there is
+    /// not the writer's ([`ReadCause::NonCanonical`] of `record`), so that the value has one
+    /// spelling.
+    fn unused_f64(&mut self, record: &'static str) -> Result<(), ReadError> {
+        let at = self.at();
+        if self.f64()?.to_bits() == 0 {
+            Ok(())
+        } else {
+            Err(ReadError::new(at, ReadCause::NonCanonical { record }))
+        }
     }
 
     /// Read a count of entries that each take at least one byte: refused as

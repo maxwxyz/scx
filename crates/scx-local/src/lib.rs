@@ -39,7 +39,8 @@
 //! - [`move_face_cvs`] and [`move_face_net`] (PT22): an untrimmed NURBS face's control
 //!   points moved, its net neighbours' seams kept shut and its planar neighbours following,
 //!   exactly; [`face_net`] and [`tied_points`] read the nets and their ties;
-//!   [`face_net_check`] finds a net's near points, uneven creases and removable knots.
+//!   [`face_net_check`] finds a net's near points, uneven creases and removable knots;
+//!   [`convert_faces`] puts faces on NURBS surfaces, each on its own net where it has one.
 //!
 //! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft), does not run the
 //! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
@@ -80,6 +81,7 @@ mod remove;
 mod replace;
 pub mod ring;
 mod roof;
+pub mod room;
 mod runs_on;
 mod seams;
 mod subdivide;
@@ -90,29 +92,30 @@ mod web_tip;
 mod wedge;
 
 pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
-pub use crevice::split_lobes;
+pub use crevice::{Halted, part_loops, split_lobes};
 pub use crossing::{
     Cavity, Resolved, cut_past_opening, resolve_crossing_loops,
     resolve_plane_loops_crossing_themselves,
 };
 pub use cut_open::without_cut_open;
 pub use cvs::{
-    EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited, FaceEdited, FaceNet,
-    FacePoint, FaceRebuild, NetMoved, NetRefusal, NetShape, NetUnsupported, REBUILD_MAX_SAMPLES,
-    Rebuilt, SurfaceNet, TiedEdge, edit_faces, face_net, field_face, field_of_moves, move_face_cvs,
-    move_face_net, rebuild_face, surface_net, tied_points,
+    Converted, EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited,
+    FaceConverted, FaceEdited, FaceNet, FacePoint, FaceRebuild, NetMoved, NetRefusal, NetShape,
+    NetUnsupported, NurbsForm, REBUILD_MAX_SAMPLES, Rebuilt, SurfaceNet, TiedEdge, convert_faces,
+    edit_faces, face_net, field_face, field_of_moves, move_face_cvs, move_face_net, rebuild_face,
+    surface_net, tied_points,
 };
 pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{
     ChordEnds, DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, chord_ends,
     delete_faces, delete_faces_within, delete_picks_alone, delete_picks_and_ends, name_ends_left,
-    stands_in_reach, wall_range,
+    one_band_alone, stands_in_reach, wall_range,
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
     AXIS_ALONG_PULL, CutThrough, DraftPicks, DraftRefusal, DraftUnsupported, Drafted,
     HINGE_CONDITION, MissedWall, PLANE_ACROSS_PULL, PULL_ACROSS_PLANE, THROUGH_POINTS, draft_faces,
-    draft_picks, draft_surfaces, missed_wall,
+    draft_faces_with, draft_picks, draft_surfaces, missed_wall,
 };
 pub use edge_edit::{
     EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
@@ -130,8 +133,9 @@ pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use left_standing::{Goes, say_left_standing};
 pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
-    Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
-    move_faces_alone, move_faces_through, move_faces_unread,
+    AtPlate, Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
+    move_faces_alone, move_faces_through, move_faces_unread, move_faces_with, nets_read,
+    replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use project_trim::{
@@ -146,8 +150,9 @@ pub use replace::{
 };
 pub use runs_on::{Meter, only_a_lip, say_runs_on};
 pub use seams::ball::{ball_in_one, ball_run_on};
+pub use seams::common_ray;
 pub use seams::poles::{poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
-pub use swept::moved_through;
+pub use swept::{moved_through, none_left_behind, walls_turned};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
 pub use web_tip::without_web_tips;

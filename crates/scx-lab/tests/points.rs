@@ -57,20 +57,24 @@ const TWINS_OWED: [&str; 15] = [
 
 /// The published cases written since docs/02 4.1 (rule 5): one NURBS twin for each route the case
 /// takes, not one a point, so each has one at least.
-const TWIN_A_ROUTE: [&str; 15] = [
+const TWIN_A_ROUTE: [&str; 19] = [
     "ball_shell_window",
     "cone_foot_round",
+    "eccentric_seal_groove",
     "edge_of_one_face",
     "foot_over_split_lines",
+    "leaning_side_rounds",
     "pad_corner_rounds",
     "post_in_walls",
     "ramp_foot_edges",
     "ramped_groove_disc",
     "rounds_beside_chamfer",
+    "spline_rail",
     "stacked_splines",
     "tilted_notch",
     "tube_on_leg",
     "tube_window_seam",
+    "twisted_bar",
     "two_bosses_on_plate",
     "waisted_bore_side",
 ];

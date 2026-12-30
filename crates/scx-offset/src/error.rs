@@ -301,6 +301,15 @@ pub enum TopologyCause {
         /// The cylinder's face.
         face: FaceId,
     },
+    /// Two flanks of a thread, moved, leave less than the resolution between them at some radius of the
+    /// thread, or are not shown to leave as much: neighbouring turns of its groove run into each other,
+    /// or the groove closes (row `PF11388`). Past each other at every radius, the flanks' edges lie
+    /// on helices that close up a turn further on, and the faces moved one by one would be a sound
+    /// body with a groove that is not there.
+    ThreadFlanksMeet {
+        /// The two flanks.
+        faces: [FaceId; 2],
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
@@ -522,6 +531,9 @@ pub enum BlendWhy {
     /// the blend made again would round past that stretch, onto an edge that was never
     /// picked. Where the cut is made, the blend goes back on its own stretch and ends against
     /// the sharp edge with a flat end wall.
+    ///
+    /// Also where the blend made again passes a narrow stop at its end and takes the sharp edge
+    /// beyond it, `edge` (row `PF10396`).
     RunsOn {
         /// The edge of the offset body the round would run on along.
         edge: EdgeId,
@@ -541,6 +553,10 @@ pub enum BlendWhy {
     /// beside it moves past the round's end (a wall outward at a corner its spline does not run
     /// on past), and the round is not run on there (row `PF9011`).
     Short,
+    /// Made again beside the moved face, the round ends on a flat whose side runs along an edge of
+    /// the face it stands on, and that edge is not cut back: the face would fold back on itself
+    /// there (row `PF10396`).
+    FoldsBack,
     /// The round is cut along its length by a relief or a slot, and beside the moved face it is not
     /// made again: the blend of its edge is refused, or the cut would no longer cut the round as it
     /// does (row `PF9490`).
@@ -637,6 +653,20 @@ pub enum ShellWhy {
         /// The floor that lands.
         face: FaceId,
     },
+    /// A pocket with a thread whose turns run into each other at this wall (row `PF10713`,
+    /// `crate::thread_bands`), where the pocket's filling is not read as that thread: its grown
+    /// groove may not be taken off in bands, and no other way gives it.
+    ThreadTurnsMeet {
+        /// One of the thread's flanks.
+        face: FaceId,
+    },
+    /// A pocket's wall in one plane with the outside of the body beside it (row `PF11361`), such that
+    /// its thickness is not told apart from the cavity over that outside: no prism is made for it, as
+    /// beside a wall that is not square to it, and the pocket grown whole would take out both.
+    WallInCap {
+        /// The pocket's wall.
+        face: FaceId,
+    },
     /// Open faces beside each other are one ball in pieces, each held as a net or a sphere of its own,
     /// and this one could not be put on the sphere of the others (row `PF7670`): opened apart, the
     /// cavity would end on each alone, a sound solid with a wrong volume.
@@ -644,6 +674,43 @@ pub enum ShellWhy {
         /// The piece.
         face: FaceId,
     },
+}
+
+/// Why the walls of three or more faces that meet in one edge are not joined there
+/// ([`SheetWhy::Shared`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SharedWhy {
+    /// No two of the faces run on smoothly into each other through the edge, so none of them is
+    /// the floor the others stand on.
+    NoneRunsOn,
+    /// Which faces run on into each other is not clear: one has more than one possible
+    /// continuation, or the proof leaves a pair open.
+    Unclear,
+    /// Faces that are one part elsewhere come back to the edge: the part would stand on itself.
+    OnItself,
+    /// The wall is not the same on both sides of the sheet, and which side each part grows to is
+    /// not said.
+    SideNotSaid,
+}
+
+impl SharedWhy {
+    /// The cause in words.
+    #[must_use]
+    pub const fn words(&self) -> &'static str {
+        match self {
+            Self::NoneRunsOn => {
+                "three or more faces meet in an edge and no two of them run on through it"
+            }
+            Self::Unclear => {
+                "three or more faces meet in an edge and it is not clear which of them run on through it"
+            }
+            Self::OnItself => "a part of the sheet comes back to an edge it stands on itself",
+            Self::SideNotSaid => {
+                "three or more faces meet in an edge and the wall is not the same on both sides: which side each part grows to must be said"
+            }
+        }
+    }
 }
 
 /// Why a sheet is not thickened or offset ([`OffsetUnsupported::Sheet`]).
@@ -662,12 +729,20 @@ pub enum SheetWhy {
         face: FaceId,
     },
     /// The edge is not a line or a circle, or the face uses it twice ([`crate::offset_sheet`]);
-    /// for [`crate::thicken`], an edge with no faces or more than two, or a rim or smooth
+    /// for [`crate::thicken`], an edge with no faces, or a rim or smooth
     /// edge whose image on the offset is not built: not a line or circle in closed form, nor
     /// on an iso line of a spline face.
     Edge {
         /// The edge.
         edge: EdgeId,
+    },
+    /// Three or more faces meet in the edge and [`crate::thicken`] does not join them there (row
+    /// `PF7243`).
+    Shared {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        why: SharedWhy,
     },
     /// The sheet falls into this many pieces (faces joined through edges): [`crate::thicken`]
     /// builds one piece, whose faces' natural normals give one side.
@@ -764,6 +839,7 @@ impl fmt::Display for OffsetUnsupported {
                 "the open pieces of a ball could not be put on one ball"
             }
             Self::Shell(_) => "this shell is not built yet",
+            Self::Sheet(SheetWhy::Shared { why, .. }) => why.words(),
             Self::Sheet(_) => "this sheet is not built yet",
             Self::Blend {
                 why: BlendWhy::OtherPatch,
@@ -1119,6 +1195,14 @@ impl OffsetError {
     pub(crate) const fn spent(&self) -> bool {
         !matches!(self, Self::FacesUndecided { .. })
             && matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+    }
+
+    /// Whether this says of the input that it is not to be made this way: a named refusal, or a search
+    /// that left faces undecided. Then another construction may be tried. After a stop, a spent budget
+    /// or a defect none may.
+    pub(crate) const fn declines(&self) -> bool {
+        matches!(self, Self::FacesUndecided { .. })
+            || matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
     }
 
     /// The offset's error where a step's error of `kind` is a stop or a spent budget; `None` for a
@@ -1479,6 +1563,7 @@ impl scx_brep::Located for BlendWhy {
             | Self::NoSection
             | Self::Unread
             | Self::Short
+            | Self::FoldsBack
             | Self::Ball => Vec::new(),
         }
     }
@@ -1569,6 +1654,7 @@ impl scx_brep::Located for SheetWhy {
         match self {
             Self::NotPlane { face } | Self::Net { face } => face.loci(),
             Self::Edge { edge }
+            | Self::Shared { edge, .. }
             | Self::NotOrientable { edge }
             | Self::Crease { edge }
             | Self::Wall { edge } => edge.loci(),
@@ -1585,6 +1671,8 @@ impl scx_brep::Located for ShellWhy {
             Self::RimSplits { face }
             | Self::OpeningLost { face }
             | Self::LandedCut { face }
+            | Self::ThreadTurnsMeet { face }
+            | Self::WallInCap { face }
             | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),

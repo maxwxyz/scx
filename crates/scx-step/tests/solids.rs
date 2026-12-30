@@ -16,6 +16,8 @@
 mod copies;
 #[path = "solids/discs.rs"]
 mod discs;
+#[path = "solids/export.rs"]
+mod export;
 #[path = "solids/faults.rs"]
 mod faults;
 #[path = "solids/files.rs"]
@@ -26,6 +28,8 @@ mod half_spaces;
 mod numbers;
 #[path = "solids/operations.rs"]
 mod operations;
+#[path = "solids/points.rs"]
+mod points;
 #[path = "solids/primitives.rs"]
 mod primitives;
 #[path = "solids/source.rs"]
@@ -459,6 +463,12 @@ fn holds_in(kind: &str, row: &Row) {
                 let c = m.centroid().unwrap();
                 for (got, want) in [c.x, c.y, c.z].into_iter().zip(centre) {
                     near(got, want, 100.0 * mm, &format!("{what}: centroid"));
+                }
+                if matches!(
+                    source.solid,
+                    Solid::Extruded { .. } | Solid::Revolved { .. }
+                ) {
+                    swept::writing::never_another_body(&ex, &got, &what);
                 }
                 if !whole {
                     comes_back(&b.body, row.faces, &format!("{what}, written"));

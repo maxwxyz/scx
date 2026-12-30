@@ -53,6 +53,20 @@
 //!   torus within the body's allowance is built as that quadric, and the proved deviation is
 //!   recorded ([`Recognition`], [`Note::Recognized`]); one that is not stays pending.
 //!
+//! - **Local spline surfaces** on faces (AP242 editions 2–4) are read for open,
+//!   continuous patches of degree one, two or three, the same in both axes.
+//!   Exact knot insertion retains double interior knots for quadratics and
+//!   double and triple interior knots for cubics.
+//!   The build expands explicit `LR_B_SPLINE` or `HIERARCHICAL_B_SPLINE`
+//!   terms on the same parameters,
+//!   with positive weights and exact unity of the scaled basis. It reports
+//!   [loss of the local basis](Note::LocalRefinementLost) before recognition.
+//!   The grid is limited to 4096 nodes and 65,536 node-term pairs per face.
+//!   Conversion requires a simple instance used directly by a face. Complex
+//!   instances still count in the unused surface report and the AP242
+//!   edition 1 warning. [Refusals](BuildError::LocalSpline) name the form
+//!   and face. Locally refined curves and volumes remain unread.
+//!
 //! - **The finishing step** ([`assemble`]) is the build's second half with nothing of the file
 //!   in it: shared topology over made geometry, gaps, pcurves, orientation. The build feeds it
 //!   from the file's entities; `scx-cadir` feeds it from its neutral model (86 §9 Q7).
@@ -135,7 +149,8 @@ pub use curves::{
 pub use error::StepError;
 pub use import::{
     Apart, AreaFault, AsSurfaces, Blocked, BuildError, Built, Curveless, DirectrixFault, GeomCause,
-    Import, Note, Recognition, SourceSolid, TreeFault, Unbuilt, Waits,
+    HollowDoubt, Import, LocalSplineFault, Note, Recognition, SourceSolid, TreeFault, Unbuilt,
+    Waits,
 };
 pub use products::{
     BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED,
@@ -150,5 +165,6 @@ pub use shapes::PartShape;
 pub use skeleton::{FacePlan, ShellPlan, ShellRole};
 pub use solids::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
 pub use tessellated::{ImportedMesh, ListedMesh, PlacedMesh};
+pub use turned::Written;
 pub use units::{MissingUnits, Resolved, Uncertainty};
 pub use unused::MAX_UNUSED;

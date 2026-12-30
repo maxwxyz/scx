@@ -8,6 +8,7 @@
 mod centre;
 mod check;
 mod dimensions;
+mod filter;
 mod general;
 mod notes;
 mod records;
@@ -117,6 +118,10 @@ pub(crate) struct Unstated {
 /// The records' entities, and what the part's validation properties left out and owe.
 #[derive(Default)]
 pub(crate) struct Written {
+    /// Construction items written for these records, including centres and affected planes.
+    pub supplemental: usize,
+    /// Semantic records were written, but no dimensioning document could be applied.
+    pub without_standard: bool,
     /// The entity of each record.
     pub records: Vec<(Record, RecordOut)>,
     pub unstated: Vec<Unstated>,
@@ -143,6 +148,8 @@ struct Out<'w, 'a, 'm> {
     checks: Option<&'m Checks>,
     /// Whether the file's edition takes those.
     on_records: bool,
+    /// Whether this edition holds filtration specifications.
+    filters: bool,
     done: Written,
 }
 
@@ -182,6 +189,7 @@ pub(crate) fn write(
         measure,
         checks,
         on_records: checks.is_some_and(|c| c.held),
+        filters: records.filters,
         done: Written::default(),
     };
     for &(k, d) in &records.datums {
@@ -472,6 +480,12 @@ impl Out<'_, '_, '_> {
     /// equivalent to the standard's product or edition (RP 4.1 §4, Figure 1). One the practice
     /// has no text for is left out and said.
     fn context(&mut self, standard: Option<&Standard>) -> R<()> {
+        // WR11 requires a mandatory document on every such context. Keep the records
+        // without claiming a context when there is no document to put on it (#2344).
+        let Some(standard) = standard.filter(|s| !matches!(s, Standard::Other { .. })) else {
+            self.done.without_standard = true;
+            return Ok(());
+        };
         // The part's own context, so that each part's document applies to its part only; the
         // rest is shared with an equal one written before.
         let app = self.shared("APPLICATION_CONTEXT", vec![s(crate::pmi::DIMENSIONING)])?;
@@ -487,10 +501,6 @@ impl Out<'_, '_, '_> {
             "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION",
             vec![r(self.at.pd), r(gdt), r(role)],
         )?;
-        // Another one has no text to write it with ([`super::Omitted::Standard`]).
-        let Some(standard) = standard.filter(|s| !matches!(s, Standard::Other { .. })) else {
-            return Ok(());
-        };
         self.document(standard.product(), standard.edition(), gdt)
     }
 
@@ -762,6 +772,7 @@ impl Out<'_, '_, '_> {
             self.w.add_distinct(Instance::complex(records))?
         };
         self.zone(rec, t, tolerance)?;
+        self.filters(tolerance, &t.filtration)?;
         let references = t
             .datums
             .iter()

@@ -25,7 +25,7 @@ pub enum P21Error {
     Exhausted(Limit),
     /// Valid input this crate does not read: an entity kind the reader has no mapping for.
     Unsupported(Unsupported),
-    /// The caller's [`Progress`](crate::Progress) asked to stop.
+    /// The reader or writer was asked to stop.
     Cancelled,
     /// Reading instance `#id` needed another instance, and reading that one failed: the
     /// error `source` names the inner instance, and a chain of these names the whole path
@@ -135,7 +135,7 @@ impl fmt::Display for OneLine<'_> {
             P21Error::Refused(_) | P21Error::Within { .. } => "STEP input refused",
             P21Error::Unsupported(_) => "STEP input not supported",
             P21Error::Exhausted(_) => "STEP input beyond a limit",
-            P21Error::Cancelled => return f.write_str("STEP reading cancelled"),
+            P21Error::Cancelled => return f.write_str("STEP operation cancelled"),
         };
         write!(f, "{class}: {}", chain(self.0))
     }
@@ -150,7 +150,7 @@ impl fmt::Display for P21Error {
             Self::Refused(r) => r.fmt(f),
             Self::Unsupported(u) => u.fmt(f),
             Self::Exhausted(l) => l.fmt(f),
-            Self::Cancelled => f.write_str("STEP reading cancelled"),
+            Self::Cancelled => f.write_str("STEP operation cancelled"),
             Self::Within { id, .. } => write!(f, "in #{id}"),
         }
     }
@@ -571,6 +571,9 @@ pub enum NoPart42Form {
     AxisInParameterSpace,
     /// A surface curve or a 3D offset curve, in a 2D parameter space.
     SpaceCurveInParameterSpace,
+    /// Associated geometry that was only named when it was read
+    /// ([`Associated::Unread`](crate::part42::geom::Associated::Unread)).
+    UnreadGeometry,
 }
 
 impl NoPart42Form {
@@ -582,6 +585,7 @@ impl NoPart42Form {
             Self::MixedUnitVector => "mixed_unit_vector",
             Self::AxisInParameterSpace => "axis_in_parameter_space",
             Self::SpaceCurveInParameterSpace => "space_curve_in_parameter_space",
+            Self::UnreadGeometry => "unread_geometry",
         }
     }
 }
@@ -601,6 +605,7 @@ impl fmt::Display for NoPart42Form {
             Self::SpaceCurveInParameterSpace => {
                 "a surface curve or 3D offset curve in a parameter space has no ISO 10303-42 form"
             }
+            Self::UnreadGeometry => "geometry that was only named when it was read",
         })
     }
 }
@@ -1059,6 +1064,7 @@ mod tests {
             Unwritable::Geometry(NoPart42Form::MixedUnitVector),
             Unwritable::Geometry(NoPart42Form::AxisInParameterSpace),
             Unwritable::Geometry(NoPart42Form::SpaceCurveInParameterSpace),
+            Unwritable::Geometry(NoPart42Form::UnreadGeometry),
         ];
         let entity = [
             EntityCause::Missing,

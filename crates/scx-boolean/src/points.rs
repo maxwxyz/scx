@@ -85,6 +85,45 @@ pub(crate) struct Point {
     /// whose end is a member, so `gap` does not hold it. Only the vertex made here records
     /// it; the curves through the point read `gap` as before.
     pub(crate) crossed: f64,
+    /// The edges that cross a face of the other side here, off all of that side's edges
+    /// ([`crossed_inside`]).
+    pub(crate) inside: Vec<Inside>,
+}
+
+/// An edge crossing a face of the other side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Inside {
+    /// The face's side.
+    pub(crate) side: Side,
+    /// The face crossed.
+    pub(crate) face: FaceId,
+    /// The edge of the other side.
+    pub(crate) edge: EdgeId,
+}
+
+/// Which edges cross a face at a merged point that is on faces alone on that face's side (`on`: the
+/// point's entities), read from its own contacts. The point says less: it is through every face about a
+/// vertex on it, and one touch among its contacts makes it a touch. An edge that crosses a face
+/// takes both the walls it bounds across it, and no other (PF11658).
+fn crossed_inside<'c>(
+    on: [&[Member]; 2],
+    contacts: &(impl Iterator<Item = &'c Contact> + Clone),
+) -> Vec<Inside> {
+    let mut out: Vec<Inside> = Vec::new();
+    for (side, on) in Side::BOTH.into_iter().zip(on) {
+        if !on.iter().all(|m| matches!(m.on, On::Face { .. })) {
+            continue;
+        }
+        out.extend(contacts.clone().filter(|c| !c.tangent).filter_map(|c| {
+            match (member(c, side).on, member(c, side.other()).on) {
+                (On::Face { face, .. }, On::Edge { edge, .. }) => Some(Inside { side, face, edge }),
+                _ => None,
+            }
+        }));
+    }
+    out.sort_unstable_by_key(|x| (x.side, x.face, x.edge));
+    out.dedup();
+    out
 }
 
 impl Point {
@@ -108,11 +147,11 @@ struct Sets(Vec<usize>);
 
 impl Sets {
     fn find(&mut self, i: usize) -> usize {
-        scx_num::union_find::root(&mut self.0, i)
+        scx_base::union_find::root(&mut self.0, i)
     }
 
     fn join(&mut self, i: usize, j: usize) {
-        scx_num::union_find::join(&mut self.0, i, j);
+        scx_base::union_find::join(&mut self.0, i, j);
     }
 }
 
@@ -122,6 +161,14 @@ impl Sets {
 /// each other than the resolution where the lens is no thicker; made one, they pinch it.
 fn seams_apart(ops: Operands<'_>, touched: &Touched, c: &Contact, d: &Contact) -> bool {
     let apart = touched.apart();
+    // Two seams that cross each other's walls at one place are at one place there.
+    let one_place = |e: EdgeId, c: &Contact, d: &Contact, side: Side| {
+        let (own, theirs) = (member(c, side), member(d, side.other()));
+        let On::Edge { edge: x, .. } = theirs.on else {
+            return false;
+        };
+        apart.cross_at_one(ops, side, [e, x], own.point, c.reach.min(d.reach))
+    };
     let one = |c: &Contact, d: &Contact, side: Side| {
         let body = ops.of(side.other());
         let bounds = |e: EdgeId| {
@@ -143,7 +190,9 @@ fn seams_apart(ops: Operands<'_>, touched: &Touched, c: &Contact, d: &Contact) -
         };
         match member(c, side).on {
             On::Vertex(v) => apart.vertex(side, v, walls()),
-            On::Edge { edge, .. } => apart.edge(side, edge, walls()),
+            On::Edge { edge, .. } => {
+                apart.edge(side, edge, walls()) && !one_place(edge, c, d, side)
+            }
             On::Face { .. } => false,
         }
     };
@@ -2097,6 +2146,7 @@ pub(crate) fn merge(
             Some(x) => x.members.map(|m| vec![m]),
             None => Side::BOTH.map(|side| normalise(ops, touched, side, of())),
         };
+        let inside = crossed_inside([&on[0], &on[1]], &of());
         // PF4150: every crossing's own place, the members step 1 drops with it.
         let placed: Vec<Point3> = of()
             .filter(|c| !c.tangent)
@@ -2119,27 +2169,30 @@ pub(crate) fn merge(
             let on = c.members.iter().find(|m| matches!(m.on, On::Edge { .. }))?;
             (c.closing && va.point().distance(vb.point()) > reach).then_some(on.point)
         });
-        drafts.push((on, tangent, banded, placed, witness, off, between));
+        drafts.push((on, tangent, banded, inside, placed, witness, off, between));
     }
     // The order of the points does not depend on the order contacts were found in.
     let mut points: Vec<Placed> = drafts
         .into_iter()
-        .map(|(on, tangent, banded, placed, witness, off, between)| {
-            let all: Vec<Point3> = on.iter().flatten().map(|m| m.point).collect();
-            let point = Point {
-                at: witness.unwrap_or_else(|| mean(&all)),
-                anchor: None,
-                gap: off,
-                on: [
-                    on[0].iter().map(|m| m.on).collect(),
-                    on[1].iter().map(|m| m.on).collect(),
-                ],
-                tangent,
-                banded,
-                crossed: 0.0,
-            };
-            (point, on, placed, between)
-        })
+        .map(
+            |(on, tangent, banded, inside, placed, witness, off, between)| {
+                let all: Vec<Point3> = on.iter().flatten().map(|m| m.point).collect();
+                let point = Point {
+                    at: witness.unwrap_or_else(|| mean(&all)),
+                    anchor: None,
+                    gap: off,
+                    on: [
+                        on[0].iter().map(|m| m.on).collect(),
+                        on[1].iter().map(|m| m.on).collect(),
+                    ],
+                    tangent,
+                    banded,
+                    crossed: 0.0,
+                    inside,
+                };
+                (point, on, placed, between)
+            },
+        )
         .collect();
     points.sort_by(|(p, ..), (q, ..)| order(p, q));
     let mut out: Vec<(Point, Vec<Point3>)> = Vec::with_capacity(points.len());
@@ -3795,6 +3848,69 @@ mod rim_touch_tests {
                 touch: true,
             };
             assert_eq!(read(0.0095, wire_first), touch, "wire first {wire_first}");
+        }
+    }
+
+    /// PF11658: a merged point keeps which edge crosses which face. A crossing by one edge and a touch by
+    /// another through one corner say so of the one alone, whichever was found first and whichever side
+    /// they are of; an edge of the crossed side at the point leaves none.
+    #[test]
+    fn a_point_keeps_which_edge_crosses_the_face_it_is_inside_of() {
+        use super::{Inside, crossed_inside};
+
+        let (face, rim) = (FaceId::from_raw(7), EdgeId::from_raw(9));
+        let [through, along] = [EdgeId::from_raw(3), EdgeId::from_raw(4)];
+        let member = |on: On| Member {
+            on,
+            point: Point3::ORIGIN,
+        };
+        let net = member(On::Face {
+            face,
+            uv: Point2::new(0.5, 0.5),
+        });
+        let of = |edge: EdgeId| member(On::Edge { edge, t: 0.5 });
+        let corner = member(On::Vertex(scx_brep::VertexId::from_raw(1)));
+        for side in Side::BOTH {
+            let meets = |mine: Member, tangent: bool| Contact::of(side, net, mine, 1e-5, tangent);
+            let crossing = Inside {
+                side,
+                face,
+                edge: through,
+            };
+            let rows = [
+                (vec![meets(of(through), false)], vec![crossing]),
+                (vec![meets(of(along), true)], vec![]),
+                (vec![meets(corner, false)], vec![]),
+                (
+                    vec![meets(of(through), false), meets(of(along), true)],
+                    vec![crossing],
+                ),
+                (
+                    vec![
+                        meets(corner, false),
+                        meets(of(along), true),
+                        meets(of(through), false),
+                    ],
+                    vec![crossing],
+                ),
+            ];
+            for (contacts, want) in rows {
+                for turned in [false, true] {
+                    let mut contacts = contacts.clone();
+                    if turned {
+                        contacts.reverse();
+                    }
+                    for (theirs, want) in [(vec![net], want.clone()), (vec![of(rim), net], vec![])]
+                    {
+                        let mine = [corner];
+                        let on = match side {
+                            Side::A => [&theirs[..], &mine[..]],
+                            Side::B => [&mine[..], &theirs[..]],
+                        };
+                        assert_eq!(crossed_inside(on, &contacts.iter()), want, "{contacts:?}");
+                    }
+                }
+            }
         }
     }
 

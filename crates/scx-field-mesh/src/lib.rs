@@ -17,7 +17,9 @@ pub mod branch;
 mod contour;
 #[cfg(test)]
 mod contour_tests;
+pub mod crease;
 pub mod panel;
+pub mod radial;
 pub mod sections;
 pub mod sheet;
 pub use adaptive::{
@@ -28,6 +30,7 @@ mod bounded;
 pub mod embedding;
 mod error;
 pub mod screw;
+mod slivers;
 mod work;
 pub use bounded::{
     BoundedMesh, mesh_adaptive_with_bounds, mesh_with_bounds, mesh_with_bounds_and_budget,

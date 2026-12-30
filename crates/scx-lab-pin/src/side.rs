@@ -27,6 +27,7 @@
 //! | options `#{ overflow: "keep_edges" / "roll_past" }` | `BlendOptions::edge_overflow`, `EdgeOverflow::KeepEdges` / `RollPast` (the default `KeepEdges`, as scx's) |
 //! | option `#{ wall_foot: "stop" / "cut_under" }` | none: the pin's rounds stop at a wall's foot and its chamfers cut under, whatever is asked |
 //! | option `#{ one_plane: true }` | none: the pin builds the ridge, whatever is asked |
+//! | a chamfer's option `#{ size: "radius" }` | none (`lab_no_call_chamfer_by_radius`, PF11637) |
 //! | option `#{ setback: d }` | a `SetBack` of `d` at every vertex three or more of the edges share |
 //! | option `#{ corner: "setback" }` | a `SetBack` of 1.5 times the size (scx's default) at every vertex just two of them share |
 //! | the NURBS switch (`nurbs` = `on`, PF5895) | `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`) on each input of the final operation, just before it |
@@ -896,6 +897,15 @@ fn build(
             Ok(m)
         }
         Some(Node::Sheet(s)) => primitive(i, &IDENTITY, Names::None, || crate::sheet::make(s)),
+        Some(Node::Stitched(all)) => {
+            let parts = all.iter().map(|&j| get(j)).collect::<Result<Vec<_>, _>>()?;
+            crate::sheet::stitched(&parts).map_err(|e| pin_error(i, &e))
+        }
+        Some(Node::Thickened(t)) => {
+            let m = get(t.body)?;
+            crate::sheet::thickened(t, &m).map_err(|e| pin_error(i, &e))?;
+            Ok(m)
+        }
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
             ops::trim::trim_sheet(&a, &b, keep).map_err(|e| pin_error(i, &e))
@@ -972,6 +982,10 @@ fn build(
             let kind = match kind {
                 BlendKind::Round => Blend::Round,
                 BlendKind::Chamfer => Blend::Chamfer,
+                // the pin has no such call
+                BlendKind::ChamferByRadius => {
+                    return Err(lab_refusal(i, "lab_no_call_chamfer_by_radius"));
+                }
                 BlendKind::Chord => Blend::Chord,
                 BlendKind::Curvature => Blend::Curvature,
             };
@@ -1345,7 +1359,8 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
             Some(Node::Moved(m)) => todo.push(m.body),
-            Some(Node::Bodies(all)) => todo.extend(all),
+            Some(Node::Bodies(all) | Node::Stitched(all)) => todo.extend(all),
+            Some(Node::Thickened(t)) => todo.push(t.body),
             Some(Node::Raised(r)) => todo.push(r.body),
             Some(Node::Shell(s)) => todo.push(s.body),
             Some(Node::Draft(d)) => todo.push(d.body),

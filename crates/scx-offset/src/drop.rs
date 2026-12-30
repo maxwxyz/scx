@@ -55,7 +55,7 @@ use scx_bodyq::{
     BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_along, tangent_as_stored,
 };
 use scx_brep::op::{Closure, Cx, Done, Mm, Report, UsedUp};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, RegionId, UseGeom};
+use scx_brep::{Brep, EdgeId, EdgeShape, EntityChanges, Face, FaceId, FaceSide, RegionId, UseGeom};
 use scx_local::TANGENT_ANGLE;
 use scx_local::blend::{Recognised, stored_supports};
 use scx_num::budget::{Budget, Stop};
@@ -916,7 +916,8 @@ fn after(
 
 /// The inward shell of `body` by `thickness` with `dropped` deleted from the cavity's source
 /// (module docs): the body less the offset of `delete(body, dropped)`, a slot whose moved floor
-/// lands there (as `choose` says) split off it (`crate::landing`); cut from `outer`. A refusal of the deletion or of that offset is
+/// lands there (as `choose` says) split off it (`crate::landing`); cut from `outer`. A thread's reading there comes out of `look`,
+/// for the caller to report. A refusal of the deletion or of that offset is
 /// the shell's.
 ///
 /// # Errors
@@ -931,6 +932,7 @@ pub(crate) fn hollow_dropped(
     dropped: &Dropped,
     thickness: Length,
     choose: Choose,
+    look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let others = dropped.run_on.is_some() || dropped.faces.len() > dropped.strips.len();
@@ -964,7 +966,7 @@ pub(crate) fn hollow_dropped(
     }
     // A slot whose floor, moved in, lands on the source's bottom moved in, or passes it, is
     // split off up front (row `PF5723`, `crate::landing`), as in [`crate::shell::hollow`].
-    let landed = crate::landing::cavity(&source.body, &open, thickness, choose, cx)
+    let landed = crate::landing::cavity(&source.body, &open, thickness, choose, look, cx)
         .map_err(|e| wall(e, thickness, body))?;
     let (deleted, mut other) = match landed {
         Some(other) => after(source, other),
@@ -974,7 +976,8 @@ pub(crate) fn hollow_dropped(
         None if crate::features::bores_meet(&source.body, &open, thickness.mm(), cx)?
             || crate::features::breaks_out(&source.body, &open, thickness.mm(), cx)? =>
         {
-            let made = crate::features::cavity(&source.body, &open, thickness, Join::Extend, cx)?;
+            let made =
+                crate::features::cavity(&source.body, &open, thickness, Join::Extend, look, cx)?;
             let other = made.ok_or(OffsetError::Unsupported(
                 OffsetUnsupported::TopologyChanges {
                     faces: Vec::new(),
@@ -983,9 +986,14 @@ pub(crate) fn hollow_dropped(
             ))?;
             after(source, other)
         }
-        None => {
-            offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?
-        }
+        None => match crate::features::cavity_in_bands(&source.body, &open, thickness, look, cx)
+            .map_err(|e| wall(e, thickness, body))?
+        {
+            Some(other) => after(source, other),
+            None => {
+                offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?
+            }
+        },
     };
     // The offset's changes run from the cavity's source; composed after the deletion's they
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
@@ -993,19 +1001,49 @@ pub(crate) fn hollow_dropped(
     other.changes = deleted.then(other.changes, &other.body, |o| o);
     // Whether a dome run on over its flat meets what the cavity keeps of it is the Boolean's to
     // find: the cavity's begins above a low cut.
-    let mut on_each_other = outer.opened.clone();
-    if let Some(on) = &dropped.run_on {
-        let pieces = outer.joined.map(|j| &j.faces);
-        on_each_other.retain(|&f| {
-            !on.domes.contains(&f)
-                && pieces.is_none_or(|p| !p.kept(f).iter().any(|k| on.domes.contains(k)))
-        });
-    }
+    let (on_each_other, read) = match (&dropped.run_on, outer.joined) {
+        (None, _) => (outer.opened.clone(), 0),
+        (Some(on), None) => (outer.opened.difference(&on.domes).copied().collect(), 0),
+        (Some(on), Some(joined)) => cx.own_budget(|budget, cx| {
+            let work = &mut crate::thread_bands::Work {
+                budget,
+                stop: cx.stop,
+            };
+            let off = off_domes(outer.opened, &joined.faces, &on.domes, work)
+                .map_err(crate::thread_bands::halted)?;
+            Ok::<_, OffsetError>((off, budget.used()))
+        })?,
+    };
     let outer = Outer {
         opened: &on_each_other,
         ..outer
     };
-    by_boolean(outer, &other, thickness.mm(), Report::empty(0), cx)
+    by_boolean(outer, &other, thickness.mm(), Report::empty(read), cx)
+        .inspect_err(|_| cx.scratch.note_unreported(read))
+}
+
+/// The faces of `opened` that are none of `domes` and went into none of them by the changes `joined`.
+/// A unit for each record of the changes, each opening and each face one became.
+fn off_domes(
+    opened: &BTreeSet<FaceId>,
+    joined: &EntityChanges<FaceId>,
+    domes: &BTreeSet<FaceId>,
+    work: &mut crate::thread_bands::Work<'_>,
+) -> Result<BTreeSet<FaceId>, scx_surface::one_to_one::Halted> {
+    let kept = joined.kept_index(|n| work.pay(n as u64))?;
+    let mut off = BTreeSet::new();
+    for &face in opened {
+        work.pay(1)?;
+        let mut clear = !domes.contains(&face);
+        for left in kept.of(face) {
+            work.pay(1)?;
+            clear &= !domes.contains(&left);
+        }
+        if clear {
+            off.insert(face);
+        }
+    }
+    Ok(off)
 }
 
 /// The faces of the cavity's source that `opened`, faces of the body, went to through the
@@ -1090,6 +1128,39 @@ mod tests {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap()
+    }
+
+    /// The openings that went into a dome are left out, for a unit a record and a face.
+    #[test]
+    fn the_openings_off_the_domes_are_read_once() {
+        let ids =
+            |of: core::ops::Range<u32>| -> BTreeSet<FaceId> { of.map(FaceId::from_raw).collect() };
+        let (opened, domes) = (
+            ids(300..600),
+            BTreeSet::from([310, 700].map(FaceId::from_raw)),
+        );
+        let mut joined = scx_brep::EntityChanges::default();
+        joined.removed = ids(0..300).into_iter().collect();
+        joined.merged = vec![scx_brep::Merge {
+            survivor: FaceId::from_raw(700),
+            absorbed: vec![FaceId::from_raw(320)],
+            taken: vec![],
+        }];
+        let read = |grant: Budget| {
+            let mut budget = grant;
+            let work = &mut crate::thread_bands::Work {
+                budget: &mut budget,
+                stop: &Stop::new(),
+            };
+            let off = super::off_domes(&opened, &joined, &domes, work);
+            (off, budget.used())
+        };
+        let (off, took) = read(Budget::unlimited());
+        let mut right = opened.clone();
+        right.retain(|f| ![310, 320].map(FaceId::from_raw).contains(f));
+        assert_eq!(off.ok(), Some(right));
+        assert_eq!(took, 300 + 2 + 2 * 300);
+        assert!(read(Budget::new(took - 1)).0.is_err());
     }
 
     /// A net 100,000 long, turned about its length: a parallel holds a row, fitted to 1e-7 too;

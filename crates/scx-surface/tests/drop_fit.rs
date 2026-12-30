@@ -319,6 +319,35 @@ fn a_curve_is_marched_onto_a_nurbs_surface() {
     assert!(none.is_empty(), "{} pieces", none.len());
 }
 
+/// The march's halved steps round, and stopped a rounding short of a whole circle's
+/// end it took one more step there: a span 1e-14 long, whose kink the check finds in the edge.
+#[test]
+fn the_march_ends_on_the_end_of_a_circle() {
+    let cone = Cone::new(world(), mm(4.0), 0.3, Sense::Forward).unwrap();
+    let over = Extent2d::from_bounds(0.1, 0.0, 0.4, 20.0).unwrap();
+    let nurbs = Surface::Nurbs(Arc::new(cone.to_nurbs(&over).unwrap()));
+    for r in [0.5, 1.0, 2.0, 3.0] {
+        let c = circle(p(0.0, 20.0, 5.0), Vec3::new(0.0, -1.0, 0.0), r);
+        let (pieces, _) = trace_drop(
+            &c,
+            ext(0.0, 2.0 * PI),
+            &nurbs,
+            res(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(pieces.len(), 1, "one piece");
+        let Curve::Nurbs(n) = &pieces[0].curve else {
+            panic!("a marched drop is a spline");
+        };
+        let at: Vec<f64> = n.knot_vector().breakpoints().map(|(k, _)| k).collect();
+        assert_eq!(at.last(), Some(&(2.0 * PI)), "radius {r}");
+        let least = at.windows(2).map(|w| w[1] - w[0]).fold(1.0, f64::min);
+        assert!(least > 1e-6, "radius {r}: a span {least:e} long");
+    }
+}
+
 /// PF4267: a spindle torus's apple is a revolution (procedural), with no closed foot here:
 /// the march drops a skew line onto it within the approximation tolerance of the apple's
 /// foot (the tube circle's nearest point in the line point's meridian half-plane).
@@ -385,4 +414,48 @@ fn a_drop_across_a_nurbs_periodic_seam_is_one_piece() {
     assert_eq!(pieces.len(), 1, "one piece across the seam");
     let got = worst(&c, e, &pieces[0], cylinder_foot(10.0));
     assert!(got <= aim, "{got} past {aim}");
+}
+
+/// A drop's run ends where the foot leaves the surface, wherever on its line the curve's
+/// range lies: a tenth of a millimetre at the parameter 1000 has its ends as far apart as two
+/// neighbouring numbers, wider than the range's own share the search narrows to. The line runs
+/// along a cylinder's NURBS image and passes its end, leaving it or coming onto it.
+#[test]
+fn a_run_ends_at_the_surfaces_edge_far_along_the_curve() {
+    let cylinder = Cylinder::new(world(), mm(10.0), Sense::Forward).unwrap();
+    let over = Extent2d::from_bounds(1.0, 0.0, 6.0, 40.0).unwrap();
+    let nurbs = Surface::Nurbs(Arc::new(cylinder.to_nurbs(&over).unwrap()));
+    let (len, cross) = (0.1, 0.043);
+    let (x, y) = (12.0 * 0.3_f64.cos(), 12.0 * 0.3_f64.sin());
+    for start in [0.0, 1.0, 1000.0, -1000.1, 4096.0, -70_000.0] {
+        for leaves in [true, false] {
+            // At `start + cross` the line is at the height 40, the image's end.
+            let sign = if leaves { 1.0 } else { -1.0 };
+            let at = start + cross;
+            let c = Curve::Line(
+                Line::new(p(x, y, 40.0 - sign * at), Vec3::new(0.0, 0.0, sign)).unwrap(),
+            );
+            let e = ext(start, start + len);
+            let (pieces, _) = trace_drop(
+                &c,
+                e,
+                &nurbs,
+                res(),
+                &mut Budget::new(2_000_000),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|x| panic!("from {start}, leaves {leaves}: {x:?}"));
+            assert_eq!(pieces.len(), 1, "from {start}, leaves {leaves}");
+            let run = pieces[0].extent;
+            let (kept, cut) = if leaves {
+                (run.min() - e.min(), run.max() - at)
+            } else {
+                (run.max() - e.max(), run.min() - at)
+            };
+            assert_eq!(kept, 0.0, "from {start}, leaves {leaves}");
+            assert!(cut.abs() < 1e-7, "from {start}, leaves {leaves}: {cut}");
+            let got = worst(&c, run, &pieces[0], cylinder_foot(10.0));
+            assert!(got <= res().approx().mm(), "from {start}: {got}");
+        }
+    }
 }

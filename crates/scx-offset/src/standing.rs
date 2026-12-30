@@ -34,9 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, Tangency, outward_plane, tangent_all_along};
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done};
-use scx_brep::{
-    Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, FaceSide, Origin, Origins,
-};
+use scx_brep::{Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, FaceSide, Origin};
 use scx_local::TANGENT_ANGLE;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -537,7 +535,8 @@ pub(crate) fn without<K>(
             .collect();
         let lifted = match crate::join::offset_faces_by(&part.body, &under, Join::Extend, cx) {
             Ok(l) => l,
-            Err(e) if e.spent() => {
+            // A pair of faces the budget left open is no answer either.
+            Err(e) if e.spent() || open(&e) => {
                 return Err(OffsetError::of_spent(e.kind()).unwrap_or(e));
             }
             Err(_) => return Ok(None),
@@ -563,6 +562,14 @@ pub(crate) fn without<K>(
         .then(moved.report)
         .then(whole.report.kind());
     Ok(Some(Done::new(whole.body, changes, report)))
+}
+
+/// Whether `e` is of two faces that the caller's budget, not the search's own limit, left undecided.
+const fn open(e: &OffsetError) -> bool {
+    let OffsetError::FacesUndecided { why, .. } = e else {
+        return false;
+    };
+    matches!(why, scx_check::Why::Exhausted)
 }
 
 /// A block on the plane over all of `standing`, with room around and above it.
@@ -664,19 +671,7 @@ fn put_back(mut joined: Changes, cut: &Changes, body: &Brep) -> Changes {
 
 /// `changes` with every origin replaced by what `name` says it is.
 pub(crate) fn renamed(changes: &mut Changes, name: &impl Fn(Origin) -> Vec<Origin>) {
-    fn kind<I>(c: &mut EntityChanges<I>, name: &impl Fn(Origin) -> Vec<Origin>) {
-        let all = |o: &Origins| o.iter().copied().flat_map(name).collect::<Vec<_>>();
-        for (_, o) in &mut c.created {
-            *o = Origins::new(all(o));
-        }
-        for m in &mut c.merged {
-            m.taken = m.taken.iter().copied().flat_map(name).collect();
-        }
-        c.coincident.clear();
-    }
-    kind(&mut changes.faces, name);
-    kind(&mut changes.edges, name);
-    kind(&mut changes.vertices, name);
+    changes.map_origins(name);
 }
 
 /// `o` where it is the body's own; the block's faces are nothing of the body's.

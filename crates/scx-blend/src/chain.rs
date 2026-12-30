@@ -558,6 +558,11 @@ impl Chain {
         self.behind.contains(&v)
     }
 
+    /// How many joints [`Chain::behind_at`] looks through.
+    pub(crate) const fn behind_count(&self) -> usize {
+        self.behind.len()
+    }
+
     /// Row `PF2876`: whether the joint at `v` is a plain Join, the side edge between its
     /// links' other faces read smooth by the plan (the rounds' reach and the creases near
     /// taken into account, `plan::side_at`), not joined across a sharp one.
@@ -943,6 +948,25 @@ pub(crate) fn touch_read(
     let ta = chain_tangent(body, &Link::over(a, ea.end().id() == v), true)?;
     let tb = chain_tangent(body, &Link::over(b, eb.start().id() == v), false)?;
     Ok((ta.is_read() && tb.is_read()).then(|| ta.parallel(tb)))
+}
+
+/// The unit direction in which edge `e` leaves its end `v`, read on its own side of `v`, and how far
+/// that may turn by the rounding it is read with, as a sine. `None` where it has none, or nothing bounds that, or where both its
+/// ends are at `v`. What the edge records of its place says nothing of its direction, and is not read.
+pub(crate) fn leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, f64)> {
+    let edge = body.edge(e)?;
+    let (curve, [a, b]) = curve_of(body, e).ok()?;
+    let from_start = edge.start().id() == v;
+    if from_start == (edge.end().id() == v) {
+        return None;
+    }
+    let (t, side) = if from_start {
+        (a, Approach::Above)
+    } else {
+        (b, Approach::Below)
+    };
+    let tangent = tangent_at(curve, t, side, from_start);
+    (tangent.is_read() && tangent.rounding.is_finite()).then_some((tangent.unit, tangent.rounding))
 }
 
 /// The edge read at one of its points: the faces in fin order, each one's foot of the

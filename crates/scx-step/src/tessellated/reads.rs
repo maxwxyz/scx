@@ -23,6 +23,9 @@ use crate::presentation::{Presentation, presentation};
 /// An item beside a solid, shell, wire or set that has it is not in `listed`. Where that then
 /// does not read, for the others leave too little of the limits, [`import`](crate::import) reads
 /// the item by itself; this does not, as it reads `listed` alone.
+///
+/// Uses the default mesh options. Use [`read_with_options`] to retain boundary edges
+/// or apply a lower point-cloud limit.
 #[must_use]
 pub fn read(
     ex: &Exchange,
@@ -30,10 +33,22 @@ pub fn read(
     doc: &Document,
     stop: &Stop,
 ) -> Vec<ImportedMesh> {
+    read_with_options(ex, listed, &crate::ReadOptions::default(), doc, stop)
+}
+
+/// Like [`read`], with the mesh options passed to [`crate::read`] when listing the items.
+#[must_use]
+pub fn read_with_options(
+    ex: &Exchange,
+    listed: &[ListedMesh],
+    opts: &crate::ReadOptions,
+    doc: &Document,
+    stop: &Stop,
+) -> Vec<ImportedMesh> {
     if listed.is_empty() {
         return Vec::new();
     }
-    Reads::new(ex, doc, stop, &presentation(ex)).of(listed)
+    Reads::new(ex, doc, stop, &presentation(ex), opts).of(listed)
 }
 
 /// The items of a file read so far, with one budget.
@@ -55,6 +70,7 @@ impl<'a> Reads<'a> {
         doc: &'a Document,
         stop: &'a Stop,
         look: &'a Presentation,
+        opts: &crate::ReadOptions,
     ) -> Self {
         let Presentation {
             styles,
@@ -80,7 +96,7 @@ impl<'a> Reads<'a> {
             ex,
             doc,
             stop,
-            reader: Reader::styled(ex, styles.collect()),
+            reader: Reader::styled(ex, styles.collect(), opts),
             layers: on,
             invisible,
             kept: BTreeMap::new(),
@@ -109,6 +125,7 @@ impl<'a> Reads<'a> {
             style: self.reader.style(&[Some(m.entity), link]),
             layers: self.layers.get(&m.entity).cloned().unwrap_or_default(),
             invisible: self.invisible.contains(&m.entity),
+            scanners: Arc::clone(&m.scanners),
             mesh,
         }
     }
@@ -149,7 +166,11 @@ impl<'a> Reads<'a> {
     /// Each of `listed`: as it was kept, else read now.
     pub(crate) fn of(mut self, listed: &[ListedMesh]) -> Vec<ImportedMesh> {
         let each = |m: &ListedMesh| match self.kept.remove(&m.entity) {
-            Some((_, read)) => read,
+            Some((_, mut read)) => {
+                // A holder can be read before the final list assigns its scanner records.
+                read.scanners = Arc::clone(&m.scanners);
+                read
+            }
             None => self.one(m),
         };
         listed.iter().map(each).collect()

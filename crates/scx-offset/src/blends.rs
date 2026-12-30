@@ -70,7 +70,7 @@ use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_local::blend::{FilletChain, Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
 use scx_num::budget::{Budget, Stop};
@@ -78,6 +78,7 @@ use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
@@ -93,7 +94,7 @@ use crate::error::{
     BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
 };
 use crate::faces::{offset_surfaces, offsets_by};
-use crate::join::{Gated, Offset, extend_resolved, gate_as};
+use crate::join::{Gated, Offset, counted, extend_resolved, gate_as, settled};
 use crate::law_wall::{self, Piece, Stretch};
 use crate::read_nets::OwnSurfaces;
 use crate::round_left::Left;
@@ -1736,15 +1737,112 @@ enum On {
     Kin,
 }
 
-/// [`supports_of`] with how each wall lies on its support. The one place the records are
-/// compared, in the body's frame: what is decided from how they matched reads it here, for a
-/// second comparison would have to place the supports again.
+/// [`supports_of`] with how each wall lies on its support.
 fn matched(
     body: &Brep,
     own: &OwnSurfaces,
     f: FaceId,
     surface: &BlendSurface,
 ) -> Result<Option<[(FaceId, On); 2]>, OffsetError> {
+    match beside(body, own, (f, surface), &mut |_| Ok(()))? {
+        Some(walls) => one_each(f, &walls),
+        None => Ok(None),
+    }
+}
+
+/// The faces across a stored blend's edges that lie on each of its two supports.
+type Walls = [BTreeMap<FaceId, On>; 2];
+
+/// The one wall on each support: `None` where one has none, so that it is not this body's blend but
+/// an ordinary face.
+fn one_each(f: FaceId, [a, b]: &Walls) -> Result<Option<[(FaceId, On); 2]>, OffsetError> {
+    let (Some((&s1, &on1)), Some((&s2, &on2))) = (a.first_key_value(), b.first_key_value()) else {
+        return Ok(None);
+    };
+    if a.len() != 1 || b.len() != 1 || s1 == s2 {
+        return Err(unsupported(f, BlendWhy::Supports));
+    }
+    Ok(Some([(s1, on1), (s2, on2)]))
+}
+
+/// What reading a surface's record costs: its control points, or its net's, one for a closed form.
+fn record(s: &Surface) -> usize {
+    match s {
+        Surface::Nurbs(n) => n.points().points().len(),
+        Surface::Procedural(p) => p.net().points().points().len(),
+        _ => 1,
+    }
+}
+
+/// The control points a pcurve is stored with, a chart's those of its curve in space; one for a closed
+/// form.
+fn poles(c: &Curve2) -> usize {
+    match c {
+        Curve2::Nurbs(n) => n.points().len(),
+        Curve2::OnChart(c) => match c.curve() {
+            Curve::Nurbs(n) => n.points().len(),
+            _ => 1,
+        },
+        _ => 1,
+    }
+}
+
+/// The spans of the pcurve that a use's one enclosure reads, a chart's those of its curve in space.
+fn spans(u: &UseGeom) -> usize {
+    let UseGeom::Pcurve { curve, interval } = u else {
+        return 1;
+    };
+    match curve {
+        Curve2::Nurbs(n) => {
+            let past = n.knots().partition_point(|&k| k <= interval.min());
+            1 + (n.knots().partition_point(|&k| k < interval.max())).saturating_sub(past)
+        }
+        Curve2::OnChart(c) => c.spans_over(interval.min(), interval.max()),
+        _ => 1,
+    }
+}
+
+/// Asked for the work of each step before it is done; its error ends the read.
+type Pay<'a> = dyn FnMut(usize) -> Result<(), OffsetError> + 'a;
+
+/// [`scx_brep::Face::uv_box`], paid for: the outline loop by loop, each use with its pcurve's control
+/// points, then the parts of it that are enclosed. One read before costs the same.
+fn paid_uv(g: scx_brep::Face<'_>, pay: &mut Pay<'_>) -> Result<Option<Extent2d>, OffsetError> {
+    for l in g.loops() {
+        pay(1 + l.len())?;
+        for u in l.uses() {
+            if let UseGeom::Pcurve { curve, .. } = u.geom() {
+                pay(poles(curve))?;
+            }
+        }
+    }
+    g.uv_box_by(|n| pay(usize::try_from(n).unwrap_or(usize::MAX)))
+}
+
+/// [`scx_brep::Face::bounding_box`], paid for: [`paid_uv`], and what the surface holds over that. The
+/// loops are paid for before the box asks each use for its accuracy, which a box read before does too.
+fn paid_box(g: scx_brep::Face<'_>, pay: &mut Pay<'_>) -> Result<Option<Extent3d>, OffsetError> {
+    let Some(uv) = paid_uv(g, pay)? else {
+        return Ok(None);
+    };
+    pay(g.surface().box_work(uv))?;
+    Ok(g.bounding_box())
+}
+
+/// The [`Walls`] of the stored blend `f`. The one place the records are compared, in the body's
+/// frame: what is decided from how they matched reads it here, for a second comparison would have to
+/// place the supports again. `pay` is asked before each step for the control points and the uses it
+/// reads.
+///
+/// Each face across is read once, however many edges it has with the blend, and only for what its kind
+/// leaves open: its run in uv where the two records can be on each other ([`can_be_on`]), its box where
+/// two of one kind are compared.
+fn beside(
+    body: &Brep,
+    own: &OwnSurfaces,
+    (f, surface): (FaceId, &BlendSurface),
+    pay: &mut Pay<'_>,
+) -> Result<Option<Walls>, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
@@ -1752,6 +1850,12 @@ fn matched(
         return Ok(None);
     }
     let blend = surface.base().blend();
+    let mut supports = 0;
+    for s in blend.supports() {
+        supports += record(s.surface());
+        pay(poles(s.rail()))?;
+    }
+    pay(supports)?;
     // A body moved, turned, mirrored or scaled keeps the blend as it was made and its
     // placement apart: its supports are compared where the body stands, each rail in the
     // parameters its placed support has.
@@ -1777,36 +1881,72 @@ fn matched(
             Extent2d::from_bounds(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
         });
     }
-    let mut on: [BTreeMap<FaceId, On>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    let mut on: Walls = [BTreeMap::new(), BTreeMap::new()];
     let res = body.resolution();
-    let reach = face.bounding_box();
+    let mut reach: Option<Option<Extent3d>> = None;
+    let mut seen = BTreeSet::from([f]);
     for u in face.uses() {
-        for n in u.edge().fins().filter(|n| n.face != f) {
+        pay(1 + u.edge().fins().len())?;
+        for n in u.edge().fins() {
+            if !seen.insert(n.face) {
+                continue;
+            }
             let Some(g) = body.face(n.face) else { continue };
-            // The two faces' reach: where a support's surface must agree with the face's.
-            // Without a box only the same record is the same surface.
-            let over = g.bounding_box().zip(reach).map(|(a, b)| a.union(b));
             let wall = own.get(&n.face).unwrap_or_else(|| g.surface());
+            pay(2 * record(g.surface()) + record(wall) + supports)?;
+            let mut ran: Option<Option<Extent2d>> = None;
+            let mut over: Option<Option<Extent3d>> = None;
             for (k, s) in blend.supports().iter().enumerate() {
                 let surface = placed
                     .as_ref()
                     .and_then(|v| v.get(k))
                     .map_or_else(|| s.surface(), |(placed, _)| placed);
+                let mut kin = false;
+                if let Some(rail) = rails.get(k).copied().flatten()
+                    && can_be_on(g.surface(), surface)
+                {
+                    let uv = match ran {
+                        Some(uv) => uv,
+                        None => *ran.insert(ran_over(g, pay)?),
+                    };
+                    kin = uv.is_some_and(|uv| on_support((g.surface(), uv), surface, rail, res));
+                }
                 // One point set, whatever frame: a support whose face had its seam turned
                 // about its axis (the shell's seam step) is the same cylinder on another
                 // frame, so its round is still this body's.
-                let how = if (rails.get(k).copied().flatten())
-                    .zip(ran_over(g))
-                    .is_some_and(|(rail, uv)| on_support((g.surface(), uv), surface, rail, res))
-                {
-                    On::Kin
-                } else if over.as_ref().map_or_else(
-                    || wall == surface,
-                    |o| same_surface(wall, surface, o, res) || one_sweep(wall, surface),
-                ) {
-                    On::Same
-                } else {
+                let same = if kin {
+                    false
+                } else if core::mem::discriminant(wall) != core::mem::discriminant(surface) {
+                    // two kinds are never one record
                     continue;
+                } else if matches!(wall, Surface::Nurbs(_)) {
+                    // nor are two nets ever one but as records, whatever they are read over
+                    wall == surface
+                } else {
+                    // The two faces' reach: where a support's surface must agree with the face's.
+                    // Without a box only the same record is the same surface.
+                    let over = if let Some(over) = over {
+                        over
+                    } else {
+                        let reach = match reach {
+                            Some(reach) => reach,
+                            None => *reach.insert(paid_box(face, pay)?),
+                        };
+                        let all = match reach {
+                            Some(reach) => paid_box(g, pay)?.map(|b| b.union(reach)),
+                            None => None,
+                        };
+                        *over.insert(all)
+                    };
+                    over.as_ref().map_or_else(
+                        || wall == surface,
+                        |o| same_surface(wall, surface, o, res) || one_sweep(wall, surface),
+                    )
+                };
+                let how = match (kin, same) {
+                    (true, _) => On::Kin,
+                    (false, true) => On::Same,
+                    (false, false) => continue,
                 };
                 if let Some(set) = on.get_mut(k) {
                     set.insert(n.face, how);
@@ -1814,15 +1954,7 @@ fn matched(
             }
         }
     }
-    let [a, b] = on;
-    let (Some((&s1, &on1)), Some((&s2, &on2))) = (a.first_key_value(), b.first_key_value()) else {
-        // Its supports are not beside it: not this body's blend; an ordinary face.
-        return Ok(None);
-    };
-    if a.len() != 1 || b.len() != 1 || s1 == s2 {
-        return Err(unsupported(f, BlendWhy::Supports));
-    }
-    Ok(Some([(s1, on1), (s2, on2)]))
+    Ok(Some(on))
 }
 
 /// Whether the wall `g` lies on `support`, a round's stored support, though the two records
@@ -1885,19 +2017,38 @@ fn on_support(
     }
 }
 
+/// Whether [`on_support`] compares two records of these kinds at all: it says no to any other pair.
+fn can_be_on(g: &Surface, support: &Surface) -> bool {
+    match (g, support) {
+        (Surface::Plane(_), Surface::Nurbs(_))
+        | (Surface::Nurbs(_), Surface::Plane(_) | Surface::Nurbs(_)) => true,
+        (Surface::Nurbs(_), Surface::Procedural(p)) => {
+            !matches!(p.definition(), Definition::Blend(_))
+        }
+        _ => false,
+    }
+}
+
 /// A box of the parameters the face `g` runs over, as its uses run: [`scx_brep::Face::uv_box`]
-/// is cut to the ends of the surface's domain and drops what a use runs past them.
-fn ran_over(g: scx_brep::Face<'_>) -> Option<Extent2d> {
-    g.uses().try_fold(g.uv_box()?, |all, u| {
+/// is cut to the ends of the surface's domain and drops what a use runs past them. `pay` is asked for
+/// the box ([`paid_uv`]), and for the spans of each use before it is enclosed.
+fn ran_over(g: scx_brep::Face<'_>, pay: &mut Pay<'_>) -> Result<Option<Extent2d>, OffsetError> {
+    let Some(mut all) = paid_uv(g, pay)? else {
+        return Ok(None);
+    };
+    for u in g.uses() {
+        pay(spans(u.geom()))?;
         let run = match u.geom() {
             UseGeom::Pcurve { curve, interval } => {
                 let p = curve.enclose_boxed_over(interval.min(), interval.max());
-                Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?
+                Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
             }
-            UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y)?,
+            UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
         };
-        Some(all.union(run))
-    })
+        let Some(run) = run else { return Ok(None) };
+        all = all.union(run);
+    }
+    Ok(Some(all))
 }
 
 /// What a sum of the control values of `n` (the net of `s`) can grow to over the box `at` of
@@ -2601,6 +2752,11 @@ pub(crate) const PIN_TANGENCY_DEG: f64 = 2.0;
 /// The normal of the round `f` at the middle of an edge it shares with `support` (one of its
 /// rails), as the pin reads it at a rail's middle ([`rail_middle`]).
 ///
+/// It is the normal at the stored pcurve's place, not at the foot of the edge's own point: off by
+/// up to the use's bound over the round's radius. A record wide for its radius (a thirtieth of it)
+/// can move an angle asked to two degrees. `thicken`, which holds normals alike to 1e-8, asks the
+/// foot.
+///
 /// # Errors
 ///
 /// Those of [`rail_middle`]; [`BlendWhy::NoSection`] where the surface has no normal there.
@@ -2822,8 +2978,9 @@ fn none_left(
 ) -> Result<Vec<Relied>, OffsetError> {
     let asked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
     let stays = |f: &FaceId| asks.iter().any(|a| a.0 == *f && a.1.mm() == 0.0);
-    let mut relied = Vec::new();
-    let left = turn::uncarried(body, &asked, carried, &mut relied, cx)?;
+    // those on an edge of a moved face came off before ([`resting::Resting::off`])
+    let (mut relied, mut on_edges) = (Vec::new(), Vec::new());
+    let left = turn::uncarried(body, &asked, carried, (&mut relied, &mut on_edges), cx)?;
     // the round ends of a link stay where they are ([`link`])
     let moves = |&&(round, side): &&(FaceId, FaceId)| {
         !stays(&side) && !link::end_of_link(body, round) && !link::end_of_cut_link(body, round)
@@ -2834,38 +2991,107 @@ fn none_left(
     }
 }
 
-/// The offset of `asks` with the blends they touch carried (module docs), or `None` where
-/// they touch none.
-pub(crate) fn with_blends(
+/// The offset of `asks` with the blends they touch carried (module docs), each face extended to its
+/// neighbours where they touch none.
+///
+/// All of [`offset_faces`](crate::offset_faces)'s own is on one balance: what is read of the rounds
+/// beside the faces is said with the work, whether or not there are any, and what it leaves is what
+/// the plain edit has. Other offsets read no round that rests on an edge.
+pub(crate) fn extended(
     body: &Brep,
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
-) -> Result<Option<Gated>, OffsetError> {
-    with_blends_noted(body, own, asks, offsetting, &mut Vec::new(), cx)
+) -> Result<Gated, OffsetError> {
+    extended_noted(body, own, asks, offsetting, &mut Vec::new(), cx)
 }
 
-/// [`with_blends`], with what the walls built were held to left in `noted`.
-fn with_blends_noted(
+/// [`extended`], with what the walls built were held to left in `noted`.
+fn extended_noted(
     body: &Brep,
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     noted: &mut Vec<Relied>,
     cx: &mut Cx<'_>,
-) -> Result<Option<Gated>, OffsetError> {
-    if let Some(off) = aside_of(body, own, asks, offsetting, cx)? {
-        let mut inner = Vec::new();
-        let done = off.back(body, offsetting, cx, |b, cx| {
-            match with_blends_noted(b, own, asks, offsetting, &mut inner, cx)? {
-                Some(gated) => Ok(Some(gated.done)),
-                None => extend_resolved(b, asks, &[], offsetting, cx).map(|g| Some(g.done)),
-            }
-        })?;
-        let done = off.hold(inner, noted, done, cx)?;
-        return Ok(Some(Gated::unpassed(done)));
+) -> Result<Gated, OffsetError> {
+    if !matches!(offsetting, Offsetting::Faces) {
+        return match aside_of(body, own, asks, offsetting, cx)? {
+            Some(off) => beside_aside(&off, body, own, asks, offsetting, noted, cx),
+            None => beside_blends(body, own, asks, offsetting, noted, cx),
+        };
     }
+    let mut budget = cx.budget();
+    let made = counted(
+        &mut budget,
+        cx,
+        |cx| on_ledges(body, own, asks, noted, cx),
+        |g| Some(&g.done.report),
+    )
+    .and_then(|made| {
+        let Gated { done, passed } = made?;
+        let done = settled(done, &mut budget)?;
+        Ok(Gated { done, passed })
+    });
+    made.inspect_err(|_| cx.scratch.note_unreported(budget.used()))
+}
+
+/// [`extended`] of [`offset_faces`](crate::offset_faces)'s own: what stopped square comes off first,
+/// then a round that rests on an edge, whose ledge is there for the other rounds.
+fn on_ledges(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    noted: &mut Vec<Relied>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let offsetting = Offsetting::Faces;
+    let mut budget = cx.budget();
+    if let Some(off) = cx.metered(&mut budget, |cx| aside_of(body, own, asks, offsetting, cx))? {
+        let back = |cx: &mut Cx<'_>| beside_aside(&off, body, own, asks, offsetting, noted, cx);
+        return counted(&mut budget, cx, back, |g| Some(&g.done.report))?;
+    }
+    let Some(off) = resting::Resting::off(body, asks, &mut budget, cx)? else {
+        let plain = |cx: &mut Cx<'_>| beside_blends(body, own, asks, offsetting, noted, cx);
+        return counted(&mut budget, cx, plain, |g| Some(&g.done.report))?;
+    };
+    let mut inner = Vec::new();
+    let around =
+        |cx: &mut Cx<'_>| extended_noted(off.body(), own, asks, offsetting, &mut inner, cx);
+    let done = counted(&mut budget, cx, around, |g| Some(&g.done.report))??.done;
+    cx.metered(&mut budget, |cx| {
+        let done = off.back(body, done, offsetting, cx)?;
+        Ok(Gated::unpassed(off.hold(inner, noted, done, cx)?))
+    })
+}
+
+/// [`extended`] with the blends of `off` made again after it.
+fn beside_aside(
+    off: &Aside,
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    noted: &mut Vec<Relied>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let mut inner = Vec::new();
+    let done = off.back(body, offsetting, cx, |b, cx| {
+        extended_noted(b, own, asks, offsetting, &mut inner, cx).map(|g| Some(g.done))
+    })?;
+    Ok(Gated::unpassed(off.hold(inner, noted, done, cx)?))
+}
+
+/// [`extended`] with every blend that comes off first off.
+fn beside_blends(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    noted: &mut Vec<Relied>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
     flat_end::grown_at_round(body, asks, cx)?;
     let carried = found(
         body,
@@ -2880,23 +3106,22 @@ fn with_blends_noted(
     } else {
         Vec::new()
     };
-    let made = if !carried.is_empty() {
-        followed(body, own, asks, carried, offsetting, cx)?
-    } else if relied.is_empty() {
+    let made = if carried.is_empty() {
         None
     } else {
-        Some(extend_resolved(body, asks, &[], offsetting, cx)?)
+        followed(body, own, asks, carried, offsetting, cx)?
     };
-    made.map(|made| {
-        Ok(Gated {
-            done: Relied::hold_noted(relied, noted, made.done, cx)?,
-            ..made
-        })
+    let made = match made {
+        Some(made) => made,
+        None => extend_resolved(body, asks, &[], offsetting, cx)?,
+    };
+    Ok(Gated {
+        done: Relied::hold_noted(relied, noted, made.done, cx)?,
+        ..made
     })
-    .transpose()
 }
 
-/// [`with_blends`] of the rounds `carried`.
+/// [`extended`] of the rounds `carried`.
 fn followed(
     body: &Brep,
     own: &OwnSurfaces,
@@ -3104,7 +3329,7 @@ pub(crate) type Prepare<'p> = &'p mut dyn FnMut(
     &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError>;
 
-/// The offset of `asks` as [`with_blends`] makes it, with `prepare` run on the body once the
+/// The offset of `asks` as [`extended`] makes it, with `prepare` run on the body once the
 /// blends are off (or on `body` itself where none follows) and the move made on what it
 /// leaves; `None` where `prepare` declines.
 pub(crate) fn moved_prepared(
@@ -3131,7 +3356,7 @@ pub(crate) fn moved_prepared(
     Ok(carried_offset(body, own, asks, carried, offsetting, Some(prepare), cx)?.map(|g| g.done))
 }
 
-/// [`with_blends`] on the blends `carried`, `prepare` (if any) run before the move. A round behind
+/// [`extended`] on the blends `carried`, `prepare` (if any) run before the move. A round behind
 /// one of them that its sharp corner passes comes off first and goes back last ([`behind`]).
 fn carried_offset(
     body: &Brep,
@@ -3226,7 +3451,18 @@ fn carried_through(
         if rest.is_empty() {
             return Ok(None);
         }
-        let moved = step(removed, cx)?;
+        let read = none_turned_over(removed, &rest, &carried, cx)?;
+        let moved = match step(removed, cx) {
+            Ok(Some(mut moved)) => {
+                moved.done.report = moved.done.report.plus_work(read);
+                Some(moved)
+            }
+            // No report carries it.
+            other => {
+                cx.scratch.note_unreported(read);
+                other?
+            }
+        };
         // A declined step ends the route here, before the blends go back (the error is
         // not passed on).
         declined = moved.is_none();
@@ -3236,6 +3472,75 @@ fn carried_through(
         return Ok(None);
     }
     done.map(Gated::unpassed).map(Some)
+}
+
+/// Refuses, on the body `removed` with the blends `carried` off, a face of `asks` that passes whole the
+/// other wall of its blend: the wall turns round, and a hollow round put back on the edge would
+/// bulge ([`scx_local::walls_turned`], row PF11257). What the reading cost, for the caller's report.
+///
+/// # Errors
+///
+/// [`OffsetUnsupported::TopologyChanges`] naming the blend, the wall and the face.
+fn none_turned_over(
+    removed: &Brep,
+    asks: &[(FaceId, Length)],
+    carried: &[Carried],
+    cx: &mut Cx<'_>,
+) -> Result<u64, OffsetError> {
+    cx.own_budget(|budget, cx| {
+        turned_over(
+            removed,
+            asks,
+            carried,
+            &mut scx_local::Meter::new(budget, cx.stop),
+        )?;
+        Ok(budget.used())
+    })
+}
+
+/// [`none_turned_over`] on `meter`.
+fn turned_over(
+    removed: &Brep,
+    asks: &[(FaceId, Length)],
+    carried: &[Carried],
+    meter: &mut scx_local::Meter<'_>,
+) -> Result<(), OffsetError> {
+    // The blends on each support, listed once.
+    let mut on: BTreeMap<FaceId, Vec<&Carried>> = BTreeMap::new();
+    for c in carried {
+        for &s in &BTreeSet::from(c.supports) {
+            meter.spend(1).map_err(OffsetError::of_move)?;
+            on.entry(s).or_default().push(c);
+        }
+    }
+    for &(f, d) in asks {
+        meter.spend(1).map_err(OffsetError::of_move)?;
+        let Some(on) = on.get(&f) else {
+            continue;
+        };
+        let turned = scx_local::walls_turned(removed, f, d, meter).map_err(OffsetError::of_move)?;
+        for c in on {
+            meter
+                .spend(c.supports.len())
+                .map_err(OffsetError::of_move)?;
+            let Some(&wall) = c
+                .supports
+                .iter()
+                .find(|&s| *s != f && turned.contains_key(s))
+            else {
+                continue;
+            };
+            return Err(OffsetError::Unsupported(
+                OffsetUnsupported::TopologyChanges {
+                    faces: BTreeSet::from([c.face, wall, f]).into_iter().collect(),
+                    cause: Some(crate::TopologyCause::Gap(scx_local::GapCause::FaceCloses {
+                        face: wall,
+                    })),
+                },
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The blends that follow `faces` turned by a draft. With geometry promotion on, a net round
@@ -3256,9 +3561,9 @@ fn turned(
     if cx.promotes() {
         cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
     }
-    let mut relied = Vec::new();
+    let (mut relied, mut on_edges) = (Vec::new(), Vec::new());
     let left = cx.metered(&mut budget, |cx| {
-        turn::uncarried(body, faces, &carried, &mut relied, cx)
+        turn::uncarried(body, faces, &carried, (&mut relied, &mut on_edges), cx)
     })?;
     if let Some(&(round, _)) = left.first() {
         return Err(unsupported(round, BlendWhy::Unread));
@@ -3388,10 +3693,12 @@ mod mitred;
 mod nets;
 mod onward;
 mod relied;
+mod resting;
 mod turn;
 pub(crate) use aside::Aside;
 pub(crate) use mitre::Neighbour;
 pub(crate) use relied::Relied;
+pub(crate) use resting::{each_side, lie_on};
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{
     LeftBehind, Recut, Turn, a_round_stops, charged, cut_at_mitre, heal, heal_picked, left_behind,
@@ -3443,6 +3750,19 @@ fn carried_mitres(
         }
     }
     turns
+}
+
+/// [`charged`], the work added to `work` as well, which the report tells: once, however `f` ends.
+fn tallied<T>(
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    work: &mut u64,
+    f: impl FnOnce(&mut Budget, &Stop) -> Result<T, OffsetError>,
+) -> Result<T, OffsetError> {
+    let before = budget.used();
+    let made = charged(cx, budget, f);
+    *work += budget.used() - before;
+    made
 }
 
 fn rebuild<K>(
@@ -3565,7 +3885,7 @@ fn rebuild<K>(
             }
             (Route::Reblend, _) => c.size.clone(),
             (Route::Exact(Some(r)), _) => AskSize::Radius(r),
-            // The round collapses and the edge stays sharp; `with_blends` keeps a round that
+            // The round collapses and the edge stays sharp; `extended` keeps a round that
             // moves in place out.
             (Route::Exact(None) | Route::Moved(_), _) => continue,
         };
@@ -3700,12 +4020,10 @@ fn rebuild<K>(
         // it does (row PF3892, `EdgeOverflow::RollPast`)
         let whose = |e: EdgeId| owners.get(&e).or_else(|| stretched.get(&e));
         // before the blend: one blend of rounds made one after another is another corner
-        let spent = budget.used();
-        let parted = link::parted(body, &moved, &blend_asks, whose, &mut budget, cx.stop);
-        let read = budget.used() - spent;
-        cx.scratch.note_charged(read);
-        styling += read;
-        if let Some((f, why)) = parted? {
+        let parted = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            link::parted(body, &moved, &blend_asks, whose, budget, stop)
+        })?;
+        if let Some((f, why)) = parted {
             return Err(unsupported(f, why));
         }
         let ends = flat_end::Ends::of(&moved, &blend_asks, whose, (carried, &shown), cx)?;
@@ -3773,32 +4091,34 @@ fn rebuild<K>(
             let of = edges.iter().filter_map(|e| owners.get(e)).flatten();
             new.push((*f, of.copied().collect()));
         }
+        let next = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            flat_end::onto_next(
+                (body, carried),
+                (&moved, &changes),
+                &blend_asks,
+                (&done, &new),
+                (budget, stop),
+            )
+        })?;
+        if let Some((asked, edge)) = next {
+            let whose = owners.get(&asked).or_else(|| stretched.get(&asked));
+            let whose = whose.and_then(|of| of.first().copied());
+            if let Some(face) = whose.or_else(|| carried.first().map(|c| c.face)) {
+                return Err(unsupported(face, BlendWhy::RunsOn { edge }));
+            }
+        }
         let mut out = Done::new(moved, changes, report).then(done.kind());
         // first, so that a flat end stands as its own in the check of the cuts
         flat_end::name(body, carried, &new, &mut out, cx)?;
-        let ends = flat_end::name_square(body, carried, &new, &mut out, cx)?;
-        let before = budget.used();
-        let held = cuts::held(
-            body,
-            carried,
-            &new,
-            (&out.body, &out.changes),
-            (&mut budget, cx.stop),
-        );
-        let held = held.and_then(|()| {
-            hanging::refused(
-                body,
-                carried,
-                &new,
-                (&out.body, &out.changes),
-                (&mut budget, cx.stop),
-            )
-        });
-        let work = budget.used() - before;
-        cx.scratch.note_charged(work);
-        out.report
-            .extend(scx_brep::op::Report::empty(work + styling));
-        held?;
+        let ends = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            flat_end::name_square(body, carried, &new, &mut out, (budget, stop))
+        })?;
+        tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            let built = (&out.body, &out.changes);
+            cuts::held(body, carried, &new, built, (&mut *budget, stop))?;
+            hanging::refused(body, carried, &new, built, (budget, stop))
+        })?;
+        out.report.extend(scx_brep::op::Report::empty(styling));
         restore(body, carried, (&new, &ends), &mut out);
         out.report.warnings.extend(unasked);
         out
@@ -5063,7 +5383,7 @@ mod pf4434 {
             draft.face_mut(id).unwrap().surface = Surface::from(short.unwrap());
             let body = draft.finish(&doc).unwrap().0;
             let g = body.face(id).unwrap();
-            let ran = ran_over(g).unwrap();
+            let ran = ran_over(g, &mut |_| Ok(())).unwrap().unwrap();
             assert!(g.uv_box().unwrap().x_max() <= cut, "the box is cut");
             assert!(ran.x_max() >= u.max(), "the uses run on");
             // 4e-6 under the edges: the net is 9e-6 over it at its end, 1.15e-5 at the edge
@@ -5730,5 +6050,100 @@ mod pf9762 {
         for budget in [0, 1, 1000] {
             assert!(pick(budget, &Stop::new()).unwrap().is_some(), "{budget}");
         }
+    }
+}
+
+#[cfg(test)]
+mod turned_over_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// A block whose rib along a side ends 5 over its underside, the underside moved in by 6, with many
+    /// blends on that underside and many faces asked with it. Every blend is on a wall that stays: none is
+    /// named, and the blends are listed once, not once for each face asked. The last one on the wall that
+    /// turns is found. A grant that ends on the way is spent.
+    #[test]
+    fn the_blends_of_many_faces_are_listed_once() {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let mut block = |at: [f64; 3], size: [f64; 3]| {
+            let f = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&f, size.map(Length::from_mm), &mut own.cx(&doc))
+                .unwrap()
+                .body
+        };
+        let stock = block([0.0; 3], [36.0, 18.0, 12.0]);
+        let rib = block([0.0, 18.0, 5.0], [36.0, 6.0, 4.0]);
+        let body = boolean(&stock, &rib, BooleanOp::Union, &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        // the one flat face whose corners all lie at `at` along `axis`, and under 5.5
+        let flat = |axis: usize, at: f64| {
+            let on = |f: &scx_brep::Face<'_>| {
+                f.uses().all(|u| {
+                    let p = u.start().point().to_array();
+                    (p[axis] - at).abs() < 1e-9 && p[2] < 5.5
+                })
+            };
+            body.faces().find(on).unwrap().id()
+        };
+        let front = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().y < 1e-9);
+        let (under, turns) = (flat(2, 0.0), flat(1, 18.0));
+        let stays = body.faces().find(front).unwrap().id();
+        let blend = |i: u32, wall| Carried {
+            face: FaceId::from_raw(1000 + i),
+            supports: [under, wall],
+            size: AskSize::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+            route: Route::Reblend,
+            linked: false,
+            picked: false,
+            stretches: None,
+        };
+        let stop = Stop::new();
+        let read = |n: u32, last, grant: u64| {
+            let mut carried: Vec<Carried> = (0..n).map(|i| blend(i, stays)).collect();
+            carried.push(blend(n, last));
+            let mut asks: Vec<(FaceId, Length)> = (0..n)
+                .map(|i| (FaceId::from_raw(5000 + i), Length::from_mm(1.0)))
+                .collect();
+            asks.push((under, Length::from_mm(-6.0)));
+            let mut budget = Budget::new(grant);
+            let meter = &mut scx_local::Meter::new(&mut budget, &stop);
+            let made = turned_over(&body, &asks, &carried, meter);
+            (budget.used(), made)
+        };
+        let [once, twice, four] = [50, 100, 200].map(|n| {
+            let (used, made) = read(n, stays, u64::MAX);
+            made.unwrap();
+            used
+        });
+        assert!(four - twice == 2 * (twice - once), "{once} {twice} {four}");
+        assert_eq!(twice - once, 50 * 5);
+        for grant in 0..once {
+            let (_, made) = read(50, stays, grant);
+            let spent = |e: &OffsetError| e.kind() == ErrorKind::Exhausted;
+            assert!(made.as_ref().is_err_and(spent), "{grant}: {made:?}");
+        }
+        let (_, named) = read(50, turns, u64::MAX);
+        let mut faces = vec![FaceId::from_raw(1050), turns, under];
+        faces.sort_unstable();
+        assert!(
+            matches!(
+                &named,
+                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces: f,
+                    cause: Some(crate::TopologyCause::Gap(scx_local::GapCause::FaceCloses { face })),
+                })) if *f == faces && *face == turns
+            ),
+            "{named:?}"
+        );
     }
 }

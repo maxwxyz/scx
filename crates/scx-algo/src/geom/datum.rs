@@ -271,11 +271,12 @@ impl Line {
 /// the frame of two in-plane axes, in the caller's frame.
 ///
 /// The axes can have any length and any angle between them. They are refused as parallel when
-/// one of them is a multiple of the other, exactly or with each coordinate rounded to `f64`:
-/// the side it lies on is then only that rounding. Such axes are at most `2^-53` rad apart. All
-/// others give the normal of the axes as given, to 1e-6 rad: at a small angle `x × y` is read
-/// exactly. The rounding of the caller's own coordinates turns it further, by that
-/// rounding over the angle.
+/// one of them is a multiple of the other, exactly or with each coordinate rounded to `f64` by
+/// less than half a unit in the last place: the side it lies on is then only that rounding. Such
+/// axes are at most `2^-53` rad apart. This rule and this angle hold for coordinates that are 0
+/// or normal numbers. All other axes give the normal of the axes as given, to 1e-6 rad: at a
+/// small angle `x × y` is read exactly. The rounding of the caller's own coordinates turns it
+/// further, by that rounding over the angle.
 ///
 /// # Errors
 ///
@@ -624,8 +625,9 @@ fn turn(a: Point3, b: Point3, c: Point3) -> Option<Vec3> {
 }
 
 /// The direction of `direction × (p - origin)`, `direction` a unit vector that holds the
-/// rounding of [`HELD_UNIT`] and of [`LEAST_OF_UNIT`]. `None` when `p` is on the line but for that rounding and that of
-/// its own coordinates.
+/// rounding of [`HELD_UNIT`] and of [`LEAST_OF_UNIT`]. `None` when `p` is on the line but for that
+/// rounding and that of its own coordinates. Where [`clear_cross`] gives the product, the second
+/// is not tested: `p` then counts as given.
 fn turn_off_line(origin: Point3, direction: Vec3, p: Point3) -> Option<Vec3> {
     if let Some(cross) = clear_cross(
         direction,
@@ -841,9 +843,17 @@ pub fn plane_through_lines(a: &Line, b: &Line, tol: &Tolerances) -> Result<Frame
 ///
 /// # Errors
 ///
-/// [`DatumError::CoincidentPoints`] when two points are within `tol.linear`;
-/// [`DatumError::CollinearPoints`] when `c` is within `tol.linear` of the line through `a`
-/// and `b`.
+/// [`DatumError::NotFinite`] for a coordinate not finite. [`DatumError::CoincidentPoints`] when
+/// two points are within `tol.linear`: for a tolerance of 0, also two that are not equal, where
+/// [`Point3::distance`] rounds to 0 (less than about 1e-162 apart). [`DatumError::NoDirection`]
+/// when `a` and `b` are more than `tol.linear` but less than 1e-12 apart, or when the calculation
+/// of the distance of `c` from their line overflows. [`DatumError::CollinearPoints`] when `c` is
+/// within `tol.linear` of the line through `a` and `b`.
+///
+/// [`DatumError::CollinearPoints`] too when one of the points is on the line of the other two but
+/// for its own rounding, where the rounding of the cross product could turn the normal. That is
+/// only where the sine of the angle at `a` is below about 7e-10, and only for a far smaller one
+/// where the line is near a world axis.
 pub fn plane_through_points(a: Point3, b: Point3, c: Point3, tol: &Tolerances) -> Result<Frame> {
     check_finite(&[a, b, c], &[])?;
     let linear = tol.linear.mm();
@@ -1019,13 +1029,16 @@ fn first_well_away(vectors: impl Iterator<Item = Vec3> + Clone) -> Option<Vec3> 
 /// # Errors
 ///
 /// [`DatumError::TooFewPoints`] for fewer than three points. [`DatumError::NotFinite`] for a
-/// coordinate or tolerance not finite, a tolerance below zero, or points too far apart for `f64`.
-/// [`DatumError::CoincidentPoints`] when two of three points coincide.
-/// [`DatumError::CollinearPoints`] when three points are refused as [`plane_through_points`]
-/// refuses them, or more all lie within `tol.linear` of the line nearest them. More points are
-/// refused as well when they lie so near that line that no coordinate is off it by some 64 times
-/// its rounding to `f64`: about 1e-8 mm for points 1e6 mm from the world's origin. The side they
-/// lie on would be little more than that rounding.
+/// coordinate or tolerance not finite, or a tolerance below zero. For more than three points, also
+/// when the offset of one from the first, or its distance from the plane, overflows. Three points
+/// give the errors of [`plane_through_points`] too.
+/// [`DatumError::CollinearPoints`] when more points all lie within `tol.linear` of the line nearest
+/// them. More points are refused as well when they lie so near that line that no coordinate is off
+/// it by some 64 times its rounding to `f64`: about 1e-8 mm for points 1e6 mm from the world's
+/// origin. The side they lie on would be little more than that rounding. Where more than one line
+/// is as near, the order of the points chooses the line, and so it can decide whether they are
+/// refused: a unit cube's corners at a tolerance of 0.75 are refused in one order and not in
+/// another.
 pub fn plane_nearest_points(points: &[Point3], tol: &Tolerances) -> Result<FittedPlane> {
     /// How many times its rounding a coordinate must be off the line for a set to have a plane.
     const CLEAR_OF_ROUNDING: f64 = 64.0;
@@ -1168,8 +1181,9 @@ pub fn plane_through_line_and_point(l: &Line, p: Point3, tol: &Tolerances) -> Re
 /// other, so the result is continuous across the tilt that separates parallel from meeting
 /// planes. Facing planes (`na . nb < 0`) give `na - nb`, which halves the angle between `na`
 /// and `-nb`. Where the planes are not parallel over the extent but so near it that rounding
-/// moves their line (a sine below about 1e-9), it is the same bisector, with its origin nearest the
-/// midpoint of theirs and x from `a`'s.
+/// moves their line, it is the same bisector, with its origin nearest the midpoint of theirs and x
+/// from `a`'s. That is only for a sine below 1.21e-9, and only for a far smaller one where a normal
+/// is near a world axis.
 ///
 /// # Errors
 ///
@@ -1321,9 +1335,11 @@ pub const PATH_WALL_COS: f64 = 0.5;
 /// none, or one with no length, is left out. The path is read at [`PATH_STEPS`] even steps,
 /// and each step again at its middle; a step that turns a right angle or more on either side
 /// of its middle is halved until neither does (or it is [`PATH_STEP_NARROWEST`] wide, or
-/// [`PATH_READS_MAX`] reads are made), so no step's turn reads the wrong way round. It decides
-/// by the signs of directions' dot products only, so it needs no tolerance, and it calls
-/// `direction_at` and nothing else.
+/// [`PATH_READS_MAX`] reads are made), so that a step's turn reads the right way round. A turn
+/// above 180° can still read the wrong way: for example where the halving stops first, where
+/// `direction_at` gives none at a middle, or where the path turns more than 270° between two
+/// neighbouring reads. It decides by the signs of directions' dot products only, so it needs no
+/// tolerance, and it calls `direction_at` and nothing else.
 pub fn path_directions(mut direction_at: impl FnMut(f64) -> Option<Vec3>) -> Vec<UnitVec3> {
     let mut read = |s: f64| {
         direction_at(s)

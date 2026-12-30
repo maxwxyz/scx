@@ -111,6 +111,8 @@ pub enum Unsaid {
     ProjectedZone,
     /// A plane the zone lies by.
     AffectedPlane,
+    /// The GPS filters of a tolerance frame.
+    Filtration,
     /// A unit the value holds for.
     PerUnit,
     /// The shift of an unequally disposed zone.
@@ -147,6 +149,7 @@ impl Unsaid {
             Self::RunoutZone => "a runout zone orientation",
             Self::ProjectedZone => "a projected zone",
             Self::AffectedPlane => "a plane the zone lies by",
+            Self::Filtration => "the GPS filters of the tolerance",
             Self::PerUnit => "a tolerance per unit",
             Self::UnequalZone => "an unequally disposed zone",
             Self::UpperLimit => "an upper limit of the tolerance",
@@ -494,6 +497,7 @@ fn named(record: Record) -> String {
         Record::Target(k) => ("datum target", k),
         Record::Note(k) => ("note", k),
         Record::General(k) => ("general tolerance", k),
+        Record::Surface(k) => ("surface requirement", k),
         Record::Overall(k) => ("tolerance of the whole part", k),
         Record::Unspecified(k) => ("tolerance of the other faces", k),
     };

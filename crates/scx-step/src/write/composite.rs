@@ -1558,6 +1558,8 @@ impl Writing<'_, '_> {
             }
             .into(),
             Fault::Exchange(e) => WriteError::from(e),
+            // Only the trial of a sweep's face ends so, and it writes no body.
+            Fault::Ended => WriteError::Cancelled,
         })?;
         let edges = written.edges.iter().map(|e| (e.1, e.2));
         let vertices = written.vertices.iter().map(|v| (v.1, v.2));
@@ -1567,11 +1569,14 @@ impl Writing<'_, '_> {
                 out.accuracies.push(EntityAccuracy { entity, accuracy });
             }
         }
+        super::cuts_of(&written, out);
         let by_face = super::first_of_each(&written.faces, !written.loose.is_empty());
         for &(f, gap) in &written.loose {
             let entity = by_face.get(&f).copied();
             if let (Some(entity), Some(accuracy)) = (entity, gap) {
-                out.accuracies.push(EntityAccuracy { entity, accuracy });
+                for entity in written.all_of(entity) {
+                    out.accuracies.push(EntityAccuracy { entity, accuracy });
+                }
             }
             out.provenance.export(Owed::ExportNetGap);
         }
@@ -1582,8 +1587,9 @@ impl Writing<'_, '_> {
                 out.provenance.net(proof);
             }
         }
+        let faces = written.whole_faces();
         let sheets = written.sheets.into_iter().chain(written.closed).collect();
-        Ok((written.solids, sheets, written.faces))
+        Ok((written.solids, sheets, faces))
     }
 
     fn table(

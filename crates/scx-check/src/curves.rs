@@ -37,29 +37,73 @@
 //! scan is read only within the edge's share (it might run out in a smaller one) and only when
 //! each knee it asked, asked again of this edge, answers as it did; its recorded work is
 //! charged and its sampled mark replays, so a warm check's answer and spending are a cold
-//! one's. The `every` reading (the cusp heal's) is not kept.
+//! one's. The `every` reading (the cusp heal's) is not kept, nor is a scan that asked at a cost
+//! after a crease (`crate::crease_turn`): that answer hangs on both faces.
 //!
 //! **Work.** The edges share what is left of the budget as the gaps do (74 R6): one unit per
-//! piece a property search looks at. Only NURBS edges are read, so a body of lines, arcs and
-//! procedural curves costs what it did.
+//! piece a property search looks at. In the full check, analytic ellipses and regular
+//! rational quadratic arcs have their own radius test on the used interval (issue #743).
+//! The latter still undergo all other shape tests on the enclosing spans. The repair
+//! reading and the other curves retain PF4510.
+
+pub(crate) mod conic;
+pub(crate) mod section;
 
 use core::convert::Infallible;
 use std::sync::Arc;
 
 use scx_brep::op::{Memo, Scratch, Weigh, bits_key};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape};
-use scx_curve::{Curve, EndSupport, PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
+use scx_curve::{Curve, EndSupport, Pass, PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Mark, Proofs};
 use scx_num::extent1d::Extent1d;
-use scx_nurbs::NurbsCurve;
+use scx_num::units::Resolution;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_record::{Record, Writer};
 
+use crate::crease_turn::{self, Reading};
 use crate::error::CheckError;
 use crate::findings::{Finding, ShapeOpen, Undecided};
 use crate::gaps::Found;
 use crate::knee::{self, Knee};
-use crate::trims::{bounds_plane, faces_tangent};
+use crate::trims::{BLOCK, bounds_plane, faces_tangent, pay};
+
+fn record_radius(out: &mut Found, edge: EdgeId, radius: conic::Radius) {
+    match radius {
+        conic::Radius::Clear => {}
+        conic::Radius::Below { at, .. } => out.list.push(Finding::CurveShape {
+            edge,
+            test: ShapeTest::Radius,
+            at,
+        }),
+        conic::Radius::Open(open) => out.undecided.push(Undecided::CurveShape { edge, open }),
+    }
+}
+
+/// `radius`, or `None` where the size-based test 14 stays in charge of a conic below the
+/// resolution: it passes over a proved knee of the crossing (PF2147) and a corner on a crease
+/// (PF11407).
+pub(crate) fn as_before(
+    edge: Edge<'_>,
+    radius: conic::Radius,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<conic::Radius>, CheckError> {
+    let conic::Radius::Below { at, .. } = radius else {
+        return Ok(Some(radius));
+    };
+    Ok(
+        match passed_at(edge, ShapeTest::Radius, at, zone, budget, stop) {
+            Ok(None) => Some(radius),
+            Ok(Some(_)) => None,
+            Err(PropertyError::Stopped) => return Err(CheckError::Cancelled),
+            Err(PropertyError::Exhausted(_)) => Some(conic::Radius::Open(ShapeOpen::Exhausted)),
+            Err(cause) => Some(conic::Radius::Open(ShapeOpen::Refused(cause))),
+        },
+    )
+}
 
 /// The shape answers of the body's NURBS edge curves, by edge order, the edges sharing what
 /// is left of `budget`.
@@ -70,15 +114,45 @@ use crate::trims::{bounds_plane, faces_tangent};
 pub(crate) fn run(
     body: &Brep,
     scratch: &mut Scratch,
+    sections: &mut section::Sections<'_>,
     proofs: Proofs,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    run_on(body, scratch, None, false, proofs, knees, budget, stop)
+    let mut out = run_on(
+        body,
+        scratch,
+        None,
+        Some(sections),
+        proofs,
+        knees,
+        budget,
+        stop,
+    )?;
+    // one unit an edge, an ellipse or not, before anything is read of it; with none left each
+    // ellipse is open
+    for edge in body.edges() {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let paid = budget.remaining() > 0 && budget.charge(1).is_ok();
+        if let EdgeShape::Curve {
+            curve: Curve::Ellipse(e),
+            interval,
+        } = edge.shape()
+        {
+            let radius = if paid {
+                conic::ellipse(e, *interval, body.resolution().zone().mm())
+            } else {
+                conic::Radius::Open(ShapeOpen::Exhausted)
+            };
+            let radius = sections.edge_radius(edge, radius, budget, stop)?;
+            record_radius(&mut out, edge.id(), radius);
+        }
+    }
+    Ok(out)
 }
 
-/// [`run`] on the edges `only` (all where `None`); with `every`, each proved failure is a
+/// [`run`] on the edges `only` (all where `None`); without `sections`, each proved failure is a
 /// finding ([`ShapeCheck::failures_in`]: one per run for tests 12 and 14, one a test under
 /// [`Proofs::Sample`]), not only the first
 /// (`crate::shapes`, the cusp heal's reading).
@@ -87,7 +161,7 @@ pub(crate) fn run_on(
     body: &Brep,
     scratch: &mut Scratch,
     only: Option<&[EdgeId]>,
-    every: bool,
+    mut sections: Option<&mut section::Sections<'_>>,
     proofs: Proofs,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
@@ -143,7 +217,7 @@ pub(crate) fn run_on(
             }),
             res,
         };
-        if every {
+        let Some(sections) = sections.as_deref_mut() else {
             let all = check
                 .failures_in(proofs, &mut sub, stop)
                 .settle_with(|m| out.unchecked.push((id, m.site().owed())));
@@ -168,28 +242,52 @@ pub(crate) fn run_on(
             }
             budget.record(sub.used().min(share));
             continue;
-        }
+        };
         // a test 14 failure the edge's certificate and its faces' closed forms prove to be the
-        // crossing's own knee is passed over (PF2147); asked only of a failure, and the knees
+        // crossing's own knee is passed over (PF2147), and one of test 8 or 14 where the crossing
+        // turns a corner on a crease (PF11407), test 14 then read on on both sides of it; asked only of a failure, and the knees
         // kept are those of the failures the check passed over (it may ask of a run's reading
         // first, row PF4158). The scan reads nothing of the edge but the curve, its ends, the
         // resolution, the proofs and these answers, so a kept scan whose answers are asked
         // again and match is the scan (module docs, the memo).
-        let key = kept_bits(curve, [lo, hi], check.ends, res.zone().mm(), proofs);
+        let zone = res.zone().mm();
+        // The conic decision reads the original homogeneous data and the exact
+        // interval. Keep it out of the memo keyed by enclosing knot spans, which holds the
+        // other tests' scan under a key of its own.
+        let radius = match conic::spatial(curve, interval, zone, &mut sub, stop)? {
+            Some(radius) => {
+                let radius = sections.edge_radius(edge, radius, &mut sub, stop)?;
+                as_before(edge, radius, zone, &mut sub, stop)?
+            }
+            None => None,
+        };
+        let conic = radius.is_some();
+        // the scan has what the radius left, and its own work alone is kept with it: the radius
+        // reads the exact interval, which the key does not hold
+        let (before, left) = (sub.used(), sub.remaining());
+        let mut key = kept_bits(curve, [lo, hi], check.ends, zone, proofs);
+        if let Some(radius) = radius {
+            record_radius(&mut out, id, radius);
+            if let Some(bits) = &mut key {
+                bits.push(1);
+            }
+        }
         let mut miss = None;
         let mut kept = None;
         if let Some(bits) = key {
             match scratch.memo::<Vec<u8>, Scan>(bits_key(&bits), bits) {
-                // a kept scan within this share is this share's scan; past it the scan
+                // a kept scan within what is left is the scan here; past it the scan
                 // may run out here, so it is run
-                Memo::Hit(hit) if hit.work() <= share => {
+                Memo::Hit(hit) if hit.work() <= left => {
                     let work = hit.work();
                     let Ok(scan) = hit.charge(|_| Ok::<(), Infallible>(()));
-                    if scan
-                        .asks
-                        .iter()
-                        .all(|&(test, at, k)| same(knee_at(edge, test, at), k))
-                    {
+                    // a kept scan was asked nothing that costs work: with none to spend, an answer
+                    // that now would is no answer of the kept one's
+                    let mut none = Budget::new(0);
+                    if scan.asks.iter().all(|&(test, at, k)| {
+                        passed_at(edge, test, at, zone, &mut none, stop)
+                            .is_ok_and(|now| same(now, k))
+                    }) {
                         kept = Some((scan, work));
                     }
                 }
@@ -201,24 +299,36 @@ pub(crate) fn run_on(
             if let Some(m) = scan.mark {
                 out.unchecked.push((id, m.site().owed()));
             }
-            sub = Budget::new(share);
             sub.record(work);
             let asked: Vec<(ShapeTest, f64, Knee)> = scan
                 .asks
                 .iter()
-                .filter_map(|&(test, at, k)| k.map(|k| (test, at, Knee { edge: id, ..k })))
+                .filter_map(|&(test, at, k)| k.map(|(k, _)| (test, at, Knee { edge: id, ..k })))
                 .collect();
             (Ok((scan.verdict, scan.passed)), asked)
         } else {
-            let mut asks = Vec::new();
-            let mut pass = |test: ShapeTest, at: f64| {
-                let k = knee_at(edge, test, at);
+            let (mut asks, mut paid) = (Vec::new(), false);
+            let mut pass = |test: ShapeTest, at: f64, budget: &mut Budget| {
+                let before = budget.used();
+                let k = passed_at(edge, test, at, zone, budget, stop);
+                paid |= k.is_err() || budget.used() != before;
+                let k = k?;
                 asks.push((test, at, k));
-                k.is_some()
+                Ok(match k {
+                    None => Pass::No,
+                    Some((_, None)) => Pass::Run,
+                    Some((_, Some(over))) => Pass::Stretch(over),
+                })
             };
-            let decision = check.run_passing_in(proofs, &mut pass, &mut sub, stop);
+            let decision = if conic {
+                check.run_except_radius_in(proofs, &mut pass, &mut sub, stop)
+            } else {
+                check.run_passing_in(proofs, &mut pass, &mut sub, stop)
+            };
             let mark = decision.mark();
             let scanned = decision.settle_with(|m| out.unchecked.push((id, m.site().owed())));
+            // what a crease was asked for hangs on both faces, and is asked again at its cost
+            let miss = miss.filter(|_| !paid);
             if let (Some(miss), Ok((verdict, passed))) = (miss, &scanned) {
                 let scan = Scan {
                     verdict: *verdict,
@@ -226,11 +336,11 @@ pub(crate) fn run_on(
                     mark,
                     asks: asks.clone(),
                 };
-                miss.keep(scratch, scan, sub.used());
+                miss.keep(scratch, scan, sub.used().saturating_sub(before));
             }
             let asked = asks
                 .into_iter()
-                .filter_map(|(test, at, k)| k.map(|k| (test, at, k)))
+                .filter_map(|(test, at, k)| k.map(|(k, _)| (test, at, k)))
                 .collect();
             (scanned, asked)
         };
@@ -279,13 +389,13 @@ struct Scan {
     verdict: ShapeVerdict,
     passed: Vec<(ShapeTest, f64)>,
     mark: Option<Mark>,
-    asks: Vec<(ShapeTest, f64, Option<Knee>)>,
+    asks: Vec<(ShapeTest, f64, Option<Passed>)>,
 }
 
 impl Weigh for Scan {
     fn heap_bytes(&self) -> usize {
         self.passed.capacity() * size_of::<(ShapeTest, f64)>()
-            + self.asks.capacity() * size_of::<(ShapeTest, f64, Option<Knee>)>()
+            + self.asks.capacity() * size_of::<(ShapeTest, f64, Option<Passed>)>()
     }
 }
 
@@ -316,15 +426,63 @@ fn kept_bits(
     Some(bits)
 }
 
-/// Whether a knee asked again answers as the kept one did (the edge's id aside).
-fn same(now: Option<Knee>, kept: Option<Knee>) -> bool {
+/// Whether a failure asked again is passed over as the kept one was (the edge's id aside).
+fn same(now: Option<Passed>, kept: Option<Passed>) -> bool {
     match (now, kept) {
         (None, None) => true,
-        (Some(a), Some(b)) => {
-            (a.face, a.at, a.reading, a.radius) == (b.face, b.at, b.reading, b.radius)
+        (Some((a, over)), Some((b, was))) => {
+            (a.face, a.at, a.reading, a.radius, over) == (b.face, b.at, b.reading, b.radius, was)
         }
         _ => false,
     }
+}
+
+/// A failure passed over, and the stretch it stands for where that is a crease's.
+type Passed = (Knee, Option<[f64; 2]>);
+
+/// What a failure of `edge`'s curve at `at` is passed over for, on a body of resolution `res`:
+/// a true knee ([`knee_at`]), or the corner the crossing of the edge's faces turns on a crease of
+/// one (`crate::crease_turn`, tests 8 and 14), whose work is charged to `budget`.
+fn passed_at(
+    edge: Edge<'_>,
+    test: ShapeTest,
+    at: f64,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Passed>, PropertyError> {
+    if let Some(k) = knee_at(edge, test, at) {
+        return Ok(Some((k, None)));
+    }
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return Ok(None);
+    };
+    let [[below, turn], [above, on]] =
+        [Approach::Below, Approach::Above].map(|side| curve.jet::<2>(at, side).d);
+    let reading = match test {
+        ShapeTest::Kink => 0.0,
+        ShapeTest::Radius => knee::radius3(below, turn).min(knee::radius3(above, on)),
+        _ => return Ok(None),
+    };
+    let read = Reading {
+        at,
+        place: curve.point(at),
+        trim: None,
+        slack: 0.0,
+    };
+    let Some(round) =
+        crease_turn::round(edge, &read, res, budget, stop).map_err(crease_turn::cut_off)?
+    else {
+        return Ok(None);
+    };
+    let knee = Knee {
+        edge: edge.id(),
+        face: None,
+        at,
+        reading,
+        radius: 0.0,
+    };
+    Ok(Some((knee, Some(round.over))))
 }
 
 /// The true knee ([`crate::knee`]) a test 14 failure of `edge`'s curve at `at` is, if it is
@@ -345,6 +503,43 @@ fn knee_at(edge: Edge<'_>, test: ShapeTest, at: f64) -> Option<Knee> {
         reading,
         radius,
     })
+}
+
+/// Whether the certified test 14 passes `curve` over `interval`, read on the piece the check reads
+/// ([`spans_over`]) with nothing granted at its ends, where `passes(t)` may pass over a failure at
+/// `t`. The other tests' failures are passed over; one left undecided is `false`.
+pub(crate) fn radius_pass(
+    curve: &Arc<NurbsCurve<3>>,
+    interval: Extent1d,
+    res: Resolution,
+    mut passes: impl FnMut(f64) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CheckError> {
+    let (lo, hi) = spans_over(curve, interval);
+    let piece = match Extent1d::new(lo, hi) {
+        Some(over) if over != curve.domain() => {
+            // the piece's copy of the curve; the tests pay for their own walks
+            pay((curve.points().len() / BLOCK) as u64, budget, stop)?;
+            match curve.trimmed(over) {
+                Ok(p) => Arc::new(p),
+                Err(_) => return Ok(false),
+            }
+        }
+        _ => Arc::clone(curve),
+    };
+    let check = ShapeCheck {
+        curve: piece,
+        ends: [EndSupport::Free; 2],
+        res,
+    };
+    let mut pass = |test, at| test != ShapeTest::Radius || passes(at);
+    match check.run_passing(&mut pass, budget, stop) {
+        Ok((verdict, _)) => Ok(verdict == ShapeVerdict::Passes),
+        Err(PropertyError::Stopped) => Err(CheckError::Cancelled),
+        Err(PropertyError::Exhausted(e)) => Err(CheckError::Exhausted { limit: e.limit }),
+        Err(_) => Ok(false),
+    }
 }
 
 /// The inner ends of test 14's runs on `edge`'s NURBS curve, strictly inside its interval,
@@ -388,15 +583,15 @@ pub fn radius_run_ends(body: &Brep, edge: EdgeId) -> Vec<f64> {
 pub(crate) fn spans_over<const D: usize>(curve: &NurbsCurve<D>, interval: Extent1d) -> (f64, f64) {
     let domain = curve.domain();
     let knots = curve.knots();
-    let lo = knots
-        .iter()
-        .copied()
-        .filter(|&k| k <= interval.min())
-        .fold(domain.min(), f64::max);
-    let hi = knots
-        .iter()
-        .copied()
-        .filter(|&k| k >= interval.max())
-        .fold(domain.max(), f64::min);
-    (lo, hi)
+    let before = knots.partition_point(|&k| k <= interval.min());
+    let past = knots.partition_point(|&k| k < interval.max());
+    let lo = before.checked_sub(1).and_then(|i| knots.get(i));
+    let hi = knots.get(past);
+    (
+        lo.map_or_else(|| domain.min(), |&k| k.max(domain.min())),
+        hi.map_or_else(|| domain.max(), |&k| k.min(domain.max())),
+    )
 }
+
+#[cfg(test)]
+mod tests;

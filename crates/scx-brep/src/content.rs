@@ -48,13 +48,15 @@
 //! the body it came from (most faces of a Boolean's result) reuses its hash. Nothing fills
 //! them unless asked: no existing path reads them.
 //!
-//! [`mix`]: scx_num::hash::mix
+//! [`mix`]: scx_base::hash::mix
 
+use core::convert::Infallible;
+
+use scx_base::hash::finalize;
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, Chart, ChartKind, Curve, Curve2};
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Recorded};
 use scx_num::frame::{Frame, Frame2, Sense};
-use scx_num::hash::finalize;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
@@ -73,6 +75,12 @@ trait Words {
     /// The address of a payload with no word form: compared, never hashed.
     fn address(&mut self, at: usize);
 
+    /// Whether more words can change the answer. A list's length goes before it, so a check
+    /// that met a longer list is over before the list is walked.
+    fn open(&self) -> bool {
+        true
+    }
+
     fn f64(&mut self, x: f64) {
         self.word(x.to_bits());
     }
@@ -83,6 +91,9 @@ trait Words {
 
     fn all(&mut self, xs: &[f64]) {
         for &x in xs {
+            if !self.open() {
+                return;
+            }
             self.f64(x);
         }
     }
@@ -95,10 +106,10 @@ trait Words {
     }
 }
 
-/// `SplitMix64`'s increment, as in [`scx_num::hash::mix`].
+/// `SplitMix64`'s increment, as in [`scx_base::hash::mix`].
 const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// The hash of the words: [`scx_num::hash::mix`]'s fold, one step per word.
+/// The hash of the words: [`scx_base::hash::mix`]'s fold, one step per word.
 #[derive(Default)]
 struct Hash(u64);
 
@@ -151,18 +162,141 @@ impl Words for Check<'_> {
     fn address(&mut self, at: usize) {
         self.next(at as u64);
     }
+
+    fn open(&self) -> bool {
+        self.same
+    }
 }
 
-/// Whether `put` writes the same words for `a` and `b`.
-fn same_words<T: ?Sized>(a: &T, b: &T, put: impl Fn(&mut dyn Words, &T)) -> bool {
-    let mut list = List::default();
-    put(&mut list, a);
-    let mut check = Check {
+/// How a compare asks its caller to pay: told how many units are read next, before they are.
+pub(crate) type Pay<'p, E> = dyn FnMut(usize) -> Result<(), E> + 'p;
+
+/// The words one unit pays for.
+const WORDS: usize = 8;
+
+/// The most of a list read on one payment: words of a record, or items of a run of ids.
+const BLOCK: usize = 1024;
+
+/// Pays for `n` units, [`BLOCK`] at a time at most, so that a stop is heard on the way.
+pub(crate) fn in_blocks<E>(n: usize, pay: &mut Pay<'_, E>) -> Result<(), E> {
+    let mut left = n;
+    while left > 0 {
+        let block = left.min(BLOCK);
+        pay(block)?;
+        left -= block;
+    }
+    Ok(())
+}
+
+/// Words on their way to `to`, each paid for before it is read. Once `pay` refuses, no more are read.
+struct Paid<'a, 'p, W, E> {
+    to: W,
+    pay: &'a mut Pay<'p, E>,
+    /// The words paid for and not yet read.
+    held: usize,
+    ended: Option<E>,
+}
+
+impl<'a, 'p, W: Words, E> Paid<'a, 'p, W, E> {
+    /// What `put` writes, given to `to`.
+    fn read(to: W, pay: &'a mut Pay<'p, E>, put: impl FnOnce(&mut dyn Words)) -> Result<W, E> {
+        let (held, ended) = (0, None);
+        let mut paid = Paid {
+            to,
+            pay,
+            held,
+            ended,
+        };
+        put(&mut paid);
+        paid.ended.map_or(Ok(paid.to), Err)
+    }
+
+    /// Whether the next `n` words are paid for.
+    fn hold(&mut self, n: usize) -> bool {
+        if self.ended.is_some() {
+            return false;
+        }
+        if n > self.held {
+            let units = (n - self.held).div_ceil(WORDS);
+            if let Err(e) = (self.pay)(units) {
+                self.ended = Some(e);
+                return false;
+            }
+            self.held += units * WORDS;
+        }
+        self.held -= n;
+        true
+    }
+}
+
+impl<W: Words, E> Words for Paid<'_, '_, W, E> {
+    fn word(&mut self, w: u64) {
+        if self.hold(1) {
+            self.to.word(w);
+        }
+    }
+
+    fn address(&mut self, at: usize) {
+        if self.hold(1) {
+            self.to.address(at);
+        }
+    }
+
+    fn open(&self) -> bool {
+        self.ended.is_none() && self.to.open()
+    }
+
+    fn all(&mut self, xs: &[f64]) {
+        for block in xs.chunks(BLOCK) {
+            if !self.open() || !self.hold(block.len()) {
+                return;
+            }
+            self.to.all(block);
+        }
+    }
+}
+
+/// Whether `put` writes the same words for `a` and `b`. All of `a` is walked, and `b` up to the
+/// first word that differs: the work is that of `a`, whatever `b` is. Every word of either is paid for
+/// before it is read, [`BLOCK`] at a time at most, so the list kept of `a` is no longer than what was paid.
+fn same_words_by<T: ?Sized, E>(
+    a: &T,
+    b: &T,
+    put: impl Fn(&mut dyn Words, &T),
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    let list = Paid::read(List::default(), pay, |w| put(w, a))?;
+    let check = Check {
         rest: list.0.iter(),
         same: true,
     };
-    put(&mut check, b);
-    check.done()
+    Ok(Paid::read(check, pay, |w| put(w, b))?.done())
+}
+
+/// [`same_words_by`] for a caller that does not pay.
+fn same_words<T: ?Sized>(a: &T, b: &T, put: impl Fn(&mut dyn Words, &T)) -> bool {
+    let Ok(same) = same_words_by(a, b, put, &mut |_| Ok::<_, Infallible>(()));
+    same
+}
+
+/// Whether two lists are as long and `same` calls each two items alike, a unit an item, [`BLOCK`] at a
+/// time at most.
+pub(crate) fn same_run_by<T, E>(
+    a: &[T],
+    b: &[T],
+    same: impl Fn(&T, &T) -> bool,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    if a.len() != b.len() {
+        return Ok(false);
+    }
+    for (x, y) in a.chunks(BLOCK).zip(b.chunks(BLOCK)) {
+        pay(x.len())?;
+        if !x.iter().zip(y).all(|(x, y)| same(x, y)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // ---- geometry -----------------------------------------------------------------------------
@@ -196,9 +330,7 @@ fn control<const D: usize>(
     rational: Option<(&[f64], &[[f64; D]])>,
 ) {
     w.len(points.len());
-    for p in points {
-        w.all(p);
-    }
+    w.all(points.as_flattened());
     match rational {
         None => w.word(0),
         Some((weights, weighted)) => {
@@ -206,9 +338,7 @@ fn control<const D: usize>(
             w.len(weights.len());
             w.all(weights);
             w.len(weighted.len());
-            for p in weighted {
-                w.all(p);
-            }
+            w.all(weighted.as_flattened());
         }
     }
 }
@@ -446,6 +576,9 @@ fn cert(w: &mut dyn Words, c: &Cert) {
     let keys = c.reads.keys();
     w.len(keys.len());
     for &k in keys {
+        if !w.open() {
+            return;
+        }
         w.word(k);
     }
 }
@@ -505,7 +638,13 @@ fn face(w: &mut dyn Words, rec: &FaceRecord) {
     for lp in &rec.loops {
         w.len(lp.uses.len());
         for u in &lp.uses {
+            if !w.open() {
+                return;
+            }
             edge_use(w, u);
+        }
+        if !w.open() {
+            return;
         }
     }
 }
@@ -588,6 +727,21 @@ pub(crate) fn same_face(a: &FaceRecord, b: &FaceRecord) -> bool {
     same_words(a, b, face)
 }
 
+/// [`same_face`] for a caller that pays. The hash cells are not looked at: what is paid does not hang on
+/// whether an earlier read has filled them.
+pub(crate) fn same_face_by<E>(
+    a: &FaceRecord,
+    b: &FaceRecord,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    Ok(core::ptr::eq(a, b) || same_words_by(a, b, face, pay)?)
+}
+
+/// [`same_edge`] for a caller that pays, as [`same_face_by`].
+pub(crate) fn same_edge_by<E>(a: &EdgeGeom, b: &EdgeGeom, pay: &mut Pay<'_, E>) -> Result<bool, E> {
+    Ok(core::ptr::eq(a, b) || same_words_by(a, b, edge, pay)?)
+}
+
 /// Whether two edge geometry parts have the same content (module doc).
 pub(crate) fn same_edge(a: &EdgeGeom, b: &EdgeGeom) -> bool {
     if core::ptr::eq(a, b) {
@@ -630,6 +784,24 @@ pub(crate) fn same_ids(a: &FaceRecord, b: &FaceRecord) -> bool {
             p.uses.len() == q.uses.len()
                 && p.uses.iter().zip(&q.uses).all(|(u, v)| u.edge == v.edge)
         })
+}
+
+/// [`same_ids`] for a caller that pays: a unit for each loop and each use.
+pub(crate) fn same_ids_by<E>(
+    a: &FaceRecord,
+    b: &FaceRecord,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    if a.sides != b.sides || a.loops.len() != b.loops.len() {
+        return Ok(false);
+    }
+    for (p, q) in a.loops.iter().zip(&b.loops) {
+        pay(1)?;
+        if !same_run_by(&p.uses, &q.uses, |u, v| u.edge == v.edge, pay)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Every part of a body but its faces' and edges' contents; `face` and `edge` write those.
@@ -720,11 +892,19 @@ pub(crate) fn same_body(a: &Brep, b: &Brep) -> bool {
 
 /// Whether two vertices have the same point and accuracy, to the bit.
 pub(crate) fn same_vertex(x: &VertexRecord, y: &VertexRecord) -> bool {
-    [x.point.x, x.point.y, x.point.z]
-        .iter()
-        .zip([y.point.x, y.point.y, y.point.z])
-        .all(|(p, q)| p.to_bits() == q.to_bits())
-        && same_words(x, y, |w, v| recorded(w, v.accuracy.as_deref()))
+    let Ok(same) = same_vertex_by(x, y, &mut |_| Ok::<_, Infallible>(()));
+    same
+}
+
+/// [`same_vertex`] for a caller that pays, but for the point.
+pub(crate) fn same_vertex_by<E>(
+    x: &VertexRecord,
+    y: &VertexRecord,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    let at = |v: &VertexRecord| [v.point.x, v.point.y, v.point.z].map(f64::to_bits);
+    let accuracy = |w: &mut dyn Words, v: &VertexRecord| recorded(w, v.accuracy.as_deref());
+    Ok(at(x) == at(y) && same_words_by(x, y, accuracy, pay)?)
 }
 
 // ---- the public reads ---------------------------------------------------------------------
@@ -742,7 +922,8 @@ impl Brep {
     /// Whether `other` has the same content to the bit: the same resolution, ids, topology
     /// and records (every number compared by its bits), so any operation on either gives the
     /// same result. Shared records and tables compare at once; filled hash cells that differ
-    /// answer `false` at once; nothing else reads a hash.
+    /// answer `false` at once; nothing else reads a hash. The work is bounded by the size of
+    /// `self`, so where one of the two may be far larger, ask the other.
     #[must_use]
     pub fn same_content(&self, other: &Self) -> bool {
         same_body(self, other)
@@ -795,16 +976,19 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use scx_curve::Curve2;
+    use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::Point3;
-    use scx_nurbs::KnotVector;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::{Cylinder, Plane, Surface};
 
-    use super::{face_hash, same_face};
+    use super::{Check, List, Words, face, face_hash, same_face};
     use crate::table::Id;
     use crate::*;
 
@@ -919,6 +1103,113 @@ mod tests {
         swapped.loops[0].uses[0].edge = EdgeId::from_slot(5);
         assert!(same_face(rec, &swapped));
         assert_eq!(face_hash(rec), face_hash(&swapped));
+    }
+
+    /// A check, and how often it was given a word or asked whether to go on. Lists go through
+    /// [`Words::all`] as they do for the check, so a walk past the first difference is counted.
+    struct Counted<'a>(Check<'a>, AtomicUsize);
+
+    impl Words for Counted<'_> {
+        fn word(&mut self, w: u64) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.word(w);
+        }
+        fn address(&mut self, at: usize) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.address(at);
+        }
+        fn open(&self) -> bool {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.open()
+        }
+    }
+
+    /// A face of few words is told from a dense one without a walk of the dense one, wherever
+    /// that is dense: its surface, a pcurve, the uses of a loop or the loops. Neither has a hash.
+    #[test]
+    fn a_dense_record_is_not_walked_past_the_first_difference() {
+        const MANY: usize = 20_000;
+        let (b, [f, _]) = sheets();
+        let plain = fresh(b.face(f).unwrap().record());
+        let ends = |n: usize| {
+            let mut k = vec![0.0];
+            k.extend((0..n).map(|i| i as f64));
+            k.push((n - 1) as f64);
+            KnotVector::new(1, k).unwrap()
+        };
+        let net = |n: usize| {
+            let points = (0..n).flat_map(|i| [[i as f64, 0.0, 0.0], [i as f64, 1.0, 0.0]]);
+            let weights = (0..2 * n).map(|i| 1.0 + (i % 2) as f64).collect();
+            let points = Net::new(n, 2, points.collect()).unwrap();
+            let weights = Some(Net::new(n, 2, weights).unwrap());
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(ends(n), ends(2), points, weights).unwrap(),
+            ))
+        };
+        let along = |n: usize| {
+            let points = (0..n).map(|i| [i as f64, 0.0]).collect();
+            let curve = NurbsCurve::new(ends(n), points, None).unwrap();
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(Arc::new(curve)),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            }
+        };
+        let with = |change: &dyn Fn(&mut FaceRecord)| {
+            let mut r = fresh(&plain);
+            change(&mut r);
+            r
+        };
+        let (small_net, small_curve) = (
+            with(&|r| r.surface = net(2)),
+            with(&|r| r.loops[0].uses[0].geom = along(2)),
+        );
+        for (what, small, dense) in [
+            (
+                "a net for a plane",
+                &plain,
+                with(&|r| r.surface = net(MANY)),
+            ),
+            ("a net", &small_net, with(&|r| r.surface = net(MANY))),
+            (
+                "a pcurve for a point",
+                &plain,
+                with(&|r| r.loops[0].uses[0].geom = along(MANY)),
+            ),
+            (
+                "a pcurve",
+                &small_curve,
+                with(&|r| r.loops[0].uses[0].geom = along(MANY)),
+            ),
+            (
+                "uses",
+                &plain,
+                with(&|r| {
+                    let u = r.loops[0].uses[0].clone();
+                    r.loops[0].uses = vec![u; MANY];
+                }),
+            ),
+            (
+                "loops",
+                &plain,
+                with(&|r| r.loops = vec![r.loops[0].clone(); MANY]),
+            ),
+        ] {
+            let mut list = List::default();
+            face(&mut list, small);
+            let check = Check {
+                rest: list.0.iter(),
+                same: true,
+            };
+            let mut counted = Counted(check, AtomicUsize::new(0));
+            face(&mut counted, &dense);
+            // Each number of a list is asked for and given; what a kind writes singly after its
+            // first word is a few words more.
+            let steps = counted.1.load(Ordering::Relaxed);
+            assert!(steps <= 2 * list.0.len() + 40, "{what}: {steps} steps");
+            assert!(!counted.0.done(), "{what}");
+            assert!(!same_face(small, &dense), "{what}");
+            assert!(same_face(&dense, &fresh(&dense)), "{what}");
+        }
     }
 
     #[test]

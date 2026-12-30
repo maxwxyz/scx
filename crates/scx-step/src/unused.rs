@@ -59,7 +59,7 @@ pub(crate) mod subjects;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use scx_num::hash::FixedState;
+use scx_base::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
@@ -70,6 +70,7 @@ use crate::pmi::{
 };
 use crate::report::ImportWarning;
 use crate::tessellated;
+pub(crate) use kinds::PLY_RULES;
 use kinds::{ABOUT, GROUPS, HELPERS, KNOWN, POINTERS};
 
 /// The most groups an import names; past it, [`ImportWarning::UnusedInAll`] gives the totals.
@@ -120,7 +121,7 @@ pub(crate) const CURVES: [&str; 38] = [
 
 /// The surfaces of [`KNOWN`] (ISO 10303-42 `surface` and its subtypes) and the faces and shells
 /// they are the shape of, which a shape representation may list by themselves.
-pub(crate) const SURFACES: [&str; 31] = [
+pub(crate) const SURFACES: [&str; 33] = [
     "ADVANCED_FACE",
     "BEZIER_SURFACE",
     "BOUNDED_SURFACE",
@@ -134,6 +135,7 @@ pub(crate) const SURFACES: [&str; 31] = [
     "ELEMENTARY_SURFACE",
     "FACE",
     "FACE_SURFACE",
+    "LOCALLY_REFINED_SPLINE_SURFACE",
     "OFFSET_SURFACE",
     "OPEN_SHELL",
     "ORIENTED_CLOSED_SHELL",
@@ -142,6 +144,7 @@ pub(crate) const SURFACES: [&str; 31] = [
     "PLANE",
     "QUASI_UNIFORM_SURFACE",
     "RATIONAL_B_SPLINE_SURFACE",
+    "RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE",
     "RECTANGULAR_COMPOSITE_SURFACE",
     "RECTANGULAR_TRIMMED_SURFACE",
     "SPHERICAL_SURFACE",
@@ -421,6 +424,13 @@ impl<'a> Kinds<'a> {
         let mut properties = false;
         let ex = self.ex;
         for (id, e) in ex.instances() {
+            // Only a face takes a local patch. Keep reporting free patches,
+            // even those outside a representation, unless used by a body.
+            if let Some(group) = surfaces
+                && crate::geom::refined::is_local(e)
+            {
+                self.placed.entry(id).or_insert(Group::Table(group));
+            }
             properties |= e.has("GENERAL_PROPERTY");
             if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
                 let at = |k: usize| p.get(k).and_then(Param::as_ref_id);

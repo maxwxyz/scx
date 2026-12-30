@@ -5,8 +5,8 @@
 
 use super::*;
 use scx_step::pmi::{
-    AngleSide, DatumModifier, DimensionModifier, FrameIds, Loss, Partial, Principle, RecordIds,
-    ToleranceModifier,
+    AngleSide, DatumModifier, DimensionModifier, FilterKind, FilterParameter, FrameIds, Loss,
+    Partial, Principle, RecordIds, ToleranceModifier,
 };
 
 /// A file of three faces: a position (#43) with Ⓜ, a Ø zone and datum A at Ⓜ, a flatness (#46)
@@ -192,12 +192,145 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
     }
 }
 
+/// The two lists of the AP242 edition 4 fixture in research 100. The second specification
+/// comes first in the file. Each tolerance is on a different face.
+fn gps_filters(change: impl FnOnce(&str) -> String) -> Read {
+    let records = "#46=(FLATNESS_TOLERANCE()GEOMETRIC_TOLERANCE('first','',#60,#22)
+GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.FREE_STATE.)));
+#47=(FLATNESS_TOLERANCE()GEOMETRIC_TOLERANCE('second','',#60,#20)
+GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.FREE_STATE.)));
+#48=FLATNESS_TOLERANCE('third','',#60,#30);
+#60=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.020),#5);
+#71=GPS_FILTRATION_SPECIFICATION(#47,(#72));
+#72=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#73));
+#73=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.5),#5);
+#61=GPS_FILTRATION_SPECIFICATION(#46,(#62));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#63));
+#63=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(800.),#64);
+#64=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MICRO.,.METRE.));
+#65=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.8),#5);";
+    changed(
+        "#46=FLATNESS_TOLERANCE('flat','',#40,#22);",
+        &change(records),
+        "",
+    )
+}
+
+#[test]
+fn gps_filters_belong_to_their_frames_in_their_own_units() {
+    let read = gps_filters(str::to_owned);
+    assert_eq!(read.skipped, []);
+    let part = &read.parts[0];
+    let frames = &part.ids.tolerances[1..];
+    let [first, second, third] = frames else {
+        panic!("{frames:?}");
+    };
+    assert_eq!((first.entity, second.entity, third.entity), (46, 47, 48));
+    for (t, face) in part.pmi.tolerances[1..].iter().zip([12, 11, 13]) {
+        assert_eq!(t.kind, ToleranceKind::Flatness);
+        assert_eq!(t.value_mm, 0.020);
+        assert_eq!(t.items, [FileItem::Face(face)]);
+    }
+    assert!(third.filters.is_empty());
+    let length = |frame: &FrameIds, specification, filter| {
+        let [f] = frame.filters.as_slice() else {
+            panic!("{frame:?}");
+        };
+        assert_eq!(f.specification, specification);
+        assert_eq!(f.filter, Some(filter));
+        assert_eq!(f.kind, FilterKind::Gaussian);
+        let [FilterParameter::Length(l)] = f.parameters.as_slice() else {
+            panic!("{f:?}");
+        };
+        *l
+    };
+    let a = length(first, 61, 62);
+    let b = length(second, 71, 72);
+    assert_eq!((a.measure, a.unit, a.value()), (63, 64, 800.0));
+    assert_eq!((b.measure, b.unit, b.value()), (73, 5, 2.5));
+    assert_eq!((a.mm_per_unit(), b.mm_per_unit()), (0.001, 1.0));
+    assert_eq!((a.mm(), b.mm()), (0.8, 2.5));
+    let same = gps_filters(|s| s.replace("(#63)", "(#65)"));
+    let c = length(&same.parts[0].ids.tolerances[1], 61, 62);
+    assert_eq!((c.measure, c.unit, c.value()), (65, 5, 0.8));
+    assert_eq!(c.mm(), a.mm());
+}
+
+#[test]
+fn gps_filters_keep_both_list_orders() {
+    for (values, want) in [("(#63,#73)", [0.8, 2.5]), ("(#73,#63)", [2.5, 0.8])] {
+        let read = gps_filters(|s| {
+            s.replace("(#63)", values).replace("(#62)", "(#67,#62)")
+                + "#67=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#65));"
+        });
+        let filters = &read.parts[0].ids.tolerances[1].filters;
+        assert_eq!(filters.len(), 2);
+        assert_eq!(filters[0].kind, FilterKind::CutoffLength);
+        assert_eq!(filters[1].kind, FilterKind::Gaussian);
+        let lengths = filters[1].parameters.iter().map(|p| match p {
+            FilterParameter::Length(l) => l.mm(),
+            _ => panic!("{p:?}"),
+        });
+        assert_eq!(lengths.collect::<Vec<_>>(), want);
+    }
+}
+
+#[test]
+fn gps_filters_unread_on_one_tolerance_are_not_absent() {
+    for (old, new, id) in [
+        (".GAUSSIAN.", ".INVENTED.", 62),
+        ("GPS_FILTRATION_ENUMERATION", "OTHER_TYPE", 62),
+        ("(#62)", "(#99)", 99),
+    ] {
+        let read = gps_filters(|s| {
+            let (before, after) = s.split_once("#61=").unwrap();
+            format!("{before}#61={}", after.replace(old, new))
+        });
+        let frames = &read.parts[0].ids.tolerances;
+        assert_eq!(frames[2].filters[0].kind, FilterKind::Gaussian);
+        assert!(frames[3].filters.is_empty());
+        let frame = &frames[1];
+        assert_eq!(frame.entity, 46);
+        assert_eq!(frame.filters[0].filter, Some(id));
+        assert_eq!(frame.filters[0].kind, FilterKind::Unread);
+        assert!(!frame.filters_truncated());
+        let affected = read.losses().find_map(|(t, l)| match l {
+            Loss::Filter {
+                specification: 61, ..
+            } => Some(t),
+            _ => None,
+        });
+        assert_eq!(affected, Some(46));
+    }
+    for bad in ["UNKNOWN_MEASURE(800.),#64", "LENGTH_MEASURE(800.),#99"] {
+        let read = gps_filters(|s| s.replace("LENGTH_MEASURE(800.),#64", bad));
+        let frame = &read.parts[0].ids.tolerances[1];
+        assert_eq!(frame.entity, 46);
+        let parameters = &frame.filters[0].parameters;
+        assert_eq!(parameters, &[FilterParameter::Unread(Some(63))]);
+    }
+    let read = gps_filters(|s| s.replace("(#63)", "(#63,#99,#65)"));
+    let filter = &read.parts[0].ids.tolerances[1].filters[0];
+    assert!(matches!(
+        filter.parameters.as_slice(),
+        [
+            FilterParameter::Length(_),
+            FilterParameter::Unread(Some(99)),
+            FilterParameter::Length(_)
+        ]
+    ));
+}
+
 /// A filter of the flatness #46, as the records `more`, and what is said of it: its
 /// specification, its word and its values.
 fn filters(more: &str) -> Vec<(u64, String, Vec<Option<f64>>)> {
     let whole = changed("", "", "");
-    let got = changed("", "", more);
+    let mut got = changed("", "", more);
     assert_eq!(got.skipped, vec![], "{more}");
+    // Only the source information of #46 can differ.
+    let entries = &mut got.parts[0].ids.tolerances[1].filters;
+    assert_eq!(entries.is_empty(), got.partial.is_empty(), "{more}");
+    entries.clear();
     assert_eq!(got.parts, whole.parts, "{more}");
     let filter = |p: Partial| match (p.entity, p.lost) {
         (
@@ -346,24 +479,152 @@ fn a_filter_that_is_broken_or_leads_back_is_said_and_nothing_more() {
     }
 }
 
+/// The 65th distinct loss ends the report. Both the rest of that specification and
+/// a later one still belong to the frame, in list order.
+#[test]
+fn gps_filters_outlast_the_loss_report() {
+    let ids: Vec<_> = (100..167).rev().map(|id| format!("#{id}")).collect();
+    let mut more = format!("#61=GPS_FILTRATION_SPECIFICATION(#46,({}));", ids.join(","));
+    for id in 100..167 {
+        more += &format!("#{id}=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#40));");
+    }
+    more += "#71=GPS_FILTRATION_SPECIFICATION(#46,(#72));
+#72=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#6));";
+    let read = changed("", "", &more);
+    assert_eq!(read.partial.len(), 65);
+    assert_eq!(read.partial[64], lost(46, Loss::More));
+    let frame = &read.parts[0].ids.tolerances[1];
+    assert!(!frame.filters_truncated());
+    let (last, first) = frame.filters.split_last().unwrap();
+    assert_eq!(first.len(), 67);
+    for (f, id) in first.iter().zip((100..167).rev()) {
+        assert_eq!((f.specification, f.filter), (61, Some(id)));
+        assert_eq!(f.kind, FilterKind::Gaussian);
+        let [FilterParameter::Length(l)] = f.parameters.as_slice() else {
+            panic!("{f:?}");
+        };
+        assert_eq!((l.measure, l.mm()), (40, 0.1));
+    }
+    assert_eq!((last.specification, last.filter), (71, Some(72)));
+    assert_eq!(last.kind, FilterKind::CutoffLength);
+}
+
+/// A frame holds 64 modifiers. With 64 more, the next loss overflows the report.
+/// With 65 more, the report has already overflowed before the first filter.
+#[test]
+fn gps_filters_survive_a_frame_full_of_modifier_losses() {
+    let more = "#61=GPS_FILTRATION_SPECIFICATION(#43,(#62,#99));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#40));
+#71=GPS_FILTRATION_SPECIFICATION(#43,(#72));
+#72=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#6));";
+    for count in [128, 129] {
+        let words: Vec<_> = (0..count).map(|k| format!(".W{k}.")).collect();
+        let read = changed(
+            "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS",
+            &format!("(({}))POS", words.join(",")),
+            more,
+        );
+        assert_eq!(read.partial.len(), 65);
+        assert_eq!(read.partial[63], lost(43, Loss::Modifier("W127".into())));
+        assert_eq!(read.partial[64], lost(43, Loss::More));
+        let frame = &read.parts[0].ids.tolerances[0];
+        assert!(!frame.filters_truncated());
+        let [first, broken, last] = frame.filters.as_slice() else {
+            panic!("{frame:?}");
+        };
+        assert_eq!(first.kind, FilterKind::Gaussian);
+        assert_eq!(broken.filter, Some(99));
+        assert_eq!(broken.kind, FilterKind::Unread);
+        assert_eq!((last.specification, last.filter), (71, Some(72)));
+        assert_eq!(last.kind, FilterKind::CutoffLength);
+        assert_eq!(last.parameters.len(), 1);
+    }
+}
+
+#[test]
+fn gps_filters_stay_on_the_lower_frame_that_names_them() {
+    let read = gps_filters(|s| {
+        let link = "#80=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#48,#46);";
+        s.replace("'third','',#60,#30", "'third','',#60,#22") + link
+    });
+    let upper = &read.parts[0].ids.tolerances[2];
+    assert_eq!(upper.entity, 48);
+    assert!(upper.filters.is_empty());
+    let [lower] = upper.lower.as_slice() else {
+        panic!("{upper:?}");
+    };
+    assert_eq!(lower.entity, 46);
+    assert_eq!(lower.filters.len(), 1);
+    assert_eq!(lower.filters[0].filter, Some(62));
+    assert_eq!(lower.filters[0].kind, FilterKind::Gaussian);
+}
+
+/// Once the file has no more room for entries, each affected frame still names its
+/// first omitted reference. No measure need be read to do so.
+#[test]
+fn gps_filters_mark_the_first_omitted_entry_on_each_frame() {
+    let entities = TEXT.lines().filter(|l| l.starts_with('#')).count() + 4;
+    let limit = 16 * (entities + 1024);
+    let list = "#62,".repeat(limit);
+    let more = format!(
+        "#61=GPS_FILTRATION_SPECIFICATION(#43,({list}#64,#62));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#40));
+#63=GPS_FILTRATION_SPECIFICATION(#46,(#62));
+#64=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#6));"
+    );
+    let read = changed("", "", &more);
+    let frames = &read.parts[0].ids.tolerances;
+    let (first, second) = (&frames[0], &frames[1]);
+    assert!(first.filters_truncated());
+    assert_eq!(first.filters.len(), limit + 1);
+    let (marker, held) = first.filters.split_last().unwrap();
+    assert!(held.iter().all(|f| !f.truncated));
+    assert!(marker.truncated);
+    assert_eq!((marker.specification, marker.filter), (61, Some(64)));
+    assert_eq!(marker.kind, FilterKind::CutoffLength);
+    assert!(second.filters_truncated());
+    assert_eq!(second.filters.len(), 1);
+    assert_eq!(second.filters[0].filter, Some(62));
+    assert_eq!(second.filters[0].kind, FilterKind::Gaussian);
+}
+
 /// Thousands of specifications of one tolerance that name one filter of thousands of values: the
 /// record's list ends where every record's does, and the read goes through no more than its room.
 #[test]
 fn the_filters_that_specifications_share_are_within_the_room_of_the_file() {
     let count = 3_000;
-    let mut more = "#900=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.HULL.),(".to_owned();
+    let mut more = "#900=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(".to_owned();
     more += &vec!["#40"; count].join(",");
     more += "));";
     for k in 0..count {
         more += &format!("#{}=GPS_FILTRATION_SPECIFICATION(#46,(#900));\n", 1000 + k);
     }
-    let got = changed("", "", &more);
+    more += "#5000=GPS_FILTRATION_SPECIFICATION(#46,(#901));
+#901=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#40));";
+    let mut got = changed("", "", &more);
+    let frame = &mut got.parts[0].ids.tolerances[1];
+    assert!(frame.filters_truncated());
+    let entries = std::mem::take(&mut frame.filters);
+    let (short, shared) = entries.split_last().unwrap();
+    assert_eq!(shared.len(), count);
+    assert_eq!(short.filter, Some(901));
+    assert!(!short.truncated);
+    assert_eq!(short.parameters.len(), 1);
     assert_eq!(got.parts, changed("", "", "").parts);
     let (last, filters) = got.partial.split_last().unwrap();
     assert_eq!(last, &lost(46, Loss::More));
     // 16 members for each entity and for 1024 more, of the 3001 each one asks for.
-    let entities = 32 + count;
-    assert_eq!(filters.len(), 16 * (entities + 1024) / (count + 1));
+    let entities = TEXT.lines().filter(|l| l.starts_with('#')).count() + count + 3;
+    let limit = 16 * (entities + 1024);
+    assert_eq!(filters.len(), limit / (count + 1));
+    for (k, entry) in shared.iter().enumerate() {
+        assert_eq!(entry.specification, 1000 + k as u64);
+        assert_eq!(entry.filter, Some(900));
+        assert_eq!(entry.kind, FilterKind::Gaussian);
+        assert_eq!(entry.truncated, k >= limit / count);
+        let expected = if entry.truncated { 0 } else { count };
+        assert_eq!(entry.parameters.len(), expected);
+    }
 }
 
 /// A relationship from the plane to the toleranced feature, against the practice, is not named:
@@ -581,6 +842,239 @@ fn datums_of_the_same_letters_are_told_apart_by_their_entity() {
     }
 }
 
+/// The same word can be a modifier of either the tolerance or datum A. A type, when
+/// supplied, has to agree with its place even if a valid entry repeats the word.
+#[test]
+fn a_modifiers_type_must_match_its_place() {
+    let datum = "SIMPLE_DATUM_REFERENCE_MODIFIER";
+    let tolerance = "GEOMETRIC_TOLERANCE_MODIFIER";
+    let word = "MAXIMUM_MATERIAL_REQUIREMENT";
+    let plain = format!(".{word}.");
+    let on_a = format!("{datum}({plain})");
+    let on_frame = format!("{tolerance}({plain})");
+    let read = |a: &str, frame: &str| {
+        changed_twice(
+            (&on_a, a),
+            (
+                "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS",
+                &format!("(({frame}))POS"),
+            ),
+            "",
+        )
+    };
+    let whole = changed("", "", "");
+    assert_eq!(read(&plain, &plain), whole);
+    assert_eq!(read(&on_a, &on_frame), whole);
+
+    let wrong = |datum: Option<&str>, supplied: &str| {
+        lost(
+            43,
+            Loss::ModifierType {
+                datum: datum.map(str::to_owned),
+                word: word.into(),
+                supplied: supplied.into(),
+                value_mm: None,
+            },
+        )
+    };
+    let mut swapped = whole.clone();
+    let t = &mut swapped.parts[0].pmi.tolerances[0];
+    t.modifiers.clear();
+    t.datums[0].references[0].modifiers.clear();
+    swapped.partial = vec![wrong(None, datum), wrong(Some("A"), tolerance)];
+    assert_eq!(read(&on_frame, &on_a), swapped);
+
+    // Neither a valid copy of the word nor a later, different material hides the error.
+    let a = format!("{on_frame},{on_a}");
+    let mut kept = whole;
+    kept.partial = swapped.partial;
+    assert_eq!(read(&a, &format!("{plain},{on_a}")), kept);
+    let frame = format!(".FREE_STATE.,{on_a},.LEAST_MATERIAL_REQUIREMENT.");
+    kept.parts[0].pmi.tolerances[0].modifiers = vec![
+        ToleranceModifier::FreeState,
+        ToleranceModifier::LeastMaterial,
+    ];
+    assert_eq!(read(&a, &frame), kept);
+}
+
+/// A wrong type on a common datum belongs to the compartment. One on a valued
+/// modifier of B names B and keeps the length in the report.
+#[test]
+fn a_wrong_modifier_type_names_the_datum_that_carried_it() {
+    let got = changed(
+        "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))",
+        "COMMON_DATUM_LIST((#60,#61)),(OTHER_TYPE(.FREE_STATE.),.TRANSLATION.)",
+        "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.NEW_WORD.)));
+#61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#62,(#63,#64));
+#62=DATUM('',$,#1,.F.,'B');
+#63=DATUM_REFERENCE_MODIFIER_WITH_VALUE(SIMPLE_DATUM_REFERENCE_MODIFIER(.DISTANCE.),#7);
+#64=DATUM_REFERENCE_MODIFIER_WITH_VALUE(DATUM_REFERENCE_MODIFIER_TYPE(.DISTANCE.),#6);",
+    );
+    assert!(got.skipped.is_empty());
+    let c = &got.parts[0].pmi.tolerances[0].datums[0];
+    assert_eq!(c.modifiers, [DatumModifier::Translation]);
+    assert_eq!(
+        c.references[0].modifiers,
+        [DatumModifier::Other("NEW_WORD".into())]
+    );
+    assert_eq!(
+        c.references[1].modifiers,
+        [DatumModifier::Valued {
+            kind: scx_step::pmi::DatumValue::Distance,
+            value_mm: 25.0,
+        }]
+    );
+    assert_eq!(
+        got.partial,
+        [
+            lost(
+                43,
+                Loss::ModifierType {
+                    datum: Some(String::new()),
+                    word: "FREE_STATE".into(),
+                    supplied: "OTHER_TYPE".into(),
+                    value_mm: None,
+                }
+            ),
+            lost(
+                43,
+                Loss::ModifierType {
+                    datum: Some("B".into()),
+                    word: "DISTANCE".into(),
+                    supplied: "SIMPLE_DATUM_REFERENCE_MODIFIER".into(),
+                    value_mm: Some(12.0),
+                }
+            ),
+        ]
+    );
+}
+
+/// A wrong type is also a loss when the tolerance itself cannot be read. A material
+/// word in that type must not count as one of the material modifiers held on a skip.
+#[test]
+fn a_skipped_tolerance_reports_a_wrong_modifier_type() {
+    let kind = "GEOMETRIC_TOLERANCE_WITH_MODIFIERS";
+    let supplied = "SIMPLE_DATUM_REFERENCE_MODIFIER";
+    let word = "MAXIMUM_MATERIAL_REQUIREMENT";
+    let (_, losses) = bare(&format!("{kind}('bare','',#40,#20,({supplied}(.{word}.)))"));
+    assert_eq!(
+        losses,
+        [Loss::ModifierType {
+            datum: None,
+            word: word.into(),
+            supplied: supplied.into(),
+            value_mm: None,
+        }]
+    );
+}
+
+/// Compatibility: a right type is read in small letters too, and on a datum by the name of the select
+/// its attribute has, `DATUM_REFERENCE_MODIFIER`, which Part 21 does not write (it has the type
+/// chosen). That one is no type of a tolerance's modifier or of the kind of one with a value.
+#[test]
+fn compatibility_a_datum_modifier_is_read_by_the_name_of_its_select() {
+    let on_a = "SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)";
+    let on_frame = "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS";
+    let whole = changed("", "", "");
+    let read = |a: &str, frame: &str| {
+        let frame = format!("(({frame}))POS");
+        changed_twice((on_a, a), (on_frame, &frame), "")
+    };
+    assert_eq!(
+        read(
+            "simple_datum_reference_modifier(.maximum_material_requirement.)",
+            "geometric_tolerance_modifier(.maximum_material_requirement.)",
+        ),
+        whole
+    );
+    let select = "DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)";
+    assert_eq!(read(select, ".MAXIMUM_MATERIAL_REQUIREMENT."), whole);
+
+    let wrong = |datum: Option<&str>, word: &str, value_mm| {
+        lost(
+            43,
+            Loss::ModifierType {
+                datum: datum.map(str::to_owned),
+                word: word.into(),
+                supplied: "DATUM_REFERENCE_MODIFIER".into(),
+                value_mm,
+            },
+        )
+    };
+    let got = read(on_a, select);
+    assert_eq!(
+        got.partial,
+        [wrong(None, "MAXIMUM_MATERIAL_REQUIREMENT", None)]
+    );
+    let got = changed(
+        on_a,
+        "#60",
+        "#60=DATUM_REFERENCE_MODIFIER_WITH_VALUE(DATUM_REFERENCE_MODIFIER(.DISTANCE.),#7);",
+    );
+    assert_eq!(got.partial, [wrong(Some("A"), "DISTANCE", Some(12.0))]);
+}
+
+/// Wrong types count towards the 64 modifiers a record holds, and their losses towards the 64 it
+/// lists: a right word after 64 wrong ones is said to be past the record, never dropped in
+/// silence, and 65 losses end in [`Loss::More`].
+#[test]
+fn many_wrong_modifier_types_stay_within_the_limits() {
+    let on_a = "SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)";
+    let on_frame = "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS";
+    let read = |a: &str, frame: &str| {
+        let frame = format!("(({frame}))POS");
+        changed_twice((on_a, a), (on_frame, &frame), "")
+    };
+    let wrong = |datum: Option<&str>, word: &str| {
+        lost(
+            43,
+            Loss::ModifierType {
+                datum: datum.map(str::to_owned),
+                word: word.into(),
+                supplied: "OTHER_TYPE".into(),
+                value_mm: None,
+            },
+        )
+    };
+    let (free, plain) = ("FREE_STATE", ".FREE_STATE.");
+    let same = |n: usize| format!("{}{plain}", "OTHER_TYPE(.FREE_STATE.),".repeat(n));
+
+    // The 64th entry is held, the 65th is not; the same wrong one is said once.
+    let got = read(&same(63), &same(63));
+    let t = &got.parts[0].pmi.tolerances[0];
+    assert_eq!(t.modifiers, [ToleranceModifier::FreeState]);
+    assert_eq!(
+        t.datums[0].references[0].modifiers,
+        [DatumModifier::FreeState]
+    );
+    assert_eq!(got.partial, [wrong(None, free), wrong(Some("A"), free)]);
+    let got = read(&same(64), &same(64));
+    let t = &got.parts[0].pmi.tolerances[0];
+    assert!(t.modifiers.is_empty() && t.datums[0].references[0].modifiers.is_empty());
+    let past = Loss::DatumModifier {
+        letters: "A".into(),
+        word: free.into(),
+        value_mm: None,
+    };
+    assert_eq!(
+        got.partial,
+        [
+            wrong(None, free),
+            lost(43, Loss::Modifier(free.into())),
+            wrong(Some("A"), free),
+            lost(43, past),
+        ]
+    );
+
+    let words: Vec<String> = (0..70).map(|i| format!("W{i}")).collect();
+    let each: Vec<String> = words.iter().map(|w| format!("OTHER_TYPE(.{w}.)")).collect();
+    let got = read(on_a, &each.join(","));
+    let mut said: Vec<Partial> = words[..64].iter().map(|w| wrong(None, w)).collect();
+    said.push(lost(43, Loss::More));
+    assert_eq!(got.partial, said);
+    assert!(got.parts[0].pmi.tolerances[0].modifiers.is_empty());
+}
+
 /// The modifiers of a common datum's own references are held with the datum each is on.
 #[test]
 fn a_common_datums_modifiers_are_with_their_datum() {
@@ -778,7 +1272,7 @@ ENDSEC;{end}"
         let ex = parse(&text).unwrap().exchange;
         let got = read_pmi(&ex);
         assert_eq!(got.skipped.len(), 1, "{bare}");
-        let found = counts::check(&ex, &got);
+        let found = counts::check(&ex, &got).mismatches;
         let is: Vec<_> = found
             .iter()
             .map(|m| (m.count, m.stated, m.read, m.skipped, m.accounted()))
@@ -825,7 +1319,7 @@ ENDSEC;{end}"
         let got = read_pmi(&ex);
         let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
         assert_eq!(skipped, [(60, &Skip::Kind(kind.into()))]);
-        let found = counts::check(&ex, &got);
+        let found = counts::check(&ex, &got).mismatches;
         assert!(!found.is_empty(), "{kind}");
         assert!(found.iter().all(counts::Mismatch::accounted), "{found:?}");
         assert!(found.iter().all(|m| m.skipped == 1), "{found:?}");
@@ -1147,6 +1641,8 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
     ];
     assert_eq!(files.len(), WANT.len(), "{files:?}");
     let mut words = std::collections::BTreeMap::<String, usize>::new();
+    // The documents that are not the part's dimensioning standard (#2344).
+    let mut documents = std::collections::BTreeMap::<&str, usize>::new();
     let mut kept = [0; 4];
     for (file, (short, tolerances, dimensions, counted, skipped)) in files.iter().zip(WANT) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
@@ -1197,6 +1693,7 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
                 Skip::CentreNotOfOneFace => found.skipped[1] += 1,
                 Skip::NoValue => found.skipped[2] += 1,
                 Skip::NoItems => found.skipped[3] += 1,
+                Skip::Standard { .. } => *documents.entry(short).or_default() += 1,
                 other => panic!("{name} #{} {other:?}", s.entity),
             }
         }
@@ -1219,6 +1716,8 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
             kept[3] += p.pmi.targets.len();
         }
     }
+    let passed = [("ctc_05", 1), ("ftc_07", 1), ("ftc_10", 1), ("stc_07", 3)];
+    assert_eq!(documents.into_iter().collect::<Vec<_>>(), passed);
     // The two of a whole part are `overall`'s, above.
     assert_eq!(kept, [102, 268, 358, 21]);
     assert!(words.is_empty(), "{words:?}");
@@ -1805,8 +2304,8 @@ fn a_skipped_record_counts_for_the_figure_the_file_states() {
         let ex = parse(&text).unwrap().exchange;
         let got = read_pmi(&ex);
         assert_eq!(got.skipped.len(), 1, "{entity}");
-        let [mismatch] = counts::check(&ex, &got)[..] else {
-            panic!("{entity}: {:?}", counts::check(&ex, &got));
+        let [mismatch] = counts::check(&ex, &got).mismatches[..] else {
+            panic!("{entity}: {:?}", counts::check(&ex, &got).mismatches);
         };
         assert!(mismatch.accounted(), "{entity}: {mismatch:?}");
     }
@@ -2049,7 +2548,10 @@ fn what_a_second_definition_of_an_id_says_of_the_part_is_not_read() {
         );
         let text = TEXT.replacen("ENDSEC;\nEND-ISO", &format!("{more}\nENDSEC;\nEND-ISO"), 1);
         let ex = parse(&text).unwrap().exchange;
-        (counts::stated(&ex).len(), elements::stated(&ex).len())
+        (
+            counts::stated(&ex).stated.len(),
+            elements::stated(&ex).stated.len(),
+        )
     };
     let links = "#85=PROPERTY_DEFINITION_REPRESENTATION(#80,#82);
 #86=PROPERTY_DEFINITION_REPRESENTATION(#81,#82);";

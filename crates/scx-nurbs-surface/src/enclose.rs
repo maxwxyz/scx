@@ -55,8 +55,8 @@ use core::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use scx_base::hash::FixedState;
 use scx_num::eft::less_product;
-use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_nurbs::{Approach, KnotVector, MAX_ORDER, NurbsError};
@@ -220,20 +220,67 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// The ranges of the net's own knots that hold every place [`NurbsSurface::home`] reads the
     /// surface at for a parameter in `t`: for a bound of its values over `t`, or a search of it
-    /// there. [`NurbsSurface::own_parts`]' where it has them. Where the period does not meet the
-    /// last knot ([`NurbsSurface::period_meets_knots`]) the part of `t` on the knots as it is, and
-    /// what lies past them moved by the period, as a parameter there is read. That a place on one copy
-    /// is a place on another is not shown by them there; a proof that needs it takes
-    /// `own_parts`, which has none.
+    /// there, from either side: a place on the cut, one that only rounds onto it too, is held at both
+    /// of the knots' ends, the one that `t` does not come to as a part of no width.
+    /// [`NurbsSurface::own_parts`]' where it has them, each taken out to what `home` reads, a
+    /// rounding off the exact copy. Where the period does not meet the last knot
+    /// ([`NurbsSurface::period_meets_knots`]) the part of `t` on the knots as it is, and what lies
+    /// past them moved by the period, as a parameter there is read. That a place on one copy is a
+    /// place on another is not shown by them there; a proof that needs it takes `own_parts`, which
+    /// has none.
     ///
-    /// `None` for a range not finite, one that leaves the knots of a direction with no period, and
-    /// one too many periods out for its copy to be told ([`NurbsSurface::copies_met`]).
+    /// `None` for a range not finite, one that leaves the knots of a direction with no period, one
+    /// too many periods out for its copy to be told ([`NurbsSurface::copies_met`]), and one so far
+    /// from the knots that the difference overflows.
     #[must_use]
     pub fn parts_read(&self, axis: ParamAxis, t: Ivl) -> Option<Vec<Ivl>> {
         let own = self.own_parts(axis, t);
-        if own.is_some() || !t.is_finite() || self.period(axis).is_none() {
+        let (a, b) = self.knot_vector(axis).ends();
+        let Some(p) = self.period(axis).filter(|_| !(a <= t.lo && t.hi <= b)) else {
             return own;
+        };
+        if !t.is_finite() {
+            return None;
         }
+        let mut out = match own {
+            Some(own) => own,
+            None => self.parts_past_knots(axis, t)?,
+        };
+        if t.hi - t.lo >= p {
+            return Some(vec![Ivl::new(a, b)]);
+        }
+        // `home` keeps the order on one copy, so what it reads lies between the ends' own places,
+        // over the cut where the way between is a period short.
+        let ([below, from], [to, above]) = (self.homes(axis, t.lo), self.homes(axis, t.hi));
+        if from.is_nan() || to.is_nan() {
+            return None;
+        }
+        let further = (to - from) - (t.hi - t.lo);
+        if further < -0.5 * p {
+            // What the range leaves out lies between the two: a part belongs to the end it is
+            // nearer to than half of that, however long the range is.
+            let reach = (0.5 * (from - to)).max(0.0);
+            take_out(&mut out, Ivl::new(from, b), reach);
+            take_out(&mut out, Ivl::new(a, to), reach);
+            return Some(out);
+        }
+        // Else nothing but the cut, read at both ends, where the way is a period too long.
+        if further <= 0.5 * p {
+            take_out(&mut out, Ivl::new(from, to), 0.5 * p);
+        }
+        // Only an end of the range can be read on the cut now, and it is at the knots' other end from
+        // its other side: a part of its own, for what lies between is not read, short as it may be
+        // where the period ends before the last knot.
+        for end in [below, above] {
+            take_out(&mut out, Ivl::from(end), 0.0);
+        }
+        Some(out)
+    }
+
+    /// The part of `t` on the knots of `axis` as it is, and what lies past them moved by whole
+    /// periods, for a period that does not meet the last knot
+    /// ([`NurbsSurface::period_meets_knots`]). `None` where the copy of `t` cannot be told.
+    fn parts_past_knots(&self, axis: ParamAxis, t: Ivl) -> Option<Vec<Ivl>> {
         self.copies_met(axis, t.lo, t.lo)?;
         let (a, b) = self.knot_vector(axis).ends();
         let domain = self.param_domain(axis);
@@ -1180,22 +1227,7 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
     /// the point `m` in a direction the expansion is one point wide in; then with
     /// [`EnclosureCause::WeightsNotPositive`] as [`NurbsSurface::partials_over_piece`].
     pub fn partials_over(&self, uv: [Ivl; 2]) -> Result<SurfaceJet<[Ivl; D], N>> {
-        let point = point_at(uv, self.at);
-        for (((axis, t), at), (flat, point)) in AXES
-            .into_iter()
-            .zip(uv)
-            .zip(self.at)
-            .zip(self.flat.into_iter().zip(point))
-        {
-            check_range(axis, t)?;
-            if flat && !point {
-                return Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion {
-                    axis,
-                    range: [t.lo, t.hi],
-                    at,
-                }));
-            }
-        }
+        self.check_box(uv)?;
         let key = BoxKey::new::<N>(self.span, self.at, self.flat, uv, self.about);
         let middles = self.surface.middles();
         if let Some(kept) = middles.enclosure::<N>(&key) {
@@ -1217,6 +1249,158 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
         })?;
         middles.keep_enclosure(key, &jet);
         Ok(jet)
+    }
+
+    /// Whether the expansion serves the box `uv`: its ranges finite and in order, and the
+    /// point `m` in a direction the expansion is one point wide in.
+    fn check_box(&self, uv: [Ivl; 2]) -> Result<()> {
+        let point = point_at(uv, self.at);
+        for (((axis, t), at), (flat, point)) in AXES
+            .into_iter()
+            .zip(uv)
+            .zip(self.at)
+            .zip(self.flat.into_iter().zip(point))
+        {
+            check_range(axis, t)?;
+            if flat && !point {
+                return Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion {
+                    axis,
+                    range: [t.lo, t.hi],
+                    at,
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// The first partial of the piece along `across` over the box `uv`, enclosed with the
+    /// surface's travel along the other direction taken out before the quotient; `None`
+    /// where that takes nothing out (a polynomial surface, whose partial has no quotient, and
+    /// an expansion one point wide along the other direction or not taken about the middle),
+    /// and at `N = 0`, whose expansion does not hold the first partial across a point.
+    /// One point wide along `across` alone (a round's rim) the travel is there all the same.
+    ///
+    /// With `x` the other direction and `y` this one, both from the expansion's point, the
+    /// quotient rule reads `S_y = (A_y - w_y S) / w`, and `A_y` and `w_y S` both hold the
+    /// surface's travel along `x`: it cancels in the reals and not in intervals, so on a long
+    /// narrow piece (a small round's, span by span along its edge) the partial across comes
+    /// out as wide as the piece is long times `w_y / w`, whatever the round's size (row
+    /// `PF10743`: 0.25 wide where the partial's values are 0.0077 apart). For any constant
+    /// `t`, `S - t x` has the same partial along `y`, and it is `(A - t x w) / w`. So the
+    /// quotient is taken of `B = A - t x w`, a polynomial whose partials at the point are
+    /// `H^(i,j) - i t w^(i-1,j)`, `i` to one past the degree, each formed in intervals.
+    ///
+    /// `t` is an estimate of the partial along `x` at the point: `H / w` there, each read at
+    /// the middle of its interval. No bound on it is needed: the result holds the partial for
+    /// every `t`, and a poor one leaves more of the travel in and only widens it.
+    ///
+    /// Neither this nor [`Expansion::partials_over`]'s entry lies inside the other in general
+    /// (a wide box over weights that vary along `x`), so a caller meets the two.
+    ///
+    /// Errors as [`Expansion::partials_over`].
+    pub fn partial_less_travel(&self, across: ParamAxis, uv: [Ivl; 2]) -> Result<Option<[Ivl; D]>> {
+        self.check_box(uv)?;
+        let [flat_u, flat_v] = self.flat;
+        let still = if across == ParamAxis::U {
+            flat_v
+        } else {
+            flat_u
+        };
+        if N == 0 || !self.surface.is_rational() || !self.add_back || still {
+            return Ok(None);
+        }
+        // `S - o` is 0 at the point, so its partial there is `H / w` alone.
+        let (a, b) = if across == ParamAxis::U {
+            (0, 1)
+        } else {
+            (1, 0)
+        };
+        let (Some((_, w)), Some((h, _))) = (self.homogeneous(0, 0), self.homogeneous(a, b)) else {
+            return Ok(None);
+        };
+        let t = h.map(|h| h.mid() / w.mid());
+        if !t.iter().all(|x| x.is_finite()) {
+            return Ok(None);
+        }
+        self.less_travel(across, uv, t).map(Some)
+    }
+
+    /// [`Expansion::partial_less_travel`] for the travel `t` a unit of the other parameter:
+    /// the partial is held whatever `t` is.
+    fn less_travel(&self, across: ParamAxis, uv: [Ivl; 2], t: [f64; D]) -> Result<[Ivl; D]> {
+        let along_v = across == ParamAxis::U;
+        // The homogeneous partial of order `i` along `x` and `j` along `y`. One not held (past
+        // the degree, or past `N` where the box is the point `m` along `y`) has no term: the
+        // partial, or the power of `y` it is multiplied by, is exactly 0.
+        let h = |i: usize, j: usize| {
+            let (a, b) = if along_v { (j, i) } else { (i, j) };
+            self.homogeneous(a, b).unwrap_or(([IZ; D], IZ))
+        };
+        let ([u, v], [um, vm]) = (uv, self.at);
+        let (du, dv) = (u - Ivl::from(um), v - Ivl::from(vm));
+        let (dx, dy, p, q) = if along_v {
+            (dv, du, self.lay.q, self.lay.p)
+        } else {
+            (du, dv, self.lay.p, self.lay.q)
+        };
+        let one = Ivl::from(1.0);
+        // `B`, `B_y`, `w` and `w_y` over the box: the Taylor sums in `y`, then in `x`. The
+        // travel comes off each partial at the point, before any range of `y` is in it: off the
+        // sums it would not cancel.
+        // perf: `dy^j / j!` is worked out once, not for every order of `x`.
+        let (b, by, w, wy) = scratch(q + 1, |fys| {
+            powers(fys, dy);
+            let (mut b, mut by) = ([IZ; D], [IZ; D]);
+            let (mut w, mut wy) = (IZ, IZ);
+            let mut fx = one;
+            for i in 0..=p + 1 {
+                let n = Ivl::from(i as f64);
+                if i > 0 {
+                    fx = fx * dx * (one / n);
+                }
+                let (mut r, mut ry) = ([IZ; D], [IZ; D]);
+                let (mut rw, mut rwy) = (IZ, IZ);
+                for j in 0..=q {
+                    let (mut a, wj) = h(i, j);
+                    if i > 0 {
+                        let less = n * h(i - 1, j).1;
+                        for (a, &t) in a.iter_mut().zip(&t) {
+                            *a = *a - Ivl::from(t) * less;
+                        }
+                    }
+                    if j > 0 {
+                        let fy = get(fys, j - 1);
+                        for (r, &a) in ry.iter_mut().zip(&a) {
+                            *r = *r + a * fy;
+                        }
+                        rwy = rwy + wj * fy;
+                    }
+                    let fy = get(fys, j);
+                    for (r, &a) in r.iter_mut().zip(&a) {
+                        *r = *r + a * fy;
+                    }
+                    rw = rw + wj * fy;
+                }
+                for (out, row) in [(&mut b, r), (&mut by, ry)] {
+                    for (o, x) in out.iter_mut().zip(row) {
+                        *o = *o + x * fx;
+                    }
+                }
+                w = w + rw * fx;
+                wy = wy + rwy * fx;
+            }
+            (b, by, w, wy)
+        });
+        // NaN is not proved positive either.
+        if w.lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return Err(NurbsSurfaceError::Enclosure(
+                EnclosureCause::WeightsNotPositive { weight: w },
+            ));
+        }
+        let recip = Ivl::checked(1.0 / w.hi, 1.0 / w.lo);
+        Ok(core::array::from_fn(|e| {
+            (get(&by, e) - wy * (get(&b, e) * recip)) * recip
+        }))
     }
 }
 
@@ -1706,6 +1890,17 @@ impl Iterator for Cuts<'_> {
         // The start picks the span to its right (a part one ulp wide may end on the next
         // knot, so its middle is no guide).
         Some((Ivl::new(a, b), span(self.knots, a, Approach::Above)))
+    }
+}
+
+/// The part of `out` nearest to `read` taken out to hold it too; one of its own where none is
+/// within `reach` of it.
+fn take_out(out: &mut Vec<Ivl>, read: Ivl, reach: f64) {
+    let apart = |w: &Ivl| (w.lo - read.hi).max(read.lo - w.hi);
+    let nearest = out.iter_mut().min_by(|v, w| apart(v).total_cmp(&apart(w)));
+    match nearest.filter(|w| apart(w) <= reach) {
+        Some(w) => *w = w.hull(read),
+        None => out.push(read),
     }
 }
 

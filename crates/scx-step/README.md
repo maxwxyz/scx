@@ -21,13 +21,62 @@ them.
   part: a block's three lengths, for example. Of a tree with operations, or a copy, it keeps the
   last operation or copy. A sweep names its area, face or directrix by entity id, an operation or a copy what
   it is made of, so keep the `Exchange` to look that up. `ProductTree::placements_of` gives the
-  places of the body in the assembly. The writer writes the faces of such a body, not its
-  construction.
+  places of the body in the assembly.
+- By default the writer writes the faces of a solid. For a block, cylinder, cone, sphere,
+  torus or wedge, `WriteOptions::with_primitive(part, body, source.solid)` asks for a
+  `CSG_SOLID` in their place. The writer rebuilds the primitive in the part's frame and
+  compares the whole body with `Brep::same_content`. An edit, even a move, can make the
+  construction stale. Different numbering or seams can also fail the check. If the check
+  fails or other records need the boundary, the writer keeps the faces and reports
+  `Omitted::Primitive`. Ask for it only where the reader is known to take such solids: another
+  program can leave the body out and not say so, as Open CASCADE 7.8.1 and 8.0.1 do.
+- For a planar extrusion or revolution, ask for
+  `WriteOptions::with_sweep(part, body, Sweep { source, exchange, context })`.
+  Use the `SourceSolid` from the built body, an `Arc<Exchange>` shared by all requests from
+  its file and the matching `ImportedBody::context`. The profile and trims refer to that
+  file. The writer resolves them in their own units and writes one `EXTRUDED_FACE_SOLID`
+  or `REVOLVED_FACE_SOLID` in millimetres and radians, even for an input given as an area.
+  Ask only for readers that support those entities. The same boundary check applies here.
+  Converting a profile to a face can change rounding or edge order, and does for most profiles
+  in a plane that is turned against the part's axes. When that changes the
+  rebuilt body, or the profile cannot be verified, the ordinary body goes out and
+  `Omitted::Sweep` gives the reason. No sweep is requested by default.
+- A face that winds round its surface for more than a whole turn, such as the cylinder of a thread, is
+  written in pieces of at most half a turn, and the edges its cuts cross in parts. The body in memory
+  is not changed. A reader finds the pieces as faces of their own, and this crate's reader keeps them
+  so: the volume is the same, the number of faces is not. More than a turn is by more than the file's
+  uncertainty, so a face of just one turn is written whole, but not on a ball: its file has no seam,
+  and a face that takes up the whole turn leaves a reader no place for one. `Written::uncut` lists
+  such a face that was written whole, and why: a record kept from a file that was read is on it, for
+  one, which can name one item only. A mesh of a face in pieces is linked to the surface they are on,
+  as the link takes one item: it no longer says which part of the surface. An edge that a mesh is linked to is written whole, and so
+  is a face whose cuts would cross it. No `PCURVE` is written.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
+- Part 21 references. Give `external::points::Delivery::new` the root key and a map of
+  parsed exchanges. Use `bind_points` for Cartesian points alone or `bind_points_and_directions`
+  when the delivery can also supply directions. Both take a budget and a stop. Keep the
+  findings and pass the working exchange to `read` or `import`, which checks each use.
+  Points take their units from the representation using them. Direction ratios have no units.
+  The application chooses and limits the files. `write::Written::into_point_files` splits
+  out only the points, in memory.
 - Tessellated shapes, kept as meshes beside the bodies.
+- AP242 scan points with optional normals, RGB colours and intensities. A scan stays in
+  the part's frame, however often the part is placed. It contributes no body or volume.
+- Named sets of free curves. In AP242 editions 2 and 3, each use has its own trim and
+  direction. Two uses can share a line. Removing one leaves any gap open and keeps the
+  other use intact. A set expresses neither path connectivity nor a length constraint.
+  A construction axis along the line belongs to `Part::construction`. It shares the
+  line's origin and direction and has no end points or edges of its own.
 - Colours, layers, materials, persistent identifiers, geometric validation properties, and semantic
-  PMI (dimensions, tolerances and datums).
+  PMI (dimensions, tolerances and datums). A modifier may be a plain enumeration word.
+  If the file supplies a type, the reader checks it against the attribute. For example,
+  `MAXIMUM_MATERIAL_REQUIREMENT` can occur on both a tolerance and a datum reference.
+  Swapping their types leaves the affected modifier out and reports the word and supplied
+  type in `pmi::Loss::ModifierType` on the tolerance, with the datum letters where applicable.
+  One exception, for compatibility: on a datum, `DATUM_REFERENCE_MODIFIER(.X.)` is still read,
+  though it names the select and not the type chosen. The writer gives
+  `SIMPLE_DATUM_REFERENCE_MODIFIER(.X.)`.
 - What no reader takes: named in the report, and given on request as records that a caller can keep,
   each group of them tied to the parts, faces and PMI it is about.
 - Optional steps on import: closing gaps, healing, and building a refused solid as surfaces.
@@ -38,6 +87,13 @@ them.
 - `read`, then `build`: the same in two steps.
 - `ReadOptions`: units to assume, gaps to close, healing and proof accuracy.
 - `ProductTree`: the assembly as placed instances.
+- `ListedMesh::scanners` and `ImportedMesh::scanners`: the devices a `SCAN_3D_MODEL`
+  names in its `scanner_info` set. Each `SCANNER_BASIC_PROPERTIES` record gives the
+  device identification and its frame at acquisition. The origin and optional
+  uncertainty are in millimetres. To place the samples, apply only the transform from
+  `ProductTree::placements_of_mesh`. A property that cannot be read or belongs to
+  no single scan stays in the unused records under its own entity id. The points
+  can still be read.
 - `write::write_bodies` and `write::write`: bodies, or a tree of parts, to a file.
   `write::write_files` splits an assembly over several files.
 - `pmi`, `material`, `presentation`, `ids`, `validation`, `tessellated`, `external`: the modules for
@@ -54,6 +110,104 @@ Give another ply the same material and angle. Reorder the plies, then
 read the file back and check the outline and frame on Q. Repeat with
 another instruction sharing the shape. Removing Q must leave a broken
 reference, even when the other ply looks identical.
+
+## Writing a scan
+
+Give `write::Scan::new` the name, part index and local points in millimetres. Set
+`normals`, `colours` or `intensities` to `Some` with one entry per point, in point order.
+Leave an absent channel at `None`. A zero reading, a black sample and a zero direction
+are all supplied values. Nonzero direction ratios give unit normals on read. A short
+or long list, a non-finite direction ratio or a non-finite intensity refuses the write
+with the scan index and the affected channel.
+
+`WriteOptions::with_scans` takes the scans and a total limit. Three points with all
+three channels cost twelve entries, even if the part occurs twice. All files of a
+split export share the limit. The reader's separate ceiling on points still applies.
+AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edition
+1 leaves out the entire scan and reports it, or refuses the write in strict mode or
+if no geometry would remain. Acquisition device records are outside this interface.
+
+When writing a scan, the writer checks for cancellation while building
+its lists, while validating the dataset and again while producing the
+file text. During formatting it checks before each instance and after
+every 4,096 entries of a list, including on a second pass for dense
+data. A cancelled export returns `WriteError::Cancelled` without a
+partial file.
+
+## Cubic Bézier triangles in AP242
+
+`write::write_cubic_face` writes one standalone face in editions 2, 3 or 4.
+Give it the points in millimetres and a row of ten zero-based point indices
+for each patch. In each row the poles run around the boundary in barycentric
+order 300, 210, 120, 030, 021, 012, 003, 102, 201, then 111 at the centre.
+Two neighbours can share four point indices in opposite order on one edge.
+
+The [EXPRESS declaration](https://github.com/expresslang/smrlv11/blob/235d9ef42ed644f18d4da9b57d49139afcca23b3/schemas/resources/geometric_model_schema/geometric_model_schema.exp#L1962-L2000)
+requires ten slots and empty normals. It leaves the slot order open.
+Supply a checked `tessellated::CubicOrder` giving the file slot of each pole.
+The writer makes indices one-based and returns the file and face number.
+To facet the result, pass that number, the same order, a scale of 1 mm per
+unit and a distance limit to `tessellated::cubic_mesh`. Its deviation bound
+applies to the approximation. The file keeps the original control net.
+
+Edition 1 and out-of-range indices refuse the write. So do patches that can't
+be faceted together: a side drawn together to a point, two sides through the
+same points in the same direction, and patches that meet along two sides.
+The last, a pillow of two patches, can be a sound surface: it is our own
+triangulation that cannot keep its corners apart. These three are all that is
+looked for. Patches that cross, overlap in part or touch at a point are not,
+and no fineness of the triangles is promised to work. The ordinary import
+still reports an unsupported face because it cannot infer a producer's
+order. No exact or hybrid solid is built.
+
+## Datum precedence after an assembly edit
+
+Read a position tolerance's `Tolerance::datums` in order, primary first. Each entry is one
+compartment. Several references in a single compartment form a common datum. The order of
+the part's datum features and their Part 21 entity numbers do not give their precedence.
+
+The [shared plate tests](tests/write/shared_plate.rs) place one plate at 20 and 80 mm.
+They carry the imported PMI onto the plate with `pmi::on_bodies`, move the second use to
+85 mm and read the new AP242 edition 3 file. The same 8 mm bore has a different position
+requirement under A | B | C and A | C | B. Reversing the records or renumbering their
+references leaves the requirement unchanged.
+
+To check face color as well, give only the bore of the second use a color. Read the
+export into a fresh model, first as written and then with the records reordered and
+renumbered. The position requirement must still refer to the bore in the same datum
+order. The first use and the other faces of the second use must remain uncolored.
+
+## Carrying exact links on an AP242 mesh
+
+Use `write::Mesh::of_import_for_edition` with the original exchange and the intended
+output edition. Give `WriteOptions::in_edition` the same edition. The older
+`Mesh::of_import` leaves out the links. `Mesh::of_import_with_links` continues to
+take a caller's face map within one edition.
+
+1. For a wire or a geometric set the ordinary import reads its linear edges. To
+   read the edges on shells and solids too, set `ReadOptions::tessellated_edges`
+   to `tessellated::MeshEdges::IncludeBoundaries`. Otherwise the checked conversion
+   reports their skipped links. For a staged read, pass the same options to
+   `read` and `tessellated::read_with_options`. The usual point and corner limits apply.
+2. Build one `write::MeshLinks` for the output part. Use `add_body` for the whole
+   solid or shell, `add_face` and `add_edge` for topology. For an unchanged body,
+   `Built::faces` and `Built::edges` pair input numbers with body IDs. After a
+   split give only the chosen successor. For a bare plane or line use `add_plane`
+   or `add_line` with the owner of the exact output geometry. The writer checks
+   its kind and uses its newly allocated number. If the body writes one edge
+   for several sectors, the writer refuses the ambiguous link.
+3. Check `Mesh::unresolved_links()`. Each entry gives the input item, target and
+   cause. An absent optional link stays absent without an entry. Planning and
+   writing list each loss in `Omitted::UnresolvedMeshLink`. Strict export refuses
+   the first. Repair the map and convert again before retrying.
+
+In editions 1 and 2 a plain face or edge can name an exact successor in the
+map. Editions 3 and 4 require a face with a surface or an edge with a curve.
+A plain target there is invalid even on downgrade. The caller establishes the
+correspondence. Checking the selection does not prove that the shapes coincide.
+Geometry links other than planes and lines, a wire's outer link, point sets and
+curved tessellation are outside this conversion. The [edition tests](tests/write/mesh_links.rs)
+give the four schema sources and exercise the written entity references.
 
 ## How it fits
 

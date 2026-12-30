@@ -166,7 +166,10 @@ fn a_notch_passed_whole_under_a_tilted_top_comes_off_and_the_rest_drafts() {
 
 /// The public draft spends one balance (t2 1221zzOK): the notch's side drafted 3 degrees in
 /// under the tilted top, through [`scx_offset::draft_faces`] with a budget of `limit` units.
-/// With room it is made, 3 faces, charging 5 (the scan's proofs 3, the rest 2). With 4 it
+/// With room it is made, 3 faces, charging 17 (the scan's proofs 3, the round wall's 4 edges
+/// read for a tip at its cap 4, the rest 2, and 8 to tell that the round notch beside the side rests
+/// on no edge, row PF11200). It takes a grant of 21, as it took 9 when it
+/// charged 5: some stage asks for 4 units more than it reports (row PF10953). With any less it
 /// stops [`OffsetError::Exhausted`] at the first stage past the limit, never reported as a
 /// refusal nor carried on into another route: before, the redraft ran on a spent budget, its
 /// exhaustion wrapped in a defect, and the fallback refused `MissesWall` having charged 9.
@@ -187,13 +190,22 @@ fn a_draft_stops_exhausted_at_its_budget() {
         .map(|d| d.body.faces().len());
         (made, own.charged())
     };
-    let (made, charged) = run(134_217_728);
-    assert!(matches!(made, Ok(3)) && charged == 5, "{made:?}, {charged}");
-    let (made, charged) = run(4);
-    assert!(
-        matches!(made, Err(OffsetError::Exhausted)) && charged <= 5,
-        "{made:?}, {charged}"
-    );
+    // Four of the units are the notch's edges, walked by the deletion to see that the round wall, the
+    // notch's floor and the tilted top are no cut round a rim.
+    for limit in [25, 134_217_728] {
+        let (made, charged) = run(limit);
+        assert!(
+            matches!(made, Ok(3)) && charged == 21,
+            "{limit}: {made:?}, {charged}"
+        );
+    }
+    for limit in 3..25 {
+        let (made, charged) = run(limit);
+        assert!(
+            matches!(made, Err(OffsetError::Exhausted)) && charged <= limit + 1,
+            "{limit}: {made:?}, {charged}"
+        );
+    }
 }
 
 /// The face of `b` on the plane `x = 20`.

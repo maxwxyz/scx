@@ -815,7 +815,11 @@ fn march_piece(
     // the inversion may give the one the face across does not reach
     let off_uv = *pick(&before.uv(), swap);
     let round_uv = match cut_between(body, *pick(&run.faces(), swap), at.onto, off_uv) {
-        Some(line) => crate::unroll::beside(round.surface(), inv.foot().at, line),
+        Some(line) => {
+            stop.check()?;
+            let homing = crate::unroll::Homing::of(round.surface(), budget)?;
+            crate::unroll::beside(&homing, inv.foot().at, line)
+        }
         None => inv.foot().at,
     };
     let kept_uv = *pick(&before.uv(), keep);
@@ -1071,6 +1075,7 @@ fn march_piece(
         .narrowing_as(own);
     let ring = e.is_closed(body)?;
     let tracer = Tracer {
+        held: Arc::default(),
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
@@ -1114,12 +1119,13 @@ fn march_piece(
             .or_else(|| on_round.then_some(Owed::TraceOnRound)),
         exits: run.exits(),
         exit_past_end: None,
-        to_crossing: [0.0; 2],
+        to_crossing: [super::Past::default(); 2],
         fold: None,
         rim: run.rim(),
         on_meeting: run.on_meeting,
         proofs: run.proofs(),
         stops: run.stops(),
+        cut: run.cut(),
         entry: None,
         past: [false, false],
         grown: None,
@@ -1192,6 +1198,7 @@ fn march_piece(
                 fits: 1.0 / kk,
                 below: None,
                 sampled: Some(Owed::BallNotEnclosed),
+                bend: None,
             });
         }
         // the rolled-on foot is the run's at its certified crossing, on the seam: it may read
@@ -1296,6 +1303,10 @@ fn march_piece(
     } else {
         None
     };
+    let exits_at = [0, 1].map(|j| {
+        let bracket = leg.exits.get(j).copied().flatten()?;
+        Some(leg.rail_end(j, bracket))
+    });
     let mut spans: Vec<RailSpan> = leg.spans;
     let mut joints = leg.joints;
     let mut valleys: Vec<Valley> = leg.valleys.iter().map(|v| v.1).collect();
@@ -1326,10 +1337,10 @@ fn march_piece(
         }
     }
     for (j, r) in rails.iter_mut().enumerate() {
-        if let Some(bracket) = leg.exits.get(j).copied().flatten()
+        if let Some(at) = exits_at.get(j).copied().flatten()
             && (j == swap || free || gone == Some(j))
         {
-            *r = lo_hi(bracket[1]);
+            *r = lo_hi(at);
         }
     }
     let mut curves = Vec::with_capacity(2);
@@ -1380,6 +1391,7 @@ fn march_piece(
             closes: [None, None],
             past: [false; 2],
             sampled: tracer.sampled,
+            held: tracer.held_walls(&run.held),
             exits: tracer.exits,
             exit_past_end: None,
             joined: run.joined,
@@ -1391,6 +1403,7 @@ fn march_piece(
             unrolled: tracer.unrolled,
             proofs: tracer.proofs,
             stops: tracer.stops,
+            cut: tracer.cut.clone(),
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),
             // the run on past an open end goes to the piece's own limit, its supports not

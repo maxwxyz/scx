@@ -83,6 +83,9 @@ const RESOLVE: f64 = 1e-7;
 /// ([`Surface::transformed`], an exact image up to rounding), so its settling and the contact
 /// below are measured on the ball's own scale wherever the body stands (row PF6204).
 ///
+/// `loose` is how far a contact may miss where that is more than [`CONTACT`] allows: 0 for the
+/// pin's X, a search's own tolerance for an estimate ([`super::ball_foot`]).
+///
 /// X is taken only where each foot is a true contact: the ball's centre stands the radius
 /// off it along its face's signed normal, the whole offset within [`CONTACT`] of the ball's
 /// local size, with the moved faces' [`rounding`] added (a foot held on a bounded face's edge
@@ -120,7 +123,7 @@ pub(super) fn ball_foot(
     ball_on(
         s,
         surface(support_b)?,
-        r,
+        (r, 0.0),
         (near, toward),
         rounds,
         budget,
@@ -135,12 +138,22 @@ fn rounding(o: Point3, size: f64) -> f64 {
     4.0 * f64::EPSILON * ((o - Point3::ORIGIN).length() + size)
 }
 
+/// What moving `s` costs: its net's control points, one for a surface without a net.
+fn points_moved(s: &Surface) -> u64 {
+    let n = match s {
+        Surface::Nurbs(n) => n.points().points().len(),
+        Surface::Procedural(p) => p.net().points().points().len(),
+        _ => 1,
+    };
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
 /// [`ball_foot`] on the faces' surfaces `s` and B's share of the support `support_b`, in the
 /// frame centred at `near`.
-fn ball_on(
+pub(super) fn ball_on(
     s: [&Surface; 3],
     support_b: &Surface,
-    r: f64,
+    (r, loose): (f64, f64),
     (near, toward): (Point3, Point3),
     [in_a, in_b]: [Point3; 2],
     budget: &mut Budget,
@@ -148,17 +161,37 @@ fn ball_on(
 ) -> Result<Option<Point3>, CornerError> {
     let o = near;
     let to_local = Affine::translation(Point3::ORIGIN - o);
-    let moved = |s: &Surface| s.transformed(&to_local).ok().map(|(s, _)| s);
-    let (Some(s0), Some(s1), Some(s2), Some(sb)) =
-        (moved(s[0]), moved(s[1]), moved(s[2]), moved(support_b))
-    else {
+    // each face paid for before it is moved, a miss too; the shared support moved once
+    let mut moved = |s: &Surface| -> Result<Option<Surface>, CornerError> {
+        stop.check().map_err(|_| CornerError::Stopped)?;
+        budget
+            .charge(points_moved(s))
+            .map_err(CornerError::Exhausted)?;
+        Ok(s.transformed(&to_local).ok().map(|(s, _)| s))
+    };
+    let Some(s0) = moved(s[0])? else {
         return Ok(None);
     };
+    let Some(s1) = moved(s[1])? else {
+        return Ok(None);
+    };
+    let Some(s2) = moved(s[2])? else {
+        return Ok(None);
+    };
+    let apart = if std::ptr::eq(s[0], support_b) {
+        None
+    } else {
+        let Some(sb) = moved(support_b)? else {
+            return Ok(None);
+        };
+        Some(sb)
+    };
+    let sb = apart.as_ref().unwrap_or(&s0);
     let local = |p: Point3| Point3::ORIGIN + (p - o);
     let got = ball_local(
         [&s0, &s1, &s2],
-        &sb,
-        r,
+        sb,
+        (r, loose),
         (Point3::ORIGIN, local(toward)),
         [local(in_a), local(in_b)],
         budget,
@@ -181,7 +214,7 @@ fn ball_on(
 fn ball_local(
     s: [&Surface; 3],
     support_b: &Surface,
-    r: f64,
+    (r, loose): (f64, f64),
     (near, toward): (Point3, Point3),
     [in_a, in_b]: [Point3; 2],
     budget: &mut Budget,
@@ -257,7 +290,7 @@ fn ball_local(
             let touches = feet
                 .iter()
                 .zip(g)
-                .all(|(q, n)| ((c - *q) - n * r).length() <= CONTACT * size);
+                .all(|(q, n)| ((c - *q) - n * r).length() <= loose.max(CONTACT * size));
             // the ball on B's side of B's share of the support, read afresh at the ball, and
             // that side agreeing with A's signed normal of the support at X
             let [q0, _, _] = feet;
@@ -484,14 +517,18 @@ mod tests {
     //! support), x = 0 (A's other face) and y = 0 (B's), its centre (1, 1, 1) by the three
     //! signed plane equations, X = (1, 1, 0).
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use std::sync::Arc;
+
     use scx_brep::{Brep, Document, FaceId};
     use scx_num::budget::{Budget, Stop};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::{Plane, Surface};
 
-    use super::ball_on;
+    use super::{CornerError, ball_on};
 
     const NEAR: Point3 = Point3::new(0.4, 1.0, 0.0);
     const TOWARD: Point3 = Point3::new(0.0, 1.0, 1.0);
@@ -548,7 +585,7 @@ mod tests {
         ball_on(
             s,
             support_b,
-            1.0,
+            (1.0, 0.0),
             (NEAR + d, TOWARD + d),
             rounds.map(|p| p + d),
             &mut budget,
@@ -663,5 +700,62 @@ mod tests {
                 assert_eq!(got, None, "edge -0.9");
             }
         }
+    }
+
+    /// The square `[-4, 4]` x `[-4, 4]` of the plane z = 0 as a net of 2 by `n` control points.
+    fn dense(n: usize) -> Surface {
+        let last = n - 1;
+        let row = |x: f64| (0..n).map(move |j| [x, 8.0 * j as f64 / last as f64 - 4.0, 0.0]);
+        let points = Net::new(2, n, row(-4.0).chain(row(4.0)).collect()).unwrap();
+        let knots = |m: usize| {
+            let mut k = vec![0.0];
+            k.extend((0..m).map(|j| j as f64));
+            k.push((m - 1) as f64);
+            KnotVector::new(1, k).unwrap()
+        };
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(2), knots(n), points, None).unwrap(),
+        ))
+    }
+
+    /// Moving the faces into the solve's frame is paid for before it is done, the shared support
+    /// once (review 1381T): with a support of 2 by 4,097 control points, given twice, no grant and
+    /// one a point short end at the support's charge, one of its points at the next face's, a set stop before any charge, and the support given
+    /// as a second surface costs its points again.
+    #[test]
+    fn the_faces_are_paid_for_before_they_are_moved_and_the_support_once() {
+        const POINTS: u64 = 2 * 4097;
+        let (support, copy) = (dense(4097), dense(4097));
+        let (x, y) = (plane(Vec3::X), plane(Vec3::Y));
+        let ask = |b: &Surface, budget: &mut Budget, stop: &Stop| {
+            ball_on(
+                [&support, &x, &y],
+                b,
+                (1.0, 0.0),
+                (NEAR, TOWARD),
+                [A, B],
+                budget,
+                stop,
+            )
+        };
+        let mut whole = [0; 2];
+        for (used, b) in whole.iter_mut().zip([&support, &copy]) {
+            let mut budget = Budget::unlimited();
+            let got = ask(b, &mut budget, &Stop::new()).unwrap().unwrap();
+            assert!(got.distance(X) < 1e-9, "{got:?}");
+            *used = budget.used();
+        }
+        assert_eq!(whole[1] - whole[0], POINTS);
+        for (grant, used) in [(0, POINTS), (POINTS - 1, POINTS), (POINTS, POINTS + 1)] {
+            let mut budget = Budget::new(grant);
+            let got = ask(&support, &mut budget, &Stop::new());
+            assert!(matches!(got, Err(CornerError::Exhausted(_))), "{got:?}");
+            assert_eq!(budget.used(), used, "grant {grant}");
+        }
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        stop.set();
+        let got = ask(&support, &mut budget, &stop);
+        assert!(matches!(got, Err(CornerError::Stopped)), "{got:?}");
+        assert_eq!(budget.used(), 0);
     }
 }

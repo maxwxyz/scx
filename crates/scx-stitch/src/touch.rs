@@ -56,6 +56,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Fin, FinOrderError, FitCause, PcurveWriteError,
@@ -65,13 +66,13 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::frame::Sense;
 use scx_num::tol::coincidence_reach_3d;
-use scx_num::union_find;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
 use crate::error::{StitchDefect, StitchError};
 use crate::report::NoItems;
+use crate::stitch::ends_off;
 
 /// Work charged per entity read.
 const UNIT: u64 = 1;
@@ -284,14 +285,18 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             let &(w, q, _) = verts
                 .get(m)
                 .ok_or(StitchError::Defect(StitchDefect::Draft))?;
-            far = far.max(p0.distance(q));
-            let edges: Vec<EdgeId> = body
+            let taken = body
                 .vertex(w)
-                .ok_or(StitchError::Defect(StitchDefect::Draft))?
-                .edges()
-                .map(scx_brep::Edge::id)
-                .collect();
+                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            // As far as its point, and as the ends of its edges, which it may have reached
+            // by an accuracy the kept vertex does not have.
+            far = far
+                .max(p0.distance(q))
+                .max(ends_off(taken, p0, &mut budget, cx.stop)?);
+            let edges: Vec<EdgeId> = taken.edges().map(scx_brep::Edge::id).collect();
             for e in edges {
+                budget.charge(UNIT)?;
+                cx.stop.check()?;
                 let g = draft
                     .edge_mut(e)
                     .ok_or(StitchError::Defect(StitchDefect::Draft))?;

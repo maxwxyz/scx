@@ -65,6 +65,7 @@ impl Closed {
             leaves,
             pole,
             still,
+            held,
         } = self;
         Self {
             bound: *bound,
@@ -76,6 +77,7 @@ impl Closed {
                 uv,
             }),
             still: *still,
+            held: held.clone(),
         }
     }
 }
@@ -88,6 +90,7 @@ impl Run {
         let Self {
             pieces,
             stops,
+            cut,
             faces,
             blend,
             spans,
@@ -100,6 +103,7 @@ impl Run {
             past,
             sampled,
             exits,
+            held,
             exit_past_end,
             wedge_unkept,
             met_along,
@@ -153,6 +157,7 @@ impl Run {
         Some(Self {
             pieces: pieces.clone(),
             stops: *stops,
+            cut: cut.clone(),
             joined: *joined,
             faces: swap(*faces),
             blend: blend.other_way(),
@@ -166,6 +171,7 @@ impl Run {
             past: swap(*past),
             sampled: *sampled,
             exits: *exits,
+            held: held.clone(),
             exit_past_end: *exit_past_end,
             wedge_unkept: *wedge_unkept,
             met_along: *met_along,

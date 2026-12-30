@@ -40,7 +40,7 @@ use super::{
     read_as, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
-use crate::replace::ReplaceRefusal;
+use crate::replace::{ReplaceRefusal, Work};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -791,7 +791,7 @@ fn closed(
     );
     work.held = Held::of(body, faces);
     let gone: BTreeSet<_> = faces.iter().copied().collect();
-    let mut cycles = super::cycles(&super::bounds(&work, &gone).unwrap()).unwrap();
+    let mut cycles = super::cycles(&super::bounds(&work, &gone).unwrap().0).unwrap();
     let n = cycles.len();
     cycles.rotate_left(turn % n);
     let out = super::close(
@@ -3537,7 +3537,7 @@ fn met_on(
     let mut work = planning(body, of, &mut budget, &stop, Distances::Automatic);
     work.held = Held::of(body, &[cap]);
     let gone = BTreeSet::from([cap]);
-    let cycles = super::cycles(&super::bounds(&work, &gone).unwrap()).unwrap();
+    let cycles = super::cycles(&super::bounds(&work, &gone).unwrap().0).unwrap();
     let runs: Vec<super::Run> = cycles[0]
         .iter()
         .map(|b| super::Run {
@@ -3855,4 +3855,727 @@ fn of_two_places_alike_the_one_that_closes_is_taken() {
         }
     }
     assert_eq!(first.len(), 2, "each way is asked first once");
+}
+
+#[test]
+fn a_split_wall_must_clear_the_whole_heal_including_its_seam() {
+    let doc = Document::default();
+    let frame = Frame::new(Point3::new(1., 2., 3.), Vec3::Z, Vec3::X).unwrap();
+    // At z=4 all four walls have radius 1.65. The last cone also
+    // touches the axis at its apex, which must never be cleared.
+    let cone = |r, s| {
+        scx_make::cone(&frame, [mm(r), mm(s)], mm(5.), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    for b in [
+        cylinder_side(Vec3::Z, Vec3::X),
+        cone(1.55, 2.05),
+        cone(1.75, 1.25),
+        cone(2.0625, 0.),
+    ] {
+        check_wall_clearance(&b);
+    }
+}
+
+fn check_wall_clearance(b: &Brep) {
+    let id = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Cone(_)))
+        .unwrap()
+        .id();
+    let res = b.resolution();
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let mut work = planning(
+        b,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let point = |x, y| Extent3d::hull([Point3::new(x, y, 4.)]).unwrap();
+    // The full box covers the centre, but the wall does not.
+    let middle = point(1., 2.);
+    assert!(apart(&mut work, id, &middle).unwrap());
+    for contact in [
+        point(2.65, 2.),
+        point(1., 3.65),
+        point(-0.65, 2.),
+        point(1., 0.35),
+    ] {
+        assert!(!apart(&mut work, id, &contact).unwrap());
+        assert!(!apart(&mut work, id, &middle.union(contact)).unwrap());
+    }
+    let top = Extent3d::hull([Point3::new(1., 2., 8.)]).unwrap();
+    let at_apex = b.vertices().any(|v| v.point() == Point3::new(1., 2., 8.));
+    assert_eq!(apart(&mut work, id, &top).unwrap(), !at_apex);
+    let mut none = Budget::new(0);
+    let mut limited = planning(
+        b,
+        (res, res.xsect().mm()),
+        &mut none,
+        &stop,
+        Distances::Automatic,
+    );
+    assert!(apart(&mut limited, id, &middle).is_err());
+    stop.set();
+    assert!(matches!(
+        apart(&mut work, id, &middle),
+        Err(LocalError::Stopped)
+    ));
+}
+
+/// The clearance in world coordinates of a heal that adds the box `hull` and no edge.
+fn apart(work: &mut Work<'_, '_>, id: FaceId, hull: &Extent3d) -> Result<bool, LocalError> {
+    super::split_wall_apart(work, id, (Held::WORLD, hull), (&[], &Plan::default()))
+}
+
+/// The wall of `b`.
+fn curled(b: &Brep) -> FaceId {
+    b.faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Cone(_)))
+        .unwrap()
+        .id()
+}
+
+/// Each use of the wall is polled and paid before its rim is read, so a rim cut in many edges
+/// neither runs past a short grant nor past a stop.
+#[test]
+fn a_split_walls_rim_is_paid_and_polled_before_it_is_read() {
+    let mut b = cylinder_side(Vec3::Z, Vec3::X);
+    for i in 1..12 {
+        let rim = b.edges().find_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                interval,
+            } if interval.length() > 0.3 => Some((e.id(), interval.mid())),
+            _ => None,
+        });
+        let Some((e, at)) = rim else { panic!("{i}") };
+        let mut d = b.edit();
+        d.split_edge(e, at).unwrap();
+        b = d.finish(&Document::default()).unwrap().0;
+    }
+    let id = curled(&b);
+    let uses = b.face(id).unwrap().uses().count() as u64;
+    assert!(uses > 12, "{uses}");
+    let res = b.resolution();
+    let middle = Extent3d::hull([Point3::new(1., 2., 4.)]).unwrap();
+    let stop = Stop::new();
+    let ask = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let mut work = planning(
+            &b,
+            (res, res.xsect().mm()),
+            &mut budget,
+            stop,
+            Distances::Automatic,
+        );
+        let got = apart(&mut work, id, &middle);
+        (got, budget.used())
+    };
+    let (got, whole) = ask(u64::MAX, &stop);
+    assert!(got.unwrap());
+    // the uses, then at least one halving
+    assert!(whole > uses);
+    // a grant that ends inside the walk ends it at the next use, not after the reading
+    for limit in [0, 1, uses - 1] {
+        let (got, used) = ask(limit, &stop);
+        assert!(got.is_err());
+        assert_eq!(used, limit + 1);
+    }
+    // one that covers the walk alone ends at the first halving, and the exact one is enough
+    let (got, used) = ask(uses, &stop);
+    assert!(got.is_err());
+    assert_eq!(used, uses + 1);
+    assert!(ask(whole, &stop).0.unwrap());
+    stop.set();
+    let (got, used) = ask(u64::MAX, &stop);
+    assert!(matches!(got, Err(LocalError::Stopped)));
+    assert_eq!(used, 0);
+}
+
+/// Neither a wall that encloses the heal's box from all sides nor one inside it is told apart by
+/// its vertices or its own box alone: round a small heal it is clear, and one the heal's box
+/// swallows never is.
+#[test]
+fn a_wall_round_a_heal_is_clear_and_one_inside_it_is_not() {
+    let b = cylinder_side(Vec3::Z, Vec3::X);
+    let id = curled(&b);
+    let res = b.resolution();
+    let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+    let mut work = planning(
+        &b,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let cube = |half: f64| {
+        let c = Point3::new(1., 2., 5.5);
+        let d = Vec3::new(half, half, half);
+        Extent3d::hull([c - d, c + d]).unwrap()
+    };
+    // The wall of radius 1.65 goes round the cube of half side 0.5, and the cube of 3 holds it.
+    assert!(apart(&mut work, id, &cube(0.5)).unwrap());
+    assert!(!apart(&mut work, id, &cube(3.)).unwrap());
+    // One wholly inside the heal's box that no part's box crosses the side of.
+    assert!(!apart(&mut work, id, &cube(300.)).unwrap());
+}
+
+/// The gap asked for grows with how far out the body stands, by the rounding of the boxes and,
+/// in a turned frame, of the turn: a gap the rounding could have made proves nothing.
+#[test]
+fn a_split_wall_far_out_needs_the_gap_its_rounding_could_make() {
+    for turned in [false, true] {
+        let mut first = None;
+        for out in [0., 1e5, 5e6, 1_073_741_824.] {
+            let doc = Document::default();
+            let at = Point3::new(out, -out, 0.);
+            let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let b = scx_make::cylinder(&f, mm(2.), mm(5.), &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            let (s, c) = (fmath::sin(0.3), fmath::cos(0.3));
+            let held = if turned {
+                Held::along([Vec3::new(c, s, 0.), Vec3::new(-s, c, 0.), Vec3::Z])
+            } else {
+                Held::WORLD
+            };
+            let id = curled(&b);
+            let res = b.resolution();
+            let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+            let mut work = planning(
+                &b,
+                (res, res.xsect().mm()),
+                &mut budget,
+                &stop,
+                Distances::Automatic,
+            );
+            if out > 1e9 {
+                // The axis is 2 mm from the wall, but a rail fitted there would fail the check.
+                let hull = held.hull([at + Vec3::Z * 2.]).unwrap();
+                let plan = (&[][..], &Plan::default());
+                let clear = super::split_wall_apart(&mut work, id, (held, &hull), plan);
+                assert!(!clear.unwrap(), "{turned}");
+                continue;
+            }
+            // The least gap taken, a point inside the wall towards the frame's own x: halved to
+            // far below the figures compared.
+            let along = if turned { Vec3::new(c, s, 0.) } else { Vec3::X };
+            let mut gap = [0., 1.];
+            for _ in 0..60 {
+                let mid = 0.5 * (gap[0] + gap[1]);
+                let p = at + along * (2. - mid) + Vec3::Z * 2.;
+                let hull = held.hull([p]).unwrap();
+                let plan = Plan::default();
+                let clear =
+                    super::split_wall_apart(&mut work, id, (held, &hull), (&[], &plan)).unwrap();
+                gap[usize::from(clear)] = mid;
+            }
+            assert!(gap[1] < 0.5, "{turned} {out}: {gap:?}");
+            // The arcs' own boxes cost the same wherever the body stands but for their rounding;
+            // the rest is the heal's drift, of at least twice the origin's coordinates as the
+            // frame has them.
+            let near = *first.get_or_insert(gap[1]);
+            let more = gap[1] - near;
+            assert!(more >= held.drift(3.5 * out), "{turned} {out}: {more:e}");
+            assert!(
+                more <= held.drift(40. * out) + 1e-12,
+                "{turned} {out}: {more:e}"
+            );
+        }
+    }
+}
+
+/// A cylinder's `u` is a length: scaled with its radius by a turn whose axes are a rounding off
+/// unit, a `u` of `2^40` stands at another angle, and a box of the turned cylinder missed the
+/// wall by 1.4e-4 mm (t2's case). The parts of a wall are enclosed on its own parameters, and a
+/// turned box holds the places it had.
+#[test]
+fn a_wall_many_turns_round_is_not_lost_in_a_turned_frame() {
+    let far = 1_099_511_627_776.0; // 2^40
+    let c = Cylinder::new(Frame::WORLD, mm(10.), Sense::Forward).unwrap();
+    let wall = Surface::Cylinder(c);
+    let uv = Extent2d::from_bounds(far, 0., far + 0.25, 1.).unwrap();
+    let k = 1. + 4. * f64::EPSILON;
+    let f = Frame::from_axes(
+        Point3::ORIGIN,
+        Vec3::new(0.6 * k, 0.8 * k, 0.),
+        Vec3::new(0., 0., k),
+    )
+    .unwrap();
+    let held = Held::along([*f.x(), *f.y(), *f.z()]);
+    let on = c.point(uv.min());
+    let seen = held.point(on);
+    assert!((seen.x + 7.766_927_843_743_141).abs() < 1e-13, "{seen:?}");
+    let [first, second] = super::halves(&uv, 0).map(Option::unwrap);
+    // The point is the first part's own corner, and the two share the middle.
+    for (part, at) in [
+        (first, uv.min()),
+        (first, Point2::new(first.max().x, 1.)),
+        (second, second.min()),
+        (second, uv.max()),
+    ] {
+        let p = held.point(c.point(at));
+        for b in [
+            held.surface_grown(&wall, part, 0.).unwrap(),
+            held.surface(&wall, part).unwrap(),
+        ] {
+            assert!(b.contains_point(p, 1e-13), "{p:?} {b:?}");
+            // tight still: the part is an eighth of a millimetre of arc
+            assert!(b.size().x < 0.13 && b.size().y < 0.13, "{b:?}");
+        }
+    }
+    // A heal at the point is met at any allowance; one 1e-3 mm off the wall on either side is
+    // clear by the 3e-5 asked for.
+    let body = block(&upright(), [1.; 3], Document::default());
+    let res = body.resolution();
+    let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+    let mut work = planning(
+        &body,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let mut ask = |p: Point3, grow: f64| {
+        let over = held.hull([p]).unwrap();
+        super::parts_apart(&mut work, held, (&wall, uv), grow, &over).unwrap()
+    };
+    let out = Vec3::new(on.x, on.y, 0.) * 0.1;
+    assert!(!ask(on, 3e-5));
+    assert!(!ask(on + out * 2e-5, 3e-5));
+    assert!(ask(on + out * 1e-3, 3e-5));
+    assert!(ask(on - out * 1e-3, 3e-5));
+    // no number is no allowance
+    for grow in [f64::NAN, f64::INFINITY, -1.] {
+        assert!(!ask(on + out * 1e-3, grow));
+    }
+}
+
+/// Every control point the clearance reads in a turned frame is paid and polled before it is
+/// read: a new edge's, and a deleted net's.
+#[test]
+fn a_heals_control_points_are_paid_before_they_are_read() {
+    let turned = Held::along([Vec3::new(0.6, 0.8, 0.), Vec3::new(-0.8, 0.6, 0.), Vec3::Z]);
+    let mut b = cylinder_side(Vec3::Z, Vec3::X);
+    let id = curled(&b);
+    let face = b.face(id).unwrap();
+    let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+    let mut poles = net.points().points().len();
+    let edges = face.uses().count();
+    let mut d = b.edit();
+    d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    b = d.finish(&Document::default()).unwrap().0;
+    // a spline of 201 control points as a new edge
+    let n = 201_u32;
+    let points = (0..n).map(|i| [f64::from(i), 0., 0.]).collect();
+    let knots = std::iter::once(0.)
+        .chain((0..n).map(f64::from))
+        .chain([f64::from(n - 1)])
+        .collect();
+    let line = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+    let ends = b.vertices().next().unwrap().id();
+    let plan = Plan {
+        edges: vec![(
+            Curve::Nurbs(Arc::new(line)),
+            Extent1d::new(0., 200.).unwrap(),
+            [ends; 2],
+        )],
+        ..Plan::default()
+    };
+    poles += 201;
+    let res = b.resolution();
+    let hull = Extent3d::hull([Point3::new(1., 2., 4.)]).unwrap();
+    let ask = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let mut work = planning(
+            &b,
+            (res, res.xsect().mm()),
+            &mut budget,
+            stop,
+            Distances::Automatic,
+        );
+        let got = super::heal_reach(&mut work, &[id], &plan, (turned, &hull));
+        (got.map(|r| r.is_some()), budget.used())
+    };
+    let stop = Stop::new();
+    let (got, whole) = ask(u64::MAX, &stop);
+    assert!(got.unwrap());
+    // the new edge, the face and its edges, and every control point
+    assert_eq!(whole, (1 + 1 + edges + poles) as u64);
+    // The new edge's unit, then its points in blocks of 64: a grant ends at the block it does
+    // not cover.
+    for (limit, used) in [(0, 1), (1, 65), (64, 65), (65, 129), (201, 202)] {
+        let (got, spent) = ask(limit, &stop);
+        assert!(got.is_err());
+        assert_eq!(spent, used, "{limit}");
+    }
+    let (got, spent) = ask(whole - 1, &stop);
+    assert!(got.is_err() && spent == whole);
+    assert!(ask(whole, &stop).0.unwrap());
+    stop.set();
+    let (got, spent) = ask(u64::MAX, &stop);
+    assert!(matches!(got, Err(LocalError::Stopped)));
+    assert_eq!(spent, 0);
+}
+
+/// The largest record of a plan's new edges is kept as they are added, in any order.
+#[test]
+fn a_plan_keeps_the_largest_record_of_its_new_edges() {
+    let of = |x: f64| Arc::new(Recorded::measured(mm(x)).unwrap());
+    let mut plan = Plan::default();
+    assert_eq!(plan.records.most(), 0.);
+    for (i, (own, most)) in [(2e-6, 2e-6), (5e-5, 5e-5), (3e-6, 5e-5)]
+        .into_iter()
+        .enumerate()
+    {
+        plan.records.insert(i, of(own));
+        assert_eq!(plan.records.most(), most);
+        assert_eq!(plan.records.get(i).unwrap().acc.length().mm(), own);
+    }
+}
+
+/// PF11365. Of the places an open band's end could take, the one that moves its two junctions least
+/// counts, unless any other place, not only the next one, moves them alike.
+#[test]
+fn a_bands_end_is_the_place_that_moves_its_junctions_least() {
+    use super::least_moved;
+    type Case<'a> = (&'a [(f64, Point3)], Option<Point3>);
+    let (tol, p) = (2e-5, |x: f64| Point3::new(x, 0., 0.));
+    let ask = |near: &[(f64, Point3)], limit, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        (least_moved(near, tol, (&mut budget, stop)), budget.used())
+    };
+    let go = Stop::new();
+    let (near, far) = ((1., p(0.)), (3., p(5.)));
+    // the place found again a whole period on
+    let again = (1. + 1e-6, p(1e-6));
+    // another place as good as the first
+    let alike = (1. + 5e-5, p(2.));
+    let cases: [Case<'_>; 7] = [
+        (&[], None),
+        (&[near], Some(near.1)),
+        (&[near, far], Some(near.1)),
+        (&[far, near], Some(near.1)),
+        (&[near, again, far], Some(near.1)),
+        (&[near, alike], None),
+        (&[near, again, alike], None),
+    ];
+    for (i, (places, want)) in cases.into_iter().enumerate() {
+        let (got, used) = ask(places, u64::MAX, &go);
+        assert_eq!(got.unwrap(), want, "case {i}");
+        assert_eq!(used, places.len() as u64, "case {i}");
+    }
+    let three = [near, again, far];
+    assert_eq!(ask(&three, 3, &go).0.unwrap(), Some(near.1));
+    let short = ask(&three, 2, &go).0.unwrap_err();
+    assert!(short.spent(), "{short:?}");
+    // the last of a long list ties, and the second look at it is not paid again
+    let mut long = vec![far; 1000];
+    long[0] = near;
+    assert_eq!(ask(&long, 1000, &go).0.unwrap(), Some(near.1));
+    long[999] = alike;
+    assert_eq!(ask(&long, 1000, &go).0.unwrap(), None);
+    let set = Stop::new();
+    set.set();
+    let stopped = ask(&three, u64::MAX, &set).0;
+    assert!(matches!(stopped, Err(LocalError::Stopped)), "{stopped:?}");
+}
+
+/// PF11365. Whether one band's spokes run on past another's end is asked at its two ends alone, and
+/// every question is paid, one that says no as well.
+#[test]
+fn a_bands_spokes_pass_an_end_only_together() {
+    use super::{Proved, passes_ends};
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).take(4).collect();
+    // four spokes from the plane x = 0: the first two cross at (4, 0, 0), the others stay apart
+    let line = |y: f64, slope: f64| {
+        let way = Vec3::new(1., slope, 0.);
+        Curve::Line(scx_curve::Line::new(Point3::new(0., y, 0.), way).unwrap())
+    };
+    let spokes = [
+        line(-1., 0.25),
+        line(1., -0.25),
+        line(5., 0.),
+        line(-5., 0.),
+    ];
+    let trims = |long: [f64; 4]| -> super::Extended {
+        let each = edges.iter().zip(&spokes).zip(long);
+        each.map(|((e, c), l)| (*e, (c.clone(), Extent1d::new(0., l).unwrap())))
+            .collect()
+    };
+    let cross = (Point3::new(4., 0., 0.), [edges[0], edges[1]]);
+    let apart = (Point3::new(4., 5., 0.), [edges[2], edges[3]]);
+    let ask = |long, ends: &[(Point3, [EdgeId; 2])], limit, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let at = (doc.resolution(), 2e-5);
+        let mut work = planning(&body, at, &mut budget, stop, Distances::Automatic);
+        let read = passes_ends(&mut work, &trims(long), ends);
+        (read, budget.used())
+    };
+    let go = Stop::new();
+    let both = [apart, cross];
+    for (long, want) in [
+        ([9., 9., 9., 9.], Proved::Yes),
+        // one spoke ends short of the place, or both do
+        ([9., 2., 9., 9.], Proved::No),
+        ([2., 2., 9., 9.], Proved::No),
+    ] {
+        let (read, used) = ask(long, &both, u64::MAX, &go);
+        assert_eq!(read.unwrap(), want, "{long:?}");
+        assert_eq!(ask(long, &both, used, &go).0.unwrap(), want, "{long:?}");
+        let short = ask(long, &both, used - 1, &go).0.unwrap_err();
+        assert!(short.spent(), "{long:?}: {short:?}");
+    }
+    // a long run of questions that all say no
+    let many = vec![apart; 1000];
+    let (read, used) = ask([9.; 4], &many, u64::MAX, &go);
+    assert_eq!(read.unwrap(), Proved::No);
+    assert!(used >= 2000, "{used}");
+    let set = Stop::new();
+    set.set();
+    let stopped = ask([9.; 4], &both, u64::MAX, &set).0;
+    assert!(matches!(stopped, Err(LocalError::Stopped)), "{stopped:?}");
+}
+
+/// PF11365. The starts of a gap's open bands are those the repeated faces leave, for every order of up to
+/// eight runs of up to eight faces, against each start read run by run.
+#[test]
+fn a_gaps_bands_start_where_no_face_comes_round_twice() {
+    use super::lone::{Orders, orders};
+    // each order once but for the faces' names: a new face has the least number not used yet, and
+    // either kind
+    fn each(round: &mut Vec<usize>, n: usize, tell: &mut impl FnMut(&[usize])) {
+        if round.len() == n {
+            if round.first() != round.last() {
+                tell(round);
+            }
+            return;
+        }
+        let new = round.iter().map(|f| f / 2 + 1).max().unwrap_or(0);
+        for f in 0..2 * new + 2 {
+            let other = f ^ 1;
+            if round.last() != Some(&f) && !round.contains(&other) {
+                round.push(f);
+                each(round, n, tell);
+                round.pop();
+            }
+        }
+    }
+    // as the closure reads the runs from one start, a face of even number a plane
+    let read = |round: &[usize], t: usize| -> Option<bool> {
+        let n = round.len();
+        let at = |i: usize| round[(t + i) % n];
+        let mut seen = BTreeSet::from([at(0)]);
+        let mut back = false;
+        for i in 2..n - 1 {
+            if !seen.insert(at(i)) {
+                back = i == n - 2 && at(i) == at(2) && at(i).is_multiple_of(2);
+                if !back {
+                    return None;
+                }
+            }
+        }
+        (!seen.contains(&at(1)) && !seen.contains(&at(n - 1))).then_some(back)
+    };
+    let mut count = [0_usize; 3];
+    for n in 2..=8 {
+        each(&mut Vec::new(), n, &mut |round| {
+            let got = orders(round, |f| f.is_multiple_of(2), &mut || Ok(())).unwrap();
+            let want: Vec<(usize, bool)> = if n < 5 {
+                Vec::new()
+            } else {
+                (0..n)
+                    .filter_map(|t| read(round, t).map(|b| (t, b)))
+                    .collect()
+            };
+            let got = match got {
+                Orders::Every => (0..n).map(|t| (t, false)).collect(),
+                Orders::Only(starts) => starts,
+            };
+            assert_eq!(got, want, "{round:?}");
+            count[want.len().min(2)] += 1;
+        });
+    }
+    assert!(count.iter().all(|c| *c > 100), "{count:?}");
+}
+
+/// PF11365. A long gap whose last runs rule every band out costs one step a run, and is short or stopped
+/// at any of them.
+#[test]
+fn a_long_gaps_late_miss_is_paid_and_stopped() {
+    use super::lone::{Orders, orders};
+    let n = 20_000;
+    let mut round: Vec<usize> = (0..n).collect();
+    round[n - 1] = 7;
+    let mut used = 0;
+    let got = orders(&round, |_| true, &mut || {
+        used += 1;
+        Ok(())
+    });
+    assert_eq!(got.unwrap(), Orders::Only(Vec::new()));
+    assert_eq!(used, n);
+    for cut in [0, 1, n / 2, n - 1] {
+        let (mut budget, stop) = (Budget::new(cut as u64), Stop::new());
+        let short = orders(&round, |_| true, &mut || {
+            super::metered(&mut budget, &stop, 1)
+        });
+        assert!(short.unwrap_err().spent(), "{cut}");
+        // the stop set after `cut` runs ends the walk at the next
+        let (mut budget, mut used) = (Budget::unlimited(), 0);
+        let stopped = orders(&round, |_| true, &mut || {
+            if used == cut {
+                stop.set();
+            }
+            used += 1;
+            super::metered(&mut budget, &stop, 1)
+        });
+        assert!(matches!(stopped, Err(LocalError::Stopped)), "{cut}");
+        assert_eq!(used, cut + 1);
+    }
+}
+
+/// PF11365. A gap is read once however often it is asked, on its own edges alone, and a short grant or a
+/// stop at any step of the read is the answer.
+#[test]
+fn a_gap_is_read_once_for_all_that_ask() {
+    use super::lone::alone;
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let n = 200;
+    let at = |i: usize| {
+        let (s, c) = fmath::sin_cos(core::f64::consts::TAU * (i % n) as f64 / n as f64);
+        Point2::new(50. * c, 50. * s)
+    };
+    let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect();
+    let body = scx_make::extrude(
+        &Region::new(sides, vec![], doc.resolution()).unwrap(),
+        &upright(),
+        scx_make::Span::new(mm(0.), mm(5.)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let top = body
+        .faces()
+        .find(|f| f.uses().count() == n && f.uses().all(|u| u.edge().start().point().z > 4.))
+        .unwrap()
+        .id();
+    let steps = |of: &[FaceId]| {
+        let mut used = 0_usize;
+        let read = alone(&body, &[top], of, &mut || {
+            used += 1;
+            Ok(())
+        });
+        assert_eq!(read.unwrap(), None);
+        used
+    };
+    let once = steps(&[top]);
+    assert!(once > 3 * n && once < 6 * n, "{once}");
+    assert_eq!(steps(&[top; 1000]), once + 999);
+    assert_eq!(steps(&[]), 0);
+    let go = Stop::new();
+    for cut in 0..once {
+        let mut budget = Budget::new(cut as u64);
+        let short = super::one_band_alone(&body, &[top], &[top], &mut budget, &go);
+        assert!(short.unwrap_err().spent(), "{cut}");
+        let (stop, mut budget, mut used) = (Stop::new(), Budget::unlimited(), 0);
+        let stopped = alone(&body, &[top], &[top], &mut || {
+            if used == cut {
+                stop.set();
+            }
+            used += 1;
+            super::metered(&mut budget, &stop, 1)
+        });
+        assert!(matches!(stopped, Err(LocalError::Stopped)), "{cut}");
+        assert_eq!(used, cut + 1);
+    }
+    let mut budget = Budget::new(once as u64);
+    let whole = super::one_band_alone(&body, &[top], &[top], &mut budget, &go);
+    assert_eq!(whole.unwrap(), None);
+}
+
+/// Groups come off in turn, and what one says is kept past the next (row `PF3482`). The groups are
+/// given by hand, two rounds of a pocket apart from each other: the wedge that sharpens one corner
+/// opens the film over a ball hollow under it, and says so whichever group goes first.
+#[test]
+fn groups_taken_off_in_turn_keep_what_each_says() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Removal, WarningKind};
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let p = Point2::new;
+    // a box of the plan with its corners rounded as asked, counterclockwise from the lower left
+    let rounded = |lo: [f64; 2], hi: [f64; 2], r: [f64; 4]| {
+        let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+        let along = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+        let mut out: Vec<Segment> = Vec::new();
+        for i in 0..4 {
+            let (c, d, j) = (corners[i], along[i], (i + 1) % 4);
+            let (n, e) = (corners[j], along[j]);
+            let from = p(c[0] + d[0] * r[i], c[1] + d[1] * r[i]);
+            let to = p(n[0] - d[0] * r[j], n[1] - d[1] * r[j]);
+            out.push(Segment::line(from, to));
+            if r[j] > 0.0 {
+                let mid = p(to.x + e[0] * r[j], to.y + e[1] * r[j]);
+                let end = p(n[0] + e[0] * r[j], n[1] + e[1] * r[j]);
+                out.push(Segment::arc(mid, to, end, Sense::Forward));
+            }
+        }
+        Region::new(out, vec![], doc.resolution()).unwrap()
+    };
+    let mut slab = |region: &Region, z: [f64; 2]| {
+        let span = scx_make::Span::new(mm(z[0]), mm(z[1]));
+        scx_make::extrude(region, &upright(), span, cx)
+            .unwrap()
+            .body
+    };
+    let plate = slab(
+        &rounded([0.0; 2], [40.0, 20.0], [0.0, 0.0, 0.0, 5.0]),
+        [0.0, 4.0],
+    );
+    let pocket = slab(
+        &rounded([1.0, 1.0], [30.0, 19.0], [2.0, 0.0, 0.0, 2.0]),
+        [3.0, 5.0],
+    );
+    let at = Frame::new(Point3::new(1.9, 18.8, 2.95), Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_make::sphere(&at, mm(0.05), cx).unwrap().body;
+    let mut b = plate;
+    for tool in [pocket, ball] {
+        b = boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body;
+    }
+    let round = |y: f64| {
+        let on = |f: &Face<'_>| {
+            matches!(f.surface(), Surface::Cylinder(c)
+                if c.radius().mm() < 3.0 && (c.frame().origin().y - y).abs() < 1e-9)
+        };
+        vec![b.faces().find(on).unwrap().id()]
+    };
+    let (through, inside) = (round(17.0), round(3.0));
+    for groups in [
+        [through.clone(), inside.clone()],
+        [inside.clone(), through.clone()],
+    ] {
+        let (done, _) = super::delete_groups(
+            &b,
+            &groups,
+            &BTreeMap::new(),
+            true,
+            (super::Rebuild::Extend, &[]),
+            (super::Facing::Out, Distances::Automatic),
+            cx,
+        )
+        .unwrap();
+        let how = Removal::Opened;
+        let said = done.report.warnings.iter();
+        let said = said.filter(|w| w.kind == WarningKind::FeatureRemoved { how });
+        assert_eq!(said.count(), 1, "{:?}", done.report.warnings);
+    }
 }

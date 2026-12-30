@@ -15,9 +15,8 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
-use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_surface::{KeptSide, Surface};
 
 use crate::error::{RepairDefect, RepairError};
 
@@ -30,6 +29,9 @@ const MAX_DEPTH: u32 = 10;
 struct Side<'a> {
     surface: &'a Surface,
     pcurve: &'a Curve2,
+    /// The edge's interval and the sense its loop runs it in, for the side of a knot it is on.
+    over: Extent1d,
+    sense: Sense,
     /// `+1` or `-1`: the surface's normal turned to agree with the other face's across
     /// the edge (the faces use it in opposite senses when their normals agree).
     sign: f64,
@@ -65,15 +67,15 @@ pub(super) fn across(
         };
         found.push((&rec.surface, curve, *interval, u.sense));
     }
-    let [(s0, c0, interval, e0), (s1, c1, _, e1)] = found.as_slice() else {
+    let [(s0, c0, interval, e0), (s1, c1, over1, e1)] = found.as_slice() else {
         return Err(defect());
     };
     let (t0, t1) = (interval.min(), interval.max());
     let sides = [
-        Side::new(s0, c0, 1.0, [t0, t1], budget, stop)?,
+        Side::new(s0, (c0, *interval, *e0), 1.0, [t0, t1], budget, stop)?,
         Side::new(
             s1,
-            c1,
+            (c1, *over1, *e1),
             if e0 == e1 { -1.0 } else { 1.0 },
             [t0, t1],
             budget,
@@ -84,7 +86,8 @@ pub(super) fn across(
 }
 
 /// The angle between the two `sides` over the edge's `[t0, t1]`, sampled, then proved
-/// ([`across`]).
+/// ([`across`]). A station where either side has no normal leaves it unproven, with the largest
+/// angle of the stations read.
 fn tangency(
     sides: &[Side<'_>; 2],
     t0: f64,
@@ -92,16 +95,18 @@ fn tangency(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Tangency, RepairError> {
-    let mut sampled = 0.0_f64;
+    // Every station is visited: one with no normal says nothing of the others.
+    let (mut sampled, mut incomplete) = (0.0_f64, false);
     for k in 0..STATIONS {
         #[allow(clippy::cast_precision_loss)]
         let t = t0 + (t1 - t0) * (k as f64 / (STATIONS - 1) as f64);
         let (Some(p), Some(q)) = (sides[0].normal(t), sides[1].normal(t)) else {
-            return Ok(Tangency::Unproven { sampled });
+            incomplete = true;
+            continue;
         };
         sampled = sampled.max(scx_num::fmath::atan2(p.cross(q).length(), p.dot(q)));
     }
-    if sampled > G1_ANGLE {
+    if incomplete || sampled > G1_ANGLE {
         return Ok(Tangency::Unproven { sampled });
     }
     let mut pieces = pieces(t0, t1);
@@ -141,7 +146,7 @@ impl<'a> Side<'a> {
     /// out or was cancelled ([`uv_box`]).
     fn new(
         surface: &'a Surface,
-        pcurve: &'a Curve2,
+        (pcurve, over, sense): (&'a Curve2, Extent1d, Sense),
         sign: f64,
         [t0, t1]: [f64; 2],
         budget: &mut Budget,
@@ -156,6 +161,8 @@ impl<'a> Side<'a> {
         Ok(Self {
             surface,
             pcurve,
+            over,
+            sense,
             sign,
             net,
         })
@@ -164,10 +171,10 @@ impl<'a> Side<'a> {
     /// The oriented unit normal at the edge's parameter `t`.
     fn normal(&self, t: f64) -> Option<Vec3> {
         let uv = self.pcurve.point(t);
-        // One side, from above: where its partials are degenerate the station has no normal
-        // and the tangency is unproven (PF1227: the side below was tried after it).
-        let n = self.surface.normal(uv, [Approach::Above; 2])?;
-        Some(Vec3::from(n) * self.sign)
+        // The face's own side: where its partials are degenerate the station has no normal and
+        // the tangency is unproven (PF1227: the side below was tried after it).
+        let side = KeptSide::at(self.surface, self.pcurve, self.over, self.sense, t, 1).ok()?;
+        Some(side.normal(self.surface, uv)? * self.sign)
     }
 
     /// The oriented normal `N = S_u x S_v` enclosed over the edge's `[a, b]`, with its
@@ -355,6 +362,7 @@ fn enclosed(sides: &[Side<'_>; 2], a: f64, b: f64) -> Option<f64> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+    use core::f64::consts::FRAC_PI_4;
     use std::sync::Arc;
 
     use super::{MAX_DEPTH, Side, enclosed, pieces, tangency, uv_box};
@@ -370,6 +378,7 @@ mod tests {
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::{Cone, Cylinder, Surface};
 
     const R: f64 = 5.0;
@@ -405,9 +414,21 @@ mod tests {
         uv_box(on, 0.0, 1.0, &mut Budget::new(limit), &Stop::new())
     }
 
+    fn whole() -> Extent1d {
+        Extent1d::new(0.0, 1.0).unwrap()
+    }
+
     fn side<'a>(surface: &'a Surface, pcurve: &'a Curve2) -> Side<'a> {
         let mut budget = Budget::unlimited();
-        Side::new(surface, pcurve, 1.0, [0.0, 1.0], &mut budget, &Stop::new()).unwrap()
+        Side::new(
+            surface,
+            (pcurve, whole(), Sense::Forward),
+            1.0,
+            [0.0, 1.0],
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
     }
 
     /// The tangency along [`quarter`] of the cylinder to the cone through it that leans by
@@ -458,6 +479,95 @@ mod tests {
         }
     }
 
+    /// The surface `(u, -(B + more) v - v^2, -lift u B v)`, `B = 192 (u - 1/8)^2`, on the unit
+    /// square. Along `v = 0` its normal leans from z by `atan(lift u B / (B + more))`; with no
+    /// `more` it has none at `u = 1/8`, the second of nine stations.
+    fn beside_the_plane(more: f64, lift: f64) -> Surface {
+        let b = [3.0, -48.0, 192.0, 0.0];
+        // By powers of u, the factor of v in y and in z.
+        let y = [-(b[0] + more), -b[1], -b[2], 0.0];
+        let z = [0.0, -lift * b[0], -lift * b[1], -lift * b[2]];
+        // The Bezier coefficients of a cubic from its powers: `C(i, k) / C(3, k)`.
+        let bezier = [
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, 1.0 / 3.0, 0.0, 0.0],
+            [1.0, 2.0 / 3.0, 1.0 / 3.0, 0.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ];
+        let mut net = Vec::new();
+        for row in bezier {
+            let of = |a: [f64; 4]| row.iter().zip(a).map(|(s, a)| s * a).sum::<f64>();
+            let u = of([0.0, 1.0, 0.0, 0.0]);
+            for (v, square) in [(0.0, 0.0), (0.5, 0.0), (1.0, 1.0)] {
+                net.push([u, of(y) * v - square, of(z) * v]);
+            }
+        }
+        let clamped = |n: usize| {
+            let knots = [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+            KnotVector::new(n, knots).unwrap()
+        };
+        let net = Net::new(4, 3, net).unwrap();
+        let surface = NurbsSurface::new(clamped(3), clamped(2), net, None).unwrap();
+        Surface::Nurbs(Arc::new(surface))
+    }
+
+    /// The tangency of the plane z = 0 and [`beside_the_plane`] along the x axis, run its way or
+    /// `back`, the plane's side first or `last`.
+    fn along_the_axis(more: f64, lift: f64, back: bool, last: bool) -> Tangency {
+        let flat = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let other = beside_the_plane(more, lift);
+        let (from, way) = if back { (1.0, -1.0) } else { (0.0, 1.0) };
+        let line = Line2::new(Point2::new(from, 0.0), Vec2::new(way, 0.0)).unwrap();
+        let on = Curve2::Line(line);
+        let mut budget = Budget::unlimited();
+        let mut side = |surface, sense, sign| {
+            Side::new(
+                surface,
+                (&on, whole(), sense),
+                sign,
+                [0.0, 1.0],
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        // Both squares are `v >= 0`; `v` runs away from the axis on opposite sides of it.
+        let sense = if back {
+            Sense::Reversed
+        } else {
+            Sense::Forward
+        };
+        let mut sides = [side(&flat, sense, 1.0), side(&other, sense, -1.0)];
+        if last {
+            sides.reverse();
+        }
+        tangency(&sides, 0.0, 1.0, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// Row `PF11841`: a joint with one station that has no normal, creased past it. The reading
+    /// stopped there and gave the angle so far, none where the miss came first.
+    #[test]
+    fn a_crease_past_a_station_with_no_normal_is_read() {
+        for (back, last) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = format!("back {back}, last {last}");
+            let read = |more, lift| match along_the_axis(more, lift, back, last) {
+                Tangency::Unproven { sampled } => sampled,
+                other @ Tangency::Within { .. } => panic!("{name}: {other:?}"),
+            };
+            let creased = read(0.0, 1.0);
+            assert!((creased - FRAC_PI_4).abs() < 1e-12, "{name}: {creased}");
+            // The same with a normal everywhere.
+            let whole = read(1.0, 1.0);
+            let part = scx_num::fmath::atan(147.0 / 148.0);
+            assert!((whole - part).abs() < 1e-12, "{name}: {whole}");
+            // Flat beside flat: the miss alone is no crease, and no proof either.
+            assert_eq!(read(0.0, 0.0), 0.0, "{name}");
+            // Nothing missing: proved.
+            let flat = along_the_axis(1.0, 0.0, back, last);
+            assert!(matches!(flat, Tangency::Within { .. }), "{name}: {flat:?}");
+        }
+    }
+
     /// A curve through the axis has no box however short its pieces: the halving ends.
     #[test]
     fn a_curve_through_the_axis_has_no_box() {
@@ -484,7 +594,14 @@ mod tests {
             let got = boxed(&on, limit);
             assert!(matches!(got, Err(RepairError::Exhausted { .. })), "{got:?}");
             let mut budget = Budget::new(limit);
-            let got = Side::new(&wall, &on, 1.0, [0.0, 1.0], &mut budget, &Stop::new());
+            let got = Side::new(
+                &wall,
+                (&on, whole(), Sense::Forward),
+                1.0,
+                [0.0, 1.0],
+                &mut budget,
+                &Stop::new(),
+            );
             assert!(matches!(got.err(), Some(RepairError::Exhausted { .. })));
         }
         let stop = Stop::new();

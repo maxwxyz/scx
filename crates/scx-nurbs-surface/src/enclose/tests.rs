@@ -1964,6 +1964,120 @@ fn a_lifted_box_holds_the_pieces_of_every_copy_it_meets() {
     }
 }
 
+/// A net of degree 1 closed along u on the knots `[a, x, y, z, b]`.
+fn closed_on([a, x, y, z, b]: [f64; 5]) -> NurbsSurface<3> {
+    let u = KnotVector::new(1, vec![a, a, x, y, z, b, b]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let ring = [
+        [5.0, 0.0],
+        [-1.0, 4.0],
+        [-5.0, -3.0],
+        [2.0, -6.0],
+        [5.0, 0.0],
+    ];
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+        .collect();
+    let net = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
+    net.with_period(ParamAxis::U).unwrap()
+}
+
+/// The parts a range is read at hold what `home` reads at its ends and inside, from both sides: a few periods out and far out, over the cut, and with a period
+/// that does not meet the last knot.
+#[test]
+fn the_parts_read_hold_the_places_of_home() {
+    let nets = [
+        [-1.0 / 3.0, 0.1, 0.7, 1.9, 2.6],
+        [1000.3, 1000.9, 1001.7, 1003.3, 1006.583185307179],
+        [-2.0427810260254615, -1.5, -0.5, 0.25, 0.5076369681463155],
+    ];
+    let mut rng = Mix(11);
+    let mut met = [0_usize; 2];
+    for net in nets.map(closed_on) {
+        let axis = ParamAxis::U;
+        met[usize::from(net.period_meets_knots(axis))] += 1;
+        let (a, b) = net.knot_vector(axis).ends();
+        let p = net.period(axis).unwrap();
+        for turns in [1.0, -1.0, 7.0, -94.0, 65_537.0, 1e12] {
+            for _ in 0..400 {
+                let lo = rng.range(a, b) + turns * p;
+                let t = Ivl::new(lo, lo + rng.range(0.0, p));
+                let parts = net.parts_read(axis, t).unwrap();
+                let held = |x: f64| parts.iter().any(|w| w.lo <= x && x <= w.hi);
+                for x in [t.lo, t.hi, rng.range(t.lo, t.hi).clamp(t.lo, t.hi)] {
+                    for side in [Approach::Below, Approach::Above] {
+                        let at = net.home(axis, x, side).0;
+                        assert!(held(at), "{x}: {at} {parts:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(met.iter().all(|&n| n > 0), "{met:?}");
+}
+
+/// A range over half a period long that ends a rounding past the cut, where its exact copy ends on
+/// it, is read on both sides of the cut and not on what it leaves out between them.
+#[test]
+fn a_long_range_that_just_passes_the_cut_is_not_read_on_the_whole_domain() {
+    let (a, b) = (-1.7143395778990655, 4.688630741349644);
+    let net = closed_on([a, 0.0, 1.0, 2.0, b]);
+    let axis = ParamAxis::U;
+    let t = Ivl::new(-4.993509666021013, a.next_up());
+    assert!(t.hi - t.lo > 0.5 * net.period(axis).unwrap());
+    assert_eq!(net.own_parts(axis, t).unwrap().len(), 1);
+    let parts = net.parts_read(axis, t).unwrap();
+    let read: f64 = parts.iter().map(|w| w.hi - w.lo).sum();
+    assert!(read - (t.hi - t.lo) < 1e-14, "{parts:?}");
+    assert!(parts.iter().any(|w| w.lo == a && w.hi >= t.hi), "{parts:?}");
+}
+
+/// `1.next_down()` stands inside the copy of `[-1, 0]` that ends at 1, but rounds onto the cut: from above it
+/// is read at -1, from below at 0. A range up to it is read at both, and not between them.
+#[test]
+fn a_range_that_rounds_onto_the_cut_is_read_at_both_ends() {
+    let net = closed_on([-1.0, -0.75, -0.5, -0.375, 0.0]);
+    let axis = ParamAxis::U;
+    let last = 1.0_f64.next_down();
+    let home = |x: f64, side| net.home(axis, x, side).0;
+    assert_eq!(
+        [home(last, Approach::Below), home(last, Approach::Above)],
+        [0.0, -1.0]
+    );
+    let read = |lo: f64, hi: f64| {
+        let parts = net.parts_read(axis, Ivl::new(lo, hi)).unwrap();
+        parts.iter().map(|w| [w.lo, w.hi]).collect::<Vec<_>>()
+    };
+    for hi in [last, 1.0] {
+        assert_eq!(read(0.75, hi), [[-0.25, 0.0], [-1.0, -1.0]]);
+    }
+    let inside = last.next_down();
+    assert_eq!(read(0.75, inside), [[-0.25, inside - 1.0]]);
+    assert_eq!(read(1.0, 1.25), [[-1.0, -0.75], [0.0, 0.0]]);
+    let mut alone = read(1.0, 1.0);
+    alone.sort_by(|v, w| v[0].total_cmp(&w[0]));
+    assert_eq!(alone, [[-1.0, -1.0], [0.0, 0.0]]);
+}
+
+/// A range on the cut alone, on another copy, is read beside the cut and not on the whole domain.
+#[test]
+fn a_range_on_the_cut_alone_is_read_beside_it() {
+    let net = closed_on([-1.0 / 3.0, 0.1, 0.7, 1.9, 2.6]);
+    let axis = ParamAxis::U;
+    let (a, p) = (net.knot_vector(axis).ends().0, net.period(axis).unwrap());
+    for turns in (-50..50).filter(|&k| k != 0 && k != 1) {
+        let cut = a + f64::from(turns) * p;
+        for t in [Ivl::from(cut), Ivl::new(cut.next_down(), cut.next_up())] {
+            let parts = net.parts_read(axis, t).unwrap();
+            assert!(
+                parts.iter().all(|w| w.hi - w.lo < 1e-12),
+                "{turns}: {parts:?}"
+            );
+        }
+    }
+}
+
 /// Row `PF9189`: knots from `-2^40` to `4h`: the period rounds, so the last knots are not a
 /// period past the first, and a box off the knots has no copy it can be put on. On the knots the
 /// net is read as it is, to the last of them.
@@ -2025,5 +2139,183 @@ fn a_box_off_knots_the_period_does_not_reach_is_refused() {
                 ))
             ));
         }
+    }
+}
+
+/// The partial less the travel holds the exact partial at a 7 x 7 grid of random boxes, on
+/// random rational surfaces with weights within a factor `10^decades` of 1, for the travel
+/// it picks and for ones far off it. The boxes proved, and those declined for their weights.
+fn less_travel_against_truth(seed: u64, surfaces: usize, decades: f64) -> [usize; 2] {
+    let mut rng = Mix(seed);
+    let [mut proved, mut declined] = [0usize; 2];
+    for _ in 0..surfaces {
+        let mut d = random_surface(&mut rng);
+        d.weights = Some(
+            (0..d.points.len())
+                .map(|_| scx_num::fmath::powf(10.0, rng.range(-decades, decades)))
+                .collect(),
+        );
+        let s = build(&d);
+        let t = stored(&s);
+        let (p, q) = d.degrees;
+        let spans = |k: &[f64], p: usize| -> Vec<usize> {
+            (p..k.len() - p - 1).filter(|&i| k[i] < k[i + 1]).collect()
+        };
+        let (us, vs) = (spans(&d.knots_u, p), spans(&d.knots_v, q));
+        for _ in 0..6 {
+            let (ku, kv) = (us[rng.below(us.len())], vs[rng.below(vs.len())]);
+            let (ua, ub) = (d.knots_u[ku], d.knots_u[ku + 1]);
+            let (va, vb) = (d.knots_v[kv], d.knots_v[kv + 1]);
+            let uv = [
+                random_range(ua, ub, &mut rng),
+                random_range(va, vb, &mut rng),
+            ];
+            let e = s.expansion::<1>([ku, kv], uv, About::Middle).unwrap();
+            let far = core::array::from_fn(|_| rng.range(-1e3, 1e3));
+            for across in AXES {
+                let mut all = Vec::new();
+                match (e.partials_over(uv), e.partial_less_travel(across, uv)) {
+                    (Ok(_), Ok(Some(x))) => {
+                        all.push(x);
+                        all.push(e.less_travel(across, uv, far).unwrap());
+                        proved += 1;
+                    }
+                    (Ok(_), Ok(None)) => {
+                        assert!(e.flat[usize::from(across == ParamAxis::U)]);
+                    }
+                    // the same weights over the same box: declined in both but for rounding
+                    (Err(_), Err(_) | Ok(None)) => declined += 1,
+                    (a, b) => panic!("{uv:?}: {a:?} against {b:?}"),
+                }
+                let side = |x: f64, a: f64| {
+                    if x == a {
+                        tk::Side::Above
+                    } else {
+                        tk::Side::Below
+                    }
+                };
+                for x in dense(uv[0], 7) {
+                    for y in dense(uv[1], 7) {
+                        if all.is_empty() {
+                            continue;
+                        }
+                        let want = t.derivs((x, y), (side(x, ua), side(y, va)), 1).unwrap();
+                        let (a, b) = if across == ParamAxis::U {
+                            (1, 0)
+                        } else {
+                            (0, 1)
+                        };
+                        let want = &want.get(a, b).unwrap().exact;
+                        for got in &all {
+                            for (g, w) in got.iter().zip(want) {
+                                assert!(
+                                    holds(*g, w),
+                                    "{across:?} ({x}, {y}): {g:?} {}",
+                                    w.to_f64()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    [proved, declined]
+}
+
+#[test]
+fn a_partial_less_the_travel_holds_the_truth() {
+    let [mild, _] = less_travel_against_truth(0x10743, 24, 0.5);
+    let [steep, declined] = less_travel_against_truth(0x10744, 24, 3.0);
+    assert!(
+        mild > 24 && steep > 24 && declined > 0,
+        "{mild} {steep} {declined}"
+    );
+}
+
+/// A quarter round of radius 0.01 along a straight edge 1 long, one span: its partial across
+/// is the same all along the edge, so the box's length must not widen it. The quotient's
+/// own enclosure is a hundred times the radius wide.
+#[test]
+fn a_long_round_is_as_narrow_across_as_at_one_point() {
+    let r = 0.01;
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let arc = [[r, 0.0], [r, r], [0.0, r]];
+    let points = [0.0, 1.0]
+        .into_iter()
+        .flat_map(|z| arc.map(|[x, y]| [x, y, z]))
+        .collect();
+    let line = vec![0.0, 0.0, 1.0, 1.0];
+    let turn = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let s = build(&SurfaceData {
+        degrees: (1, 2),
+        knots_u: line,
+        knots_v: turn,
+        points,
+        weights: Some([1.0, h, 1.0, 1.0, h, 1.0].to_vec()),
+    });
+    let width = |d: [Ivl; 3]| d.iter().fold(0.0f64, |m, x| m.max(x.hi - x.lo));
+    let band = Ivl::new(0.0, 0.25);
+    let across = |u: Ivl| {
+        let e = s.expansion::<1>([1, 2], [u, band], About::Middle).unwrap();
+        let whole = e.partials_over([u, band]).unwrap().get(0, 1).unwrap();
+        let less = e.partial_less_travel(ParamAxis::V, [u, band]).unwrap();
+        (width(whole), less.map(width))
+    };
+    let (point, none) = across(Ivl::from(0.5));
+    assert!(none.is_none(), "{none:?}");
+    let (whole, less) = across(Ivl::new(0.0, 1.0));
+    let less = less.unwrap();
+    assert!(less <= point * (1.0 + 1e-9), "{less} against {point}");
+    assert!(whole > 20.0 * less, "{whole} against {less}");
+    // on the rim, one point wide across
+    let rim = [Ivl::new(0.0, 1.0), Ivl::from(1.0)];
+    let e = s.expansion::<1>([1, 2], rim, About::Middle).unwrap();
+    let whole = width(e.partials_over(rim).unwrap().get(0, 1).unwrap());
+    let less = width(e.partial_less_travel(ParamAxis::V, rim).unwrap().unwrap());
+    assert!(
+        whole > 0.1 && less < 1e-9,
+        "on the rim {whole} against {less}"
+    );
+}
+
+#[test]
+fn a_polynomial_net_has_no_travel_to_take_out() {
+    let s = build(&data(false, false));
+    let uv = [Ivl::new(0.0, 0.5), Ivl::new(0.0, 0.25)];
+    let e = s.expansion::<1>([2, 3], uv, About::Middle).unwrap();
+    for across in AXES {
+        assert_eq!(e.partial_less_travel(across, uv).unwrap(), None);
+    }
+}
+
+/// `S = (2 u / (1 + u), v, 0)`. An expansion of order 0 one point wide across holds no first
+/// partial there, so it has none to give; one of order 1 holds the truth, 1 along `v` and 8/9
+/// along `u` at `u = 1/2`.
+#[test]
+fn an_order_zero_expansion_has_no_partial_across() {
+    let ends = vec![0.0, 0.0, 1.0, 1.0];
+    let s = build(&SurfaceData {
+        degrees: (1, 1),
+        knots_u: ends.clone(),
+        knots_v: ends,
+        points: vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+        weights: Some(vec![1.0, 1.0, 2.0, 2.0]),
+    });
+    let (all, half) = (Ivl::new(0.0, 1.0), Ivl::from(0.5));
+    for (across, uv, entry, want) in [
+        (ParamAxis::V, [all, half], 1, 1.0),
+        (ParamAxis::U, [half, all], 0, 8.0 / 9.0),
+    ] {
+        let e = s.expansion::<0>([1, 1], uv, About::Middle).unwrap();
+        assert_eq!(e.partial_less_travel(across, uv).unwrap(), None);
+        let e = s.expansion::<1>([1, 1], uv, About::Middle).unwrap();
+        let got = e.partial_less_travel(across, uv).unwrap().unwrap()[entry];
+        assert!(got.lo <= want && want <= got.hi, "{across:?}: {got:?}");
     }
 }

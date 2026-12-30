@@ -32,13 +32,13 @@ use std::convert::Infallible;
 use scx_algo::bernstein::{Bernstein2, Bounded, Half, RootLimits, bernstein_roots};
 use scx_algo::box_tree::BoxTree;
 use scx_algo::krawczyk::{Invert, contraction, k_operator};
+use scx_base::union_find;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::union_find;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -772,24 +772,7 @@ fn eval1_pair(c: &[f64], d: &[f64], t: f64, w: &mut Vec<f64>, wd: &mut Vec<f64>)
 
 /// The two halves of the 1D polynomial `c` split at `t`, each on `[0, 1]`.
 fn split1(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
-    let mut w = c.to_vec();
-    let n = w.len();
-    let mut left = Vec::with_capacity(n);
-    let mut right = Vec::with_capacity(n);
-    left.extend(w.first().copied());
-    right.extend(w.last().copied());
-    for level in 1..n {
-        for k in 0..n - level {
-            if let (Some(&a), Some(&b)) = (w.get(k), w.get(k + 1))
-                && let Some(x) = w.get_mut(k)
-            {
-                *x = (1.0 - t) * a + t * b;
-            }
-        }
-        left.extend(w.first().copied());
-        right.extend(w.get(n - level - 1).copied());
-    }
-    right.reverse();
+    let [left, right] = scx_num::de_casteljau::split_by(c, |&a, &b| (1.0 - t) * a + t * b);
     (left, right)
 }
 

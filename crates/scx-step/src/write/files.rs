@@ -4,13 +4,16 @@
 //! recommended practices for external references (3.1, sections 5.2, 6.1 and 6.4) say;
 //! [`crate::external`] reads the names back and [`crate::external::join`] joins the files.
 //!
+//! Separately, [`Written::into_point_files`] uses Part 21 entity references.
 //! The files are returned as text. Nothing here writes to a disk.
 
+use core::fmt::Write as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
+use scx_num::budget::Stop;
 use scx_p21::exchange::{Instance, Param};
-use scx_p21::{P21Error, Writer};
+use scx_p21::{DataSection, Exchange, FileName, Header, P21Error, Writer};
 
 use super::composite::Composite;
 
@@ -19,13 +22,94 @@ use super::ids::{Share, share};
 use super::mesh::Mesh;
 use super::nets::{self, Given};
 use super::pmi::first;
+use super::primitive::gather;
+use super::scan::{self, Scan};
 use super::{
-    Element, IdPlace, Ids, Need, Omitted, OnUnwritable, Part, Plan, WriteError, WriteOptions,
-    Written, plan_with, product_name, r, reached, refs, s, write_with,
+    Element, File, IdPlace, Ids, Need, Omitted, OnUnwritable, Part, Plan, Provenance, WriteError,
+    WriteOptions, Written, plan_with, product_name, r, reached, refs, s, write_with,
 };
 use crate::external::join::walked;
+use crate::external::points::point_name;
 use crate::external::{ExternalFile, Location, device};
 use crate::pmi::Pmi;
+
+impl Written {
+    /// Write a pair of Part 21 files, the model and its Cartesian points, and
+    /// return the same provenance as [`Self::into_parts`]. No file is opened.
+    /// Keep the model under its own key and the second file under `name` for
+    /// [`crate::external::points::Delivery::bind_points`].
+    ///
+    /// Each simple point moves under its existing id, with anchor `p<id>`.
+    /// Its uses stay in place. Points whose names would exceed the reader's
+    /// [`crate::external::MAX_EXTERNAL_TEXT`] allowance stay in the model.
+    /// [`WriteError::Nothing`] if there are no points to move.
+    ///
+    /// The second name must be a distinct plain file name of at most 255
+    /// ASCII letters, digits, dots, underscores or hyphens. It is written
+    /// verbatim in every reference, without escaping or path resolution.
+    ///
+    /// # Errors
+    ///
+    /// Those two, and [`WriteError::Cancelled`] where `stop` is set.
+    pub fn into_point_files(
+        self,
+        name: &str,
+        stop: &Stop,
+    ) -> Result<(File, File, Provenance), WriteError> {
+        let has_scans = !self.scans.is_empty();
+        let (File { exchange: ex, text }, provenance) = self.into_parts();
+        // The two files have texts of their own.
+        drop(text);
+        let mut model = ex.header.file_name().unwrap_or_default();
+        if name.len() > 255
+            || name.ends_with('.')
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+            || !is_file(name)
+            || folded(split(&model.name).1.trim_end_matches(['.', ' '])) == folded(name)
+        {
+            return Err(WriteError::PointFileName);
+        }
+
+        let mut local = Vec::new();
+        let mut points = Vec::new();
+        let (mut anchor, mut reference) = (String::new(), String::new());
+        let mut left = crate::external::MAX_EXTERNAL_TEXT;
+        for (id, instance) in ex.instances() {
+            stop.check().map_err(|_| WriteError::Cancelled)?;
+            if let Some(label) = point_name(instance).filter(|label| label.len() <= left) {
+                left -= label.len();
+                points.push((id, instance.clone()));
+                write!(anchor, "\n<p{id}>=#{id};").ok();
+                write!(reference, "\n#{id}=<{name}#p{id}>;").ok();
+            } else {
+                local.push((id, instance.clone()));
+            }
+        }
+        if points.is_empty() {
+            return Err(WriteError::Nothing);
+        }
+        let mut description = ex.header.file_description().unwrap_or_default();
+        // Part 21 edition 3 §4.3: REFERENCE requires class 2. ANCHOR alone does not.
+        let mut member = |file_name: &FileName, data, level: &str| {
+            level.clone_into(&mut description.implementation_level);
+            let header = Header::new(&description, file_name, &ex.header.schemas());
+            Exchange::new(header, DataSection::new(None, data).0)
+        };
+        let mut root = member(&model, local, "4;2");
+        root.anchor.clone_from(&ex.anchor);
+        root.reference = Some(reference);
+        name.clone_into(&mut model.name);
+        let mut part = member(&model, points, "4;1");
+        part.anchor = Some(anchor);
+        // A scan stays in the model. Only individual Cartesian points move.
+        let stopped = || stop.is_set();
+        let model = File::from_exchange(root, has_scans, &stopped)?;
+        let points = File::from_exchange(part, false, &stopped)?;
+        Ok((model, points, provenance))
+    }
+}
 
 /// The practices followed, as their section 3 asks a file to say.
 pub(super) const PRACTICE: &str =
@@ -226,6 +310,9 @@ pub struct PartPlan {
 /// assembly's own shape, whose components stand there by their placements alone: read by itself,
 /// that file shows of such a view only what it has geometry of, the meshes of parts without a file.
 ///
+/// Construction geometry and free curves go in the same file as the part's bodies.
+/// For a part without bodies they stay in the structure file.
+///
 /// A placement style ([`WriteOptions::occurrence_styles`]) needs its path and its body or face
 /// in one file. Here the path is in the structure file and the target in a part file. The
 /// structure file reports [`Omitted::OccurrenceStyle`] with [`super::StyleFault::Target`] for
@@ -241,6 +328,7 @@ pub struct PartPlan {
 ///
 /// So is a mesh ([`WriteOptions::meshes`]). It is in the file of its part, or in the structure file
 /// where the part has none, and each file has the limits of [`write()`] for its own meshes.
+/// Scans follow the same parts, with one point budget across all the files.
 /// A net of unused records ([`WriteOptions::nets`]) goes into one file: that of the part all its
 /// anchors are of, else the structure file. That one lists a net on items of several files, which
 /// none can have.
@@ -256,10 +344,12 @@ pub fn write_files(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Files, WriteError> {
-    let split = Split::new(parts, root, names, opts)?;
+    let stop = cx.stop;
+    let stopped = || stop.is_set();
+    let split = Split::new(parts, root, names, opts, &stopped)?;
     let mut files = Vec::with_capacity(split.external.len());
     for (&part, &name) in &split.external {
-        let (alone, own) = split.alone(part, name);
+        let (alone, own) = split.alone(part, name, &stopped)?;
         let held = split.held(Some(part));
         let mut written = write_with(
             &alone,
@@ -280,7 +370,7 @@ pub fn write_files(
             written,
         });
     }
-    let (bare, own) = split.structure();
+    let (bare, own) = split.structure(&stopped)?;
     let held = split.held(None);
     let mut structure = write_with(
         &bare,
@@ -313,10 +403,12 @@ pub fn plan_files(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<FilesPlan, WriteError> {
-    let split = Split::new(parts, root, names, opts)?;
+    let stop = cx.stop;
+    let stopped = || stop.is_set();
+    let split = Split::new(parts, root, names, opts, &stopped)?;
     let mut plans = Vec::with_capacity(split.external.len());
     for (&part, &name) in &split.external {
-        let (alone, own) = split.alone(part, name);
+        let (alone, own) = split.alone(part, name, &stopped)?;
         let held = split.held(Some(part));
         let mut plan = plan_with(
             &alone,
@@ -332,7 +424,7 @@ pub fn plan_files(
         plan.omitted.extend(split.left_views(part));
         plans.push(PartPlan { part, plan });
     }
-    let (bare, own) = split.structure();
+    let (bare, own) = split.structure(&stopped)?;
     let held = split.held(None);
     let mut structure = plan_with(
         &bare,
@@ -357,6 +449,10 @@ struct Split<'a, 'b> {
     names: &'b FileNames,
     /// The options common to the structure and part files, with the lists below held separately.
     opts: WriteOptions,
+    /// The primitives of all files: a part's go in its own, the others in the structure file.
+    primitives: &'b BTreeMap<(usize, usize), super::Solid>,
+    /// Sweeps follow the same part as primitives. Each shares its original exchange.
+    sweeps: &'b BTreeMap<(usize, usize), super::Sweep>,
     /// Only the structure file has paths. Borrow them until writing that file.
     occurrence_styles: &'b [super::OccurrenceStyle],
     /// The meshes of all files.
@@ -364,6 +460,9 @@ struct Split<'a, 'b> {
     /// Those of each part's file, by their indices in `meshes`; at `None` those of the structure
     /// file: of a part with no file, or of no part.
     drawn: BTreeMap<Option<usize>, Vec<usize>>,
+    scans: &'b [Scan],
+    /// Original scan indices in each file.
+    clouds: BTreeMap<Option<usize>, Vec<usize>>,
     /// The parts with a file, and its name.
     external: BTreeMap<usize, &'b str>,
     /// How many views of those with components are left out: their files lack the components.
@@ -385,6 +484,7 @@ impl<'a, 'b> Split<'a, 'b> {
         root: usize,
         names: &'b FileNames,
         opts: &'b WriteOptions,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<Self, WriteError> {
         if root >= parts.len() {
             return Err(WriteError::Nothing);
@@ -408,7 +508,13 @@ impl<'a, 'b> Split<'a, 'b> {
             }
             external.insert(pi, name);
         }
-        if external.is_empty() {
+        let supplemental = parts
+            .iter()
+            .zip(&reach)
+            .any(|(p, &used)| used && (!p.construction.is_empty() || !p.curves.is_empty()));
+        // As with `write`, scans are enough for a file.
+        let scans = scan::check(opts, &reach, stopped)?;
+        if external.is_empty() && !supplemental && scans.is_empty() {
             return Err(WriteError::Nothing);
         }
         // A part with bodies and components has its components in the structure file alone.
@@ -434,6 +540,11 @@ impl<'a, 'b> Split<'a, 'b> {
             let file = Some(m.part).filter(|pi| external.contains_key(pi));
             drawn.entry(file).or_default().push(k);
         }
+        let mut clouds = BTreeMap::<_, Vec<usize>>::new();
+        for (part, indices) in scans {
+            let file = Some(part).filter(|pi| external.contains_key(pi));
+            clouds.entry(file).or_default().extend(indices);
+        }
         let of_mesh = |mesh: usize| Some(opts.meshes.get(mesh)?.part);
         let (shared_nets, nets) = nets::share(&opts.nets, &own, &drawn, of_mesh);
         Ok(Self {
@@ -449,14 +560,22 @@ impl<'a, 'b> Split<'a, 'b> {
                 unwritable: opts.unwritable,
                 item_validation: opts.item_validation,
                 face_names: opts.face_names.clone(),
+                primitives: BTreeMap::new(),
+                sweeps: BTreeMap::new(),
                 occurrence_styles: Vec::new(),
                 meshes: Vec::new(),
+                scans: Vec::new(),
+                max_scan_points: opts.max_scan_points,
                 ids: Ids::default(),
                 drawn: opts.drawn.clone(),
                 nets: Vec::new(),
             },
+            primitives: &opts.primitives,
+            sweeps: &opts.sweeps,
             occurrence_styles: &opts.occurrence_styles,
             meshes: &opts.meshes,
+            scans: &opts.scans,
+            clouds,
             drawn,
             external,
             views,
@@ -476,6 +595,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 None => Some(&self.shared),
             },
             meshes: self.drawn.get(&file).map_or(&[], Vec::as_slice),
+            scans: self.clouds.get(&file).map_or(&[], Vec::as_slice),
         }
     }
 
@@ -484,27 +604,54 @@ impl<'a, 'b> Split<'a, 'b> {
         self.nets.get(&pi).unwrap_or(&self.no_nets)
     }
 
-    /// The options of the file `name`, which has `held`.
-    fn options(&self, name: &str, held: &Held<'_>) -> WriteOptions {
+    /// The options of the file `name`, which has `held`. Hears a stop before it copies a scan.
+    fn options(
+        &self,
+        name: &str,
+        held: &Held<'_>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<WriteOptions, WriteError> {
         let ids = held.ids.map_or_else(Ids::default, |s| s.ids.clone());
         let meshes = held.meshes.iter().filter_map(|&k| self.meshes.get(k));
         let own = self.opts.clone().named(name).identifying(ids);
-        own.with_meshes(meshes.cloned())
+        let mut scans = Vec::with_capacity(held.scans.len());
+        for scan in held.scans.iter().filter_map(|&k| self.scans.get(k)) {
+            scans.push(scan.for_file(stopped)?);
+        }
+        Ok(own
+            .with_meshes(meshes.cloned())
+            .with_scans(scans, self.opts.max_scan_points))
     }
 
     /// The part `pi` alone, as its file `name` has it, and that file's options.
-    fn alone(&self, pi: usize, name: &str) -> (Vec<Part<'a>>, WriteOptions) {
+    fn alone(
+        &self,
+        pi: usize,
+        name: &str,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<(Vec<Part<'a>>, WriteOptions), WriteError> {
         let alone = self.parts.get(pi).map(|p| Part {
             children: Vec::new(),
             ..p.clone()
         });
-        let mut own = self.options(name, &self.held(Some(pi)));
+        let mut own = self.options(name, &self.held(Some(pi)), stopped)?;
+        let asked = self.primitives.range((pi, 0)..=(pi, usize::MAX));
+        own.primitives = gather(asked, stopped, |(&(_, body), &solid)| {
+            Some(((0, body), solid))
+        })?;
+        let asked = self.sweeps.range((pi, 0)..=(pi, usize::MAX));
+        own.sweeps = gather(asked, stopped, |(&(_, body), sweep)| {
+            Some(((0, body), sweep.clone()))
+        })?;
         own.face_names.retain(|n| n.part == pi);
         for n in &mut own.face_names {
             n.part = 0;
         }
         for m in &mut own.meshes {
             m.part = 0;
+        }
+        for s in &mut own.scans {
+            s.part = 0;
         }
         own.drawn.retain(|d| d.part == pi);
         for d in &mut own.drawn {
@@ -513,7 +660,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 d.views.clear();
             }
         }
-        (alone.into_iter().collect(), own)
+        Ok((alone.into_iter().collect(), own))
     }
 
     /// The views the file of part `pi` leaves out for the components it does not have.
@@ -526,12 +673,17 @@ impl<'a, 'b> Split<'a, 'b> {
     }
 
     /// The parts as the structure file has them, and its options.
-    fn structure(&self) -> (Vec<Part<'a>>, WriteOptions) {
+    fn structure(
+        &self,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<(Vec<Part<'a>>, WriteOptions), WriteError> {
         // A part with no file keeps what it has, so that a fault in it is refused as `write` does.
         let bare = self.parts.iter().enumerate().map(|(pi, p)| {
             if self.external.contains_key(&pi) {
                 Part {
                     bodies: Vec::new(),
+                    construction: Vec::new(),
+                    curves: Vec::new(),
                     pmi: Pmi::default(),
                     attributes: Vec::new(),
                     ..p.clone()
@@ -540,13 +692,19 @@ impl<'a, 'b> Split<'a, 'b> {
                 p.clone()
             }
         });
-        let mut own = self.options(&self.names.structure, &self.held(None));
+        let mut own = self.options(&self.names.structure, &self.held(None), stopped)?;
         own.occurrence_styles
             .extend_from_slice(self.occurrence_styles);
+        own.primitives = gather(self.primitives, stopped, |(&at, &solid)| {
+            (!self.external.contains_key(&at.0)).then_some((at, solid))
+        })?;
+        own.sweeps = gather(self.sweeps, stopped, |(&at, sweep)| {
+            (!self.external.contains_key(&at.0)).then(|| (at, sweep.clone()))
+        })?;
         own.face_names.clear();
         // An assembly's is in the structure file, as the views of the whole are.
         own.drawn.retain(|d| !self.external.contains_key(&d.part));
-        (bare.collect(), own)
+        Ok((bare.collect(), own))
     }
 }
 
@@ -556,6 +714,7 @@ struct Held<'s> {
     ids: Option<&'s Share>,
     /// The place of each mesh.
     meshes: &'s [usize],
+    scans: &'s [usize],
 }
 
 impl Held<'_> {
@@ -567,9 +726,16 @@ impl Held<'_> {
         self.meshes.get(k).copied().unwrap_or(k)
     }
 
+    fn scan(&self, k: usize) -> usize {
+        self.scans.get(k).copied().unwrap_or(k)
+    }
+
     /// Puts all that is said of the file in place.
     fn place_all(&self, w: &mut Written) {
         self.place(&mut w.needing, &mut w.omitted);
+        for (k, _) in &mut w.scans {
+            *k = self.scan(*k);
+        }
         for (k, _) in &mut w.meshes {
             *k = self.mesh(*k);
         }
@@ -577,14 +743,19 @@ impl Held<'_> {
 
     fn place(&self, needing: &mut [Need], omitted: &mut [(usize, Omitted)]) {
         for n in needing {
-            if let Element::Id { at } = &mut n.element {
-                *at = self.id(*at);
+            match &mut n.element {
+                Element::Id { at } => *at = self.id(*at),
+                Element::Scan { scan } => *scan = self.scan(*scan),
+                _ => {}
             }
         }
         for (_, o) in omitted {
             match o {
                 Omitted::Id { at, .. } => *at = self.id(*at),
+                Omitted::Scan { scan, .. } => *scan = self.scan(*scan),
                 Omitted::Mesh { mesh, .. }
+                | Omitted::MeshLink { mesh }
+                | Omitted::UnresolvedMeshLink { mesh, .. }
                 | Omitted::MeshValue {
                     mesh: Some(mesh), ..
                 } => *mesh = self.mesh(*mesh),
@@ -598,6 +769,10 @@ impl Held<'_> {
         match e {
             WriteError::Id { at, cause } => WriteError::Id {
                 at: self.id(at),
+                cause,
+            },
+            WriteError::Scan { scan, cause } => WriteError::Scan {
+                scan: self.scan(scan),
                 cause,
             },
             WriteError::Mesh { mesh, cause } => WriteError::Mesh {
@@ -638,6 +813,22 @@ impl Held<'_> {
                 piece,
                 cause,
             },
+            WriteError::Curve {
+                set, curve, cause, ..
+            } => WriteError::Curve {
+                part: pi,
+                set,
+                curve,
+                cause,
+            },
+            WriteError::Construction { item, error, .. } => WriteError::Construction {
+                part: pi,
+                item,
+                error,
+            },
+            WriteError::ConstructionLimit { item, .. } => {
+                WriteError::ConstructionLimit { part: pi, item }
+            }
             WriteError::DrawnPart { .. } => WriteError::DrawnPart { part: pi },
             WriteError::Standard { standard, .. } => WriteError::Standard { part: pi, standard },
             e => e,
@@ -732,7 +923,31 @@ pub(super) fn reference(
 
 #[cfg(test)]
 mod tests {
-    use super::folded;
+    #![allow(clippy::expect_used)]
+
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use scx_num::vector3d::Point3;
+
+    use super::{FileNames, Part, Scan, Split, WriteError, WriteOptions, folded};
+
+    /// A stop set once the files are planned is heard before each scan that is copied into one.
+    #[test]
+    fn a_stop_is_heard_before_a_scan_is_copied_into_its_file() {
+        let parts = [Part::default()];
+        let names = FileNames::of_parts("scans.stp", &parts);
+        let scan = Scan::new("skin", 0, vec![Point3::ORIGIN]);
+        let opts = WriteOptions::default().with_scans([scan.clone(), scan], 2);
+        let split = Split::new(&parts, 0, &names, &opts, &|| false).expect("the files");
+        for free in 0..=2 {
+            let looks = AtomicUsize::new(0);
+            let got = split.structure(&|| looks.fetch_add(1, Ordering::Relaxed) >= free);
+            match got {
+                Ok((_, own)) => assert_eq!((free, own.scans.len()), (2, 2)),
+                Err(e) => assert!(free < 2 && e == WriteError::Cancelled, "{e:?}"),
+            }
+        }
+    }
 
     /// No letter leads out of its key: its upper case, its lower case and the key itself all
     /// have the same one.

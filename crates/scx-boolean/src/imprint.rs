@@ -81,7 +81,7 @@ use crate::contact::On;
 use crate::covered::Outline;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side, accuracy_near, recorded};
+use crate::geom::{Operands, Side, accuracy_near_paid, recorded};
 use crate::own_crossing::OwnCrossings;
 use crate::standing;
 use pole_pass::Poles;
@@ -506,6 +506,53 @@ pub(crate) enum Dangling {
     Refused,
 }
 
+/// How many sections [`far_faces`] pays for at once.
+const FAR_BLOCK: usize = 64;
+
+/// The faces of `a`, then of `b`, with a section that stands more than `half` (half the
+/// coincidence) off one of its two walls and stands for their crossing: a side of one of them
+/// ([`FaceFace::far_sides`]), or the circle of two walls of revolution on nearly one axis, which
+/// states how far it stands off them (its `near_faces`, row PF10961). No other near section
+/// is read: a touch's line and a crossing's other curves keep the caller's proofs.
+///
+/// The stop is asked at each, and every full block of [`FAR_BLOCK`] is paid for before it is read.
+// perf: what is left over, fewer than one block, is read unpaid: a look at each.
+fn far_faces(
+    ff: &FaceFace,
+    half: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[BTreeSet<FaceId>; 2], BooleanError> {
+    let circle = |s: &crate::faceface::Section| {
+        s.contact == Contact::Transversal
+            && s.near_faces
+            && s.near > half
+            && matches!(s.curve, Curve::Circle(_))
+    };
+    let mut far = [BTreeSet::new(), BTreeSet::new()];
+    let mut left = ff.far_sides.len() + ff.sections.len();
+    // a side's faces, or a section whose predicate is asked once it is paid for
+    let sides = ff.far_sides.iter().map(|&faces| Ok(faces));
+    let sections = ff.sections.iter().map(Err);
+    for (i, entry) in sides.chain(sections).enumerate() {
+        stop.check()?;
+        if i % FAR_BLOCK == 0 && left >= FAR_BLOCK {
+            budget.charge(FAR_BLOCK as u64)?;
+            left -= FAR_BLOCK;
+        }
+        let faces = match entry {
+            Ok(faces) => Some(faces),
+            Err(section) => circle(section).then_some(section.faces),
+        };
+        if let Some([a, b]) = faces {
+            let [of_a, of_b] = &mut far;
+            of_a.insert(a);
+            of_b.insert(b);
+        }
+    }
+    Ok(far)
+}
+
 /// Stage 5 over `ops`, from stages 1 to 4; the dangling cuts of `a`'s faces as `dangling`
 /// says (`b`'s are always dropped: no result keeps `b`'s faces as traced here with a slit).
 #[expect(
@@ -526,7 +573,7 @@ pub(crate) fn imprint(
     b.dangling = dangling;
     b.opened.clone_from(&ff.opened);
     b.crossed.clone_from(&ff.crossed);
-    b.far_sides.clone_from(&ff.far_sides);
+    b.far_faces = far_faces(ff, doc.resolution().approx(), budget, stop)?;
     b.walls = Some(&ff.crossings);
     b.at.reserve(found.points.len());
     b.vertices(found)?;
@@ -851,9 +898,9 @@ struct Build<'a> {
     /// The pairs of leaning cylinders kept as their crossing ([`FaceFace::crossed`]), `a`'s
     /// face first: [`Build::crevice_walls`] reads them as it reads [`Self::opened`].
     crossed: BTreeSet<[FaceId; 2]>,
-    /// The pairs a side of one stands for the section of past half the coincidence off the
-    /// other ([`FaceFace::far_sides`]), `a`'s face first: [`Build::fit_proofs`] reads them.
-    far_sides: Vec<[FaceId; 2]>,
+    /// `a`'s faces, then `b`'s, with a section that stands past half the coincidence off a wall
+    /// ([`far_faces`]): [`Build::fit_proofs`] asks for them.
+    far_faces: [BTreeSet<FaceId>; 2],
     /// The walls decided to cross in two lines: [`Build::lens_apart`] reads the curves they close on.
     walls: Option<&'a OwnCrossings>,
     /// The folds of the decision site `WallsOrder`'s sampled arm ([`Build::paired`]): its
@@ -890,7 +937,7 @@ impl<'a> Build<'a> {
             dropped: BTreeSet::new(),
             opened: BTreeSet::new(),
             crossed: BTreeSet::new(),
-            far_sides: Vec::new(),
+            far_faces: [BTreeSet::new(), BTreeSet::new()],
             walls: None,
             decided: Vec::new(),
         }
@@ -1012,7 +1059,7 @@ fn sampled_shift(
 /// `|m x n|^2 = |m|^2 |n|^2 - (m.n)^2` are exact before they are read, since at a shallow
 /// crossing the floating cross product loses more than any factor near 1 gives back. `None` where
 /// the planes are parallel or the figure is past the doubles.
-fn planes_shift([m, n]: [Vec3; 2], [a, b]: [f64; 2]) -> Option<f64> {
+pub(crate) fn planes_shift([m, n]: [Vec3; 2], [a, b]: [f64; 2]) -> Option<f64> {
     let dot = |u: Vec3, v: Vec3| {
         [(u.x, v.x), (u.y, v.y), (u.z, v.z)]
             .into_iter()
@@ -2221,18 +2268,19 @@ impl Build<'_> {
     }
 
     /// How the pcurves fitted on `operand`'s face `f` are proved: the caller's way, but whole where
-    /// a side of the other operand's face stands for their section past half the coincidence off
-    /// `f`. A fit made on its samples states twice the farthest it saw, which for such an edge is
-    /// more than the sum it is held to ([`certified`]; row PF7452: a loft's circle 1e-5 off a
-    /// cone, its fit within 2.5e-5 stated 4.3e-5 and the cone refused).
+    /// a section of `f` stands past half the coincidence off a wall ([`far_faces`]). A fit made on
+    /// its samples states twice the farthest it saw, which for such an edge is more than the sum it
+    /// is held to ([`certified`]; row PF7452: a loft's circle 1e-5 off a cone, its fit within
+    /// 2.5e-5 stated 4.3e-5 and the cone refused).
     // perf: those faces' fits pay their spans' proofs under Sample too.
     fn fit_proofs(&self, operand: scx_brep::Operand, f: FaceId) -> Proofs {
-        let first = operand == Side::A.operand();
-        let far = self
-            .far_sides
-            .iter()
-            .any(|&[a, b]| f == if first { a } else { b });
-        if far { Proofs::Prove } else { self.proofs }
+        let [a, b] = &self.far_faces;
+        let of = if operand == Side::A.operand() { a } else { b };
+        if of.contains(&f) {
+            Proofs::Prove
+        } else {
+            self.proofs
+        }
     }
 
     /// `write`'s loops of `operand`'s face `f` on `surface`. An edge the writer finds off the
@@ -2268,10 +2316,10 @@ impl Build<'_> {
                 ended.push(edge);
                 continue;
             }
-            let PcurveWriteError::OffSurface { edge, miss, .. } = e else {
+            let Some((edge, miss)) = found_off(&e) else {
                 return Err(loops_error(&e, operand, f));
             };
-            let allowed = self.allowed(edge, operand, f);
+            let allowed = self.allowed(edge, operand, f, budget, stop)?;
             let within = allowed.most();
             let refused =
                 BooleanError::Unsupported(BooleanUnsupported::Pcurve { operand, face: f });
@@ -2337,11 +2385,10 @@ impl Build<'_> {
                     bound.is_some(),
                 ),
                 Ok((first, None)) => (Some(first), false),
-                Err(GapError::Undecided {
-                    why: Short::Stopped,
-                    ..
-                }) => return Err(BooleanError::Cancelled),
-                Err(GapError::Undecided { reached, .. }) => (Some(reached), false),
+                // a bracket the budget or a stop cut short is no measurement
+                Err(GapError::Undecided { reached, why }) => {
+                    (Some(reached_by(edge, reached, why)?), false)
+                }
                 Err(_) => (None, false),
             };
             // The writer's `miss` is one sample, rounded: a few units in the last place past
@@ -2456,7 +2503,7 @@ impl Build<'_> {
                 (curve, *interval),
                 surface,
                 (reach, certified_on(u, surface)),
-                &self.allowed(u.edge, operand, f),
+                &self.allowed(u.edge, operand, f, budget, stop)?,
                 zone / 64.0,
                 budget,
                 stop,
@@ -2601,15 +2648,26 @@ impl Build<'_> {
     /// was not. (Two bores of radius 4 crossing `1e-5` off, where two of radius 9 meet: the corner
     /// `9.0e-6` off the last bore's wall, the traced curve ending `1.8e-6` off the corner, `1.08e-5`
     /// off the wall; how far it ends off it depends on where the bores' seams lie.)
-    fn allowed(&self, edge: EdgeId, operand: scx_brep::Operand, f: FaceId) -> Allowed {
+    ///
+    /// # Errors
+    ///
+    /// As [`met`].
+    fn allowed(
+        &self,
+        edge: EdgeId,
+        operand: scx_brep::Operand,
+        f: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Allowed, BooleanError> {
         let zone = self.doc.resolution().zone().mm();
         let gap = ends_gap(&self.draft, [edge]);
         let off = off_merged_ends(&self.draft, &self.merged, edge, zone);
-        Allowed {
-            within: met(self.ops, &self.draft, edge, operand, f),
+        Ok(Allowed {
+            within: met(self.ops, &self.draft, edge, (operand, f), budget, stop)?,
             ends: off.map(|off| if off > gap { round_up(off - gap) } else { 0.0 }),
             raised: self.off_raised.contains(&edge),
-        }
+        })
     }
 
     /// Records the measured distance `mm` as `edge`'s accuracy ([`record_gap`]).
@@ -3368,12 +3426,25 @@ impl Build<'_> {
                 .flat_map(|g| g.ends)
                 .collect();
             given.retain(|g| poles.vertex(g.edge).is_none_or(|v| !cut_at.contains(&v)));
-            let boundary: Vec<(EdgeId, Sense)> = loops
-                .iter()
-                .flatten()
-                .filter(|(p, _, _)| p.t.is_some())
-                .map(|(p, s, _)| (p.edge, *s))
-                .collect();
+            // A loop starts at a pinch where it has one: started elsewhere, at a vertex the loop
+            // passes twice itself (two bores' rims touching inside, the wider one's seam on the
+            // touch line), the walk is back at its start with pinches still open, and
+            // [`pinched_cycles`] leaves them unsplit.
+            let mut boundary: Vec<(EdgeId, Sense)> = Vec::new();
+            for l in &loops {
+                let mut uses: Vec<(EdgeId, Sense)> = l
+                    .iter()
+                    .filter(|(p, _, _)| p.t.is_some())
+                    .map(|(p, s, _)| (p.edge, *s))
+                    .collect();
+                if let Some(k) = uses.iter().position(|&(e, s)| {
+                    self.geometry(e)
+                        .is_some_and(|g| pinches.contains(&g.start(s)))
+                }) {
+                    uses.rotate_left(k);
+                }
+                boundary.extend(uses);
+            }
             self.trace(
                 view.surface(),
                 &boundary,
@@ -4735,6 +4806,23 @@ pub(crate) fn record_plane_run(
     Ok(true)
 }
 
+/// The edge a loops writer found off its face's surface past the edge's own reach, and a distance
+/// it is no nearer than: the exact writer's farthest sample, or, on a surface with no exact
+/// pcurve (a net), the lower end of the fitter's certified bracket. The two say one thing of the
+/// edge, so what is decided from it does not depend on the surface's kind (PF11658: a weld's toe,
+/// fitted to 0.01 mm, runs beside a straight pass's edge 5.6e-4 off, one edge by its record; the
+/// line kept for both stands 4e-4 off the rounded end's net).
+pub(crate) const fn found_off(e: &PcurveWriteError) -> Option<(EdgeId, f64)> {
+    match e {
+        PcurveWriteError::OffSurface { edge, miss, .. } => Some((*edge, *miss)),
+        PcurveWriteError::Fit {
+            edge,
+            cause: FitCause::OffSurface { bracket },
+        } => Some((*edge, bracket.lower())),
+        _ => None,
+    }
+}
+
 /// Where a writer found the draft's `edge` off `surface`, `on`'s operand face, by `miss`
 /// within the coincidence of the two ([`met`]): its distance from the surface, certified as
 /// the loops writer searches it (to a 64th of the `zone`, carried on to the bound's own
@@ -4759,7 +4847,7 @@ pub(crate) fn record_off(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let within = met(ops, draft, edge, operand, f);
+    let within = met(ops, draft, edge, (operand, f), budget, stop)?;
     if miss.is_nan() || miss > within {
         return Ok(false);
     }
@@ -4827,16 +4915,23 @@ fn walls_within(surf: [&Surface; 2], uv: [Point2; 2], reach: f64) -> bool {
 
 /// The coincidence of the draft's `edge` with `operand`'s face `f`, widened by the gap its
 /// end vertices record ([`ends_gap`]). The face reads its own accuracy with the records of
-/// its rim entities about the edge ([`accuracy_near`] over the edge's box grown by its own
+/// its rim entities about the edge ([`crate::geom::accuracy_near`] over the edge's box grown by its own
 /// record and its ends' gap): a record counts where it is (research 98, PF2329 S3). An edge
-/// that cannot be boxed reads the whole rim.
+/// that cannot be boxed reads the whole rim. A unit for each of a NURBS edge's control points, and for each
+/// use of the rim, before it is read.
+///
+/// # Errors
+///
+/// The budget spent or a stop asked.
 pub(crate) fn met(
     ops: Operands<'_>,
     draft: &Draft,
     edge: EdgeId,
-    operand: scx_brep::Operand,
-    f: FaceId,
-) -> f64 {
+    (operand, f): (scx_brep::Operand, FaceId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
+    stop.check()?;
     let view = draft.edge(edge);
     let acc = view.and_then(|v| recorded(v.accuracy()));
     let ends = ends_gap(draft, [edge]);
@@ -4846,6 +4941,13 @@ pub(crate) fn met(
         Side::B
     };
     let grow = acc.map_or(0.0, |a| a.length().mm()) + ends;
+    if let Some(EdgeShape::Curve {
+        curve: Curve::Nurbs(n),
+        ..
+    }) = view.map(|v| &v.geometry().shape)
+    {
+        budget.charge(n.points().len() as u64)?;
+    }
     let at = view
         .and_then(|v| match &v.geometry().shape {
             EdgeShape::Curve { curve, interval } => {
@@ -4858,11 +4960,21 @@ pub(crate) fn met(
             EdgeShape::Collapsed => None,
         })
         .and_then(|b| b.expanded(grow));
-    let face = ops.of(side).face(f).and_then(|face| match at {
-        Some(b) => accuracy_near(face, &b),
-        None => face.rim_accuracy(),
-    });
-    ops.coincidence(acc, face) + ends
+    let mut pay = || -> Result<(), BooleanError> {
+        stop.check()?;
+        Ok(budget.charge(1)?)
+    };
+    let face = match (ops.of(side).face(f), at) {
+        (Some(face), Some(b)) => accuracy_near_paid(face, &b, pay)?,
+        (Some(face), None) => {
+            for _ in face.uses() {
+                pay()?;
+            }
+            face.rim_accuracy()
+        }
+        (None, _) => None,
+    };
+    Ok(ops.coincidence(acc, face) + ends)
 }
 
 /// How far the draft's `edge` ends from a merged point's vertex at each end (`merged`: each
@@ -5295,6 +5407,7 @@ fn lens_touch(angle: f64, a: Option<f64>, b: Option<f64>, zone: f64) -> bool {
 
 /// The cycles of a boundary with no cut, `halves` in its loops' order, split at each of
 /// `pinches` it passes twice: from the second pass back to the first is a cycle of its own.
+/// Each loop with a pinch must start at one of them: a path back at its start is closed there.
 /// `None` where the halves do not chain into closed loops.
 fn pinched_cycles(halves: &[Half], pinches: &BTreeSet<VertexId>) -> Option<Vec<Vec<usize>>> {
     let mut cycles = Vec::new();
@@ -5892,6 +6005,9 @@ mod pole_pass;
 
 #[cfg(test)]
 mod left_off_tests;
+
+#[cfg(test)]
+mod far_faces_tests;
 
 #[cfg(test)]
 mod raised_tests;
@@ -6614,17 +6730,21 @@ mod met_tests {
             ops,
             &draft,
             top_edge(&a.body, a.faces.top, 0.0),
-            Side::B.operand(),
-            made.faces.top,
-        );
+            (Side::B.operand(), made.faces.top),
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
         assert!(near <= none && near < 1e-3, "{near} against {none}");
         let at = met(
             ops,
             &draft,
             top_edge(&a.body, a.faces.top, 1.0),
-            Side::B.operand(),
-            made.faces.top,
-        );
+            (Side::B.operand(), made.faces.top),
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
         assert!(at >= 1e-3, "{at}");
     }
 

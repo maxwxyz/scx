@@ -33,7 +33,8 @@ pub enum Format {
 #[non_exhaustive]
 pub enum Value<'a> {
     /// Text, borrowed from the input: raw bytes (the file's code page, or UTF-8 from R2007),
-    /// an ASCII line without its line end.
+    /// an ASCII line without its line end. A binary chunk (310 to 319, 1004) is its hexadecimal
+    /// digits in an ASCII file and the bytes themselves in a binary one.
     Text(&'a [u8]),
     /// An integer of 16, 32 or 64 bits, or a flag.
     Int(i64),
@@ -167,20 +168,21 @@ impl<'a> Tokens<'a> {
         if self.groups.is_multiple_of(STOP_EVERY) && stop.check().is_err() {
             return Err(DxfError::at(at, DxfCause::Cancelled));
         }
-        let before = self.rest.len();
+        // The group is read from a copy, taken over only when it is whole and paid for.
+        let mut read = self.clone();
         let group = match self.format {
-            Format::Ascii => self.ascii(at)?,
-            Format::Binary { wide } => self.binary(wide, at)?,
+            Format::Ascii => read.ascii(at)?,
+            Format::Binary { wide } => read.binary(wide, at)?,
         };
-        let Some(group) = group else {
-            return Ok(None);
-        };
-        let spanned = before.saturating_sub(self.rest.len()) / BYTES_PER_UNIT;
-        if budget.charge(1_u64.saturating_add(spanned as u64)).is_err() {
-            return Err(DxfError::at(at, DxfCause::Exhausted));
+        if group.is_some() {
+            let spanned = self.rest.len().saturating_sub(read.rest.len()) / BYTES_PER_UNIT;
+            if budget.charge(1_u64.saturating_add(spanned as u64)).is_err() {
+                return Err(DxfError::at(at, DxfCause::Exhausted));
+            }
+            read.groups += 1;
         }
-        self.groups += 1;
-        Ok(Some(group))
+        *self = read;
+        Ok(group)
     }
 
     fn ascii(&mut self, at: u64) -> Result<Option<Group<'a>>, DxfError> {
@@ -242,6 +244,15 @@ impl<'a> Tokens<'a> {
             )
         })?;
         let value = match kind {
+            ValueKind::Text if is_chunk(code) => {
+                let [len] = take::<1>(&mut self.rest).ok_or(truncated)?;
+                let (chunk, tail) = self
+                    .rest
+                    .split_at_checked(usize::from(len))
+                    .ok_or(truncated)?;
+                self.rest = tail;
+                Value::Text(chunk)
+            }
             ValueKind::Text => {
                 let end = self
                     .rest
@@ -276,6 +287,12 @@ impl<'a> Tokens<'a> {
         self.line = self.line.saturating_add(1);
         Ok(Some(Group { code, value }))
     }
+}
+
+/// Whether `code`'s value is a binary chunk: hexadecimal text in an ASCII file, and in a binary
+/// one a length byte and that many bytes, any of which may be zero.
+const fn is_chunk(code: i32) -> bool {
+    matches!(code, 310..=319 | 1004)
 }
 
 /// The first `N` bytes of `rest`, which then starts after them.

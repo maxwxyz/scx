@@ -16,7 +16,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
+use scx_offset::{Join, OffsetError, direct, offset_faces};
 use scx_surface::Surface;
 
 fn mm(v: f64) -> Length {
@@ -194,19 +194,6 @@ fn a_slots_floor_offset_through_the_underside_leaves_both_pieces() {
             let d = Document::default();
             let asks: Vec<_> = floor.iter().map(|&f| (f, mm(by))).collect();
             let made = offset_faces(b, &asks, Join::Extend, &mut PlainCx::new().cx(&d));
-            if name == "nets" && lumps.len() == 1 {
-                // Short of the underside a floor of nets past a bore has its older route,
-                // which refuses it.
-                let e = made.unwrap_err();
-                assert!(
-                    matches!(
-                        e,
-                        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
-                    ),
-                    "{name} {by}: {e:?}"
-                );
-                continue;
-            }
             let made = made.unwrap_or_else(|e| panic!("{name} {by}: {e:?}"));
             let got = lump_volumes(&made.body);
             assert_eq!(got.len(), lumps.len(), "{name} {by}: {got:?}");
@@ -223,6 +210,9 @@ fn a_slots_floor_offset_through_the_underside_leaves_both_pieces() {
             )
             .unwrap();
             assert!(report.is_clean(), "{name} {by}: {report:?}");
+            if name == "nets" && lumps.len() == 1 {
+                continue;
+            }
             let motion = Motion::Offset(mm(by));
             let direct = direct::move_faces(b, &floor, motion, &mut PlainCx::new().cx(&d));
             if lumps.len() == 1 {
@@ -447,16 +437,26 @@ fn no_offset_reports_more_work_than_its_limit() {
     }
     // The work, and how much more than that the least limit is: the check at the
     // end shares what is left between pairs of faces. A move reads the floor's four sides for a
-    // bevel first: five units.
+    // bevel, five units, and the floor and what is beside it for a slide, 19 units
+    // (the pick, the cap, 4 uses of 2 faces each, and 5 faces). Past a bore a Boolean that keeps
+    // one side of a cut is made, which looks through its sections for a ring's strip: one unit for
+    // up to 64 looks (PF9842).
+    // Each move also checks the flat rim: one pick, one cap and four edges.
+    // An offset looks for rounds that rest on an edge along the floor, 5 units: the pick and its 4 uses,
+    // and past its uses for one a hole parts from it, 4.
+    // Each reads for a second stop passed after it (row PF11267): 18 units, or 27.
+    // Both read what the move closes on the way: 85, and 53 for a pocket.
+    // And it reads the walls beside the floor for one passed whole (row PF11257), each up to its first edge
+    // that is not: 17 to 67 units.
     let pinned = [
-        ("slot past a bore", "offset", 514, 0),
-        ("slot past a bore", "move", 850, 6),
-        ("pocket past a bore", "offset", 433, 20),
-        ("pocket past a bore", "move", 734, 0),
-        ("slot over a bore", "offset", 329, 0),
-        ("slot over a bore", "move", 494, 0),
-        ("slot", "offset", 456, 0),
-        ("slot", "move", 190, 0),
+        ("slot past a bore", "offset", 860, 0),
+        ("slot past a bore", "move", 1199, 0),
+        ("pocket past a bore", "offset", 609, 2),
+        ("pocket past a bore", "move", 905, 0),
+        ("slot over a bore", "offset", 562, 0),
+        ("slot over a bore", "move", 730, 0),
+        ("slot", "offset", 643, 0),
+        ("slot", "move", 426, 0),
     ];
     assert_eq!(costs, pinned);
 }

@@ -99,6 +99,9 @@ struct Reading<'a> {
 /// places it. Every step of the build draws on one budget of `cx`'s limit, and its work is
 /// noted on `cx.scratch` (row PF1836).
 ///
+/// A body is given with what its check found and left undecided: a caller that needs it proved asks
+/// `findings.is_proved()`, and whether the budget was the reason `findings.ran_short()`.
+///
 /// # Errors
 ///
 /// [`BuildError`]: a kind a later task reads ([`BuildError::Pending`]), an entity or
@@ -114,14 +117,24 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     if solids::is_constructed(ex, body.entity) {
         return constructed(ex, body, built, cx, work);
     }
-    uses::bounded(ex, body.entity, faces_of(body))?;
-    if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
-        return exterior(ex, body, keep, cx, work);
+    let mut uses = uses::count(ex, faces_of(body));
+    let mut left = None;
+    if has_voids(body) {
+        let join = allowance_of(*cx.doc, body);
+        let mut voids = Voids::new(ex, body, join, &uses, (&mut *work, cx.stop));
+        if let Some(keep) = voids.exterior_facets(body)? {
+            return exterior(ex, body, keep, cx, work);
+        }
+        left = without_flat_voids(body, &mut voids)?;
     }
-    let left = without_flat_voids(ex, body, *cx.doc);
     let (body, flat) = left
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
+    if !flat.is_empty() {
+        // A void left out becomes no face, so its uses do not count.
+        uses = uses::count(ex, faces_of(body));
+    }
+    uses.within(body.entity)?;
     let made = |proofs, cx: &mut Cx<'_>, work: &mut Budget| {
         let (made, spline) = run_under(ex, body, cx, (None, None), proofs, work);
         let built = made.and_then(|(body_out, mut parts)| {
@@ -176,8 +189,19 @@ fn on_one_budget(
     f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> Result<Built>,
 ) -> Result<Built> {
     let mut work = cx.budget();
-    let made = f(cx, &mut work);
-    cx.scratch.note_charged(work.used());
+    let before = cx.scratch.charged();
+    let made = cx.counted(|cx| {
+        let made = f(cx, &mut work);
+        let noted = cx.scratch.charged().saturating_sub(before);
+        debug_assert!(noted <= work.used(), "a step noted work outside the budget");
+        // The check of a body ends at the unit that does not fit, which is asked for and not done,
+        // and says what it has not decided. The body stands, and the work done is the limit.
+        let done = match &made {
+            Ok(_) => work.used().min(work.limit()),
+            Err(_) => work.used(),
+        };
+        (made, done)
+    });
     match made {
         Err(e) if cx.stop.is_set() || e.kind() == ErrorKind::Cancelled => {
             Err(BuildError::Cancelled)
@@ -186,16 +210,12 @@ fn on_one_budget(
     }
 }
 
-/// The faces of a solid whose doubled triangle voids reach outside it that are kept as a
-/// sheet ([`Voids::exterior_facets`]); `None` for any other body.
-fn exterior_facets(ex: &Exchange, body: &ImportedBody, doc: Document) -> Option<BTreeSet<u64>> {
-    if body.kind != SolidOrSheet::Solid || body.shells.len() < 2 {
-        return None;
-    }
-    Voids::new(ex, body, allowance_of(doc, body)).exterior_facets(body)
+/// Whether `body` is a solid with voids, some of which may bound no material ([`Voids`]).
+fn has_voids(body: &ImportedBody) -> bool {
+    body.kind == SolidOrSheet::Solid && body.shells.len() > 1
 }
 
-/// The faces `keep` of `body` ([`exterior_facets`]) as a sheet, each face on edges and
+/// The faces `keep` of `body` ([`Voids::exterior_facets`]) as a sheet, each face on edges and
 /// vertices of its own: the file does not say how its triangles join, and a side may have
 /// more than two uses (the pin's `finish_exterior_facets`).
 fn exterior(
@@ -220,16 +240,12 @@ fn exterior(
 /// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
 /// `None` where it has none.
 fn without_flat_voids(
-    ex: &Exchange,
     body: &ImportedBody,
-    doc: Document,
-) -> Option<(ImportedBody, Vec<Note>)> {
-    if body.kind != SolidOrSheet::Solid || body.shells.len() < 2 {
-        return None;
-    }
-    let flat = Voids::new(ex, body, allowance_of(doc, body)).flat(body);
+    voids: &mut Voids<'_>,
+) -> Result<Option<(ImportedBody, Vec<Note>)>> {
+    let flat = voids.flat(body)?;
     if flat.is_empty() {
-        return None;
+        return Ok(None);
     }
     let notes = flat
         .iter()
@@ -243,13 +259,11 @@ fn without_flat_voids(
         .filter(|(k, _)| !flat.contains(k))
         .map(|(_, s)| s.clone())
         .collect();
-    Some((
-        ImportedBody {
-            shells,
-            ..body.clone()
-        },
-        notes,
-    ))
+    let kept = ImportedBody {
+        shells,
+        ..body.clone()
+    };
+    Ok(Some((kept, notes)))
 }
 
 /// [`build`], and where the file's own topology leaves the body open, closes it through
@@ -293,7 +307,7 @@ fn closing(
         return first;
     }
     match first {
-        Err(BuildError::Unfinished(_) | BuildError::NotOrientable { .. }) => {
+        Err(BuildError::Unfinished { .. } | BuildError::NotOrientable { .. }) => {
             close(ex, body, cx, work)
         }
         Ok(mut b) if body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty() => {
@@ -323,7 +337,12 @@ fn closing(
 /// The body as one sheet per face, sewn at its allowance, on what is left of `work`.
 fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
     let join = allowance_of(*cx.doc, body);
-    let left = without_flat_voids(ex, body, *cx.doc);
+    let mut left = None;
+    if has_voids(body) {
+        let uses = uses::count(ex, faces_of(body));
+        let mut voids = Voids::new(ex, body, join, &uses, (&mut *work, cx.stop));
+        left = without_flat_voids(body, &mut voids)?;
+    }
     let (body, flat) = left
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
@@ -396,8 +415,10 @@ fn alone_in(s: &ShellPlan, f: &FacePlan) -> ShellPlan {
 ///
 /// Where the refusal is of a face or an edge, each face is built alone first, as a sheet of
 /// its own at the body's allowance: a face that is refused alone is left out, named in
-/// [`AsSurfaces::left_out`] with its own cause. Where it is of the shells or the body
-/// ([`BuildError::Unfinished`], [`BuildError::NotOrientable`], [`BuildError::Flat`],
+/// [`AsSurfaces::left_out`] with its own cause. So is each where the body's records are not valid
+/// at a face ([`BuildError::Unfinished`] naming one, row PF11638): the finish stops at the first
+/// such face, and there may be more. Where it is of the shells or the body
+/// (an [`BuildError::Unfinished`] at no face, [`BuildError::NotOrientable`], [`BuildError::Flat`],
 /// [`BuildError::Mass`], [`BuildError::Stitch`]), every face was made before it, and all are
 /// kept.
 /// The faces that build are then built and sewn as [`close`] does, as a sheet whatever the
@@ -411,7 +432,8 @@ fn alone_in(s: &ShellPlan, f: &FacePlan) -> ShellPlan {
 /// # Errors
 ///
 /// `refused`, unchanged, where `cx.stop` is set before it starts (and
-/// [`BuildError::Cancelled`] where it is set during it), where no face builds alone, or where the
+/// [`BuildError::Cancelled`] where it is set during it), where the grant is spent before every face
+/// was built alone, where no face builds alone, or where the
 /// faces that do cannot be built together or sewn (the pin keeps the solid refused with the
 /// reason it was, never a mesh of its faces).
 // perf: under a face's or an edge's refusal every face is built alone and then each kept
@@ -446,7 +468,7 @@ fn as_surfaces(
     // written): no face is built alone to judge it.
     let faces_made = matches!(
         refused,
-        BuildError::Unfinished(_)
+        BuildError::Unfinished { face: None, .. }
             | BuildError::NotOrientable { .. }
             | BuildError::Flat { .. }
             | BuildError::EitherHalf { .. }
@@ -472,18 +494,21 @@ fn as_surfaces(
     } else {
         corners(ex, body, join, work, cx.stop)
     };
-    for (shell, plan) in listed.into_iter().filter(|_| !faces_made) {
-        let alone = sheet_of(body, vec![alone_in(shell, plan)]);
-        if let Err(why) = run(ex, &alone, cx, Some(join), outer, work) {
-            left_out.push(Unbuilt {
-                entity: plan.entity,
-                why,
-            });
-        }
+    if !faces_made {
+        let plans = listed.into_iter().map(|(s, f)| (f.entity, (s, f)));
+        let Some(bad) = each_alone(plans, cx, work, |(shell, plan), cx, work| {
+            let alone = sheet_of(body, vec![alone_in(shell, plan)]);
+            run(ex, &alone, cx, Some(join), outer, work).map(|_| ())
+        }) else {
+            return Err(refused);
+        };
+        left_out = bad;
     }
     // The face the solid's refusal names is left out too (the pin's first round), built alone
-    // or not: the solid was refused on it.
-    if let Some(f) = named_face(&refused, body)
+    // or not: the solid was refused on it. A face whose records alone are valid was at fault only
+    // for the faces it shares its edges with, and stays.
+    if !matches!(refused, BuildError::Unfinished { .. })
+        && let Some(f) = named_face(&refused, body)
         && !left_out.iter().any(|u| u.entity == f)
     {
         left_out.push(Unbuilt {
@@ -526,6 +551,30 @@ fn as_surfaces(
         retries,
     });
     Ok(built)
+}
+
+/// The faces of `plans` (each with its entity) that `build` refuses alone, with why; `None` where
+/// `cx.stop` is set or `work` is spent before every face was judged. No further face is begun
+/// then, and the face it happened in is not called bad: what was not judged is not at fault.
+fn each_alone<P>(
+    plans: impl Iterator<Item = (u64, P)>,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+    mut build: impl FnMut(P, &mut Cx<'_>, &mut Budget) -> Result<()>,
+) -> Option<Vec<Unbuilt>> {
+    let mut bad = Vec::new();
+    for (entity, plan) in plans {
+        if cx.stop.is_set() || work.remaining() == 0 {
+            return None;
+        }
+        if let Err(why) = build(plan, cx, work) {
+            if cx.stop.is_set() || work.remaining() == 0 {
+                return None;
+            }
+            bad.push(Unbuilt { entity, why });
+        }
+    }
+    Some(bad)
 }
 
 /// Most builds of a refused body's kept faces together, each after the first leaving out the
@@ -573,15 +622,20 @@ fn left_out_rounds<T>(
 }
 
 /// The face of `body` a refusal names (the pin's `named_face`, which reads "face #n" from
-/// the message): the face of a [`BuildError::Pcurve`] or [`BuildError::PastPatch`], or the
+/// the message): the face of a [`BuildError::Pcurve`], [`BuildError::PastPatch`] or
+/// [`BuildError::Unfinished`], or the
 /// face, or the first face on the surface, a [`BuildError::Pending`] or
 /// [`BuildError::Geometry`] names. An edge's or a vertex's refusal names no face.
 fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
     let e = match *why {
         BuildError::Pending { entity, .. } | BuildError::Geometry { entity, .. } => entity,
-        BuildError::Pcurve { face, .. }
+        BuildError::LocalSpline { face, .. }
+        | BuildError::Pcurve { face, .. }
         | BuildError::PastPatch { face, .. }
-        | BuildError::EitherHalf { face, .. } => face,
+        | BuildError::EitherHalf { face, .. }
+        | BuildError::Unfinished {
+            face: Some(face), ..
+        } => face,
         _ => return None,
     };
     body.shells
@@ -919,9 +973,10 @@ fn linked(body: &Brep, parts: &Assembled) -> Result<()> {
         if shells.len() != faces.len() + 1
             && let Some(&shell) = shells.first()
         {
-            return Err(BuildError::Unfinished(FinishCause::Structure(
-                StructureCause::ShellNotConnected { shell },
-            )));
+            return Err(BuildError::Unfinished {
+                face: None,
+                cause: FinishCause::Structure(StructureCause::ShellNotConnected { shell }),
+            });
         }
     }
     Ok(())
@@ -1060,6 +1115,7 @@ fn run_under(
             entity: body.entity,
             waits: Waits::OtherSurface,
         })?;
+        let mut hull = b.hull(body, cx.stop)?;
         for (k, shell) in body.shells.iter().enumerate() {
             let kept: Vec<_> = shell
                 .faces
@@ -1074,6 +1130,7 @@ fn run_under(
             for plan in kept {
                 let mut rec = geom::Recognize {
                     accuracy,
+                    hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
                 };
@@ -1096,6 +1153,7 @@ fn run_under(
             for w in &waiting {
                 let mut rec = geom::Recognize {
                     accuracy,
+                    hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
                 };
@@ -1104,6 +1162,7 @@ fn run_under(
             for (either, mid) in waiting.into_iter().zip(mids) {
                 let mut rec = geom::Recognize {
                     accuracy,
+                    hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
                 };
@@ -1222,7 +1281,7 @@ pub fn import(
     raised.sort_by_key(|r: &Raise| r.entity);
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
-        let mut reads = Reads::new(ex, cx.doc, cx.stop, &presentation);
+        let mut reads = Reads::new(ex, cx.doc, cx.stop, &presentation, opts);
         if reads.fail(&read.meshes, &holding) {
             // What was left out for a solid or set that does not read is listed and placed too.
             read = read_with(ex, opts, Some(&mut reads), looks)?.read;
@@ -1335,6 +1394,39 @@ fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> 
         }
     });
     out
+}
+
+/// The `VERTEX_POINT`s the edges of the faces `kept` of `body` end at. Each of their loops is read
+/// once, however many of them it bounds; a loop only of faces not kept is not read.
+///
+/// # Errors
+///
+/// [`Stopped`](scx_num::budget::Stopped) once `stop` is set.
+fn edge_ends(
+    ex: &Exchange,
+    body: &ImportedBody,
+    kept: &BTreeSet<u64>,
+    stop: &Stop,
+) -> core::result::Result<BTreeSet<u64>, scx_num::budget::Stopped> {
+    let mut ends = BTreeSet::new();
+    let mut loops = BTreeSet::new();
+    // Whether the face is kept is asked first: a loop met on a dropped one is still to be read.
+    let wanted = |face, l| !stop.is_set() && kept.contains(&face) && loops.insert(l);
+    each_edge_loop(ex, body, wanted, |_, uses| {
+        for (i, &(ec, _)) in uses.iter().enumerate() {
+            if geom::poll(i, stop).is_err() {
+                return;
+            }
+            let at = ex.get(ec).and_then(|e| {
+                let p = e.record("EDGE_CURVE")?;
+                Some([p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?])
+            });
+            ends.extend(at.into_iter().flatten());
+        }
+    });
+    // A set stop stays set.
+    stop.check()?;
+    Ok(ends)
 }
 
 /// The points of the sides of a clamped B-spline surface whose control points are all one
@@ -1588,6 +1680,50 @@ impl Reading<'_> {
                 }
             }
         }
+    }
+
+    /// The hull of the solid `body` ([`geom::Hull`]), of the faces that are kept. `None` for a sheet,
+    /// which bounds nothing, and where a face is on a surface whose points do not hold it (any but
+    /// a plane or a B-spline of positive weights): a plane is then read as it was. Each surface is
+    /// read once, however many faces lie on it, and the reader keeps it for them.
+    fn hull(&mut self, body: &ImportedBody, stop: &Stop) -> Result<Option<geom::Hull>> {
+        if body.kind != SolidOrSheet::Solid {
+            return Ok(None);
+        }
+        let mut hull = geom::Hull::default();
+        let mut kept = BTreeSet::new();
+        for face in body.shells.iter().flat_map(|s| &s.faces) {
+            if self.joins.dropped.contains(&face.entity) {
+                continue;
+            }
+            stop.check().map_err(|_| BuildError::Cancelled)?;
+            kept.insert(face.entity);
+            // A surface that cannot be read refuses its face, and so the body, when it is made; or it
+            // is a locally refined patch, read with its face.
+            if hull.lacks(face.surface) {
+                let Ok(s) = self.reader.surface(face.surface) else {
+                    hull.unread();
+                    continue;
+                };
+                if !hull
+                    .add(face.surface, &s, stop)
+                    .map_err(|_| BuildError::Cancelled)?
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        if !hull.has_nets() {
+            return Ok(None);
+        }
+        let ends = edge_ends(self.ex, body, &kept, stop).map_err(|_| BuildError::Cancelled)?;
+        for (i, v) in ends.into_iter().enumerate() {
+            geom::poll(i, stop).map_err(|_| BuildError::Cancelled)?;
+            if let Some(p) = self.vertex_at(v) {
+                hull.add_end(p);
+            }
+        }
+        Ok(Some(hull))
     }
 
     /// The shortest distance between the two vertices of an `EDGE_CURVE` of `body` that are
@@ -1861,7 +1997,11 @@ impl Reading<'_> {
         if bounds.len() > MAX_BOUNDS {
             return Err(uses::too_many_bounds(id, bounds.len()));
         }
-        let trimmed = self.reader.surface(surface).map_err(|x| x.within(id))?;
+        let (trimmed, loss) = geom::refined::on_face(self.ex, &mut self.reader, id, surface, rec)?;
+        if let Some(note) = loss {
+            self.asm.note(note);
+        }
+        let rounding = geom::refined::rounding(loss);
         // A face on a trimmed surface is on its basis, its normal turned by the senses.
         let (read, turned) = geom::untrimmed(&trimmed);
         let mut loops = Vec::with_capacity(bounds.len());
@@ -2017,6 +2157,7 @@ impl Reading<'_> {
             id,
             surface,
             trimmed,
+            rounding,
             shell,
             natural,
             loops,
@@ -2042,6 +2183,7 @@ impl Reading<'_> {
             id,
             surface,
             trimmed,
+            rounding,
             shell,
             natural,
             loops,
@@ -2062,6 +2204,7 @@ impl Reading<'_> {
                 .collect(),
             points: points.iter().map(|&v| self.asm.vertex_point(v)).collect(),
         };
+        let rec = &mut geom::refined::remaining(rec, rounding);
         let on = mid.and_then(|m| geom::cornered_on(read, rec, &corners, reach.as_ref(), m));
         let alone = match on
             .unwrap_or_else(|| geom::face_surface(read, rec, &corners, reach.as_ref(), bound))
@@ -2079,6 +2222,7 @@ impl Reading<'_> {
             });
         }
         if let Ok((surf, Some(deviation))) = &alone {
+            let deviation = geom::refined::combined(*deviation, rounding);
             self.asm.note(Note::Recognized {
                 face: id,
                 deviation: deviation.mm(),
@@ -2087,7 +2231,7 @@ impl Reading<'_> {
                 face: id,
                 surface,
                 built_on: surf.clone(),
-                deviation: *deviation,
+                deviation,
             });
         }
         let surf = match alone {
@@ -2622,6 +2766,8 @@ struct Part {
     surface: u64,
     /// Its surface as the file writes it.
     trimmed: std::sync::Arc<scx_p21::part42::geom::Surface>,
+    /// Error of the conversion from a local basis, before recognition.
+    rounding: f64,
     shell: usize,
     natural: bool,
     loops: Vec<BoundSpec>,
@@ -2778,6 +2924,61 @@ mod left_out_rounds_tests {
             builds,
             owes,
         )
+    }
+
+    /// Faces 1..=5 built alone on a grant of `limit`, each costing 10: the entities called bad, and
+    /// the faces begun. `build` is given the face and the flag.
+    fn alone(
+        limit: u64,
+        build: impl Fn(u64, &Stop) -> core::result::Result<(), BuildError>,
+    ) -> (Option<Vec<u64>>, Vec<u64>) {
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (mut work, mut begun) = (Budget::new(limit), Vec::new());
+        let got = each_alone((1..=5).map(|f| (f, f)), &mut cx, &mut work, |f, _, work| {
+            begun.push(f);
+            work.charge(10).map_err(BuildError::Exhausted)?;
+            build(f, &stop)
+        });
+        let bad = got.map(|b| b.iter().map(|u| u.entity).collect());
+        (bad, begun)
+    }
+
+    /// A stop or a spent grant ends the faces built alone: the next is not begun, and none is
+    /// called bad for it.
+    #[test]
+    fn no_face_is_built_alone_after_a_stop_or_a_spent_grant() {
+        let two = |f, _: &Stop| if f == 2 { Err(naming(2)) } else { Ok(()) };
+        assert_eq!(alone(100, two), (Some(vec![2]), vec![1, 2, 3, 4, 5]));
+        // stopped in the second face, which fails for it or is done all the same
+        let halted = |f, stop: &Stop| {
+            if f == 2 {
+                stop.set();
+                return Err(BuildError::Cancelled);
+            }
+            Ok(())
+        };
+        assert_eq!(alone(100, halted), (None, vec![1, 2]));
+        let done = |f, stop: &Stop| {
+            if f == 2 {
+                stop.set();
+            }
+            Ok(())
+        };
+        assert_eq!(alone(100, done), (None, vec![1, 2]));
+        // spent in the third face, and to the unit by the second
+        assert_eq!(alone(25, |_, _| Ok(())), (None, vec![1, 2, 3]));
+        assert_eq!(alone(20, |_, _| Ok(())), (None, vec![1, 2]));
+        // a face's own limit is its own refusal
+        let own = |f, _: &Stop| match f {
+            4 => Err(BuildError::Exhausted(scx_num::budget::Exhausted {
+                limit: 1,
+            })),
+            _ => Ok(()),
+        };
+        assert_eq!(alone(100, own), (Some(vec![4]), vec![1, 2, 3, 4, 5]));
     }
 
     /// The pin's rounds: a build refused naming a face leaves it out and builds the rest
@@ -2942,5 +3143,45 @@ mod blocked_tests {
         let never = |e| panic!("{e:?} asked for");
         assert_eq!(blocked(vec![], (&list, &[]), never), None);
         assert_eq!(blocked(kept(), (&[], &[]), never), None);
+    }
+}
+
+#[cfg(test)]
+mod edge_ends_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::collections::BTreeSet;
+
+    use scx_num::budget::{Stop, Stopped};
+
+    use super::edge_ends;
+
+    /// A loop that bounds two faces, the first of them dropped, is read for the second: the ends of
+    /// its edges are the kept face's. A loop of no kept face gives none, and a set stop is passed on.
+    #[test]
+    fn a_loop_met_first_on_a_dropped_face_is_read_for_a_kept_one() {
+        // The cylinder's wall #25, and a face #901 before it in the shell on the same loop.
+        let text = include_str!("../tests/data/wall_edges_off.step");
+        let two = text.replace("(#25)", "(#901,#25)").replace(
+            "#25=ADVANCED_FACE('',(#24),#7,.T.);",
+            "#25=ADVANCED_FACE('',(#24),#7,.T.);\n#901=ADVANCED_FACE('',(#24),#7,.T.);",
+        );
+        let ex = scx_p21::parse(&two).unwrap().exchange;
+        let read = crate::read(&ex, &crate::ReadOptions::default()).unwrap();
+        let body = &read.bodies[0];
+        let faces: Vec<u64> = (body.shells.iter().flat_map(|s| &s.faces))
+            .map(|f| f.entity)
+            .collect();
+        assert_eq!(faces, [901, 25]);
+        let ends =
+            |kept: &[u64], stop: &Stop| edge_ends(&ex, body, &kept.iter().copied().collect(), stop);
+        let both = BTreeSet::from([12, 13]);
+        for kept in [&[25][..], &[901], &[901, 25]] {
+            assert_eq!(ends(kept, &Stop::new()), Ok(both.clone()), "{kept:?}");
+        }
+        assert_eq!(ends(&[], &Stop::new()), Ok(BTreeSet::new()));
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ends(&[25], &stop), Err(Stopped));
     }
 }

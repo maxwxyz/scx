@@ -82,35 +82,53 @@ pub(crate) fn eval<const L: usize>(
 }
 
 /// A closed net's parameter series moved by whole periods onto the net's own knots, with
-/// `near`, where its range lies on another copy (PF826). The net's tables hold one period:
+/// `near`, where `near` lies on another copy (PF826). The net's tables hold one period:
 /// read there, the end span's formula continued a period past the cut is no longer the
 /// surface, and an enclosure of a face put on the copy below its net's own is only as
-/// narrow as its strips to the 3D edges. A range that straddles a cut, and a direction with
-/// no period, are as given; so is a range a rounding past the cut ([`ParamDomain::up_to_cut`]).
+/// narrow as its strips to the 3D edges. A range that straddles a cut is moved as a whole: it is
+/// read by the formula at `near` continued over the cut. A direction with no period is as given.
 ///
 /// What is on the net's own `knots` is there already: one whose period does not meet its last knot
-/// to the bit has spans past `base + period` (row PF9314).
+/// to the bit has spans past `base + period` (row PF9314). Which copy `near` is on, and which span
+/// of it, is told by the lines as [`crate::breaks::net_lines`] writes them, never by a quotient's
+/// or a difference's rounding: the two sides of a line are then two formulas.
 fn own_copy<const L: usize>(d: ParamDomain, knots: &[f64], x: Ser<L>, near: f64) -> (Ser<L>, f64) {
-    let ParamDomain::Periodic { period, base, .. } = d else {
+    let (ParamDomain::Periodic { period, base, .. }, Some(&last)) = (d, knots.last()) else {
         return (x, near);
     };
-    let m = ((near - base) / period).floor();
-    if base <= near && knots.last().is_some_and(|&end| near < end) {
+    if base <= near && near < last {
         return (x, near);
     }
-    if m == 0.0 || !m.is_finite() {
-        return (x, near);
+    let start = |m: f64| copy_start(period, [base, last], m);
+    let m = ((near - base) / period).floor();
+    let m = if near < start(m) {
+        m - 1.0
+    } else if start(m + 1.0) <= near {
+        m + 1.0
+    } else {
+        m
+    };
+    if !(start(m) <= near && near < start(m + 1.0)) {
+        // So far out that whole numbers of periods run together.
+        return (x + Ser::constant(Ivl::whole(), Ser::<L>::TOP), base);
     }
     let shift = Ivl::from(m) * Ivl::from(period);
     let moved = x - Ser::constant(shift, Ser::<L>::TOP);
-    let c = moved.at(0, 0);
-    let (lo, hi) = d.up_to_cut(c.lo, c.hi);
-    let end = base + period;
-    if base <= lo && hi <= end {
-        (moved, (near - m * period).clamp(base, end))
-    } else {
-        (x, near)
-    }
+    let at = m * period;
+    let i = knots.partition_point(|&k| k + at <= near);
+    let lo = i
+        .checked_sub(1)
+        .and_then(|i| knots.get(i))
+        .map_or(base, |&k| k);
+    let hi = knots.get(i).map_or(last, |&k| k).next_down();
+    (moved, (near - at).max(lo).min(hi.max(lo)))
+}
+
+/// Where the copy `m` periods from a closed net's own begins, its knots' ends `[base, last]`: the
+/// net's own ends to the bit (a rounded period does not take one to the other), else the start
+/// moved, rounded.
+pub(crate) fn copy_start(period: f64, [base, last]: [f64; 2], m: f64) -> f64 {
+    if m == 1.0 { last } else { base + m * period }
 }
 
 /// A polynomial in `d = x - m`: its coefficients, lowest first.
@@ -376,10 +394,11 @@ fn knot_inside(knots: &[f64], lo: f64, hi: f64) -> bool {
     knots.get(i).is_some_and(|&k| k < hi)
 }
 
-/// The middle `m` of `[lo, hi]`, or `lo` where `m` rounds onto `hi` (a range one float wide). A
-/// curve is read from above, so at a knot on `hi` it would give the span after the range.
+/// The place `m` of `[lo, hi]`, or the last float before `hi` where `m` rounds onto it (a range a
+/// few floats wide). A curve is read from above, so at a knot on `hi` it would give the span after
+/// the range.
 pub(crate) fn short_of(m: f64, lo: f64, hi: f64) -> f64 {
-    if m < hi { m } else { lo }
+    if m < hi { m } else { hi.next_down().max(lo) }
 }
 
 /// A NURBS curve's Taylor coefficients up to degree `n` over a box `t` lying on one knot
@@ -488,6 +507,13 @@ pub(crate) const JET: usize = 4;
 /// below `D` takes the first `n + 1` (the same arithmetic, so the same bits).
 fn take2<const D: usize>(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
     let j = match c {
+        // A circle or an ellipse over a box is read in the chart's own axes, clear of a break it
+        // runs along a hair off (PF11426).
+        Curve2::OnChart(o)
+            if t.lo < t.hi && matches!(o.curve(), Curve::Circle(_) | Curve::Ellipse(_)) =>
+        {
+            o.jet_over::<Ivl, D>(t, Approach::Above)
+        }
         // A pcurve through a chart of a NURBS curve: over a box on one knot span, the 3-D
         // curve's jet from its power form ([`curve_centred`]), whose derivatives grow with
         // the curve's own; the basis form's grow with the control points' size over the
@@ -943,6 +969,225 @@ mod tests {
         // not closed along `v`: its own knots only
         assert_eq!(surface_breaks(&s, Dir::V, -2.0, 3.0), vec![0.0, 1.0]);
         assert_eq!(cell_lines(&s, Dir::V, -2.0, 3.0), vec![0.0, 1.0]);
+    }
+
+    /// On each copy of a closed net with period 0.7, the formula just below a line is the span's
+    /// below it, and on it the one's above: 3.4999999999999996 lies below `5 * 0.7`, though
+    /// `3.4999999999999996 / 0.7` rounds to 5.
+    #[test]
+    fn a_place_beside_a_line_is_read_on_its_side() {
+        let knots = [0.0, 0.0, 0.1, 0.4, 0.7, 0.7];
+        // The speed along `u` is 1, 2 and 3 on the three spans, in x, y and z.
+        let rows = [
+            [0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.1, 0.6, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let pts = (rows.iter())
+            .flat_map(|&[x, y, z]| [[x, y, z], [x, y, z + 1.0]])
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 2, pts).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(net));
+        let speed = |u: f64| {
+            let at = Ser::<SMALL>::var_t(Ivl::from(u), 1);
+            let p = eval(&s, &at, &Ser::lift(0.5), Point2::new(u, 0.5)).unwrap();
+            [p[0].at(1, 0).mid(), p[1].at(1, 0).mid()].map(f64::round)
+        };
+        // Below each line of a copy: its last knot's, then its two inner ones'.
+        let (first, second, third) = ([1.0, 0.0], [0.0, 2.0], [0.0, -2.0]);
+        for m in -40..=60 {
+            let m = f64::from(m);
+            let start = copy_start(0.7, [0.0, 0.7], m);
+            for (c, below, above) in [
+                (start, third, first),
+                (0.1 + m * 0.7, first, second),
+                (0.4 + m * 0.7, second, third),
+            ] {
+                assert_eq!(speed(c.next_down()), below, "below {c} on copy {m}");
+                assert_eq!(speed(c), above, "at {c} on copy {m}");
+            }
+        }
+        assert_eq!(speed(3.4999999999999996), third);
+    }
+
+    /// The walk with a limit gives the lines the plain one does, on a closed net's copies and
+    /// across its cuts, for every limit that holds them, and none for a smaller one.
+    #[test]
+    fn lines_within_a_limit_are_the_lines() {
+        use crate::breaks::{Dir, Lines, inner_lines_within, net_lines};
+        let s = Surface::Nurbs(Arc::new(round_net()));
+        let walk = |dir, range, most| {
+            inner_lines_within(&s, dir, range, most, || Ok::<(), ()>(())).unwrap()
+        };
+        let ends = [
+            -2.25, -1.0, -0.335, -1e-17, 0.0, 0.1, 0.5, 0.9, 1.0, 1.75, 2.3, 40.0, 70.0,
+        ];
+        let mut most_lines = 0;
+        for dir in [Dir::U, Dir::V] {
+            for lo in ends {
+                for hi in ends {
+                    // None where the copies cannot be told: here a range over 64 periods.
+                    let want =
+                        net_lines(&s, dir, (lo, hi), Lines::Inner, usize::MAX).unwrap_or_default();
+                    let n = want.len();
+                    most_lines = most_lines.max(n);
+                    if n > 0 {
+                        assert_eq!(walk(dir, (lo, hi), n - 1), None, "{dir:?} {lo} {hi}");
+                    }
+                    assert_eq!(walk(dir, (lo, hi), n), Some(want), "{dir:?} {lo} {hi}");
+                }
+            }
+        }
+        assert!(most_lines > 12, "{most_lines}");
+        assert_eq!(walk(Dir::U, (f64::NAN, 1.0), 9), Some(Vec::new()));
+        assert_eq!(walk(Dir::U, (0.0, f64::NAN), 9), Some(Vec::new()));
+        // One count of copies for both: where one copy can't be told from the next neither walks,
+        // and a column has the one span.
+        let far = 9_007_199_254_740_992.0;
+        assert_eq!(
+            net_lines(&s, Dir::U, (far, far + 2.0), Lines::Inner, usize::MAX),
+            None
+        );
+        assert_eq!(walk(Dir::U, (far, far + 2.0), 9), Some(Vec::new()));
+        // What the poll says ends the walk before a line is kept.
+        let halted = inner_lines_within(&s, Dir::U, (-2.25, 40.0), 1000, || Err("spent"));
+        assert_eq!(halted, Err("spent"));
+    }
+
+    /// PF3179, PF10924: a range from one copy's end to its next has the copy's inner knots alone;
+    /// one of 64 periods, or so far out that a number of periods and the next are one `f64`, is
+    /// not told, on either side: no list is given.
+    #[test]
+    fn a_range_whose_copies_cannot_be_counted_is_untold() {
+        use crate::breaks::{Dir, Lines, sure_breaks};
+        let told = |s: &Surface, dir, range| sure_breaks(s, dir, range, Lines::Breaks, usize::MAX);
+        let s = Surface::Nurbs(Arc::new(round_net()));
+        assert_eq!(told(&s, Dir::U, (1.0, 2.0)), Some(vec![1.25, 1.5, 1.75]));
+        let far = (1_u64 << 52) as f64;
+        for (lo, hi, want) in [
+            (0.5, 64.25, false),
+            (0.5, 64.5, true),
+            (-64.5, -0.5, true),
+            (far - 8.0, far - 1.0, false),
+            (far - 8.0, far, true),
+            (-far, 8.0 - far, true),
+            (2.0 * far, 2.0 * far + 2.0, true),
+            (-1e300, -1e300, true),
+        ] {
+            let lines = told(&s, Dir::U, (lo, hi));
+            assert_eq!(lines.is_none(), want, "{lo} {hi}");
+            assert!(lines.is_none_or(|l| l.iter().all(|&x| lo < x && x < hi)));
+        }
+        // Not closed along `v`: there are the net's own knots alone.
+        assert!(told(&s, Dir::V, (-1e3, 1e3)).is_some_and(|l| l.len() <= 2));
+    }
+
+    /// Each span of a closed net with knots a float or a few apart is read from some float of each
+    /// copy, or it is one that `lost_spans` gives on that copy. The last span can be both, which
+    /// only counts it twice: where the last knot rounds to a float below the next copy's start, the
+    /// floats from there to that start are read at the last knot.
+    #[test]
+    fn a_span_that_no_float_of_a_copy_reads_is_a_lost_one() {
+        use crate::breaks::{Dir, lost_spans};
+        let up = |x: f64, n: u32| (0..n).fold(x, |x, _| x.next_up());
+        let short = f64::from_bits(0x3f9a_9115_c5d6_1b23);
+        let long = 1.787_041_915_789_577_2;
+        let nets = [
+            (0.0, 1.0, vec![0.625, up(0.625, 1), 1.0_f64.next_down()]),
+            (
+                0.0,
+                1.0,
+                vec![1e-17, 0.5, up(0.5, 1), up(0.5, 3), up(0.5, 64)],
+            ),
+            (
+                -0.3,
+                1.9,
+                vec![0.1, up(0.1, 2), 0.7, up(0.7, 1), 1.9_f64.next_down()],
+            ),
+            (
+                5.0,
+                5.7,
+                vec![5.0_f64.next_up(), 5.3, up(5.3, 1), 5.7_f64.next_down()],
+            ),
+            // Its last span is both on the copy -101. `0x1.a9115c5d61b23p-6`.
+            (0.0, short, vec![short.next_down()]),
+            // Also on the copy 50, with a span of one float before it.
+            (0.0, long, vec![0.5, long - 2e-14, long.next_down()]),
+        ];
+        let (mut lost, mut read, mut both) = (0, 0, Vec::new());
+        for (first, last, inner) in nets {
+            let knots = [vec![first, first], inner, vec![last, last]].concat();
+            let n = knots.len() - 2;
+            let row = |i: usize| if i + 1 == n { 0.0 } else { i as f64 };
+            let pts = (0..n)
+                .flat_map(|i| [0.0, 1.0].map(|z| [row(i), row(i) * row(i), z]))
+                .collect();
+            let net = NurbsSurface::new(
+                KnotVector::new(1, knots.clone()).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(n, 2, pts).unwrap(),
+                None,
+            )
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+            let s = Surface::Nurbs(Arc::new(net));
+            let d = copies(&s, ParamAxis::U);
+            let period = d.period().unwrap();
+            for m in [-900, -101, -2, -1, 0, 1, 2, 3, 50, 100, 1000] {
+                let at = f64::from(m) * period;
+                for w in knots.windows(2).filter(|w| w[0] < w[1]) {
+                    // The floats about both ends of the span.
+                    let mut found = false;
+                    let about = (first + at - period, last + at + period);
+                    let lines = crate::enclose::rough_lines(&s, about.0, about.1);
+                    for k in [w[0], w[1]] {
+                        let mut x = (0..100).fold(k + at, |x, _| x.next_down());
+                        let mut before = None;
+                        for _ in 0..200 {
+                            let (_, own) = own_copy(d, &knots, Ser::<2>::lift(x), x);
+                            let copy = copy_of(period, [first, last], x);
+                            let within = own < w[1] || (own == last && w[1] == last);
+                            found |= f64::from(m) == copy && w[0] <= own && within;
+                            // The next float is read by another formula at a line alone.
+                            let span = knots.partition_point(|&k| k <= own && k < last);
+                            let turns = before.is_some_and(|b| b != (copy, span));
+                            assert!(!turns || lines.contains(&x), "{x:e} {knots:?}");
+                            before = Some((copy, span));
+                            x = x.next_up();
+                        }
+                    }
+                    let gone = lost_spans(&s, Dir::U, about, 1e-9);
+                    let gone = gone.iter().any(|&(c, span)| {
+                        span == [w[0], w[1]] && (c - (w[0] + at)).abs() < 0.1 * period
+                    });
+                    assert!(found || gone, "{w:?} on copy {m}");
+                    if found && gone {
+                        assert_eq!(w[1], last, "{w:?} on copy {m}");
+                        both.push((last, m));
+                    }
+                    (lost, read) = (lost + u32::from(gone), read + u32::from(found));
+                }
+            }
+        }
+        assert!(lost > 20 && read > 100, "{lost} {read}");
+        assert!(both.contains(&(short, -101)), "{both:?}");
+    }
+
+    /// The copy that `x` is on.
+    fn copy_of(period: f64, ends: [f64; 2], x: f64) -> f64 {
+        let m = ((x - ends[0]) / period).floor() + 1.0;
+        let on = |m: &f64| copy_start(period, ends, *m) <= x;
+        [m, m - 1.0, m - 2.0].into_iter().find(on).unwrap()
     }
 
     /// The last spans of a closed net whose period, `4 h` more than `2^40`, rounds to `2^40`: a

@@ -45,7 +45,7 @@ use scx_surface::Surface;
 
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::form::Form;
-use crate::net_use::{NetUse, Reading};
+use crate::net_use::{NetUse, Reading, blocks};
 use crate::tangent::Image;
 
 /// The Taylor models' coefficient count: degree 5 in a piece's parameter.
@@ -578,6 +578,9 @@ pub(crate) struct Edge<'a> {
     pub(crate) lo: f64,
     pub(crate) hi: f64,
     pub(crate) faces: Faces<'a>,
+    /// Whether [`Edge::pieces_with`] pays for the lists it walks: an edge read by
+    /// [`Edge::metered`] beside a face read through its use.
+    walks: bool,
 }
 
 /// `curve` as a polynomial curve, where it is a rational NURBS curve whose weights are all one
@@ -666,6 +669,7 @@ impl<'a> Edge<'a> {
             lo,
             hi,
             faces,
+            walks: false,
         }
     }
 
@@ -675,6 +679,30 @@ impl<'a> Edge<'a> {
     /// as it is, face b's as it is where its use runs the other way along the edge from face
     /// a's (two faces of an oriented sheet), turned where both run the same way.
     pub(crate) fn of(body: &'a Brep, edge: EdgeId) -> Result<Self, BodyqError> {
+        Self::paid(body, edge, &mut |_| Ok(()))
+    }
+
+    /// [`Edge::of`], what it walks beside a face read through its use paid for before it is walked,
+    /// and what [`Edge::pieces_with`] walks later too: the face's uses up to the edge's, the lines
+    /// of its form, the knots and pieces of the pcurve and of the edge's curve. Between two faces
+    /// with fields there is nothing to pay.
+    ///
+    /// # Errors
+    ///
+    /// [`Edge::of`]'s, `budget`'s and `stop`'s.
+    pub(crate) fn metered(
+        body: &'a Brep,
+        edge: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BodyqError> {
+        let mut e = Self::paid(body, edge, &mut metered(budget, stop))?;
+        e.walks = matches!(e.faces, Faces::Uses { .. });
+        Ok(e)
+    }
+
+    /// [`Edge::of`], `pay` asked before each step of what it walks beside a face with no field.
+    fn paid(body: &'a Brep, edge: EdgeId, pay: Pay<'_>) -> Result<Self, BodyqError> {
         let at = Entity::Edge(edge);
         let e = body
             .edge(edge)
@@ -682,7 +710,8 @@ impl<'a> Edge<'a> {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(BodyqError::Refused(BodyqRefusal::Collapsed { edge }));
         };
-        let fins: Vec<_> = e.fins().collect();
+        // two are read; a third is one too many, however many more there are
+        let fins: Vec<_> = e.fins().take(3).collect();
         let [fa, fb] = match fins.as_slice() {
             [a, b] => [*a, *b],
             [] | [_] => return Err(BodyqError::Refused(BodyqRefusal::OneSided { edge })),
@@ -705,23 +734,27 @@ impl<'a> Edge<'a> {
             Faces::between([(sa, fa.face), (sb, fb.face)], turn)?
         } else {
             // A face with no field is read through its use: its pcurve on its NURBS form.
-            let side =
+            let mut side =
                 |s: &'a Surface, fin: scx_brep::Fin, k: f64| -> Result<Side<'a>, BodyqError> {
                     if let Some((mut f, sense)) = Field::of(s) {
                         f.sign = sense * k;
                         return Ok(Side::Field(f));
                     }
-                    Side::net(body, edge, fin, k)
+                    Side::net_paid(body, edge, fin, k, pay)
                 };
             let net = if Field::of(sa).is_none() {
                 fa.face
             } else {
                 fb.face
             };
-            Faces::Uses {
-                sides: Box::new([side(sa, fa, 1.0)?, side(sb, fb, turn)?]),
-                net,
+            let sides = Box::new([side(sa, fa, 1.0)?, side(sb, fb, turn)?]);
+            // the weights and points its polynomial twin is made from
+            if let Curve::Nurbs(n) = curve
+                && n.is_rational()
+            {
+                pay(n.points().len())?;
             }
+            Faces::Uses { sides, net }
         };
         Ok(Self::across(curve, interval.min(), interval.max(), faces))
     }
@@ -749,30 +782,66 @@ impl<'a> Edge<'a> {
     /// [`Edge::pieces`] cut at `sides`' pcurve knots as well, so that no piece's model of a
     /// face read through its use straddles one, and then where each pcurve crosses a knot
     /// line of its net ([`NetUse::crossings`]), so that a piece's box lies in one cell of it.
+    ///
+    /// # Errors
+    ///
+    /// `budget`'s and `stop`'s, which the crossings of a screw's stations are charged to, and for an
+    /// edge read by [`Edge::metered`] every list walked.
     pub(crate) fn pieces_with<'s, 'b: 's>(
         &self,
         sides: impl IntoIterator<Item = &'s Side<'b>> + Clone,
-    ) -> Vec<(f64, f64)> {
-        let mut cuts: Vec<f64> = self.pieces().iter().map(|&(lo, _)| lo).collect();
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<(f64, f64)>, BodyqError> {
+        self.pieces_paid(sides, &mut metered(budget, stop))
+    }
+
+    /// [`Edge::pieces_with`], `pay` asked before each step.
+    fn pieces_paid<'s, 'b: 's>(
+        &self,
+        sides: impl IntoIterator<Item = &'s Side<'b>> + Clone,
+        pay: Pay<'_>,
+    ) -> Result<Vec<(f64, f64)>, BodyqError> {
+        let walks = self.walks;
+        let mut walk = |n: usize| if walks { pay(n) } else { Ok(()) };
+        let mut cuts = vec![self.lo];
+        let mut cut = |k: f64| {
+            if k > self.lo && k < self.hi && cuts.last() != Some(&k) {
+                cuts.push(k);
+            }
+        };
+        if let Curve::Nurbs(n) = self.curve {
+            blocks(n.knots(), &mut walk, &mut cut)?;
+        }
         for s in sides.clone() {
-            cuts.extend(s.knots(self.lo, self.hi));
+            blocks(s.stored_knots(), &mut walk, &mut cut)?;
         }
         cuts.push(self.hi);
+        // the sort, and the spans made of it
+        walk(cuts.len())?;
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
         let spans = windows(&cuts);
+        let own = cuts.len();
         for s in sides {
             if let Side::Net(n) = s {
                 cuts.extend(
-                    n.crossings(&spans)
+                    n.crossings(&spans, walks, pay)?
                         .into_iter()
                         .filter(|&t| t > self.lo && t < self.hi),
                 );
             }
         }
+        // no line crossed: the spans are the pieces
+        if cuts.len() == own {
+            return Ok(spans);
+        }
+        if walks {
+            pay(cuts.len())?;
+        }
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
-        windows(&cuts)
+        Ok(windows(&cuts))
     }
 
     /// The curve's point and derivative over `[lo, hi]` as Taylor models in
@@ -1512,6 +1581,20 @@ impl Field {
     }
 }
 
+/// Asked for the units of a step before it is worked: a caller's budget and stop, or nothing.
+pub(crate) type Pay<'a> = &'a mut dyn FnMut(usize) -> Result<(), BodyqError>;
+
+/// The [`Pay`] of a caller's `budget` and `stop`: the stop is looked at, then the units charged.
+pub(crate) fn metered(
+    budget: &mut Budget,
+    stop: &Stop,
+) -> impl FnMut(usize) -> Result<(), BodyqError> {
+    move |units| {
+        stop.check()?;
+        Ok(budget.charge(units as u64)?)
+    }
+}
+
 impl<'a> Side<'a> {
     /// Face `fin.face`'s use of `edge` read through its NURBS form ([`NetUse`]): its
     /// pcurve on the face's net, its natural normal times `sign`. `Unsupported` for a face
@@ -1522,32 +1605,49 @@ impl<'a> Side<'a> {
         fin: scx_brep::Fin,
         sign: f64,
     ) -> Result<Self, BodyqError> {
+        Self::net_paid(body, edge, fin, sign, &mut |_| Ok(()))
+    }
+
+    /// [`Side::net`], `pay` asked before each step of what it walks: the face's uses up to the edge's,
+    /// the lines of the face's form and the pieces of the pcurve.
+    pub(crate) fn net_paid(
+        body: &'a Brep,
+        edge: EdgeId,
+        fin: scx_brep::Fin,
+        sign: f64,
+        pay: Pay<'_>,
+    ) -> Result<Self, BodyqError> {
         let nurbs = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
             at: Entity::Face(fin.face),
         });
-        let surface =
-            body.face(fin.face)
-                .map(scx_brep::Face::surface)
-                .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
-                    entity: Entity::Face(fin.face),
-                }))?;
-        let net = Form::of(surface).ok_or(nurbs)?;
-        let e = body
-            .edge(edge)
-            .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+        let face = (body.face(fin.face)).ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(fin.face),
+        }))?;
+        pay(Form::lines_most(face.surface()))?;
+        let net = Form::of(face.surface()).ok_or(nurbs)?;
+        if body.edge(edge).is_none() {
+            return Err(BodyqError::Refused(BodyqRefusal::NoEntity {
                 entity: Entity::Edge(edge),
-            }))?;
-        let (pcurve, interval) = e
-            .uses()
-            .find(|u| u.fin() == fin)
-            .and_then(|u| match u.geom() {
-                UseGeom::Pcurve { curve, interval } => Some((curve, *interval)),
-                UseGeom::Point(_) => None,
-            })
-            .ok_or(nurbs)?;
-        Ok(Side::Net(NetUse::new(
-            net, pcurve, interval, fin.sense, sign,
-        )))
+            }));
+        }
+        let mut on = None;
+        'loops: for l in face.loops() {
+            pay(1)?;
+            for u in l.uses() {
+                pay(1)?;
+                if u.edge().id() == edge && u.fin() == fin {
+                    on = Some(u);
+                    break 'loops;
+                }
+            }
+        }
+        let Some(UseGeom::Pcurve { curve, interval }) = on.map(scx_brep::Use::geom) else {
+            return Err(nurbs);
+        };
+        let mut pay = |n| pay(n);
+        Ok(Side::Net(NetUse::paid(
+            net, curve, *interval, fin.sense, sign, &mut pay,
+        )?))
     }
 }
 
@@ -1581,12 +1681,11 @@ impl Side<'_> {
         self.read_at(p, dp, t, Ask::Normal)?.n
     }
 
-    /// The pcurve's interior knots strictly inside `(lo, hi)` for a side read through its
-    /// use, none for a field.
-    pub(crate) fn knots(&self, lo: f64, hi: f64) -> Vec<f64> {
+    /// The pcurve's knots as stored for a side read through its use, none for a field.
+    fn stored_knots(&self) -> &[f64] {
         match self {
-            Self::Field(_) => Vec::new(),
-            Self::Net(n) => n.knots(lo, hi),
+            Self::Field(_) => &[],
+            Self::Net(n) => n.stored_knots(),
         }
     }
 
@@ -1596,7 +1695,7 @@ impl Side<'_> {
         match self {
             Self::Field(f) => f.read(p, dp, ask),
             Self::Net(n) => {
-                let r = n.read_at(t)?;
+                let r = n.read_at(t, ask)?;
                 Some(Read {
                     foot: r.point(),
                     n: if ask >= Ask::Normal {
@@ -1777,7 +1876,7 @@ impl Claim {
             }));
         }
         let ask = self.ask();
-        let pieces = edge.pieces_with(sides);
+        let pieces = edge.pieces_with(sides, budget, stop)?;
         let [a, b] = sides;
         // the curve's models only where a side reads the curve's point (PF2648)
         let curve = a.reads_curve() || b.reads_curve();
@@ -2223,3 +2322,7 @@ mod tests {
         assert!(budget.used() < 1_000_000, "{}", budget.used());
     }
 }
+
+#[cfg(test)]
+#[path = "along_walk_tests.rs"]
+mod walk_tests;

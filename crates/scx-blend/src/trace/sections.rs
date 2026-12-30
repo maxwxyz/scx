@@ -46,6 +46,9 @@ use crate::chain::{accuracy, curve_of};
 pub(crate) struct Chord {
     pub(crate) centre: Point3,
     pub(crate) feet: [Point3; 2],
+    /// Whether `centre` is the edge's own point, on the other side of the chord from a ball's: a
+    /// chamfer held from the edge ([`scx_surface::blend::Size::from_edge`]) rolls no ball.
+    pub(crate) on_edge: bool,
 }
 
 /// The stations of a run as sampled: its blend on the current supports and faces.
@@ -79,6 +82,8 @@ pub(crate) struct Piece {
     pub(crate) blend: Blend,
     pub(crate) faces: [FaceId; 2],
     pub(crate) over: [f64; 2],
+    /// Whether it rolls on the run's own supports, which the run's joints are read on.
+    pub(crate) own: bool,
 }
 
 /// The most false-position steps of a seam section's solve.
@@ -247,6 +252,7 @@ pub(crate) fn pieces(
             blend: s.blend.clone(),
             faces: s.faces,
             over: [end, s.at.0],
+            own: false,
         });
     }
     below.reverse();
@@ -255,6 +261,7 @@ pub(crate) fn pieces(
         blend: run.blend().clone(),
         faces: run.faces(),
         over: [from, to],
+        own: true,
     });
     for (k, s) in up.iter().enumerate() {
         let end = up.get(k + 1).map_or(hi, |n| n.at.0);
@@ -262,6 +269,7 @@ pub(crate) fn pieces(
             blend: s.blend.clone(),
             faces: s.faces,
             over: [s.at.0, end],
+            own: false,
         });
     }
     // a swap at the run's reach itself leaves a piece of no length there, which the sheet
@@ -336,6 +344,7 @@ fn marched(
                 Chord {
                     centre: n.centre,
                     feet: n.feet,
+                    on_edge: r.blend.size().from_edge(),
                 }
             } else {
                 let before = r.faces;
@@ -390,6 +399,7 @@ fn marched(
                 Chord {
                     centre: s.centre(),
                     feet: s.feet(),
+                    on_edge: r.blend.size().from_edge(),
                 }
             };
             last = t;
@@ -561,6 +571,7 @@ impl Rolling<'_> {
         let edge = self.run.along(self.body)?;
         let (_, edge_t) = edge.curve(self.body)?;
         let tracer = Tracer {
+            held: Arc::default(),
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
             body: self.body,
@@ -580,6 +591,7 @@ impl Rolling<'_> {
             passes_side: [false; 2],
             past: self.run.past(),
             stops: self.run.stops(),
+            cut: self.run.cut(),
             unrolled: [None, None],
             swapped: [None, None],
             ruled: self.run.ruled,
@@ -587,7 +599,7 @@ impl Rolling<'_> {
             sampled: None,
             exits: None,
             exit_past_end: None,
-            to_crossing: [0.0; 2],
+            to_crossing: [super::Past::default(); 2],
             fold: None,
             rim: self.run.rim(),
             on_meeting: self.run.on_meeting,
@@ -787,7 +799,15 @@ fn seam_section(
     };
     let section = |t: f64, s: &Station| {
         let (centre, feet) = (s.centre(), s.feet());
-        Some((t, Chord { centre, feet }))
+        let on_edge = blend.size().from_edge();
+        Some((
+            t,
+            Chord {
+                centre,
+                feet,
+                on_edge,
+            },
+        ))
     };
     // An end whose foot is on the seam as near as the steps below take one to be is the
     // crossing: a foot that comes to the seam almost at rest at the run's reach stands off it
@@ -998,6 +1018,7 @@ mod tests {
                 Chord {
                     centre: p(centre),
                     feet: feet.map(p),
+                    on_edge: false,
                 },
             )
         };

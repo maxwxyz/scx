@@ -48,6 +48,17 @@
 //! pin's two-distance fillet: [`crate::two_distance_conic`]); asked with another section it
 //! is refused ([`SizeError::ChamferNeedsChord`]), never quietly rounded.
 //!
+//! **A chamfer by a radius** (row `PF11637`): [`Size::Radius`] with [`Section::Chord`] has the
+//! edges a round of that radius has on the same edges. At every station the ball of radius `r`
+//! touches both faces and the chamfer is the straight line between its two feet, so its width
+//! follows the wedge as the round's does: `r / tan(a/2)` back from an edge of wedge `a` between
+//! two planes, `r` on a square edge. There it is the chamfer of that equal distance; where the
+//! wedge changes along the edge it is not, as a [`Chamfer::Equal`] keeps its distance. It is the
+//! one ask for such a chamfer: it names no face, every refusal speaks of the radius, and a size
+//! one names as fitting is a radius. A [`Size::Law`] of [`Measure::Radius`] with a
+//! [`Section::Chord`] means the same with a radius that varies: the chord across the feet of the
+//! ball the law gives at each station.
+//!
 //! **A chamfer by its offsets** ([`Chamfer::Offsets`], row `PF1289`: the pin's constant
 //! round with a second radius, the fork's `pOptSecondRadii`, f653ac9): the point whose feet
 //! are the rails stands `first` off the face `along` and `second` off the other, at every
@@ -96,8 +107,9 @@ use scx_surface::blend::{
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Size {
-    /// A ball of this radius: the round's size, or with [`Section::Chord`] the chord across
-    /// the ball's feet.
+    /// A ball of this radius: the round's size, or with [`Section::Chord`] a **chamfer by a
+    /// radius**, the chord across the ball's feet, whose edges are the round's (module docs, row
+    /// `PF11637`).
     Radius(Length),
     /// The distance between the two feet, the same at every station; the radius follows
     /// from the wedge.
@@ -949,6 +961,22 @@ impl Chamfer {
 }
 
 impl Size {
+    /// How many numbers a comparison with another size reads past a few: a law's values, breaks and
+    /// places (one asked for is placed later, by the blend). None for the law itself, shared.
+    pub(crate) fn numbers_against(&self, other: &Self) -> usize {
+        match (self, other) {
+            (Self::Law(a), Self::Law(b)) if !Arc::ptr_eq(a, b) => {
+                a.values.len() * LAW_VALUES + a.breaks.len() + a.place.len()
+            }
+            _ => 0,
+        }
+    }
+
+    /// Whether it is `other`, a law shared by the two not read.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        matches!((self, other), (Self::Law(a), Self::Law(b)) if Arc::ptr_eq(a, b)) || self == other
+    }
+
     /// The largest length the size names: the scale the edge reads (smooth or sharp, the
     /// knife-edge rule) are judged at.
     #[must_use]
@@ -1064,9 +1092,7 @@ impl Size {
                 along,
             }) if self.held_law(section) => {
                 let d = positive(distance)?;
-                if !(angle.is_finite() && angle > 0.0) {
-                    return Err(SizeError::AngleOutOfRange { angle });
-                }
+                angle_in_range(angle)?;
                 let far = d.mm() * fmath::sin(angle) / fmath::sin(wedge + angle);
                 let far = if angle + wedge < PI && far.is_finite() {
                     Length::from_mm(far)
@@ -1250,9 +1276,7 @@ impl Size {
                 along,
             } => {
                 let d = positive(distance)?;
-                if !(angle.is_finite() && angle > 0.0) {
-                    return Err(SizeError::AngleOutOfRange { angle });
-                }
+                angle_in_range(angle)?;
                 if angle + wedge >= PI {
                     return Err(SizeError::AngleTooLarge {
                         edge,
@@ -1271,6 +1295,21 @@ impl Size {
             [_, f] if f == along => Ok([d[1], d[0]]),
             _ => Err(SizeError::NotAlong { edge, face: along }),
         }
+    }
+}
+
+/// A chamfer's `angle` lies between the face it is asked on and that face's other side, inside
+/// `(0, π)`: checked before its sine or cosine is read, which a full turn more leaves as they were
+/// (row `PF11621`).
+///
+/// # Errors
+///
+/// [`SizeError::AngleOutOfRange`].
+pub(crate) fn angle_in_range(angle: f64) -> Result<(), SizeError> {
+    if angle > 0.0 && angle < PI {
+        Ok(())
+    } else {
+        Err(SizeError::AngleOutOfRange { angle })
     }
 }
 
@@ -1346,7 +1385,7 @@ pub enum SizeError {
         /// The body's zone.
         zone: Length,
     },
-    /// A chamfer's angle is not finite and above zero.
+    /// A chamfer's angle is not inside `(0, π)`.
     AngleOutOfRange {
         /// The angle, radians.
         angle: f64,
@@ -1624,10 +1663,7 @@ impl fmt::Display for SizeError {
                 zone.mm()
             ),
             Self::AngleOutOfRange { angle } => {
-                write!(
-                    f,
-                    "the chamfer's angle {angle} is not finite and above zero"
-                )
+                write!(f, "the chamfer's angle {angle} is not inside (0, pi)")
             }
             Self::NoWedge { wedge, .. } => {
                 write!(f, "the wedge {wedge} at the edge is not inside (0, pi]")

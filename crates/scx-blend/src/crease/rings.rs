@@ -40,7 +40,7 @@
 //! is the round run on past the arc's end up to the wall, which is where the round ends, and
 //! at the wall's own direction it meets nothing: a run that stops at an arc not picked stops
 //! there, in the air. Where `m <= d` it takes the edge. Any other face changed is refused by
-//! [`strayed`].
+//! [`stray_ok`].
 //!
 //! **No pick is lost in silence.** Two circles' rounds can take the whole of a third's between
 //! them. The body is then the same law's, the third round adding nothing, and its arc is named
@@ -335,6 +335,7 @@ pub(crate) fn rings(
         cuts_of: Vec::new(),
         cliffs_of: Vec::new(),
         besides_of: Vec::new(),
+        touches_of: Vec::new(),
         net_ends: Vec::new(),
         ledges_of: Vec::new(),
         flats: Flats::default(),

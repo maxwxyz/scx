@@ -65,6 +65,7 @@ pub(crate) mod quadric_ball;
 pub(crate) mod saddle;
 mod support_ball;
 mod swept;
+pub(crate) mod used_up_edge;
 
 use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, TAU};
@@ -698,6 +699,14 @@ pub struct BlendOptions {
     /// not for callers.
     #[doc(hidden)]
     pub small_turns: SmallTurns,
+    /// Whether the part is one the blend filled past a flat face itself. The blend sets it; not for
+    /// callers.
+    #[doc(hidden)]
+    pub past_side: PastSide,
+    /// The pairs of vertices that opening a line two rounds touch along made of one (row `PF10807`):
+    /// the new vertices made at the two of a pair stay two. The blend sets it; not for callers.
+    #[doc(hidden)]
+    pub opened: Vec<[VertexId; 2]>,
     /// The choice of single edges (row `PF9455`): a round of a listed edge ends as listed, any other
     /// as [`BlendOptions::surface_extension`]. For a blend that makes rounds of earlier operations
     /// again with a new one: each keeps the choice it was made with. Refused before anything is
@@ -714,6 +723,15 @@ pub struct BlendOptions {
     pub end_at: Vec<crate::EndAt>,
 }
 
+impl BlendOptions {
+    /// The style asked for the end of `edge` at `vertex`: its own ([`Self::end_at`]), else the one
+    /// for every end ([`Self::ends`]). Asked of the options a blend is built by, whose ends are in order
+    /// ([`crate::ends::own_style`]).
+    pub(crate) fn style_at(&self, edge: EdgeId, vertex: VertexId) -> crate::EndStyle {
+        crate::ends::own_style(&self.end_at, (edge, vertex)).unwrap_or(self.ends)
+    }
+}
+
 /// What a chamfer held from its edge does at a small turn of that edge ([`BlendOptions`], row
 /// `PF7141`). The blend sets it; not for callers.
 #[doc(hidden)]
@@ -726,6 +744,19 @@ pub enum SmallTurns {
     /// Its face ends there, in an edge: a closing groove's two chamfers on a host
     /// ([`scx_surface::blend::Blend::keeping_creases`]).
     Crease,
+}
+
+/// Whether a law's round may be carried on past a flat face's far edge ([`BlendOptions`], row
+/// `PF10879`). The blend sets it; not for callers.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PastSide {
+    /// A column is filled there.
+    #[default]
+    Fills,
+    /// The part is filled already: a rail that still passes an edge is refused.
+    Filled,
 }
 
 /// The [`SurfaceExtension`] of one asked edge ([`BlendOptions::edge_extensions`], row `PF9455`). A
@@ -998,9 +1029,14 @@ pub enum NamedFit {
     Estimated,
 }
 
-/// What a lone convex round does where the ball runs past the far edge of a face beside its
-/// edge (row `PF3892`, the pin's `EdgeOverflow`, #30567; [`crate::blend_with`]'s module
-/// `outline`). An outer far edge is kept only in a request of one edge, as the pin's; a wall's
+/// What a convex round does where the ball runs past the far edge of a face beside its edge (row
+/// `PF3892`, the pin's `EdgeOverflow`, #30567; [`crate::blend_with`]'s module `outline`). Whether a round
+/// keeps an outer far edge is read as if its edge were picked alone, whatever else is picked and in which
+/// order (row `PF7336`, Brett D123; the pin keeps it only in a request of one, docs/12
+/// `far-edge-kept-only-when-picked-alone`). It is given up where it is picked itself, where a round that
+/// cannot keep it rolls over it, where the round is mitred at a face's concave corner with one that keeps
+/// none, and where a corner style, a setback or a swept turn is asked by name at a corner with another
+/// pick; along a tangent chain rounds roll past still. A wall's
 /// foot (row `PF7858`) in a request of several too, by each blend that shares no corner with
 /// another picked edge and by the rounds that meet at a corner of a low top (rows `PF9559`, `PF9560`),
 /// and rolled past with a warning by any other that does; by all of the request's
@@ -1043,8 +1079,8 @@ pub enum EdgeOverflow {
     /// A ball's round in a ring groove keeps its torus, cut at the flat faces past the groove's
     /// rim, up to the size that reaches a corner of that rim (row `PF6362`).
     RollPast,
-    /// [`Self::KeepEdges`] as a request of several edges reads it: a face's far edge is rolled
-    /// past, as such a request always does (row `PF3892`), but the rim of a ring groove a ball
+    /// [`Self::KeepEdges`] as a request of several edges reads it: the rounds that keep an outer far edge
+    /// are cut first (row `PF7336`) and any other is rolled past, but the rim of a ring groove a ball
     /// sits in is still kept. The rim's own policy, whatever else the request holds and
     /// however a seam splits its circle (row `PF6362`). The blend sets it; not for callers.
     #[doc(hidden)]
@@ -1054,6 +1090,11 @@ pub enum EdgeOverflow {
     /// blend sets it; not for callers.
     #[doc(hidden)]
     FeetDecided,
+    /// [`Self::FeetDecided`] for rounds that together take a face whole ([`crate::blend_full`]): that face
+    /// owes no far edge on any route, the parts a route makes of the body included, so none is read or
+    /// kept (row `PF7336`). The blend sets it; not for callers.
+    #[doc(hidden)]
+    NoFarEdge,
 }
 
 /// What a blend does with an asked edge that a round of the same request wider than its
@@ -1105,6 +1146,9 @@ impl BlendOptions {
             extension: self.surface_extension,
             listed: self.edge_extensions.as_slice(),
             ends: self.ends,
+            opened: self.opened.as_slice(),
+            wall_foot: self.wall_foot,
+            end_at: self.end_at.as_slice(),
         }
     }
 
@@ -2230,7 +2274,9 @@ fn auto_route(
                         why: SetbackWhy::Crowded,
                         ..
                     } if blended.iter().all(|&e| ball_round(plan, asks, e))
-                        && crate::free_cap::two_caps(body, plan, v).is_some() =>
+                        && crate::free_cap::two_caps(body, plan, v, budget, stop)
+                            .map_err(halted)?
+                            .is_some() =>
                     {
                         CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
                     }
@@ -3419,14 +3465,14 @@ fn chord_corner(
     } else if corner.kind() == CornerKind::Turn
         && corner.others().len() >= 2
         && !law
-        && crate::free_cap::two_caps(body, plan, v).is_some()
+        && crate::free_cap::two_caps(body, plan, v, budget, stop)?.is_some()
     {
         // two chords or chamfers that end apart, each on its own free cap (row `BL38b`'s
         // separate ends, for chords: row `PT8`)
         CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
     } else if event == CornerEvent::Apex
         && !law
-        && crate::saddle_mitre::mitred(body, plan, v).is_some()
+        && crate::saddle_mitre::mitred(body, plan, v, budget, stop)?.is_some()
     {
         // three concave chords or chamfers at a saddle vertex, each ending apart on its free
         // cap, mitred over the corner their caps face (rows PF5183, PF5184, D58)
@@ -5021,7 +5067,7 @@ const APEX: f64 = 1e-9;
 
 /// The cap where the round of `e` ends at the smooth vertex `v` (row `BL10`), read off the
 /// body before anything is written.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Cap {
     pub(crate) vertex: VertexId,
     /// The round's edge.
@@ -5081,8 +5127,9 @@ pub(crate) enum CapOn {
     /// The plane through the vertex with this unit normal, on the side the edge runs out: a
     /// curved end face's tangent plane, no face of the body
     /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`), or the plane of the two rails'
-    /// supports' side edges (`side_lines` of [`crate::free_cap`], row `PF6385`). A straight
-    /// edge's only.
+    /// supports' side edges (`side_lines` of [`crate::free_cap`], row `PF6385`). A curved
+    /// edge's too where a support is split at the vertex (row `PF10878`): its rails may then meet the
+    /// plane more than once, which its caller asks of them ([`crate::free_cap::on_tangent_plane`]).
     Tangent(Vec3),
 }
 
@@ -5106,7 +5153,7 @@ pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Op
     // the ledge there, its class read from the end's geometry before any end face's cut;
     // one of that class whose cap is not proved has no cap here, and the trace refuses it
     // by its end face (`geom`'s run-out end, `GeomError::EndPlane`)
-    match crate::free_cap::on_tangent_plane(body, plan, v, e) {
+    match crate::free_cap::on_tangent_plane(plan, v, e) {
         Ok(Some(cap)) => return Some(cap),
         Err(_) => return None,
         Ok(None) => {}
@@ -5716,6 +5763,7 @@ fn held(
         let cos = (1.0 - PIN_TANGENCY_SIN * PIN_TANGENCY_SIN).sqrt();
         let onto = -out;
         let mut held: Vec<Vec3> = Vec::new();
+        let mut tangent_side = None;
         let mut contacts = Vec::new();
         for (k, &face) in run.faces().iter().enumerate() {
             // the rail's distance from the edge at the vertex
@@ -5806,6 +5854,23 @@ fn held(
                 let met = met_on_end(curve, interval, near)?;
                 let dir = (met - point).normalized().map_or(d, |u| *u);
                 if !held.iter().any(|h| h.cross(dir).length() <= 1e-12) {
+                    // A chord of a conic cuts across the side before the
+                    // foot. If it points back into the round, that plane
+                    // cannot close the end. A plane through the tangent
+                    // holds the conic on one side instead. Require room
+                    // for a distinct spoke and keep two-sided caps fixed.
+                    if held.is_empty()
+                        && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+                        && matches!(run.blend().section(), Section::Circle)
+                        && matches!(run.blend().size(), scx_surface::blend::Size::Constant(_))
+                        && matches!(body.face(face)?.surface(), Surface::Cylinder(_))
+                        && let Some(chord) = (out - dir * out.dot(dir)).normalized()
+                        && d.dot(*chord) < -LEAN
+                        && let Some(n) = (out - d * out.dot(d)).normalized()
+                        && (met - point).dot(*n) > body.resolution().zone().mm()
+                    {
+                        tangent_side = Some(d);
+                    }
                     held.push(dir);
                 }
             }
@@ -5822,7 +5887,10 @@ fn held(
         let tangent = out;
         let through = match held.as_slice() {
             [] => return None,
-            [d] => tangent - *d * tangent.dot(*d),
+            [d] => {
+                let d = tangent_side.unwrap_or(*d);
+                tangent - d * tangent.dot(d)
+            }
             [d0, d1, ..] => {
                 let both = d0.cross(*d1);
                 if both.length() <= 1e-12 {
@@ -6170,10 +6238,12 @@ fn hermite_ends(
         .blend()
         .supports()
         .iter()
-        .zip(run.ends())
+        .zip(run.ends().into_iter().zip(run.rails()))
         .zip(pieces)
         .zip(toward);
-    for ((((s, traced), (c, _)), sign), (t, dir)) in rails.zip(ts.iter_mut().zip(&mut dirs)) {
+    for ((((s, (traced, traced_to)), (c, _)), sign), (t, dir)) in
+        rails.zip(ts.iter_mut().zip(&mut dirs))
+    {
         // a stated search, not a retry: past the vertex first, out to where the trace
         // stopped; then back toward the spine's middle, for a rail that leaves its face short
         // of the vertex's section. Only `NoCrossing` (the side read with one sign at both
@@ -6181,7 +6251,10 @@ fn hermite_ends(
         // the variants `across` never gives refuse the end. No pin twin: the pin reads the
         // fillet edge's end vertex its trim already made.
         let reached = match traced.get(end) {
-            Some(TraceEnd::Boundary { bracket: [_, out] }) => *out,
+            // no farther than the rail's own curve (row PF9858)
+            Some(TraceEnd::Boundary { bracket: [_, out] }) => {
+                traced_to.get(end).copied().unwrap_or(*out)
+            }
             Some(TraceEnd::RunsOut { t }) => *t,
             _ => return Ok(None),
         };
@@ -6418,6 +6491,14 @@ pub(crate) fn cap_by(
                 // not in the plane: it bends off it, to the side a leaning edge leaves to
                 // ([`bends_off`]), and the spoke is the plane's section as for a lean
                 None if bends_off(nc, nt, nside, m) => SpokeKind::Lean,
+                // on a ledge's plane, a support that runs on past the vertex, its edge there level
+                // with the plane but away from the round (a wall over a hollow floor, row PF9720):
+                // whichever way that edge bends, the plane cuts the support in a new line on the
+                // round's side. This is the edge's direction at the vertex alone: whether it comes
+                // back over the line farther on is for the caller's proof of the cap
+                None if matches!(cap_on, CapOn::Tangent(_)) && tau.dot(w) < -LEAN * d => {
+                    SpokeKind::Lean
+                }
                 None => return None,
             }
         // At a step the end wall may run straight away from the foot.
@@ -8731,6 +8812,12 @@ pub(crate) enum SidesFrom {
         /// Whether they do.
         alike: bool,
     },
+    /// The blend face `like`, which it need not meet along an edge, with whether the two
+    /// surfaces' normals leave the solid alike (row `PF11513`: at a point both pass through).
+    Like {
+        /// Whether they do.
+        alike: bool,
+    },
 }
 
 /// A rib between two faces of one corner, at `slot` past its rounds' slots: its curve over
@@ -9208,9 +9295,13 @@ pub(crate) fn mitre(
         }
         // a cylinder or torus round and a net round on one support, their side rails leaving
         // apart: the pin's side-face turn (rows `PF1144`, `PF1631`); so too an analytic
-        // chamfer and a held chamfer's net on one plane support (row `PF5596`)
+        // chamfer and a held chamfer's net on one plane support (row `PF5596`), and on a curved
+        // one at its concave corner, as two nets there (rows `PF5738`, `PF10810`: a window's
+        // rims on a tapered bore)
         if (crate::turn::round_and_net(all, [a, b])? && shares_support(all, [a, b])?)
-            || (crate::turn::chamfer_and_net(all, [a, b])? && plane_shared(body, all, [a, b])?)
+            || (crate::turn::chamfer_and_net(all, [a, b])?
+                && (plane_shared(body, all, [a, b])?
+                    || concave_support_corner(body, plan, all, v, [a, b], budget, stop)?))
         {
             return crate::turn::net_side_turn(
                 body,
@@ -10104,7 +10195,12 @@ pub(crate) fn cylinder_cut(cyl: &scx_surface::Cylinder, plane: &Plane) -> Option
 /// Whether every face that ends at corner `v` is a plane chamfer ([`apex`]'s faces; else
 /// [`crate::turn::curved_apex`]'s).
 pub(crate) fn plane_chamfers(all: &[Vec<BlendFace>], v: VertexId) -> bool {
-    ends_at(all, v).iter().all(|x| {
+    are_plane(all, &ends_at(all, v))
+}
+
+/// [`plane_chamfers`] of the ends `at`, found already.
+pub(crate) fn are_plane(all: &[Vec<BlendFace>], at: &[At]) -> bool {
+    at.iter().all(|x| {
         all.get(x.0)
             .and_then(|f| f.get(x.1))
             .is_some_and(|f| plane_of(f).is_some())
@@ -10720,6 +10816,18 @@ pub(crate) fn apex(
     res: Resolution,
 ) -> Result<(), CornerError> {
     let at = ends_at(all, v);
+    apex_of_ends(body, all, v, &at, reach, res)
+}
+
+/// [`apex`] of the ends `at` at `v`, found already.
+pub(crate) fn apex_of_ends(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    at: &[At],
+    reach: f64,
+    res: Resolution,
+) -> Result<(), CornerError> {
     let n = at.len();
     if n < 2 {
         return Err(CornerError::Faces);
@@ -10727,7 +10835,7 @@ pub(crate) fn apex(
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let mut strips = Vec::with_capacity(n);
     let mut edges = Vec::with_capacity(n);
-    for &x in &at {
+    for &x in at {
         let f = face_at(all, x)?;
         let plane = plane_of(f).ok_or_else(|| CornerError::NotPlane { edge: f.lead() })?;
         let (dir, _) = away(body, f.at_vertex(body, v), v)

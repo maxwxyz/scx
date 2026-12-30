@@ -11,14 +11,17 @@
 //!   `REPOSITIONED_TESSELLATED_ITEM` puts it. Cubic Bézier faces and edges, an edge or
 //!   vertex that a representation lists by itself and any other item are
 //!   [`TessellatedError::Unsupported`]. A shell's or solid's tessellated edges and vertices
-//!   repeat points of its faces and are not read. What a callout is drawn with is no mesh:
+//!   repeat points of its faces. Set [`ReadOptions::tessellated_edges`] to read the linear
+//!   edges there as well. What a callout is drawn with is no mesh:
 //!   [`crate::callouts`] reads it.
+//! - **[`cubic_mesh`]** reads a cubic Bézier face on its own with an explicit control order
+//!   and distance limit. The regular import never substitutes flat triangles for a curved face.
 //! - **Point clouds** are read beside them: `POINT_CLOUD_DATASET` and its kinds with normals,
 //!   colours and intensities, `POINT_CLOUD_SUPERDATASET` and `SCAN_3D_MODEL`. They are no
 //!   tessellated items to the schema, but are listed, styled and placed as a point set is, and are
-//!   one here ([`TessellatedPoints`] has what they give each point). No writer writes them. A
-//!   `TRIANGULATED_POINT_CLOUD_DATASET` is [`TessellatedError::Unsupported`], and what took a scan
-//!   is not read.
+//!   one here ([`TessellatedPoints`] has what they give each point). [`Scanner`] gives the device
+//!   and its frame at acquisition separately from the placements of the scan.
+//!   A `TRIANGULATED_POINT_CLOUD_DATASET` is [`TessellatedError::Unsupported`].
 //! - **[`TessellatedMesh`]** is the result: the file's points and triangles, the face of each
 //!   triangle, whether they weld into a closed mesh, and the polylines and lone points.
 //!   [`Reader`] reads one by its entity id. [`import`](crate::import) gives them
@@ -46,6 +49,7 @@ use crate::ReadOptions;
 use crate::composite::layer_representations;
 
 mod cloud;
+mod cubic;
 pub(crate) mod facets;
 mod held;
 mod item;
@@ -53,19 +57,33 @@ mod lines;
 mod pieces;
 mod placed;
 mod reads;
+mod scanner;
 mod soup;
 
+pub use cubic::{CubicMesh, CubicOrder, cubic_mesh};
 pub use facets::Reader;
 pub(crate) use held::Holders;
 pub use item::{ImportedMesh, ListedMesh, MeshKind};
 pub(crate) use item::{items_of, listed, parts};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub(crate) use reads::Reads;
-pub use reads::read;
+pub use reads::{read, read_with_options};
+pub use scanner::Scanner;
 pub use soup::{
     GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
 };
 pub(crate) use soup::{read_error, welded};
+
+/// Which linear tessellated edges to read with the faces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MeshEdges {
+    /// Read edges of wires and sets. Skip edges repeated on shells and solids.
+    #[default]
+    WiresAndSets,
+    /// Also read the edges of shells and solids with their geometric links.
+    IncludeBoundaries,
+}
 
 /// Most times the solids, shells, wires and sets listed beside an item are looked through for
 /// one that has it, over the whole file. A file that lists a face beside its one solid takes one
@@ -133,6 +151,11 @@ pub enum TessellatedError {
         /// The weld's refusal.
         cause: MeshError,
     },
+    /// Rounding or a weld that removes triangles prevents a distance guarantee.
+    Approximation {
+        /// The cubic face.
+        entity: u64,
+    },
     /// The caller's stop was set before the item was read.
     Cancelled {
         /// The item.
@@ -184,6 +207,8 @@ pub enum Malformed {
     TriangleCount,
     /// A triangle is not three indices.
     Triangle,
+    /// The cubic face gives normals or its control rows are not ten indices each.
+    CubicFace,
     /// A triangle strip or fan is not a list of three indices or more.
     Strip,
     /// A polyline is not a list of two indices or more, or a curve or point set or a
@@ -214,6 +239,7 @@ impl fmt::Display for Malformed {
             Self::Index => "an index names no point",
             Self::TriangleCount => "there are no triangles",
             Self::Triangle => "a triangle is not three indices",
+            Self::CubicFace => "a cubic face needs empty normals and ten indices per triangle",
             Self::Strip => "a triangle strip or fan is not three indices or more",
             Self::Run => "a polyline is not two indices or more, or there are none",
             Self::Item => "it or an item of it is not in the file",
@@ -229,7 +255,9 @@ impl TessellatedError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Unsupported { .. } => ErrorKind::Unsupported,
-            Self::Malformed { .. } | Self::Units { .. } => ErrorKind::Refused,
+            Self::Malformed { .. } | Self::Units { .. } | Self::Approximation { .. } => {
+                ErrorKind::Refused
+            }
             Self::TooMany { .. } => ErrorKind::Exhausted,
             Self::Mesh { cause, .. } => cause.kind(),
             Self::Cancelled { .. } => ErrorKind::Cancelled,
@@ -245,6 +273,7 @@ impl TessellatedError {
             Self::TooMany { .. } => "tessellated_too_many",
             Self::Units { .. } => "tessellated_units",
             Self::Mesh { .. } => "tessellated_mesh",
+            Self::Approximation { .. } => "tessellated_approximation",
             Self::Cancelled { .. } => "tessellated_cancelled",
         }
     }
@@ -284,6 +313,10 @@ impl fmt::Display for TessellatedError {
                 }
             ),
             Self::Mesh { entity, cause } => write!(f, "#{entity}: {cause}"),
+            Self::Approximation { entity } => write!(
+                f,
+                "#{entity}: cannot bound the mesh within the requested distance"
+            ),
             Self::Cancelled { entity } => write!(f, "#{entity}: cancelled"),
         }
     }
@@ -481,6 +514,7 @@ fn unsupported(id: u64, e: &Instance) -> TessellatedError {
 pub(crate) struct Contexts<'a> {
     ex: &'a Exchange,
     assume: Option<Units>,
+    edges: bool,
     known: BTreeMap<Option<u64>, Context>,
 }
 
@@ -494,6 +528,7 @@ impl<'a> Contexts<'a> {
         Self {
             ex,
             assume: opts.assume_units,
+            edges: opts.tessellated_edges == MeshEdges::IncludeBoundaries,
             known: BTreeMap::new(),
         }
     }
@@ -553,6 +588,7 @@ impl scx_brep::Located for TessellatedError {
             | Self::Malformed { .. }
             | Self::TooMany { .. }
             | Self::Units { .. }
+            | Self::Approximation { .. }
             | Self::Cancelled { .. } => Vec::new(),
         }
     }

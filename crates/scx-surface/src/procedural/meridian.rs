@@ -406,6 +406,11 @@ impl Meridian {
         (e, k.cross(e), k)
     }
 
+    /// The knots [`Meridian::over`] reads the source between.
+    pub(crate) fn source_knots(&self) -> &[f64] {
+        self.source.knots()
+    }
+
     /// `M` at `w` in any [`Trig`] scalar, the source read on the piece `side` picks at a knot.
     pub(crate) fn point<T: Trig>(&self, w: T, side: Approach) -> Point3<T> {
         self.carried(Point3::from_array(self.source.point_over(w, side)))
@@ -418,7 +423,7 @@ impl Meridian {
     }
 
     /// The source's point `p` carried back into the half-plane.
-    fn carried<T: Trig>(&self, p: Point3<T>) -> Point3<T> {
+    pub(super) fn carried<T: Trig>(&self, p: Point3<T>) -> Point3<T> {
         let (e, f, k) = self.frame();
         let d = p - self.origin.map(T::lift);
         let (e, f, k) = (e.map(T::lift), f.map(T::lift), k.map(T::lift));

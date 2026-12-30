@@ -290,6 +290,7 @@ pub(super) fn on_neighbour(
         };
         let blend = blend.narrowing_as(&tracer.blend);
         let t = Tracer {
+            held: Arc::clone(&tracer.held),
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
             body,
@@ -317,6 +318,7 @@ pub(super) fn on_neighbour(
             },
             unrolled: tracer.unrolled,
             stops: tracer.stops,
+            cut: tracer.cut,
             swapped: tracer.swapped,
             // the swapped slot is the neighbour's surface
             ruled: {
@@ -336,7 +338,7 @@ pub(super) fn on_neighbour(
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,
-            to_crossing: [0.0; 2],
+            to_crossing: [super::Past::default(); 2],
             fold: None,
             rim: tracer.rim,
             on_meeting: tracer.on_meeting,
@@ -359,7 +361,7 @@ pub(super) fn on_neighbour(
                 march_run::<Whole>(
                     &t,
                     &reading,
-                    start.tm,
+                    (start.tm, reading.p),
                     first,
                     seeds,
                     [start.lims, [start.reach, start.along], start.caps],

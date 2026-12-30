@@ -71,6 +71,7 @@ owed_kinds! {
     ShapeSamples = 115, "shape_samples", "solidcore::nurbs::crv_nurb::Curve::get_type", pending;
     ChordArrangement = 125, "chord_arrangement", "solidcore::prism::profile::flat_pieces", pending;
     SurfaceShapeSamples = 116, "surface_shape_samples", "solidcore::nurbs::srf_nurb::Surface::surface_type", pending;
+    BendRolled = 131, "bend_rolled", "none", decision;
     SizeSamples = 132, "size_samples", "solidcore::nurbs::nurbs_srf::compute_surf_constants", pending;
     MeetingOverlapSampled = 133, "meeting_overlap_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", pending;
     NetSpanFloor = 134, "net_span_floor", "solidcore::blend::fillet_section::certificate::gn_certify_span_reusing", pending;
@@ -243,8 +244,14 @@ owed_kinds! {
     RimParting = 119, "rim_parting", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     OneTouchHeld = 234, "one_touch_held", "none", decision;
     MissedRun = 69, "missed_run", "none", pending;
+    CrossingUndecided = 78, "crossing_undecided", "none", pending;
     LegacyPole = 90, "legacy_pole", "solidcore::offset::construction::sheets::detect_pole", pending;
     ShellFacing = 111, "shell_facing", "none", pending;
     SharedCut = 123, "shared_cut", "none", pending;
     RidgeWingNet = 122, "ridge_wing_net", "none", pending;
+    WallBeside = 127, "wall_beside", "none", pending;
+    RuledStripClear = 120, "ruled_strip_clear", "crates/kernel/src/surface_ruled.rs::crossed_face_loops", pending;
+    RimsApart = 128, "rims_apart", "none", pending;
+    ChamferWall = 138, "chamfer_wall", "none", pending;
+    FeetOnRim = 149, "feet_on_rim", "none", decision;
 }

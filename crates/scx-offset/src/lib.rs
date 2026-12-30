@@ -27,6 +27,7 @@ mod breakthrough;
 mod by_shell;
 mod capped;
 mod caps;
+mod closed;
 mod closes;
 mod coincident;
 mod consumed;
@@ -73,6 +74,7 @@ mod rounded_seam;
 mod run_out;
 mod sampled;
 mod seams;
+mod shared_edge;
 mod sharpen;
 mod sheets;
 mod shell;
@@ -91,17 +93,18 @@ mod thick_section;
 mod thick_tip;
 mod thicken;
 mod thin;
+mod thread_bands;
 mod thread_separator;
 mod tip;
 pub mod under;
 mod unsplit;
 mod used_up;
 
-pub use draft::draft_faces;
+pub use draft::{draft_faces, draft_faces_with};
 pub use error::{
     BlendWhy, HoleWhy, JoinWhy, KindWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError,
-    OffsetSurfaceError, OffsetUnsupported, Part, SheetWhy, ShellWhy, TopologyCause, WallContact,
-    WallLimit,
+    OffsetSurfaceError, OffsetUnsupported, Part, SharedWhy, SheetWhy, ShellWhy, TopologyCause,
+    WallContact, WallLimit,
 };
 pub use faces::{FaceOffset, offset_surfaces};
 /// The offset gate's reading of a recorded contact (t2 1221zzQD), for the rig's recorded

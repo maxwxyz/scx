@@ -173,6 +173,7 @@ pub(super) fn window_cuts(x: &Round, at: Point3, reach: f64) -> [Cut; 2] {
         beside: None,
         end_wall: None,
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     };
@@ -637,6 +638,7 @@ mod tests {
             dir,
             feet,
             circle: None,
+            equal_chamfer: None,
             ends: ends.map(v),
             faces: [body.faces().next().unwrap().id(); 2],
             blend: None,

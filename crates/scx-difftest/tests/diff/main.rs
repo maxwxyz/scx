@@ -42,6 +42,7 @@ pub mod proofs;
 pub mod sampled;
 pub mod solvers;
 pub mod t_algo;
+pub mod t_asks;
 pub mod t_bern;
 pub mod t_blend_inputs;
 pub mod t_blend_replay;
@@ -123,6 +124,7 @@ pub mod t_tess_bodies;
 pub mod t_tol;
 pub mod t_transform;
 pub mod t_vector;
+pub mod wide_truths;
 
 /// The harness itself: a different function, a nondeterministic one and a change in shape
 /// must each fail; a rounding error of drift must pass; the fingerprint stays bit-exact (one NaN); a

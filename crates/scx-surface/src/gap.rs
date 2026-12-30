@@ -4181,9 +4181,21 @@ fn analytic_gap(
     // a Bernstein bound per span, no search (74 §109); on a plane, also for the projected
     // B-spline that shares the curve's knots (PF1512). Matched cubic splines on
     // a cylinder use a common Taylor parameter on each span.
-    let spans = chart::spans_in(curve, (lo, hi));
+    let stopped = |_| GapError::Undecided {
+        reached: Bracket {
+            lower: 0.0,
+            upper: f64::INFINITY,
+        },
+        why: Short::Stopped,
+    };
+    let spans = chart::spans_in(curve, (lo, hi), || stop.check()).map_err(stopped)?;
+    // The splines are compared and gathered once for the pass and the search after it.
+    let own = chart::OnOwnChart::of(surface, pcurve, curve, (lo, hi), || stop.check())
+        .map_err(stopped)?;
     if budget.remaining() >= spans
-        && let Some(g) = chart::self_gap(surface, pcurve, curve, (lo, hi), aim.reach())
+        && let Some(g) = own
+            .as_ref()
+            .and_then(|own| own.bound((lo, hi), aim.reach(), stop))
             .or_else(|| chart::plane_spline_gap(surface, pcurve, curve, (lo, hi)))
             .or_else(|| cubic::gap(surface, pcurve, curve, (lo, hi), aim.reach(), stop))
     {
@@ -4211,8 +4223,9 @@ fn analytic_gap(
     }
     // The same spans searched to the aim, where the pass's shapes apply (row PF3790): its
     // Bernstein bounds and the values at the pieces' ends, not the field's interval jets.
-    if let Some(found) = chart::self_gap_search(surface, pcurve, curve, (lo, hi), aim, budget, stop)
-    {
+    // One parameter has no Bézier piece to search.
+    if let Some(own) = own.filter(|_| lo < hi) {
+        let found = own.search((lo, hi), aim, budget, || stop.check());
         return found.map_err(|(reached, why)| GapError::Undecided { reached, why });
     }
     let field = PcurveField {
@@ -4996,6 +5009,24 @@ fn line_line_gap(
 /// tilt, and its nearest point of `b` is in its own direction from the axis. Two circles on one
 /// axis are so read to rounding, wherever they stand (PF10289).
 fn circle_distances(a: &Curve, b: &Curve) -> Option<Ivl> {
+    let [beyond, height, round] = circle_offsets(a, b)?;
+    let far = norm([beyond, height, Ivl::from(0.0)]) + round;
+    far.is_finite().then_some(far)
+}
+
+/// How much farther from `b`'s axis than `b` itself the points of the circle `a` stand, negative
+/// within it: the least and the most, in closed form, each a bound. `None` unless both are circles.
+/// Of two circles in one plane that is how far `a` reaches past `b` (row PF11386).
+#[must_use]
+pub fn circle_beyond(a: &Curve, b: &Curve) -> Option<(f64, f64)> {
+    let [beyond, _, round] = circle_offsets(a, b)?;
+    let past = beyond + round;
+    past.is_finite().then_some((past.lo, past.hi))
+}
+
+/// Of the points of the circle `a` against the circle `b`: how much farther from `b`'s axis they are
+/// than `b`, their height over its plane, and what `b`'s own frame may be out of round.
+fn circle_offsets(a: &Curve, b: &Curve) -> Option<[Ivl; 3]> {
     let (Curve::Circle(ca), Curve::Circle(cb)) = (a, b) else {
         return None;
     };
@@ -5021,11 +5052,12 @@ fn circle_distances(a: &Curve, b: &Curve) -> Option<Ivl> {
     let across = norm(sub3(d, n.map(|c| c * along)));
     let either = |r: Ivl| Ivl::new(-r.hi, r.hi);
     // a point of `a`: its distance from `b`'s axis and its height over `b`'s plane
-    let from_axis = ra * Ivl::new((one - off_a - tilt_a).lo, (one + off_a).hi) + either(across);
+    // (two circles beside each other: at least what the offset is more than `a`'s radius)
+    let own = ra * Ivl::new((one - off_a - tilt_a).lo, (one + off_a).hi);
+    let mut from_axis = own + either(across);
+    from_axis.lo = from_axis.lo.max((across - own).lo);
     let height = along + either(ra * tilt_a);
-    let gap = norm([from_axis - rb, height, Ivl::from(0.0)]);
-    let far = gap + either(rb * (off_b + tilt_b));
-    far.is_finite().then_some(far)
+    Some([from_axis - rb, height, either(rb * (off_b + tilt_b))])
 }
 
 /// The least distance any point of the circle `a` has from the circle `b`, proved: `None` unless

@@ -2,10 +2,11 @@
 //! The history record (research 86 FA3): a [`History`] as bytes or text through `scx-record`'s
 //! primitives, under the magic `SCXH` and format version 1.
 //!
-//! - **What is stored.** The ids the start body held, by kind, as tables by id; then each step:
+//! - **What is stored.** The start's live ids and next id per kind, as tables by id.
+//!   Deleted slots count towards the length even at the end. Then each step:
 //!   its [`Changes`] (every list as the operation returned it, ids only) and its [`Roles`] when
 //!   it has them. Ids are never positions: a face is the number it has in its body, as in the
-//!   body record, so a stored step can be read against any body whose ids are those.
+//!   body record. The caller pairs the records by document, body and revision.
 //! - **What is not.** The heirs of each step ([`Step::new`] finds them again), the history's
 //!   last body ([`History::push`] finds it again) and the bodies themselves. Nothing derived.
 //! - **Reading checks everything.** Every list the `Changes` documents as sorted must be, a
@@ -32,6 +33,7 @@ use scx_record::{
 
 use crate::alive::{Alive, KINDS};
 use crate::error::FateError;
+use crate::history::enter;
 use crate::{End, History, Part, Role, Roles, Step};
 
 /// Why a history record did not load.
@@ -113,8 +115,12 @@ impl History {
         Ok(w.finish())
     }
 
-    /// The history a binary record holds. A start table over `limits` is refused before
-    /// anything is allocated.
+    /// The history a binary record holds. A start table over `limits`, and an entity a step
+    /// makes whose id lies past them, are refused before anything is allocated for them.
+    ///
+    /// The record does not identify a body. Pair it with the right revision before
+    /// following a reference. [`History::check_head`] compares only live IDs, which
+    /// can match across unrelated bodies or when a move was left out.
     ///
     /// # Errors
     ///
@@ -127,7 +133,8 @@ impl History {
         Ok(h)
     }
 
-    /// The history a text record holds.
+    /// The history a text record holds. As with [`History::from_bytes`], the caller
+    /// must pair the records. [`History::check_head`] compares only live IDs.
     ///
     /// # Errors
     ///
@@ -157,11 +164,7 @@ impl History {
         let mut start = Alive::default();
         for kind in 0..KINDS {
             r.line();
-            let at = r.at();
             let table = r.slots(limits.slots, |_, _| Ok(()))?;
-            if table.last().is_some_and(Option::is_none) {
-                return Err(not_canonical(at, "start").into());
-            }
             start.fill(kind, &table);
         }
         r.line();
@@ -171,9 +174,12 @@ impl History {
             start,
             steps: Vec::new(),
         };
-        for _ in 0..n {
-            let step = take_step(r)?;
-            h.push(step).map_err(LoadError::Fit)?;
+        for at in 0..n {
+            let step = take_step(r, limits.slots)?;
+            // Entered in place, not by `push`, which copies the ids held for each step: a
+            // record that fails is dropped whole.
+            enter(&step, &mut h.head, at).map_err(LoadError::Fit)?;
+            h.steps.push(step);
         }
         Ok(h)
     }
@@ -405,11 +411,11 @@ fn put_changes<S: Sink>(w: &mut S, c: &Changes) -> Result<(), WriteError> {
     put_kind(w, &c.vertices)
 }
 
-fn take_changes<R: Source>(r: &mut R) -> Result<Changes, ReadError> {
+fn take_changes<R: Source>(r: &mut R, limit: u32) -> Result<Changes, ReadError> {
     let mut c = Changes::default();
-    c.faces = take_kind(r)?;
-    c.edges = take_kind(r)?;
-    c.vertices = take_kind(r)?;
+    c.faces = take_kind(r, limit)?;
+    c.edges = take_kind(r, limit)?;
+    c.vertices = take_kind(r, limit)?;
     Ok(c)
 }
 
@@ -445,7 +451,7 @@ fn put_kind<I: Raw, S: Sink>(w: &mut S, k: &EntityChanges<I>) -> Result<(), Writ
     })
 }
 
-fn take_kind<I: Raw, R: Source>(r: &mut R) -> Result<EntityChanges<I>, ReadError> {
+fn take_kind<I: Raw, R: Source>(r: &mut R, limit: u32) -> Result<EntityChanges<I>, ReadError> {
     r.line();
     let mut k = EntityChanges::default();
     let at = r.at();
@@ -460,7 +466,13 @@ fn take_kind<I: Raw, R: Source>(r: &mut R) -> Result<EntityChanges<I>, ReadError
     check(at, "replaced", ascending(&k.replaced, |&(id, _)| id, true))?;
     let at = r.at();
     k.created = r.list(|r| {
-        let id = take_id(r)?;
+        let at = r.at();
+        let id: I = take_id(r)?;
+        // An id is a place in its kind's table, as a slot of the start's is.
+        if id.number() >= limit {
+            let count = id.number().saturating_add(1);
+            return Err(ReadError::new(at, ReadCause::TooMany { count, limit }));
+        }
         let origins = take_origin_list(r, true)?;
         Ok((id, Origins::new(origins)))
     })?;
@@ -493,7 +505,8 @@ fn take_kind<I: Raw, R: Source>(r: &mut R) -> Result<EntityChanges<I>, ReadError
     check(
         at,
         "coincident",
-        ascending(&k.coincident, |c| (c.operand, c.entity), true),
+        // An operand's entity can lie on several of the body's: one long edge on two.
+        ascending(&k.coincident, |c| (c.operand, c.entity, c.onto), true),
     )?;
     let at = r.at();
     k.removed = take_ids(r)?;
@@ -598,9 +611,10 @@ fn put_step<S: Sink>(w: &mut S, step: &Step) -> Result<(), WriteError> {
     Ok(())
 }
 
-fn take_step<R: Source>(r: &mut R) -> Result<Step, ReadError> {
+/// A step, whose new entities' ids lie below `limit`.
+fn take_step<R: Source>(r: &mut R, limit: u32) -> Result<Step, ReadError> {
     r.line();
-    let step = Step::new(take_changes(r)?);
+    let step = Step::new(take_changes(r, limit)?);
     r.line();
     if !r.bool()? {
         return Ok(step);

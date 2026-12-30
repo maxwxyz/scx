@@ -768,7 +768,12 @@ fn gap(d: Ivl, off: Ivl) -> Option<Ivl> {
 
 /// How far the squared distance of the cylinder's axis `z` from the sphere's centre stands past
 /// `(R - r)^2`, times `|z|^2`, and `|z|^2`, both exactly on the input doubles.
-fn off_the_class(s: &Revolution, big: f64, c: &Revolution, r: f64) -> (Expansion, Expansion) {
+pub(super) fn off_the_class(
+    s: &Revolution,
+    big: f64,
+    c: &Revolution,
+    r: f64,
+) -> (Expansion, Expansion) {
     let (centre, o, z) = (s.axes.o, c.axes.o, c.axes.z);
     // |w|^2 |z|^2 - (w . z)^2 less (R - r)^2 |z|^2, with w = centre - o.
     let w = [
@@ -1014,20 +1019,46 @@ fn crossing_cylinders(
     tol: f64,
 ) -> Option<Closed<Intersection>> {
     let axes = [(a.axes.o, a.axes.z), (b.axes.o, b.axes.z)];
-    let (triple, stands) = if let Some(t) = tee(axes, big, r) {
-        (t, Stands::Exact)
-    } else if let Some((t, near)) = near_tee(axes, big, r, tol) {
-        (t, Stands::Within(near))
-    } else {
-        // perf: a pair not asked about as rounded ends here, as it did.
-        if !clip.rounded() {
-            return None;
-        }
-        let (t, gap) = stored_tee(axes, [big, r])?;
-        (t, Stands::Touching(gap))
-    };
+    let (triple, stands) = tee_of(axes, [big, r], tol, clip.rounded())?;
     let (trig, p) = crossing_form(axes, big, r, &triple);
     Some(stands.answer(&trig, p, clip, tol))
+}
+
+/// The side and the reading of a tee ([`crossing_cylinders`]); `rounded` where walls a rounding off their
+/// touch are asked for as touching.
+fn tee_of(
+    axes: [(Point3, Vec3); 2],
+    [big, r]: [f64; 2],
+    tol: f64,
+    rounded: bool,
+) -> Option<(Expansion, Stands)> {
+    if let Some(t) = tee(axes, big, r) {
+        return Some((t, Stands::Exact));
+    }
+    if let Some((t, near)) = near_tee(axes, big, r, tol) {
+        return Some((t, Stands::Within(near)));
+    }
+    // perf: a pair not asked about as rounded ends here, as it did.
+    if !rounded {
+        return None;
+    }
+    let (t, gap) = stored_tee(axes, [big, r])?;
+    Some((t, Stands::Touching(gap)))
+}
+
+/// Whether [`nodal`] takes the two cylinders as a tee: their section is two lobes that cross in one node, where
+/// the smaller touches the larger from inside. `rounded` as [`tee_of`]'s.
+pub(super) fn is_tee([ra, rb]: [&Revolution; 2], tol: f64, rounded: bool) -> bool {
+    let (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) = (ra.form, rb.form) else {
+        return false;
+    };
+    let axis = |x: &Revolution| (x.axes.o, x.axes.z);
+    let (axes, r) = if r1 > r2 {
+        ([axis(ra), axis(rb)], [r1, r2])
+    } else {
+        ([axis(rb), axis(ra)], [r2, r1])
+    };
+    tee_of(axes, r, tol, rounded).is_some()
 }
 
 /// The lobes' form and the node of the tee of radii `big` and `r` on `axes`, `triple` the sign of

@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use scx_base::hash::Rng;
 use scx_brep::{Brep, Document, UseGeom};
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
@@ -23,7 +24,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
-use scx_num::hash::Rng;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -1495,6 +1495,50 @@ fn led_face(blend: &Blend) -> Surface {
     .unwrap();
     let face = BlendSurface::placed(net, &Affine::IDENTITY, [false, false]).unwrap();
     Surface::Procedural(Arc::new(Procedural::new(face).unwrap()))
+}
+
+/// A face lies inside others in a record as deep as its readers go and no deeper: rounds each on
+/// the one before round-trip in both encodings with the plane under them the thirty-second
+/// surface, and one more is refused by both writers (`WriteCause::TooDeep`), not written into a
+/// record whose readers refuse it (`ReadCause::TooDeep`). A refusal leaves nothing behind that
+/// counts: a face beside others, not inside them, is the first again.
+#[test]
+fn faces_on_faces_past_the_cap_are_not_written() {
+    let on = |face: Surface| {
+        let plain = held(None);
+        let [a, b] = plain.supports().clone();
+        let a = Support::new(Arc::new(face), a.side(), a.rail().clone());
+        Blend::new(
+            [a, b],
+            plain.spine().clone(),
+            plain.size().clone(),
+            plain.section(),
+        )
+        .unwrap()
+    };
+    let mut face = led_face(&held(None));
+    for _ in 1..31 {
+        face = led_face(&on(face));
+    }
+    let (b, t) = (bin(&face), txt(&face));
+    for back in [
+        from_bin::<Surface>(&b).unwrap(),
+        from_txt::<Surface>(&t).unwrap(),
+    ] {
+        assert!(back == face);
+        assert!(bin(&back) == b && txt(&back) == t);
+    }
+    let past = led_face(&on(face.clone()));
+    let refused = |e: WriteError| {
+        assert_eq!(e.cause, WriteCause::TooDeep { limit: 32 });
+        assert_eq!(e.cause.name(), "too_deep");
+    };
+    let (mut w, mut tw) = (Writer::new(), TextWriter::new());
+    refused(past.put(&mut w).unwrap_err());
+    refused(past.put(&mut tw).unwrap_err());
+    // as deep as before: the writers count from none again
+    face.put(&mut w).unwrap();
+    face.put(&mut tw).unwrap();
 }
 
 /// Row `PF6768`: who wrote the record holds for a definition inside another. A chamfer held on
@@ -3446,4 +3490,28 @@ fn a_blend_net_of_an_older_format_owes_its_pole() {
         let o = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
         assert_eq!((o.rests_on(), o.offset_rests_on()), (owed, owed), "{what}");
     }
+}
+
+/// Row `PF10686`: faces and a body main 262a8142d7 wrote before a small round between a plane
+/// and a cylinder was bounded by its contact normals. Two rounds whose ball nearly fills the
+/// post (9.9 in 10), which the normals alone bound wider than main did and refused; a round
+/// with its spans merged; and a plate with two tapered bosses and the round of 14 between
+/// them, merged too. Each is read, its merged spans the ones that were saved, and written
+/// back to the character.
+#[test]
+fn rounds_written_before_the_contact_normals_read_back_the_same() {
+    for text in [
+        include_str!("data/face_v37_post_nearly_filled.txt"),
+        include_str!("data/face_v37_post_nearly_filled_lid_first.txt"),
+        include_str!("data/face_v37_post_coarse.txt"),
+    ] {
+        let face = Surface::take(&mut TextReader::new(text)).unwrap();
+        assert!(txt(&face) == text, "another face");
+    }
+    let text = include_str!("data/body_v37_between_cones.txt");
+    let body = scx_record::read_text(text, &Document::default(), Limits::default()).unwrap();
+    assert!(
+        scx_record::write_text(&body).unwrap() == text,
+        "another body"
+    );
 }

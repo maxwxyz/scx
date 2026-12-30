@@ -16,6 +16,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
+use super::leave_out;
 use crate::*;
 
 mod chains;
@@ -500,6 +501,127 @@ fn a_face_goes_where_its_merged_pieces_went() {
     assert!(c.faces.kept(f).is_empty());
 }
 
+/// An operand's face goes to every new face made of it, alone or with another operand's, then to
+/// each face of the body that took in a piece of it. Not to the face it was only found lying on,
+/// and not by its number alone: another operand's face, the body's own and an edge of that number
+/// are not it.
+#[test]
+fn an_operands_face_goes_where_its_pieces_went() {
+    let (s, _) = edit_of(3);
+    let own = [s.faces[0], s.faces[1], s.faces[2]];
+    let [body, tool, other] = [0, 1, 2].map(Operand::from_raw);
+    let face = |n: u32| FaceId::from_raw(n);
+    let of = |operand, n| Origin::Operand(operand, Entity::Face(face(n)));
+    let mut d = s.draft;
+    let mut made = |from: &[Origin]| {
+        let record = FaceRecord::new(plane(0.0), [s.shell, s.shell], Vec::new());
+        let f = d.add_face(record).unwrap();
+        for &o in from {
+            d.derive(f, o).unwrap();
+        }
+        f
+    };
+    let whole = made(&[of(tool, 10)]);
+    let shared = made(&[of(tool, 11), of(other, 11)]);
+    // 12 in three pieces and 13 in two: the last of 12 and both of 13 go into the body's faces
+    let pieces = [(); 2].map(|()| made(&[of(tool, 12)]));
+    let gone = [12, 13, 13].map(|n| made(&[of(tool, n)]));
+    let named = made(&[of(body, 10)]);
+    let cut = made(&[Origin::Face(own[0])]);
+    // made of the tool's edge 15, so not of its face 15
+    made(&[Origin::Operand(tool, Entity::Edge(EdgeId::from_raw(15)))]);
+    for (piece, into) in gone.into_iter().zip([own[0], own[2], own[1]]) {
+        d.merge_face(piece, into).unwrap();
+    }
+    d.coincident(tool, face(14), own[0]).unwrap();
+    let (_, c) = done(d);
+    let went = |operand, f: FaceId| c.faces.from_operand(operand, f).collect::<Vec<_>>();
+    assert_eq!(went(tool, face(10)), [whole]);
+    assert_eq!(went(tool, face(11)), [shared]);
+    assert_eq!(went(other, face(11)), [shared]);
+    assert_eq!(went(tool, face(12)), [pieces[0], pieces[1], own[0]]);
+    assert_eq!(went(tool, face(13)), [own[1], own[2]]);
+    assert_eq!(c.faces.coincident.len(), 1);
+    for (operand, f) in [(tool, 14), (tool, 15), (other, 10), (other, 12)] {
+        assert_eq!(went(operand, face(f)), [], "face {f} of {operand:?}");
+    }
+    // the operand numbered 0 is one like the others; the body's own ids are for `kept`
+    assert_eq!(went(body, face(10)), [named]);
+    assert_eq!(went(body, own[0]), []);
+    assert_eq!(c.faces.kept(own[0]), [own[0], cut]);
+    // each kind goes by its own list
+    let mut edges = c.edges.from_operand(tool, EdgeId::from_raw(10));
+    assert_eq!(edges.next(), None);
+}
+
+/// A new face that took in a piece of the operand's face it is a piece of itself is one answer, not
+/// a new entity and a survivor: what a new face takes in joins its own origins, in one edit and in
+/// two joined. So with pieces that reach one face by several ways, and with a face of the body that
+/// took one in and then went into a new face.
+#[test]
+fn a_face_that_took_in_its_own_operand_s_piece_is_one_answer() {
+    fn made(d: &mut Draft, shell: ShellId, n: u32) -> FaceId {
+        let record = FaceRecord::new(plane(0.0), [shell, shell], Vec::new());
+        let f = d.add_face(record).unwrap();
+        let of = Entity::Face(FaceId::from_raw(n));
+        d.derive(f, Origin::Operand(Operand::from_raw(1), of))
+            .unwrap();
+        f
+    }
+    fn went(c: &Changes, n: u32) -> Vec<FaceId> {
+        let answers = c
+            .faces
+            .from_operand(Operand::from_raw(1), FaceId::from_raw(n));
+        answers.collect()
+    }
+    let (s, _) = edit_of(3);
+    let (own, shell, mut d) = (s.faces, s.shell, s.draft);
+    // 10 in two pieces, one into the other, which takes in 11 too
+    let new = made(&mut d, shell, 10);
+    for n in [10, 11] {
+        let piece = made(&mut d, shell, n);
+        d.merge_face(piece, new).unwrap();
+    }
+    // 12 in two pieces into one face of the body, one of them by way of a new face of 13
+    let way = made(&mut d, shell, 13);
+    for into in [way, own[0]] {
+        let piece = made(&mut d, shell, 12);
+        d.merge_face(piece, into).unwrap();
+    }
+    d.merge_face(way, own[0]).unwrap();
+    // 14 into the new face, and into a face of the body that then goes there as well
+    for into in [new, own[1]] {
+        let piece = made(&mut d, shell, 14);
+        d.merge_face(piece, into).unwrap();
+    }
+    d.merge_face(own[1], new).unwrap();
+    let (body, first) = done(d);
+    for n in [10, 11, 14] {
+        assert_eq!(went(&first, n), [new], "face {n}");
+    }
+    for n in [12, 13] {
+        assert_eq!(went(&first, n), [own[0]], "face {n}");
+    }
+
+    // The next edit started with `new`, so there it is a survivor. Joined, it is a new face again.
+    let mut d = body.edit();
+    let second = made(&mut d, shell, 10);
+    for (n, into) in [(10, new), (12, own[0]), (15, new)] {
+        let piece = made(&mut d, shell, n);
+        d.merge_face(piece, into).unwrap();
+    }
+    let (after, next) = done(d);
+    assert_eq!(went(&next, 10), [second, new]);
+    let both = first.then(next, &after, |k| k);
+    assert_eq!(went(&both, 10), [new, second]);
+    for n in [11, 14, 15] {
+        assert_eq!(went(&both, n), [new], "face {n}");
+    }
+    for n in [12, 13] {
+        assert_eq!(went(&both, n), [own[0]], "face {n}");
+    }
+}
+
 #[test]
 fn derive_refuses_what_it_cannot_name() {
     let (mut s, _) = edit_of(1);
@@ -893,5 +1015,305 @@ fn the_index_of_the_changes_says_what_kept_does() {
     assert_eq!(used, 3 + 4 + 4 + 4);
     for limit in 0..used {
         assert_eq!(read(limit).0.err(), Some(limit + 1));
+    }
+}
+
+/// [`Changes::map_operand_origins`] rewrites `created` and `merged.taken` across faces, edges
+/// and vertices, enforces canonical `Origins` and `Merge::taken` invariants, drops empty merges,
+/// clears `coincident`, and leaves `replaced`, `removed` and `split` untouched.
+#[test]
+fn map_operand_origins_rewrites_created_and_merged_taken_canonically() {
+    let f0 = FaceId::from_raw(0);
+    let f1 = FaceId::from_raw(1);
+    let f2 = FaceId::from_raw(2);
+    let f3 = FaceId::from_raw(3);
+    let f4 = FaceId::from_raw(4);
+    let e0 = EdgeId::from_raw(0);
+    let e1 = EdgeId::from_raw(1);
+    let e2 = EdgeId::from_raw(2);
+    let v0 = VertexId::from_raw(0);
+    let v1 = VertexId::from_raw(1);
+    let op1 = Operand::from_raw(1);
+    let op2 = Operand::from_raw(2);
+
+    let mut changes = Changes {
+        faces: EntityChanges {
+            replaced: vec![(f0, Touch::Boundary)],
+            created: vec![
+                // Operand 1 maps to multiple unsorted origins + Free; Operand 2 maps to empty.
+                (
+                    f3,
+                    Origins::new(vec![
+                        Origin::Operand(op1, Entity::Face(f2)),
+                        Origin::Face(f1),
+                    ]),
+                ),
+                (
+                    f4,
+                    Origins::new(vec![Origin::Operand(op2, Entity::Face(f0))]),
+                ),
+            ],
+            merged: vec![
+                // Survivor absorbs f1 and took an operand origin that expands to survivor,
+                // absorbed, Free, duplicate, and a new real origin f2.
+                Merge {
+                    survivor: f0,
+                    absorbed: vec![f1],
+                    taken: vec![Origin::Operand(op1, Entity::Face(f0))],
+                },
+                // Survivor with no absorbed faces whose only taken origin becomes Free -> dropped.
+                Merge {
+                    survivor: f2,
+                    absorbed: Vec::new(),
+                    taken: vec![Origin::Operand(op2, Entity::Face(f0))],
+                },
+                // Survivor with absorbed face whose taken origin becomes Free -> merge stays with empty taken.
+                Merge {
+                    survivor: f3,
+                    absorbed: vec![f4],
+                    taken: vec![Origin::Operand(op2, Entity::Face(f1))],
+                },
+            ],
+            coincident: vec![Coincidence {
+                operand: op1,
+                entity: f0,
+                onto: f1,
+            }],
+            removed: vec![f4],
+            split: vec![Split {
+                from: f0,
+                pieces: vec![f0, f3],
+            }],
+        },
+        edges: EntityChanges {
+            created: vec![(
+                e2,
+                Origins::new(vec![Origin::Operand(op1, Entity::Edge(e0))]),
+            )],
+            merged: vec![Merge {
+                survivor: e0,
+                absorbed: Vec::new(),
+                taken: vec![Origin::Operand(op1, Entity::Edge(e1))],
+            }],
+            coincident: vec![Coincidence {
+                operand: op1,
+                entity: e0,
+                onto: e1,
+            }],
+            ..EntityChanges::default()
+        },
+        vertices: EntityChanges {
+            merged: vec![Merge {
+                survivor: v0,
+                absorbed: Vec::new(),
+                taken: vec![Origin::Operand(op1, Entity::Vertex(v1))],
+            }],
+            coincident: vec![Coincidence {
+                operand: op1,
+                entity: v0,
+                onto: v1,
+            }],
+            ..EntityChanges::default()
+        },
+    };
+
+    changes.map_operand_origins(|op, entity| match (op, entity) {
+        (o, Entity::Face(f)) if o == op1 && f == f2 => {
+            vec![
+                Origin::Free,
+                Origin::Face(f2),
+                Origin::Face(f0),
+                Origin::Face(f2),
+            ]
+        }
+        (o, Entity::Face(f)) if o == op1 && f == f0 => {
+            vec![
+                Origin::Face(f2),
+                Origin::Face(f0), // survivor: stripped from taken
+                Origin::Face(f1), // absorbed: stripped from taken
+                Origin::Free,     // Free: stripped from taken
+                Origin::Face(f2), // duplicate: deduplicated
+            ]
+        }
+        (o, Entity::Edge(e)) if o == op1 => vec![Origin::Offset(Entity::Edge(e))],
+        (o, Entity::Vertex(v)) if o == op1 => vec![Origin::Vertex(v)],
+        _ => Vec::new(),
+    });
+
+    // Created origins sorted, deduplicated, Free dropped beside real origins, empty -> [Free].
+    assert_eq!(
+        changes.faces.origins(f3).unwrap().as_slice(),
+        [Origin::Face(f0), Origin::Face(f1), Origin::Face(f2)]
+    );
+    assert_eq!(
+        changes.faces.origins(f4).unwrap().as_slice(),
+        [Origin::Free]
+    );
+    assert_eq!(
+        changes.edges.origins(e2).unwrap().as_slice(),
+        [Origin::Offset(Entity::Edge(e0))]
+    );
+
+    // Merged taken rewritten across all three kinds; empty absorbed+taken merge dropped.
+    assert_eq!(
+        changes.faces.merged,
+        vec![
+            Merge {
+                survivor: f0,
+                absorbed: vec![f1],
+                taken: vec![Origin::Face(f2)],
+            },
+            Merge {
+                survivor: f3,
+                absorbed: vec![f4],
+                taken: Vec::new(),
+            },
+        ]
+    );
+    assert_eq!(
+        changes.edges.merged,
+        vec![Merge {
+            survivor: e0,
+            absorbed: Vec::new(),
+            taken: vec![Origin::Offset(Entity::Edge(e1))],
+        }]
+    );
+    assert_eq!(
+        changes.vertices.merged,
+        vec![Merge {
+            survivor: v0,
+            absorbed: Vec::new(),
+            taken: vec![Origin::Vertex(v1)],
+        }]
+    );
+
+    // Coincidences cleared; replaced, removed, and split preserved.
+    assert!(changes.faces.coincident.is_empty());
+    assert!(changes.edges.coincident.is_empty());
+    assert!(changes.vertices.coincident.is_empty());
+    assert_eq!(changes.faces.replaced, vec![(f0, Touch::Boundary)]);
+    assert_eq!(changes.faces.removed, vec![f4]);
+    assert_eq!(
+        changes.faces.split,
+        vec![Split {
+            from: f0,
+            pieces: vec![f0, f3],
+        }]
+    );
+
+    // `kept` now resolves the remapped `taken` face `f2` to survivor `f0` and created `f3`.
+    assert_eq!(changes.faces.kept(f2), vec![f2, f3, f0]);
+}
+
+/// [`Changes::map_origins`] transforms non-operand origins as well as operand origins.
+#[test]
+fn map_origins_transforms_all_origin_kinds() {
+    let f0 = FaceId::from_raw(0);
+    let f1 = FaceId::from_raw(1);
+    let f2 = FaceId::from_raw(2);
+    let mut changes = Changes {
+        faces: EntityChanges {
+            created: vec![(f2, Origins::new(vec![Origin::Face(f0)]))],
+            merged: vec![Merge {
+                survivor: f1,
+                absorbed: Vec::new(),
+                taken: vec![Origin::Face(f0)],
+            }],
+            ..EntityChanges::default()
+        },
+        ..Changes::default()
+    };
+
+    changes.map_origins(|o| match o {
+        Origin::Face(f) if f == f0 => vec![Origin::Offset(Entity::Face(f0))],
+        other => vec![other],
+    });
+
+    assert_eq!(
+        changes.faces.origins(f2).unwrap().as_slice(),
+        [Origin::Offset(Entity::Face(f0))]
+    );
+    assert_eq!(
+        changes.faces.merged,
+        vec![Merge {
+            survivor: f1,
+            absorbed: Vec::new(),
+            taken: vec![Origin::Offset(Entity::Face(f0))],
+        }]
+    );
+}
+
+/// What a survivor took in is held against what it absorbed in one pass: 10,000 absorbed faces and
+/// 10,000 edges taken, the last absorbed face taken too, and the offset of an absorbed face, which
+/// is not that face.
+#[test]
+fn mapped_origins_leave_out_what_was_absorbed() {
+    let absorbed: Vec<FaceId> = (1..=10_000).map(FaceId::from_raw).collect();
+    let last = Origin::Face(FaceId::from_raw(10_000));
+    let offset = Origin::Offset(Entity::Face(FaceId::from_raw(10_000)));
+    let edges: Vec<Origin> = (0..10_000)
+        .map(|k| Origin::Edge(EdgeId::from_raw(k)))
+        .collect();
+    let mut faces = EntityChanges {
+        merged: vec![Merge {
+            survivor: FaceId::from_raw(0),
+            absorbed: absorbed.clone(),
+            taken: edges.iter().copied().chain([offset]).collect(),
+        }],
+        ..EntityChanges::default()
+    };
+    // the first edge stands for the last face too
+    faces.map_origins(|o| {
+        if o == edges[0] {
+            vec![last, o]
+        } else {
+            vec![o]
+        }
+    });
+    let mut want: Vec<Origin> = edges.iter().copied().chain([offset]).collect();
+    want.sort_unstable();
+    assert_eq!(faces.merged[0].taken, want);
+    assert_eq!(faces.merged[0].absorbed, absorbed);
+}
+
+/// [`leave_out`] compares at most as often as the two lists are long together.
+#[test]
+fn leaving_out_is_one_pass() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    struct Counted<'a>(u32, &'a AtomicUsize);
+    impl PartialEq for Counted<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other).is_eq()
+        }
+    }
+    impl Eq for Counted<'_> {}
+    impl Ord for Counted<'_> {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.1.fetch_add(1, Relaxed);
+            self.0.cmp(&other.0)
+        }
+    }
+    impl PartialOrd for Counted<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    let n = 10_000;
+    // all below, all above, one of two at each place, and only the last one met
+    for (from, step) in [(0, 1), (2 * n, 1), (0, 2), (n - 1, 1)] {
+        let count = AtomicUsize::new(0);
+        let mut list: Vec<_> = (n..2 * n).map(|k| Counted(k, &count)).collect();
+        let out: Vec<u32> = (0..n).map(|k| from + k * step).collect();
+        leave_out(&mut list, out.iter().map(|&k| Counted(k, &count)));
+        assert!(
+            count.load(Relaxed) <= 20_000,
+            "{from} {step}: {}",
+            count.load(Relaxed)
+        );
+        let left: Vec<u32> = list.iter().map(|c| c.0).collect();
+        let want: Vec<u32> = (n..2 * n)
+            .filter(|k| out.binary_search(k).is_err())
+            .collect();
+        assert_eq!(left, want, "{from} {step}");
     }
 }

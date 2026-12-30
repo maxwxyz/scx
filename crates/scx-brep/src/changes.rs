@@ -368,6 +368,19 @@ impl<I: Tracked> EntityChanges<I> {
         out
     }
 
+    /// Every entity of the result that `id`, an entity of the operand `operand`, went to, each once:
+    /// each new entity that names it as an origin, then each survivor that took in a piece of it
+    /// ([`Merge::taken`]), both in the order of their ids. Empty when the edit left nothing of it,
+    /// and when it was only found lying on an entity of the body ([`Coincidence`]). The entities of
+    /// the body the edit was given are named by their own ids: ask [`EntityChanges::kept`] for those.
+    pub fn from_operand(&self, operand: Operand, id: I) -> impl Iterator<Item = I> + '_ {
+        let origin = Origin::Operand(operand, id.into());
+        let created = self.created.iter();
+        let made = created.filter_map(move |(c, os)| os.contains(origin).then_some(*c));
+        let merged = self.merged.iter();
+        made.chain(merged.filter_map(move |m| m.taken.contains(&origin).then_some(m.survivor)))
+    }
+
     /// [`EntityChanges::kept`] for many entities: the records read once, where `kept` searches them
     /// all for each. `charge` is asked for a unit before each entry is read, so that the caller's
     /// budget and stop end it between any two.
@@ -430,6 +443,45 @@ impl<I: Tracked> EntityChanges<I> {
         let at = self.split.binary_search_by(|s| s.from.cmp(&from)).ok()?;
         self.split.get(at)
     }
+
+    /// Replace every origin in `created` and `merged` ([`Merge::taken`]) with what `map`
+    /// returns, maintaining canonical ordering and [`Merge::taken`] invariants, and clear
+    /// `coincident`. `replaced`, `removed` and `split` are left unchanged.
+    pub fn map_origins(&mut self, mut map: impl FnMut(Origin) -> Vec<Origin>) {
+        for (_, origins) in &mut self.created {
+            let mapped = origins.iter().copied().flat_map(&mut map).collect();
+            *origins = Origins::normal(mapped);
+        }
+        self.merged.retain_mut(|m| {
+            let mut taken: Vec<Origin> = m
+                .taken
+                .iter()
+                .copied()
+                .flat_map(&mut map)
+                .filter(|&o| o != Origin::Free && o != m.survivor.origin())
+                .collect();
+            taken.sort_unstable();
+            taken.dedup();
+            leave_out(&mut taken, m.absorbed.iter().map(|a| a.origin()));
+            m.taken = taken;
+            !m.absorbed.is_empty() || !m.taken.is_empty()
+        });
+        self.coincident.clear();
+    }
+}
+
+/// Take the values of `out` from `list`, both ascending: one pass over the two.
+fn leave_out<T: Ord>(list: &mut Vec<T>, out: impl IntoIterator<Item = T>) {
+    let mut out = out.into_iter().peekable();
+    list.retain(|x| {
+        loop {
+            match out.peek().map(|o| o.cmp(x)) {
+                Some(Ordering::Less) => out.next(),
+                Some(Ordering::Equal) => return false,
+                Some(Ordering::Greater) | None => return true,
+            };
+        }
+    });
 }
 
 /// Where the entities of one kind went in an edit ([`EntityChanges::kept_index`]).
@@ -485,6 +537,24 @@ impl Changes {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.faces.is_empty() && self.edges.is_empty() && self.vertices.is_empty()
+    }
+
+    /// Replace every origin in `created` and `merged` ([`Merge::taken`]) across faces, edges
+    /// and vertices with what `map` returns, and clear `coincident`.
+    pub fn map_origins(&mut self, mut map: impl FnMut(Origin) -> Vec<Origin>) {
+        self.faces.map_origins(&mut map);
+        self.edges.map_origins(&mut map);
+        self.vertices.map_origins(&mut map);
+    }
+
+    /// Replace every [`Origin::Operand`] in `created` and `merged` ([`Merge::taken`]) across
+    /// faces, edges and vertices with what `map` says that operand entity stands for in the
+    /// edited body, and clear `coincident`. An empty return means the entity is new (`Free`).
+    pub fn map_operand_origins(&mut self, mut map: impl FnMut(Operand, Entity) -> Vec<Origin>) {
+        self.map_origins(|origin| match origin {
+            Origin::Operand(op, entity) => map(op, entity),
+            other => vec![other],
+        });
     }
 }
 

@@ -82,8 +82,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::seam::seam_frame;
 use scx_brep::{
-    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, GeometryCause,
-    PcurveWriteError, VertexId,
+    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, FirstUses,
+    GeometryCause, PcurveWriteError, VertexId,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
@@ -170,6 +170,7 @@ mod joints;
 mod kept;
 mod moved_corner;
 mod nodes;
+mod odd_corner;
 mod one_visit;
 mod oval;
 mod past_tangent;
@@ -180,16 +181,19 @@ mod returned;
 mod runs_on;
 mod saddle_end;
 mod seam_end;
+mod shared_corner;
 mod socket_corner;
 mod split;
 mod step;
 mod touch;
 mod turned;
+mod turned_arc;
 #[cfg(test)]
 mod turned_over_tests;
 use ends_short::OnRun;
 use joints::{Joints, joined, turn, whole};
 pub(crate) use moved_corner::Moves;
+use shared_corner::{Choice, CornerEdge};
 
 use crate::feet::Feet;
 use crate::loops::{
@@ -440,7 +444,9 @@ pub enum ReplaceUnsupported {
 /// # Errors
 ///
 /// [`ReplaceRefusal::Repeated`] for a face asked with two surfaces.
-fn once_each(with: &[(FaceId, Surface)]) -> Result<Option<Vec<(FaceId, Surface)>>, LocalError> {
+pub(crate) fn once_each(
+    with: &[(FaceId, Surface)],
+) -> Result<Option<Vec<(FaceId, Surface)>>, LocalError> {
     let mut first: BTreeMap<FaceId, &Surface> = BTreeMap::new();
     let mut repeats = false;
     for (f, s) in with {
@@ -850,6 +856,7 @@ fn translated_seam(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Carry> {
     Some(Carry {
         map: Affine::translation(delta),
         faces: BTreeSet::from([*id]),
+        still: BTreeSet::new(),
         // no net
         promotes: false,
     })
@@ -885,6 +892,7 @@ fn lone_sheet_carry(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Carry> {
     Some(Carry {
         map: Affine::translation(z * t),
         faces: BTreeSet::from([*g]),
+        still: BTreeSet::new(),
         // no face beside it to continue it for
         promotes: false,
     })
@@ -1078,6 +1086,10 @@ pub(crate) struct Carry {
     pub(crate) map: Affine,
     /// The faces it moves.
     pub(crate) faces: BTreeSet<FaceId>,
+    /// Faces beside those whose surfaces it leaves in place, none of them replaced: an edge between
+    /// one and a face it moves is carried too, so a round slides along its other wall with no
+    /// tangent meet (row PF11620). An edge or a vertex among these alone stays as it is.
+    pub(crate) still: BTreeSet<FaceId>,
     /// Whether a net among them may be read as another surface to be continued as that
     /// ([`Cx::promotes`]).
     pub(crate) promotes: bool,
@@ -1143,7 +1155,13 @@ pub(crate) fn replace_open(
     // (PF3101, [`crate::crevice`]), decided from the geometry; the opening is kept.
     // perf: one look at each replaced cylinder face's line edges; an opened crevice is one
     // draft more.
-    let opened = crate::crevice::reopen(body, with, &replaced, cx);
+    let mut budget = cx.budget();
+    let opened = crate::crevice::reopen(body, with, &replaced, cx, &mut budget);
+    if opened.is_err() {
+        let spent = budget.used().min(budget.limit());
+        cx.scratch.note_unreported(spent);
+    }
+    let opened = opened?;
     let body = opened.as_ref().map_or(body, |(b, _)| b);
     let (done, touched) = replace_placed(body, with, &replaced, &mut known, cx)?;
     let Some((_, first)) = opened else {
@@ -1608,6 +1626,7 @@ fn replace_once(
         owed: Vec::new(),
         traced: Vec::new(),
         feet: Feet::default(),
+        first: FirstUses::default(),
         sampled: Some(Sampled::under(cx.settings.proofs)),
         fits: std::mem::take(&mut known.fits),
         definitions: std::mem::take(&mut known.definitions),
@@ -1694,9 +1713,7 @@ fn replace_once(
         );
     }
     let wide = std::mem::take(&mut work.wide);
-    for owed in std::mem::take(&mut work.owed) {
-        cx.scratch.owe(owed, None);
-    }
+    let owes = std::mem::take(&mut work.owed);
     let mut draft = body.edit();
     work.note_traces(&mut draft);
     for (face, surface) in new.iter().chain(&wide) {
@@ -1813,7 +1830,11 @@ fn replace_once(
     // run proved off its walls afresh (PF3009; a union's closed crevice's mouth line moved
     // with both its faces, PF2995).
     // perf: one certified curve-surface gap per face of each such edge (a touch's line).
-    let carried = known.carry.as_ref().map(|c| &c.faces);
+    let carried: Option<BTreeSet<FaceId>> = known
+        .carry
+        .as_ref()
+        .map(|c| c.faces.union(&c.still).copied().collect());
+    let carried = carried.as_ref();
     // The kept edges with no record before that are recorded now (PF3021): their faces'
     // pcurves are fitted, as a recorded edge's are.
     let mut fresh = BTreeSet::new();
@@ -1993,8 +2014,21 @@ fn replace_once(
         let ridge = ridge.flat_map(|s| &s.ridge).any(|(g, _, _)| g == f);
         let near = ridge || stepped.contains(f) || through.contains(f);
         if near || plan.reshape.bends(*f) || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
+            // a face on a new surface has no place there yet: its old uv is the old surface's
+            let starts = if wide.contains_key(f) && !new.contains_key(f) {
+                crate::delete::known_starts(body, &draft, *f)
+            } else {
+                Vec::new()
+            };
             let fitted = draft
-                .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, budget, cx.stop)
+                .write_pcurves_fitting_from(
+                    *f,
+                    (&[], &starts),
+                    cx.doc,
+                    cx.settings.proofs,
+                    budget,
+                    cx.stop,
+                )
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
                     Ok(()) => unwound(&draft, *f, e),
@@ -2094,14 +2128,18 @@ fn replace_once(
                 })
         }))
         .collect();
-    Ok((
-        Done::new(
-            made,
-            changes,
-            Report::new(warnings, Vec::new(), raised, calls),
-        ),
-        faces,
-    ))
+    let mut done = Done::new(
+        made,
+        changes,
+        Report::new(warnings, Vec::new(), raised, calls),
+    );
+    // on the result itself: no operation about this one need settle them
+    let mark = cx.scratch.owed_mark();
+    for owed in owes {
+        cx.scratch.owe(owed, None);
+    }
+    done.settle(cx.scratch, mark);
+    Ok((done, faces))
 }
 
 /// The signed new runs of a replacement's open arcs ([`Work::signed_runs`]).
@@ -2846,6 +2884,9 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) traced: Vec<Owed>,
     /// The feet found on NURBS curves so far ([`Feet`]).
     pub(crate) feet: Feet,
+    /// Where the edges and corners asked so far lie on their faces of `body`
+    /// ([`Self::uv_on_edge`], [`Self::uv_at_corner`]).
+    pub(crate) first: FirstUses,
     /// Where a loose traced branch may be taken by the pin's sampled span test (the face
     /// replacement's own sections, `PT16b`), what was so taken; `None` refuses it
     /// `Uncertified` as before.
@@ -3082,8 +3123,9 @@ pub(crate) struct Sampled {
     curves: Vec<(Arc<NurbsCurve<3>>, Taken)>,
     /// The edges whose new curve is one of `curves` (or joined from them), with its record.
     edges: BTreeMap<EdgeId, Taken>,
-    /// The edges on the closed form's line of a touch that stands off its walls
-    /// ([`IntersectionCurve::near`]): each records how far, read of its stored line ([`line_off`]).
+    /// The edges on the closed form's line of a touch, or circle of a crossing, that stands off its
+    /// walls ([`IntersectionCurve::near`]): each records how far, read of its stored curve
+    /// ([`line_off`]).
     touches: BTreeSet<EdgeId>,
     /// The marks of decided sections with no branch: what they decided (that the surfaces
     /// do not cross there) is on no edge, so the operation's result records it.
@@ -3375,6 +3417,94 @@ pub(crate) enum Trace {
 /// A curve's crossing with a surface: its parameter on the curve, its point, how they meet.
 type Crossing = (f64, Point3, HitContact);
 
+/// Where a hit is looked for ([`Work::hit_contact`]): the old place, the run of an unchanged edge,
+/// and the vertex with the three faces that cross there.
+type Sought<'r> = (Point3, Option<OnRun<'r>>, Option<Corner>);
+
+/// What tells hits apart ([`Work::hit_contact`]): the places preferred, the two faces that touch at
+/// the vertex, and the ways into the faces of rounds that stay.
+type Told<'r> = (&'r [Point3], &'r [FaceId], &'r [&'r beside::Side]);
+
+/// A curve asked against a face at a vertex ([`Work::vertex`]), and how its hits are told apart.
+#[derive(Clone, Copy)]
+struct Hand<'r> {
+    curve: &'r Curve,
+    from: Sought<'r>,
+    by: Told<'r>,
+    /// The faces and the record of the curve's edge, where it is unchanged.
+    held: Option<(&'r [FaceId], HeldEdge)>,
+    crossed: FaceId,
+}
+
+impl<'r> Hand<'r> {
+    /// For a crossing at `t` on an unchanged edge's recorded run: the faces it is read against at
+    /// that edge's accuracy, the edge and the face crossed.
+    fn rides(&self, t: f64) -> Option<(&'r [FaceId], HeldEdge, FaceId)> {
+        self.held
+            .filter(|(_, h)| within_run(self.curve, &h.interval, t))
+            .map(|(fins, h)| (fins, h, self.crossed))
+    }
+}
+
+/// A corner of four or more faces, as [`shared_corner::Choice`] asks of it.
+struct AtCorner<'r, 'w, 'a, 'b> {
+    work: &'w mut Work<'a, 'b>,
+    faces: &'r BTreeSet<FaceId>,
+    edges: (&'r [CornerEdge], &'r BTreeMap<EdgeId, NewCurve>),
+}
+
+impl<'r> shared_corner::Corner for AtCorner<'r, '_, '_, '_> {
+    type Hand = Hand<'r>;
+
+    /// As [`Work::placed_within`] takes `p`: a face beside an unchanged edge whose run `p` rides
+    /// allows that edge's recorded accuracy.
+    fn on_faces(&mut self, p: Point3, at: Option<(Hand<'r>, f64)>) -> Result<bool, LocalError> {
+        let rides = at.and_then(|(hand, t)| hand.rides(t));
+        let Work {
+            wide,
+            new,
+            body,
+            tol,
+            budget,
+            stop,
+            ..
+        } = &mut *self.work;
+        let faces = self.faces.iter().map(|f| {
+            let own = || new.get(f).or_else(|| body.face(*f).map(Face::surface));
+            let s = wide
+                .get(f)
+                .or_else(own)
+                .ok_or_else(|| absent((*f).into()))?;
+            let held = rides.filter(|(fins, ..)| fins.contains(f));
+            Ok((s, held.map_or(*tol, |(_, h, _)| h.acc.max(*tol))))
+        });
+        shared_corner::on_faces(faces, p, budget, stop)
+    }
+
+    fn on_edges(&mut self, p: Point3) -> Result<bool, LocalError> {
+        let Work {
+            feet,
+            tol,
+            budget,
+            stop,
+            ..
+        } = &mut *self.work;
+        shared_corner::on_edges(self.edges, (p, *tol), feet, budget, stop)
+    }
+
+    fn choose(
+        &mut self,
+        hand: Hand<'r>,
+        hits: Vec<Crossing>,
+    ) -> Result<Option<Crossing>, LocalError> {
+        self.work.chosen(hand.curve, hits, hand.from, hand.by)
+    }
+
+    fn pay(&mut self) -> Result<(), LocalError> {
+        shared_corner::pay(self.work.budget, self.work.stop)
+    }
+}
+
 /// An edge's curve after the replacement, before its piece is chosen.
 #[derive(Clone)]
 pub(crate) enum NewCurve {
@@ -3480,12 +3610,22 @@ impl Work<'_, '_> {
         self.carry.as_ref().is_some_and(|c| c.faces.contains(&f))
     }
 
-    /// Whether the carry moves both faces of edge `e`.
+    /// Whether the carry moves one of `faces` and moves or leaves in place each other.
+    fn carries_all(&self, faces: &[FaceId]) -> bool {
+        self.carry.as_ref().is_some_and(|c| {
+            faces.iter().any(|f| c.faces.contains(f))
+                && faces
+                    .iter()
+                    .all(|f| c.faces.contains(f) || c.still.contains(f))
+        })
+    }
+
+    /// Whether the carry moves edge `e`: every face of it, or one of them along the others.
     fn carries_edge(&self, e: EdgeId) -> Result<bool, LocalError> {
         if self.carry.is_none() {
             return Ok(false);
         }
-        Ok(self.around(e)?.iter().all(|&f| self.carries_face(f)))
+        Ok(self.carries_all(&self.around(e)?))
     }
 
     /// Whether the carry moves every face round vertex `v`.
@@ -3494,12 +3634,12 @@ impl Work<'_, '_> {
             return Ok(false);
         }
         let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut faces = Vec::new();
         for e in vx.edges() {
-            if !self.around(e.id())?.iter().all(|&f| self.carries_face(f)) {
-                return Ok(false);
-            }
+            faces.extend(self.around(e.id())?);
         }
-        Ok(true)
+        // a vertex of no edge has no face the map leaves behind
+        Ok(faces.is_empty() || self.carries_all(&faces))
     }
 
     /// The old geometry of edge `e` under the carry's map.
@@ -3586,6 +3726,51 @@ impl Work<'_, '_> {
         let inv = s.invert(p, None, None, self.budget, self.stop)?;
         let f = inv.foot();
         Ok((f.at, f.distance))
+    }
+
+    /// The foot of `p` on the part of `s` that holds `uv` ([`Surface::foot_by`]), `None` where it
+    /// is not proved on it.
+    pub(crate) fn foot_by(
+        &mut self,
+        s: &Surface,
+        p: Point3,
+        uv: Point2,
+    ) -> Result<Option<Point2>, LocalError> {
+        let near = (uv, Length::from_mm(self.tol));
+        Ok(s.foot_by(p, near, self.budget, self.stop)?)
+    }
+
+    /// [`Face::uv_on_edge`] of the body's face `f`, whose loops are walked once in a plan,
+    /// charged a unit for each use.
+    pub(crate) fn uv_on_edge(
+        &mut self,
+        f: FaceId,
+        e: EdgeId,
+        t: f64,
+    ) -> Result<Option<Point2>, LocalError> {
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        self.walk(face)?;
+        Ok(self.first.uv_on_edge(face, e, t))
+    }
+
+    /// [`Face::uv_at_corner`] of the body's face `f`, walked as in [`Self::uv_on_edge`].
+    pub(crate) fn uv_at_corner(
+        &mut self,
+        f: FaceId,
+        v: VertexId,
+    ) -> Result<Option<Point2>, LocalError> {
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        self.walk(face)?;
+        Ok(self.first.uv_at_corner(face, v))
+    }
+
+    fn walk(&mut self, face: Face<'_>) -> Result<(), LocalError> {
+        let (budget, stop) = (&mut *self.budget, self.stop);
+        self.first.read(face, || -> Result<(), CurveError> {
+            stop.check()?;
+            Ok(budget.charge(1)?)
+        })?;
+        Ok(())
     }
 
     /// Two full planar sections of a fixed cylinder run the same way
@@ -3729,17 +3914,17 @@ impl Work<'_, '_> {
         Ok(())
     }
 
-    /// Whether a new edge's run `new` at its start agrees with the old edge's run `old` at its
-    /// start, read against the edge's two faces: each run's sign against the cross of the faces'
-    /// normals there (the old surfaces at the old point, the new at the new; the new surfaces are
-    /// oriented as the old, [`Self::orient`]). `None` where the faces are not two distinct ones,
-    /// a normal is not read, the normals are within [`SQUARE`] of parallel (the faces touch
-    /// there), or either run is within [`SQUARE`] of square to the cross: the runs are then
-    /// compared alone.
+    /// Whether a new edge's run `new` at its start agrees with the run of the old edge `e` at its
+    /// start (its parameter and direction there), read against the edge's two faces: each run's
+    /// sign against the cross of the faces' normals there (the old surfaces at the old point, the
+    /// new at the new; the new surfaces are oriented as the old, [`Self::orient`]). `None` where
+    /// the faces are not two distinct ones, a normal is not read, the normals are within
+    /// [`SQUARE`] of parallel (the faces touch there), or either run is within [`SQUARE`] of
+    /// square to the cross: the runs are then compared alone.
     fn run_against_faces(
         &mut self,
-        faces: &[FaceId],
-        (old_p, old_dir): (Point3, Vec3),
+        (e, faces): (EdgeId, &[FaceId]),
+        (old_t, old_dir): (f64, Vec3),
         (new_p, new_dir): (Point3, Vec3),
     ) -> Result<Option<bool>, LocalError> {
         let &[a, b] = faces else {
@@ -3748,21 +3933,30 @@ impl Work<'_, '_> {
         if a == b {
             return Ok(None);
         }
-        let olds = [a, b].map(|f| self.body.face(f).map(|x| x.surface().clone()));
-        let [Some(oa), Some(ob)] = olds else {
+        // The old faces are read at the edge's own place on them.
+        let (pa, pb) = (self.uv_on_edge(a, e, old_t)?, self.uv_on_edge(b, e, old_t)?);
+        let (Some(pa), Some(pb)) = (pa, pb) else {
             return Ok(None);
         };
-        let (na, nb) = (self.surface_of(a)?.clone(), self.surface_of(b)?.clone());
-        let mut normals = |s: &Surface, p: Point3| -> Result<Option<Vec3>, LocalError> {
-            let (uv, _) = self.foot(s, p)?;
+        let old = |f: FaceId, at: Point2| {
+            let n = self.body.face(f)?.surface().normal(at, SIDES)?;
+            Some(n.as_vec())
+        };
+        let (Some(oa), Some(ob)) = (old(a, pa), old(b, pb)) else {
+            return Ok(None);
+        };
+        // A face that stays keeps its uv: its new point is on the part its old one is on.
+        let mut new = |f: FaceId, near: Point2| -> Result<Option<Vec3>, LocalError> {
+            let s = self.surface_of(f)?.clone();
+            let uv = if self.new.contains_key(&f) {
+                Some(self.foot(&s, new_p)?.0)
+            } else {
+                self.foot_by(&s, new_p, near)?
+            };
+            let Some(uv) = uv else { return Ok(None) };
             Ok(s.normal(uv, SIDES).map(scx_num::math::UnitVec3::as_vec))
         };
-        let (Some(oa), Some(ob), Some(na), Some(nb)) = (
-            normals(&oa, old_p)?,
-            normals(&ob, old_p)?,
-            normals(&na, new_p)?,
-            normals(&nb, new_p)?,
-        ) else {
+        let (Some(na), Some(nb)) = (new(a, pa)?, new(b, pb)?) else {
             return Ok(None);
         };
         // The cross's own length is the sine between the (unit) normals: within `SQUARE` of
@@ -4676,7 +4870,7 @@ impl Work<'_, '_> {
             face.surface(),
             &new,
             side_points(face),
-            || face.inner_point(),
+            || inner_place(face),
             self.body.resolution().zone(),
             self.budget,
             self.stop,
@@ -5175,7 +5369,7 @@ impl Work<'_, '_> {
             // farther off than a trace may be, is traced: a crossing's edges here record only
             // what is traced.
             Closed::Solved(Intersection::Pieces { curves, points })
-                if touch || curves.iter().all(|c| c.near == Length::ZERO) =>
+                if touch || self.crossings_hold(&curves, [&sa, &sb])? =>
             {
                 let only_points = curves.is_empty() && !points.is_empty();
                 Ok(NewCurve::Pieces(curves, only_points))
@@ -5183,6 +5377,32 @@ impl Work<'_, '_> {
             Closed::Solved(Intersection::Empty) => Ok(NewCurve::Pieces(Vec::new(), false)),
             _ => self.traced(e, (&sa, &ea), (&sb, &eb), loose, of),
         }
+    }
+
+    /// Whether `curves` can be the section as they stand: each on both walls, or a circle that two
+    /// walls of revolution on nearly one axis cross near and not in, its edge recording how far it
+    /// stands off `walls` ([`Sampled::touches`]). One farther off than a fitted curve may stand is
+    /// not: the crossing rises and falls round the axis, and is traced.
+    // perf: one certified curve-surface gap per wall of each such circle, and again of the run its
+    // edge keeps.
+    fn crossings_hold(
+        &mut self,
+        curves: &[IntersectionCurve],
+        walls: [&Surface; 2],
+    ) -> Result<bool, LocalError> {
+        for c in curves.iter().filter(|c| c.near != Length::ZERO) {
+            let circle = c.contact == analytic::Contact::Transversal
+                && matches!(c.curve, Curve::Circle(_))
+                && c.on_surfaces == Some(c.near);
+            if !circle
+                || self.sampled.is_none()
+                || c.near > self.res.approx()
+                || line_off((&c.curve, c.span), &walls, self.res, self.budget, self.stop)?.is_none()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether a closed form's curve is a touch read no farther off its walls than a fitted
@@ -5846,23 +6066,26 @@ impl Work<'_, '_> {
             return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
         };
         let (a, m) = (curve.point(interval.min()), curve.point(interval.mid()));
-        let old = self
-            .body
-            .face(f)
-            .ok_or_else(|| absent(f.into()))?
-            .surface()
-            .clone();
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        let old = face.surface();
         // A net bounded in `u` has no turn of its own, though its face may close round one (a
         // revolution's net over a whole turn): the edge is read on the new surface, the old
         // one's offset, which turns about the same axis (row PF7833).
-        let on = match old.domain().u.period() {
-            None if matches!(old, Surface::Nurbs(_)) => self.surface_of(f)?.clone(),
-            _ => old,
+        let own = old.domain().u.period();
+        let (period, ua, um) = if own.is_none() && matches!(old, Surface::Nurbs(_)) {
+            let on = self.surface_of(f)?.clone();
+            let Some(period) = on.domain().u.period() else {
+                return Ok(false);
+            };
+            let ((ua, _), (um, _)) = (self.foot(&on, a)?, self.foot(&on, m)?);
+            (period, ua, um)
+        } else {
+            let Some(period) = own else {
+                return Ok(false);
+            };
+            let mut at = |t: f64| self.uv_on_edge(f, e, t)?.ok_or_else(|| absent(e.into()));
+            (period, at(interval.min())?, at(interval.mid())?)
         };
-        let Some(period) = on.domain().u.period() else {
-            return Ok(false);
-        };
-        let ((ua, _), (um, _)) = (self.foot(&on, a)?, self.foot(&on, m)?);
         let du = (ua.x - um.x).rem_euclid(period);
         Ok(du.min(period - du) <= 1.0e-6 * period)
     }
@@ -5912,11 +6135,17 @@ impl Work<'_, '_> {
         // come first, and its interval and recorded accuracy ([`HeldEdge`]).
         let into = self.round_sides(v)?;
         let mut cands: Vec<Candidate> = Vec::new();
+        // The corner's edges, where four or more faces meet ([`shared_corner`]).
+        let many = faces.len() > 3;
+        let mut edges: Vec<CornerEdge> = Vec::new();
         for e in round {
             let id = e.id();
             let fins = self.around(id)?;
             if let Some(NewCurve::Carried(c, _) | NewCurve::Given(c)) = curves.get(&id) {
                 cands.push((1, c.clone(), fins, None, None));
+                if many {
+                    edges.push(CornerEdge::Curve(c.clone(), None));
+                }
                 continue;
             }
             if !changed.contains(&id) {
@@ -5943,6 +6172,10 @@ impl Work<'_, '_> {
                         interval: *interval,
                         acc: r.acc.length().mm(),
                     });
+                    if many && !matches!(fins.as_slice(), [a, b] if a == b) {
+                        let held = held.map(|h| (h.interval, h.acc));
+                        edges.push(CornerEdge::Curve(curve.clone(), held));
+                    }
                     cands.push((0, curve, fins, run, held));
                 }
                 continue;
@@ -5963,6 +6196,8 @@ impl Work<'_, '_> {
                     };
                     let picked = c.picks().map(|ps| {
                         ps.try_pick(id, |ps| {
+                            let own = self.this_side(ps, &fins, old)?;
+                            let ps = own.as_deref().unwrap_or(ps);
                             let pick = |work: &mut Self, ps: &[IntersectionCurve]| {
                                 let near = nearest_piece_toward(
                                     ps,
@@ -5987,6 +6222,9 @@ impl Work<'_, '_> {
                     if let Some(pc) = picked.transpose()?.flatten() {
                         let rank = if self.has_rulings(id) { RULING } else { 3 };
                         cands.push((rank, pc.curve.clone(), fins, None, None));
+                        if many {
+                            edges.push(CornerEdge::Section(id));
+                        }
                     }
                 }
                 None => {}
@@ -6034,7 +6272,7 @@ impl Work<'_, '_> {
         });
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
-        let touching = self.touching_at(&faces, old)?;
+        let touching = self.touching_at(&faces, v)?;
         let ways: Vec<&beside::Side> = into.iter().map(|i| &i.side).collect();
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
@@ -6047,6 +6285,8 @@ impl Work<'_, '_> {
         // A crossing on an unchanged edge's recorded run: the faces it is read against at that
         // edge's accuracy, the edge and the face crossed.
         let mut riding: Option<(&[FaceId], HeldEdge, FaceId)> = None;
+        // Where four or more faces meet, what stands of the crossings ([`shared_corner`]).
+        let mut choice = Choice::new();
         'cands: for (rank, c, fins, run, held) in &cands {
             for &t in &targets {
                 if fins.contains(&t) {
@@ -6085,25 +6325,44 @@ impl Work<'_, '_> {
                     _ => None,
                 };
                 let from = (old, run, corner);
-                match self.hit_contact(c, &s, from, (&prefer, &touching, into), corners) {
-                    Ok(Some((at, p, HitContact::Crossing))) => {
-                        // A seam bounds nothing: where three faces meet at the vertex, its
-                        // crossing is the corner only while it lies on all of them
-                        // ([`seam_end`]).
-                        if *rank == 2 && faces.len() > 2 && !self.on_all(&faces, p)? {
-                            continue;
-                        }
+                let by = (prefer.as_slice(), touching.as_slice(), into);
+                let hand = Hand {
+                    curve: c,
+                    from,
+                    by,
+                    held: held.map(|h| (fins.as_slice(), h)),
+                    crossed: t,
+                };
+                let hit = self.hit_contact(c, &s, from, by, (corners, many));
+                let hit = hit.and_then(|hit| match hit {
+                    // A seam bounds nothing: where three faces meet at the vertex, its
+                    // crossing is the corner only while it lies on all of them
+                    // ([`seam_end`]).
+                    Some(((_, p, HitContact::Crossing), _))
+                        if *rank == 2 && faces.len() > 2 && !self.on_all(&faces, p)? =>
+                    {
+                        Ok(None)
+                    }
+                    Some((first, hits)) if many => {
+                        let mut corner = AtCorner {
+                            work: self,
+                            faces: &faces,
+                            edges: (&edges, curves),
+                        };
+                        let place = choice.offer(hand, first, hits, &mut corner)?;
+                        Ok(place.map(|place| (HitContact::Crossing, place)))
+                    }
+                    hit => Ok(hit.map(|((at, p, contact), _)| (contact, (p, Some((hand, at)))))),
+                });
+                match hit {
+                    Ok(Some((HitContact::Crossing, (p, at)))) => {
                         found = Some(p);
                         // The crossing's own parameter, on the run itself: no other occurrence
                         // of the point on the curve, and no slack past the run's ends.
-                        if let Some(h) = held
-                            && within_run(c, &h.interval, at)
-                        {
-                            riding = Some((fins.as_slice(), *h, t));
-                        }
+                        riding = at.and_then(|(hand, t)| hand.rides(t));
                         break 'cands;
                     }
-                    Ok(Some((_, p, HitContact::Tangent))) => {
+                    Ok(Some((HitContact::Tangent, (p, _)))) => {
                         touch.get_or_insert(p);
                     }
                     Ok(None) => {}
@@ -6114,8 +6373,20 @@ impl Work<'_, '_> {
                 }
             }
         }
+        if many && found.is_none() {
+            let mut corner = AtCorner {
+                work: self,
+                faces: &faces,
+                edges: (&edges, curves),
+            };
+            if let Some((p, at)) = choice.left(&mut corner)? {
+                found = Some(p);
+                riding = at.and_then(|(hand, t)| hand.rides(t));
+            }
+        }
         let all: Vec<FaceId> = faces.iter().copied().collect();
-        let p = match found.or(touch) {
+        // a touch places the vertex only where no candidate may cross: one undecided may
+        let p = match found.or_else(|| touch.filter(|_| !undecided)) {
             Some(p) => p,
             None if undecided => return Err(ReplaceUnsupported::Undecided { vertex: v }.into()),
             // A vertex partway along one section, with no curve to cross it: its nearest
@@ -6514,9 +6785,9 @@ impl Work<'_, '_> {
                 s,
                 (old, None, None),
                 (prefer.as_slice(), &[], &[]),
-                corners,
+                (corners, false),
             )?
-            .map(|(_, p, _)| p))
+            .map(|((_, p, _), _)| p))
     }
 
     /// [`hit_toward`](Self::hit_toward), with the hit's parameter on `c` and how the curve meets
@@ -6533,17 +6804,36 @@ impl Work<'_, '_> {
     /// to one on the face's. With `corner`, the vertex and the three faces that cross there, the
     /// hits where the faces' moves take it are the only ones left, where that is told
     /// ([`moved_corner`]).
+    ///
+    /// With `keep`, every hit is given beside the chosen one, for a corner of four or more faces
+    /// ([`shared_corner`]).
     fn hit_contact(
         &mut self,
         c: &Curve,
         s: &Surface,
-        (old, run, corner): (Point3, Option<OnRun<'_>>, Option<Corner>),
-        (prefer, touching, into): (&[Point3], &[FaceId], &[&beside::Side]),
-        corners: &[Point3; 8],
-    ) -> Result<Option<(f64, Point3, HitContact)>, LocalError> {
-        let Some(mut hits) = self.crossings(c, s, old, corners)? else {
+        from: Sought<'_>,
+        by: Told<'_>,
+        (corners, keep): (&[Point3; 8], bool),
+    ) -> Result<Option<(Crossing, Vec<Crossing>)>, LocalError> {
+        let Some(hits) = self.crossings(c, s, from.0, corners)? else {
             return Ok(None);
         };
+        let all = if keep {
+            shared_corner::copied(&hits, self.budget, self.stop)?
+        } else {
+            Vec::new()
+        };
+        Ok(self.chosen(c, hits, from, by)?.map(|first| (first, all)))
+    }
+
+    /// Of the hits of `c` on a surface, the one [`Self::hit_contact`] goes to.
+    fn chosen(
+        &mut self,
+        c: &Curve,
+        mut hits: Vec<Crossing>,
+        (old, run, corner): Sought<'_>,
+        (prefer, touching, into): Told<'_>,
+    ) -> Result<Option<Crossing>, LocalError> {
         let run = match run {
             Some(OnRun::Never(run)) => {
                 hits.retain(|&(t, _, _)| !self.on_run(c, run, t));
@@ -6639,6 +6929,19 @@ impl Work<'_, '_> {
             }
             best
         };
+        // A crossing past the axis of a thread's screw is no corner of its groove.
+        if tied.len() > 1
+            && let Some((_, faces)) = corner
+        {
+            let mut own = Vec::with_capacity(tied.len());
+            for (_, p, _) in &tied {
+                own.push(!self.past_axis(&faces, old, *p)?);
+            }
+            if own.contains(&true) {
+                let mut own = own.into_iter();
+                tied.retain(|_| own.next().unwrap_or(true));
+            }
+        }
         // perf: the corner's path is proved only where a choice is to be made, and another crossing
         // than the one chosen without it is nearer to where the moves point.
         if tied.len() > 1
@@ -6659,12 +6962,12 @@ impl Work<'_, '_> {
     }
 
     /// The two moved faces of `faces` (those given new surfaces) where they are exactly two
-    /// and their old surfaces are tangent at the old vertex `old` (the sine between their
+    /// and their old surfaces are tangent at their corner `v` (the sine between their
     /// normals within [`SQUARE`], as [`Self::run_against_faces`] reads a touch); else none.
     fn touching_at(
         &mut self,
         faces: &BTreeSet<FaceId>,
-        old: Point3,
+        v: VertexId,
     ) -> Result<Vec<FaceId>, LocalError> {
         let moved: Vec<FaceId> = faces
             .iter()
@@ -6674,14 +6977,12 @@ impl Work<'_, '_> {
         let &[a, b] = moved.as_slice() else {
             return Ok(Vec::new());
         };
-        let mut normal = |f: FaceId| -> Result<Option<Vec3>, LocalError> {
-            let Some(s) = self.body.face(f).map(|x| x.surface().clone()) else {
-                return Ok(None);
-            };
-            let (uv, _) = self.foot(&s, old)?;
-            Ok(s.normal(uv, SIDES).map(scx_num::math::UnitVec3::as_vec))
+        let (pa, pb) = (self.uv_at_corner(a, v)?, self.uv_at_corner(b, v)?);
+        let normal = |f: FaceId, at: Option<Point2>| {
+            let n = self.body.face(f)?.surface().normal(at?, SIDES)?;
+            Some(n.as_vec())
         };
-        let (Some(na), Some(nb)) = (normal(a)?, normal(b)?) else {
+        let (Some(na), Some(nb)) = (normal(a, pa), normal(b, pb)) else {
             return Ok(Vec::new());
         };
         Ok(if na.cross(nb).length() <= SQUARE {
@@ -7108,17 +7409,28 @@ impl Work<'_, '_> {
     }
 
     /// The signed new run of open edge `e` on its new `curve`, of period `per`, whose new ends
-    /// are at the parameters `now` ([`Work::passed_ends`]).
+    /// are at the parameters `now` ([`Work::passed_ends`]), and whether the way of both ends is
+    /// known, whole turns too ([`turned_arc`]).
     fn signed_run(
         &mut self,
         e: EdgeId,
         (curve, per): (&Curve, f64),
         now: [f64; 2],
-    ) -> Result<f64, LocalError> {
+    ) -> Result<(f64, bool), LocalError> {
         let half = |d: f64| {
             let d = d.rem_euclid(per);
             if d > 0.5 * per { d - per } else { d }
         };
+        // The way each end went, where that is known, in whole turns too.
+        if matches!(curve, Curve::Circle(_))
+            && let Some([was, run]) = self.run_round(e, now.map(|t| curve.point(t)))?
+            && was != 0.0
+        {
+            let run = run * was.signum();
+            // the ends' places tell it but for whole turns
+            let ends = (now[1] - now[0]).rem_euclid(per);
+            return Ok((ends + ((run - ends) / per).round() * per, true));
+        }
         let [v0, v1] = self.body.edge(e).ok_or_else(|| absent(e.into()))?.ends();
         let mut foot = |v: VertexId| -> Result<f64, LocalError> {
             let p = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
@@ -7130,7 +7442,8 @@ impl Work<'_, '_> {
         };
         let s0 = foot(v0)?;
         let s1 = s0 + (foot(v1)? - s0).rem_euclid(per);
-        Ok((s1 - s0) + half(now[1] - s1) - half(now[0] - s0))
+        let run = (s1 - s0) + half(now[1] - s1) - half(now[0] - s0);
+        Ok((run, false))
     }
 
     /// The signed new run of each open arc of the new `edges` on a periodic curve, and the
@@ -7143,6 +7456,8 @@ impl Work<'_, '_> {
     ) -> Result<SignedRuns, LocalError> {
         let body = self.body;
         let mut runs = SignedRuns::default();
+        // the arcs whose ends' ways are known, with the period of each
+        let mut told = BTreeMap::new();
         for (&e, (curve, ivl)) in edges {
             let Some(per) = curve.domain().period() else {
                 continue;
@@ -7151,14 +7466,28 @@ impl Work<'_, '_> {
             if v0 == v1 {
                 continue;
             }
-            let run = self.signed_run(e, (curve, per), [ivl.min(), ivl.max()])?;
-            if run < 0.0 {
-                runs.passed.push(e);
+            let (run, known) = self.signed_run(e, (curve, per), [ivl.min(), ivl.max()])?;
+            if known {
+                told.insert(e, (run, per));
             }
             let speed = curve.jet::<1>(ivl.min(), Approach::Above).d[0].length();
             runs.open.insert(e, (run, speed));
             if let Curve::Circle(c) = curve {
                 runs.circles.insert(e, (run * c.radius().mm(), *c));
+            }
+        }
+        for (e, run) in self.beside_seams(&told, &runs.circles)? {
+            if let Some((r, _)) = runs.open.get_mut(&e) {
+                *r = run;
+            }
+            if let Some((length, c)) = runs.circles.get_mut(&e) {
+                *length = run * c.radius().mm();
+            }
+        }
+        for (e, (run, _)) in &runs.open {
+            // an arc known to go more than once round laps itself
+            if *run < 0.0 || told.get(e).is_some_and(|(_, per)| run > per) {
+                runs.passed.push(*e);
             }
         }
         Ok(runs)
@@ -7510,8 +7839,8 @@ impl Work<'_, '_> {
             let by_faces = if closed {
                 None
             } else {
-                let at = (old.point(old_ivl.min()), old_dir);
-                let same = self.run_against_faces(&faces, at, (p0, dir))?;
+                let at = (old_ivl.min(), old_dir);
+                let same = self.run_against_faces((e, &faces), at, (p0, dir))?;
                 if same.is_none() && matches!(faces[..], [a, b] if a != b) {
                     // The faces touch at the start (a round's wall where a ball blend on the
                     // round's end leaves it): the same is read at the edge's end. Comparing
@@ -7524,8 +7853,8 @@ impl Work<'_, '_> {
                         .at;
                     let ran = old.jet::<1>(old_ivl.max(), Approach::Below).d[0];
                     let runs = curve.jet::<1>(t, Approach::Below).d[0];
-                    let at = (old.point(old_ivl.max()), ran);
-                    self.run_against_faces(&faces, at, (p1, runs))?
+                    let at = (old_ivl.max(), ran);
+                    self.run_against_faces((e, &faces), at, (p1, runs))?
                 } else {
                     same
                 }
@@ -7991,21 +8320,30 @@ const TRACE_ASK: f64 = 0.25;
 /// offset pole stands a cut's gap off the axis). Such a vertex is skipped. A face whose every
 /// vertex is a pole (one face revolved from the axis back to it, row PF3015) is decided at
 /// its edges' middles. A middle is made only where no point before it decided.
-pub(crate) fn side_points(face: Face<'_>) -> impl Iterator<Item = Point3> + '_ {
+pub(crate) fn side_points(face: Face<'_>) -> impl Iterator<Item = (Point3, Point2)> + '_ {
     let collapsed = |e: &EdgeShape| matches!(e, EdgeShape::Collapsed);
     let corners = face
         .uses()
         .filter(move |u| {
             !collapsed(&u.edge().geometry().shape) && !collapsed(&u.prev().edge().geometry().shape)
         })
-        .map(|u| u.start().point());
+        .map(|u| (u.start().point(), u.start_uv()));
     let middles = face
         .uses()
         .filter_map(|u| match &u.edge().geometry().shape {
-            EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+            EdgeShape::Curve { curve, interval } => {
+                let t = interval.mid();
+                Some((curve.point(t), u.uv_at(t)))
+            }
             EdgeShape::Collapsed => None,
         });
     corners.chain(middles)
+}
+
+/// The face's inner point ([`Face::inner_point`]) and its uv.
+pub(crate) fn inner_place(face: Face<'_>) -> Option<(Point3, Point2)> {
+    let uv = face.inner_uv()?;
+    Some((face.surface().point(uv), uv))
 }
 
 /// Whether surface `new`, a face's new surface, faces the way its old surface `old` does:
@@ -8015,9 +8353,10 @@ pub(crate) fn side_points(face: Face<'_>) -> impl Iterator<Item = Point3> + '_ {
 /// directly: after a move an old vertex can project onto the opposite side of the new
 /// surface, even on a fillet that stays tangent to both supports.
 /// Any other pair is read at the first of the face's points `points` (its
-/// vertices, then any others the caller adds) where both have a normal: alike or against by
-/// more than [`SQUARE`], else `None` (the new surface stands square to the old one there, or
-/// no point has both normals). Within `zone`, the zone of the face's body, a point and its
+/// vertices, then any others the caller adds, each with its uv on `old`) where both have a normal,
+/// alike or against by more than [`SQUARE`]. A point where the new surface stands square to the old one says nothing: a
+/// round's plane does along its rail on the wall, and not at its other edge (row PF11200). `None`
+/// where no point tells. Within `zone`, the zone of the face's body, a point and its
 /// foot are one place.
 ///
 /// Two readings are not taken. Where a surface closes on itself at an angle (a drop's tip), a
@@ -8033,8 +8372,8 @@ pub(crate) fn side_points(face: Face<'_>) -> impl Iterator<Item = Point3> + '_ {
 pub(crate) fn faces_alike(
     old: &Surface,
     new: &Surface,
-    points: impl IntoIterator<Item = Point3>,
-    inside: impl FnOnce() -> Option<Point3>,
+    points: impl IntoIterator<Item = (Point3, Point2)>,
+    inside: impl FnOnce() -> Option<(Point3, Point2)>,
     zone: Length,
     budget: &mut Budget,
     stop: &Stop,
@@ -8048,9 +8387,9 @@ pub(crate) fn faces_alike(
     let mut ended = false;
     for p in points {
         match side_at(old, new, p, zone, budget, stop)? {
-            Reading::Side(alike) => return Ok(alike),
+            Reading::Side(Some(alike)) => return Ok(Some(alike)),
             Reading::Ended => ended = true,
-            Reading::Nothing => {}
+            Reading::Side(None) | Reading::Nothing => {}
         }
     }
     let Some(p) = ended.then(inside).flatten() else {
@@ -8071,21 +8410,18 @@ enum Reading {
     Nothing,
 }
 
-/// The reading at `p`, a point of the face on `old`.
+/// The reading at `p`, a point of the face, `uo` its uv on `old`.
 fn side_at(
     old: &Surface,
     new: &Surface,
-    p: Point3,
+    (p, uo): (Point3, Point2),
     zone: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Reading, LocalError> {
-    let (io, inew) = (
-        old.invert(p, None, None, budget, stop)?,
-        new.invert(p, None, None, budget, stop)?,
-    );
-    let (fo, fn_) = (io.foot(), inew.foot());
-    let (uo, un) = (fo.at, fn_.at);
+    let (on_old, inew) = (old.point(uo), new.invert(p, None, None, budget, stop)?);
+    let fn_ = inew.foot();
+    let un = fn_.at;
     let (Some(no), Some(nn)) = (old.normal(uo, SIDES), new.normal(un, SIDES)) else {
         return Ok(Reading::Nothing);
     };
@@ -8093,11 +8429,11 @@ fn side_at(
     // normal there, is no foot along its normal: the normal says nothing of the side `p`
     // stands on (row PF4403: SolidCraft's 4d2be973f976, a barrel shelled inward, its
     // offset's margins running on past the rims and turning back, nearer the old rim's
-    // vertex than the offset itself). `p` is a point of the face: within the zone of its foot
+    // vertex than the offset itself). `p` is a point of the face: within the zone of its place
     // on `old` it is on `old`, whatever way the rounding points.
     let sideways =
         |s: &Surface, at: Point2, foot: Point3, n| on_end(s, at) && off_normal(p, foot, n);
-    if (!fo.is_on(zone) && sideways(old, uo, fo.point, no))
+    if (on_old.distance(p) > zone.mm() && sideways(old, uo, on_old, no))
         || creased(old, uo, no, zone)
         || creased(new, un, nn, zone)
     {
@@ -9058,6 +9394,7 @@ pub(crate) mod reach_extent_tests {
             owed: Vec::new(),
             traced: Vec::new(),
             feet: Feet::default(),
+            first: FirstUses::default(),
             sampled: None,
             fits: BTreeMap::new(),
             definitions: Vec::new(),
@@ -9808,6 +10145,7 @@ pub(crate) mod reach_extent_tests {
             owed: Vec::new(),
             traced: Vec::new(),
             feet: Feet::default(),
+            first: FirstUses::default(),
             sampled: None,
             fits: BTreeMap::new(),
             definitions: Vec::new(),

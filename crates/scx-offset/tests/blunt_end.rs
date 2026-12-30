@@ -97,7 +97,7 @@ impl Groove {
 
     /// How far a flank moved by `w` stands from the groove's middle at radius `r`: the flank's
     /// line, moved along the normal of its screw sweep.
-    fn height(self, r: f64, w: f64) -> f64 {
+    pub fn height(self, r: f64, w: f64) -> f64 {
         let (t, k) = (fmath::tan(FRAC_PI_6), self.pitch / TAU);
         // the old flank's point at `q` moves to radius `to(q).0`, which grows with `q`
         let to = |q: f64| {
@@ -341,11 +341,11 @@ fn a_thread_s_void_is_taken_off_in_two_bands() {
     }
 }
 
-/// From 0.95 turns at these walls the grown ends pass each other, so the floor covers a part of
-/// its cylinder twice, and at 2.6 turns the bore's wall too: refused by the face whose loop crosses
-/// itself, not as a defect.
+/// From 0.95 turns at these walls the grown ends pass each other and a turn runs into the next, so the
+/// floor would cover a part of its cylinder twice, and at 2.6 turns the bore's wall too: refused by the two
+/// flanks that meet, before the faces are moved, not as a defect.
 #[test]
-fn ends_that_pass_each_other_are_refused_by_the_loop_that_crosses_itself() {
+fn ends_that_pass_each_other_are_refused_by_the_flanks_that_meet() {
     for (turns, wall) in [(0.95, 0.8), (1.1, 0.8), (2.6, 1.2)] {
         let g = Groove {
             pitch: 1.0,
@@ -358,7 +358,7 @@ fn ends_that_pass_each_other_are_refused_by_the_loop_that_crosses_itself() {
                 matches!(
                     e,
                     OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-                        cause: Some(TopologyCause::LoopCrossesItself { .. }),
+                        cause: Some(TopologyCause::ThreadFlanksMeet { .. }),
                         ..
                     })
                 ),

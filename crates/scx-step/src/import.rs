@@ -158,10 +158,56 @@ impl fmt::Display for Blocked {
     }
 }
 
+/// Why a local basis cannot be converted to a rectangular net on the same parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LocalSplineFault {
+    /// A form, degree or boundary condition outside the supported open patches of degrees one to three.
+    Unsupported,
+    /// The grid or the work of expanding the terms exceeds the import limit.
+    Size,
+    /// The knot pointers, multiplicities, domain or lists disagree.
+    Support,
+    /// The scale factors do not form a partition of unity.
+    Scaling,
+    /// The denominator is not strictly positive.
+    Weight,
+    /// The exact arithmetic or the bound on conversion rounding did not succeed.
+    Rounding,
+}
+
+impl fmt::Display for LocalSplineFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unsupported => {
+                "expected an open bilinear, biquadratic or bicubic spline patch with explicit local products"
+            }
+            Self::Size => "common knot grid or expansion too large",
+            Self::Support => "inconsistent local supports, parameter domain or lists",
+            Self::Scaling => "scaled local functions do not form a partition of unity",
+            Self::Weight => "expected positive weights and denominator",
+            Self::Rounding => "cannot bound the change of parameter map within the allowance",
+        })
+    }
+}
+
 /// Why a body is not built. Nothing of it is kept.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum BuildError {
+    /// A locally refined patch that cannot safely be read as an ordinary spline.
+    LocalSpline {
+        /// The face using the patch.
+        face: u64,
+        /// The patch.
+        surface: u64,
+        /// The STEP entity type, including whether the patch is rational.
+        entity_name: &'static str,
+        /// The file's local spline type.
+        form: String,
+        /// Why the conversion stopped.
+        cause: LocalSplineFault,
+    },
     /// The body uses a kind a later task reads.
     Pending {
         /// The entity that uses it (curve, surface, face or edge).
@@ -291,7 +337,13 @@ pub enum BuildError {
         beside: u64,
     },
     /// The records do not make a valid body.
-    Unfinished(FinishCause),
+    Unfinished {
+        /// The face of the file the cause is at (the pin's `name_record_face`), where it names
+        /// one: its own ids are the body's, which was not made.
+        face: Option<u64>,
+        /// The cause.
+        cause: FinishCause,
+    },
     /// Closing gaps (SP4): the stitch of the faces refused or could not finish, as for a
     /// gap past the allowance that leaves an edge open. Its operand and entity name the
     /// sheets of the faces, not the file's entities.
@@ -368,7 +420,11 @@ impl BuildError {
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Pending { .. } => ErrorKind::Unsupported,
+            Self::LocalSpline {
+                cause: LocalSplineFault::Unsupported | LocalSplineFault::Size,
+                ..
+            }
+            | Self::Pending { .. } => ErrorKind::Unsupported,
             Self::Malformed(e) => e.kind(),
             Self::Geometry { cause, .. } => match cause {
                 GeomCause::Surface(e) => e.kind(),
@@ -379,13 +435,14 @@ impl BuildError {
                 | GeomCause::OffCurve
                 | GeomCause::Unbounded => ErrorKind::Refused,
             },
-            Self::Degenerate { .. }
+            Self::LocalSpline { .. }
+            | Self::Degenerate { .. }
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
             | Self::Folded { .. }
             | Self::RingCloses { .. }
-            | Self::Unfinished(_)
+            | Self::Unfinished { .. }
             | Self::PastPatch { .. }
             | Self::GapPastBody { .. } => ErrorKind::Refused,
             Self::Curveless { cause, .. } => cause.kind(),
@@ -414,6 +471,7 @@ impl BuildError {
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
+            Self::LocalSpline { .. } => "step_local_spline",
             Self::Pending { waits, .. } => waits.name(),
             Self::Malformed(e) => e.name(),
             Self::Geometry { .. } => "step_bad_geometry",
@@ -429,7 +487,7 @@ impl BuildError {
             Self::Flat { .. } => "step_flat_shell",
             Self::EitherHalf { .. } => "step_either_half",
             Self::Folded { .. } => "step_folded_faces",
-            Self::Unfinished(c) => c.name(),
+            Self::Unfinished { cause, .. } => cause.name(),
             Self::Mass { cause, .. } => cause.name(),
             Self::Solid { cause, .. } => cause.name(),
             Self::Area { cause, .. } => cause.name(),
@@ -463,6 +521,16 @@ impl fmt::Display for BuildError {
                     ", and no flat, cylinder or cone settles which are wrong ({name})"
                 )
             }
+            Self::LocalSpline {
+                face,
+                surface,
+                entity_name,
+                form,
+                cause,
+            } => write!(
+                f,
+                "face #{face}, {entity_name} #{surface} ({form}): {cause}"
+            ),
             Self::Pending { entity, waits } => {
                 write!(f, "#{entity} needs {}, not built yet", waits.name())
             }
@@ -525,7 +593,13 @@ impl fmt::Display for BuildError {
                 f,
                 "faces #{face} and #{beside} lie on one side of an edge they share on one closed surface"
             ),
-            Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
+            Self::Unfinished { face, cause } => {
+                write!(f, "the body is not valid: ")?;
+                if let Some(face) = face {
+                    write!(f, "face #{face}: ")?;
+                }
+                write!(f, "{cause}")
+            }
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
             Self::Solid { entity, cause } => write!(f, "solid #{entity}: {cause}"),
             Self::Area { entity, cause } => write!(f, "area #{entity}: {cause}"),
@@ -612,15 +686,16 @@ impl std::error::Error for AreaFault {}
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DirectrixFault {
-    /// It is neither made of lines and circular arcs nor a spline that is such an arc; or the disc
-    /// is swept along a part of such a spline, whose parameter does not run evenly.
+    /// The path is not a chain of lines and circular arcs or a supported single curve for a solid disc.
     Kind,
     /// It has a corner where this curve of it starts: its direction turns there by this angle, in
     /// radians.
     Corner(f64),
-    /// The disc reaches past the centre of this arc of it, of this radius (mm), or up to it in half
-    /// a turn or more: the solid would meet itself there.
+    /// The disc reaches the minimum radius of curvature (mm) of a smooth path, or goes past
+    /// the centre of an arc (up to it in half a turn or more).
     Tight(f64),
+    /// The swept wall could not be bounded within the allowed distance.
+    Wall,
     /// The parameters that the disc is swept between are not all on it, or are more than a whole
     /// turn of a circle apart.
     Outside,
@@ -635,7 +710,9 @@ impl DirectrixFault {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Kind => ErrorKind::Unsupported,
-            Self::Corner(_) | Self::Tight(_) | Self::Outside | Self::Unsure => ErrorKind::Refused,
+            Self::Corner(_) | Self::Tight(_) | Self::Wall | Self::Outside | Self::Unsure => {
+                ErrorKind::Refused
+            }
         }
     }
 
@@ -646,6 +723,7 @@ impl DirectrixFault {
             Self::Kind => "step_directrix_kind",
             Self::Corner(_) => "step_directrix_corner",
             Self::Tight(_) => "step_directrix_tight",
+            Self::Wall => "step_directrix_wall",
             Self::Outside => "step_directrix_outside",
             Self::Unsure => "step_directrix_unsure",
         }
@@ -655,7 +733,9 @@ impl DirectrixFault {
 impl fmt::Display for DirectrixFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Kind => f.write_str("a disc is swept along lines and circular arcs only"),
+            Self::Kind => f.write_str(
+                "expected lines and circular arcs, or a full ellipse, one piece of a parabola or one piece of a cubic for a solid disc",
+            ),
             Self::Corner(angle) => write!(
                 f,
                 "a disc is not swept round a corner, and it turns by {angle} rad there"
@@ -663,9 +743,12 @@ impl fmt::Display for DirectrixFault {
             Self::Tight(radius) => {
                 write!(
                     f,
-                    "the disc reaches the centre of an arc of radius {radius} mm"
+                    "the disc reaches or exceeds the path’s radius of curvature of {radius} mm"
                 )
             }
+            Self::Wall => f.write_str(
+                "the distance to the true swept wall could not be bounded within tolerance",
+            ),
             Self::Outside => f.write_str("the disc is swept past its end"),
             Self::Unsure => f.write_str("its parameters do not tell where the disc starts or ends"),
         }
@@ -864,10 +947,39 @@ impl fmt::Display for Apart {
     }
 }
 
+/// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HollowDoubt {
+    /// It lies in a solid and faces outward, as a solid does.
+    FacesOutward,
+    /// It lies in a shell that faces inward itself: which of the two is material is not said.
+    AroundFacesInward,
+    /// It lies in a shell whose own place is not told ([`Note::ClosedShellWithin`] names that one
+    /// too): what it would be rests on what that one is.
+    AroundUntold,
+    /// It meets the other shell: it touches the solid's faces from inside, or the two cross.
+    Meets,
+    /// Whether it lies in the other shell, or crosses it, was not settled.
+    Open,
+}
+
 /// What the build changed in the file's data, besides the raises.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Note {
+    /// The parameter map was expanded onto a rectangular knot grid. The local basis
+    /// and its editable degrees of freedom have been lost, even on a recognized plane.
+    LocalRefinementLost {
+        /// The face.
+        face: u64,
+        /// The locally refined surface in the file.
+        surface: u64,
+        /// The numbers of control points in u and v on the common grid.
+        grid: [usize; 2],
+        /// Bound in mm on the change due to conversion rounding, before recognition.
+        moved: f64,
+    },
     /// The face's `same_sense` disagreed with its loops (its outer loop runs clockwise about
     /// the normal it names): the loops are kept and the normal taken from them. Or its loop
     /// passes both poles of its surface, and the faces beside it show that its bound is written
@@ -923,6 +1035,18 @@ pub enum Note {
     TurnedShell {
         /// The shell.
         shell: u64,
+    },
+    /// The closed shell of a surface model may be a hollow, and nothing the file says tells it is:
+    /// it was read as a solid of its own, as every closed shell of such a model is unless it is
+    /// told to be a hollow. Where it lies in another shell the body holds the space twice, and is
+    /// possibly a wrong body.
+    ClosedShellWithin {
+        /// The shell.
+        shell: u64,
+        /// The shell it lies in (the innermost), or the one it meets; `None` where that is open.
+        around: Option<u64>,
+        /// Why it was not read as a hollow.
+        why: HollowDoubt,
     },
     /// The face, on a sphere or a torus, was turned over ([`Note::TurnedFace`]) and then its shell
     /// ([`Note::TurnedShell`], or the stitch of a body sewn from its faces, which notes none), and
@@ -1192,7 +1316,8 @@ pub enum Note {
     /// What a disc (`SWEPT_DISK_SOLID`) is swept along is a little off what it can be, as rounded
     /// numbers put it, and is moved there: a parameter to the end of the curve, or to where the
     /// circle is whole; and what follows a joint to go on where, and the way, what is before it ends.
-    /// Said where that is farther than the document's zone.
+    /// Said where that is farther than the document's zone. For a fitted wall this always
+    /// includes the bound on the distance from the fitted wall to the true swept wall.
     DirectrixMoved {
         /// The solid.
         solid: u64,
@@ -1600,11 +1725,12 @@ impl scx_brep::Located for BuildError {
         match self {
             Self::Curveless { cause, .. } => cause.loci(),
             Self::Pcurve { cause, .. } => cause.loci(),
-            Self::Unfinished(c0) => c0.loci(),
+            Self::Unfinished { cause, .. } => cause.loci(),
             Self::Stitch(c0) => c0.loci(),
             Self::Mass { cause, .. } => cause.loci(),
             Self::Tree { cause, .. } => cause.loci(),
-            Self::Pending { .. }
+            Self::LocalSpline { .. }
+            | Self::Pending { .. }
             | Self::Malformed(..)
             | Self::Geometry { .. }
             | Self::Degenerate { .. }

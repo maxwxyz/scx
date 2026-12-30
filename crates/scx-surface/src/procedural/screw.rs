@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::jet::SurfaceJet;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Resolution;
@@ -214,6 +215,8 @@ pub struct RadialLaw {
     direction: UnitVec3,
     angles: Vec<f64>,
     offsets: Vec<f64>,
+    /// Every offset is nought ([`RadialLaw::is_nought`]), told once: a law may be long.
+    nought: bool,
 }
 
 /// Where a turn lies in a law: on a held stretch, or on the segment from `angles[i]`.
@@ -268,6 +271,7 @@ impl RadialLaw {
         Ok(Self {
             direction,
             angles,
+            nought: offsets.iter().all(|&o| o == 0.0),
             offsets,
         })
     }
@@ -369,8 +373,8 @@ impl RadialLaw {
 
     /// Every offset nought: the law moves nothing.
     #[must_use]
-    pub fn is_nought(&self) -> bool {
-        self.offsets.iter().all(|&o| o == 0.0)
+    pub const fn is_nought(&self) -> bool {
+        self.nought
     }
 
     /// The law of the turn run the other way, `delta'(-a) = delta(a)`, exactly.
@@ -379,6 +383,7 @@ impl RadialLaw {
             direction: self.direction,
             angles: self.angles.iter().rev().map(|&a| -a).collect(),
             offsets: self.offsets.iter().rev().copied().collect(),
+            nought: self.nought,
         }
     }
 }
@@ -796,10 +801,10 @@ impl Screw {
     /// The screw about the line through `origin` along `axis`, rising `pitch` per whole turn
     /// (`theta` right handed about `axis`), over `turn` (radians), with the radial law
     /// `law`; its stations cut the turn into spans of at most `pi / 4`, the law's angles
-    /// inside the turn among them, as few as hold the net within `res.net_goal()` of the
-    /// definition: a third of the zone, so a wall read on its net, its accuracy that bound
-    /// and twice the bound more, stays under the zone (row PF3083; at `res.approx()`, half
-    /// the zone, every pair of such a wall was refused before anything was asked).
+    /// inside the turn among them. Without a moving radial law the goal is
+    /// `res.net_goal()`, a third of the zone: a wall's own bound and twice that bound
+    /// more on its net stay within the zone (PF3083). With a changing offset, use
+    /// a tenth of the zone per pad, leaving four fifths for the trim records (#742).
     ///
     /// # Errors
     ///
@@ -819,7 +824,23 @@ impl Screw {
         // perf: the net goal (a third of the zone, row PF3083) cuts more stations than the
         // approximation tolerance did; each wall evaluates and certifies more spans (research
         // 88, "PF3083 proc-ssi-3 as built").
-        Self::within(origin, axis, pitch, turn, law, res.net_goal().mm(), &[])
+        // A radial run-out is cut across the rows, so a rim can have a larger
+        // record than the wall's own fit. Choose the tighter net here, before
+        // any pcurve is made: different stations change the map t -> theta.
+        let moving = law.as_ref().is_some_and(|l| {
+            l.angles().windows(2).zip(l.offsets().windows(2)).any(|(t,w)| {
+                matches!((t,w), ([lo,hi],[a,b]) if *lo < turn.max() && *hi > turn.min() && a != b)
+            })
+        });
+        // The fit can cost a pad on the trim itself as well as two in the
+        // crossing check. Leave room beyond the half-zone approximation for
+        // the end records too. The check still reads the actual records.
+        let goal = if moving {
+            res.zone().mm() / 10.0
+        } else {
+            res.net_goal().mm()
+        };
+        Self::within(origin, axis, pitch, turn, law, goal, &[])
     }
 
     /// The screw of [`Screw::new`] with no law, its stations holding the net within `goal`
@@ -1290,6 +1311,12 @@ impl Screw {
         self.stations.len().saturating_sub(1)
     }
 
+    /// How many spans [`Screw::partials_over`] reads over `lo..hi`.
+    pub(crate) fn spans_over(&self, lo: f64, hi: f64) -> usize {
+        let from = self.span_of(lo, Approach::Above);
+        self.span_of(hi, Approach::Below).saturating_sub(from) + 1
+    }
+
     /// The span holding `t`, `side` picking at a station; the end spans reach past the turn.
     pub(crate) fn span_of(&self, t: f64, side: Approach) -> usize {
         let n = self.spans();
@@ -1402,6 +1429,83 @@ impl Screw {
             });
         }
         out.unwrap_or_else(|| Point3::new(T::undefined(), T::undefined(), T::undefined()))
+    }
+
+    /// The Taylor coefficients `S^(i,j) / (i! j!)`, `i + j <= N`, over `u` by the formula of span
+    /// `span` alone, continued past the span's ends where `u` reaches out of it, and over the
+    /// stretch of the generator whose Taylor coefficients are `of`. Undefined past `of`'s last.
+    ///
+    /// A function of `u` times one of `v` in every term, so each coefficient is a product or two,
+    /// and those in `u` are closed forms: with `x = a (u - m)` and `q = 1 / (1 - i x)` the turn is
+    /// `e^(i theta) = e^(i m) (2 q - 1)`, whose `n`-th coefficient is `2 e^(i m) (i a)^n q^(n + 1)` for `n >= 1`,
+    /// and `theta' = 2 a Re q`.
+    // perf: the same formulas run on jets in both variables took some forty products of jets a
+    // reading, nearly all of them of zeros (row PF11524).
+    pub(crate) fn coefficients<const N: usize>(
+        &self,
+        span: usize,
+        u: Ivl,
+        of: &[Vec3<Ivl>],
+    ) -> SurfaceJet<Vec3<Ivl>, N> {
+        let k = self.axis.as_vec().map(Ivl::from);
+        let whole = Vec3::new(Ivl::whole(), Ivl::whole(), Ivl::whole());
+        let across: Vec<(Ivl, Vec3<Ivl>, Vec3<Ivl>)> = (of.iter().take(N + 1).enumerate())
+            .map(|(j, &p)| {
+                let w = if j == 0 {
+                    p - self.origin.to_vec().map(Ivl::from)
+                } else {
+                    p
+                };
+                let along = w.dot(k);
+                let r = w - k * along;
+                (along, r, k.cross(r))
+            })
+            .collect();
+        let (turn, theta) = self.span(span).turn_series(u, N);
+        let lambda = Ivl::from(self.pitch) / tau_in::<Ivl>();
+        // the law's part, of `u` alone: its direction turned, times its offset
+        let law = self.law.as_ref().map(|l| {
+            let seg = self.span(span).seg;
+            let e = self.radial.map(Ivl::from);
+            let ke = k.cross(e);
+            let (_, slope) = l.slope(seg);
+            let offset = |n: usize| match theta.get(n) {
+                Some(&t) if n == 0 => l.offset_on(seg, t),
+                Some(&t) => slope * t,
+                None => Ivl::whole(),
+            };
+            (0..=N)
+                .map(|i| {
+                    let mut sum = Vec3::new(Ivl::from(0.0), Ivl::from(0.0), Ivl::from(0.0));
+                    for (a, &(c, s)) in turn.iter().enumerate().take(i + 1) {
+                        sum = sum + (e * c + ke * s) * offset(i - a);
+                    }
+                    sum
+                })
+                .collect::<Vec<_>>()
+        });
+        SurfaceJet::from_fn(|i, j| {
+            let (Some(&(c, s)), Some(&t), Some(&(along, r, kr))) =
+                (turn.get(i), theta.get(i), across.get(j))
+            else {
+                return whole;
+            };
+            let mut out = r * c + kr * s;
+            if j == 0 {
+                if let Some(l) = law.as_ref().and_then(|l| l.get(i)) {
+                    out = out + *l;
+                }
+                let lift = lambda * t;
+                out = if i == 0 {
+                    self.origin.to_vec().map(Ivl::from) + k * (along + lift) + out
+                } else {
+                    k * lift + out
+                };
+            } else if i == 0 {
+                out = k * along + out;
+            }
+            out
+        })
     }
 
     /// Enclosures of `(S_u, S_v)` over the net's parameters `u` (each span it meets, joined,
@@ -1657,6 +1761,33 @@ impl Span {
         m + T::lift(2.0) * (scale * (u - m)).atan()
     }
 
+    /// The Taylor coefficients over `u` to order `n` of `(cos theta, sin theta)` and of `theta`
+    /// on this span ([`Screw::coefficients`]).
+    fn turn_series(&self, u: Ivl, n: usize) -> (Vec<(Ivl, Ivl)>, Vec<Ivl>) {
+        let one = Ivl::from(1.0);
+        let two = Ivl::from(2.0);
+        let (t0, t1) = (Ivl::from(self.t0), Ivl::from(self.t1));
+        let m = (t0 + t1) * Ivl::from(0.5);
+        let (s, c) = ((t1 - t0) * Ivl::from(0.25)).sin_cos();
+        let a = s / c * two / (t1 - t0);
+        let x = a * (u - m);
+        let at = m + two * x.atan();
+        let (s, c) = at.sin_cos();
+        let (sm, cm) = m.sin_cos();
+        let re = one / (one + x.square());
+        let q = (re, x * re);
+        let (mut turn, mut theta) = (vec![(c, s)], vec![at]);
+        // `(i a)^k q^(k + 1)`
+        let mut w = q;
+        for k in 1..=n {
+            theta.push(two * a * w.0 / Ivl::from(k as f64));
+            let z = (w.0 * q.0 - w.1 * q.1, w.0 * q.1 + w.1 * q.0);
+            w = (-(a * z.1), a * z.0);
+            turn.push((two * (cm * w.0 - sm * w.1), two * (sm * w.0 + cm * w.1)));
+        }
+        (turn, theta)
+    }
+
     /// The middle and the `x` scale `2 tan(w / 4) / w`, in `f64`.
     pub(crate) fn middle_scale(&self) -> (f64, f64) {
         let w = self.t1 - self.t0;
@@ -1667,6 +1798,31 @@ impl Span {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_moving_radius_reserves_extra_room_for_trims() {
+        let res = Resolution::DEFAULT;
+        let goal = res.net_goal().mm();
+        let turn = Extent1d::new(0.0, 3.0 * TAU).unwrap();
+        let make = |law| Screw::new(Point3::ORIGIN, Vec3::Z, 2.0, turn, law, res).unwrap();
+        // Keep the constant-depth control's exact stations (#742).
+        assert_eq!(
+            make(None),
+            Screw::breaking(Point3::ORIGIN, Vec3::Z, 2.0, turn, goal, &[]).unwrap()
+        );
+        let law = |start| {
+            RadialLaw::new(Vec3::X, vec![start, start + TAU / 2.0], vec![0.0, 0.9]).unwrap()
+        };
+        assert_eq!(
+            make(Some(law(turn.max()))).stations(),
+            make(None).stations()
+        );
+        let flat = RadialLaw::new(Vec3::X, vec![0.0, turn.max()], vec![0.9, 0.9]).unwrap();
+        assert_eq!(make(Some(flat)).stations(), make(None).stations());
+        let moving = make(Some(law(2.5 * TAU)));
+        assert!(moving.approx() <= res.zone().mm() / 10.0);
+        assert!(moving.stations().contains(&(2.5 * TAU)));
+    }
 
     /// The pin's `atan_is_enclosed`: the series encloses `atan` tightly on its range and is
     /// the whole line outside.

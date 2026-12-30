@@ -49,12 +49,18 @@ mod attributes;
 
 #[path = "write/ball_rims.rs"]
 mod ball_rims;
+#[path = "write/construction.rs"]
+mod construction;
+#[path = "write/curves.rs"]
+mod curves;
 #[path = "write/everything.rs"]
 mod everything;
 #[path = "write/general.rs"]
 mod general;
 #[path = "write/mesh.rs"]
 mod mesh;
+#[path = "write/mesh_links.rs"]
+mod mesh_links;
 #[path = "write/notes.rs"]
 mod notes;
 #[path = "write/occurrence_styles.rs"]
@@ -63,6 +69,12 @@ mod occurrence_styles;
 mod pmi;
 #[path = "x/same_file.rs"]
 mod same_file;
+#[path = "write/scans.rs"]
+mod scans;
+#[path = "write/shared_plate.rs"]
+mod shared_plate;
+#[path = "write/surfaces.rs"]
+mod surfaces;
 #[path = "write/symbols.rs"]
 mod symbols;
 #[path = "write/weights.rs"]

@@ -141,11 +141,12 @@ use std::sync::Arc;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, cmax, norm3_upper};
 use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -486,7 +487,8 @@ fn offset_ending(
 /// halved where the enclosure does not prove them, down to `2^-10` of the way: past a fold the
 /// offset is no surface to continue onto. An edge that needs more finds the net ends short.
 ///
-/// The work charged is one unit a step.
+/// The work charged is one unit a step, and one for every [`CONTROLS`] of the continued meridian,
+/// whether it is taken or not ([`on_its_side`]).
 ///
 /// # Errors
 ///
@@ -578,16 +580,105 @@ pub fn continued_along_meridian(
         };
         Arc::new(g.restrict(&cut).map_err(RevolvedError::Net)?)
     };
-    // The offset reads the generator's half-plane off its controls ([`Meridian::new`]), which
-    // may pass the axis where the curve itself does not: no continuation there.
-    let clear = as_read(&made).is_some_and(|r| {
-        r.profile
-            .points()
-            .iter()
-            .all(|p| (Point3::from_array(*p) - read.centre).dot(read.x) >= 0.0)
-    });
+    let clear = match as_read(&made) {
+        Some(r) => on_its_side(&r, &read, budget, stop)?,
+        None => false,
+    };
     let base = if clear { Surface::Nurbs(made) } else { source };
     Ok(Some((base, turn, owed)))
+}
+
+/// The controls of a meridian [`on_its_side`] reads for one unit of work.
+const CONTROLS: usize = 64;
+
+/// Whether the offset may be made of the continued net `made`: its meridian's controls stand on the
+/// near side of the axis of `source`, the net continued. The offset reads the half-plane off them
+/// ([`Meridian::new`]), and they may pass the axis where the curve itself does not.
+///
+/// An end that is a pole stands off the axis by a rounding, on either side of it (row PF10695), so
+/// an end control alone may pass it, under two conditions.
+///
+/// - It passes the axis by no more than the rounding of a point placed from the axis's. Far from the
+///   origin that is more than [`Meridian::new`] takes for a pole: 4e-6 mm for a net of 10 mm at
+///   `2^30`, against 1e-8.
+/// - It is an end [`Meridian::new`] takes for a pole, with half its allowance. What is tested there
+///   is not the control but the point the curve is evaluated to at the end, which far from the origin is
+///   off the control by the rounding of the product by its weight and of the division. So both are
+///   held to it, the point as the offset will compute it ([`end_slope`]), about the axis it will read. An
+///   end that may not pass is not continued.
+///
+/// Where the meridian meets the axis square at such an end, the offset has a pole there: the end is
+/// put on the axis, and how far the net's own points there are from it is in the bound
+/// ([`normals`], `Off::moved`). An apex, which does not meet it square, goes the way of every apex: its
+/// offset is cut where it crosses the axis, refused, or left off it as a rim (module docs, "A rim").
+///
+/// The work charged is one unit for every [`CONTROLS`] read, and as many again to read the end's
+/// point where a control has passed the axis within the first condition.
+fn on_its_side(
+    made: &NurbsRevolution,
+    source: &NurbsRevolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halted> {
+    let points = made.profile.points();
+    let last = points.len().saturating_sub(1);
+    // the longest reach from the source's centre and from the net's own, and the ends past the
+    // axis: how far past, and how far from the net's own axis
+    let (mut from_source, mut from_own) = (0.0_f64, 0.0_f64);
+    let (mut low, mut high) = ((0.0_f64, 0.0_f64), (0.0_f64, 0.0_f64));
+    for (block, some) in points.chunks(CONTROLS).enumerate() {
+        stop.check().map_err(|_| Halted::Stopped)?;
+        budget.charge(1).map_err(|_| Halted::Exhausted)?;
+        for (j, p) in (block * CONTROLS..).zip(some) {
+            let p = Point3::from_array(*p);
+            let (off, own) = (p - source.centre, p - made.centre);
+            from_source = from_source.max(off.length());
+            from_own = from_own.max(own.length());
+            let out = off.dot(source.x);
+            if out >= 0.0 {
+                continue;
+            }
+            if j != 0 && j != last {
+                return Ok(false);
+            }
+            let end = if j == 0 { &mut low } else { &mut high };
+            *end = (-out, (own - made.z * own.dot(made.z)).length());
+        }
+    }
+    let rounding = gamma(32) * (source.centre.to_vec().length() + from_source);
+    let pole = 0.5 * PLANE * from_own;
+    let near = |(out, radius): (f64, f64)| out <= rounding && radius <= pole;
+    if !(near(low) && near(high)) {
+        return Ok(false);
+    }
+    let ends = [(low, Approach::Above), (high, Approach::Below)];
+    if ends.iter().all(|((out, _), _)| *out == 0.0) {
+        return Ok(true);
+    }
+    for _ in points.chunks(CONTROLS) {
+        stop.check().map_err(|_| Halted::Stopped)?;
+        budget.charge(1).map_err(|_| Halted::Exhausted)?;
+    }
+    let Ok(r) = made.revolution() else {
+        return Ok(false);
+    };
+    let range = r.profile.range;
+    Ok(ends.into_iter().all(|((out, _), side)| {
+        let s = match side {
+            Approach::Above => range.min(),
+            Approach::Below => range.max(),
+        };
+        out == 0.0
+            || r.radial(end_slope(&r.profile, s, side).0 - r.origin)
+                .length()
+                <= pole
+    }))
+}
+
+/// A generator's point and first derivative at `s` in `f64`, the span at a break picked by `side`.
+fn end_slope(profile: &Profile, s: f64, side: Approach) -> (Point3, Vec3) {
+    let g = profile.point_on(D1::u(s), s, side);
+    (g.map(|c| c.v), g.map(|c| c.du).to_vec())
 }
 
 /// Why [`reach`] ended before it was done.
@@ -676,7 +767,10 @@ pub struct NetRevolution {
     pub meridian: NurbsCurve<3>,
     /// The parameter that turns.
     pub turn: ParamAxis,
-    /// How far, in mm, the net may stand from the exact revolution of `meridian`.
+    /// How far, in mm, the net may stand from the exact revolution of `meridian`: proved by
+    /// [`net_revolution_proved`]. From [`net_revolution`] it is what the reading allows each point,
+    /// which is less than the net's own distance where a span's ends are almost opposite each other
+    /// (row `PF11725`).
     pub gap: f64,
 }
 
@@ -692,13 +786,34 @@ pub fn net_revolution(n: &NurbsSurface<3>) -> Option<NetRevolution> {
         None if n.degree(ParamAxis::V) == 2 => (NurbsRevolution::of(&n.swapped())?, ParamAxis::V),
         None => return None,
     };
-    Some(NetRevolution {
-        centre: nr.centre,
-        axis: nr.z,
-        meridian: nr.profile,
-        turn,
-        gap: nr.slack,
-    })
+    let gap = nr.slack;
+    Some(nr.told(turn, gap))
+}
+
+/// As [`net_revolution`], with a gap that is proved from the net's own points and weights in place of
+/// the one the reading allows: every point of the net is within [`NetRevolution::gap`] of the
+/// revolution of the meridian about the axis. `None` also where no finite gap is proved.
+///
+/// The reading draws the turn's circle from the points of one row and holds the other rows against
+/// that row, so where a span's ends are almost opposite each other, a circle's radius a little off
+/// there is far off between them, unseen. The proof ([`NurbsRevolution::proved_gap`]) holds the row
+/// against the circle.
+#[must_use]
+pub fn net_revolution_proved(n: &NurbsSurface<3>) -> Option<NetRevolution> {
+    match NurbsRevolution::of(n) {
+        Some(nr) => {
+            let gap = nr.proved_gap(n)?;
+            Some(nr.told(ParamAxis::U, gap))
+        }
+        // perf: as [`net_revolution`]
+        None if n.degree(ParamAxis::V) == 2 => {
+            let n = n.swapped();
+            let nr = NurbsRevolution::of(&n)?;
+            let gap = nr.proved_gap(&n)?;
+            Some(nr.told(ParamAxis::V, gap))
+        }
+        None => None,
+    }
 }
 
 /// A surface read as a revolution by [`as_revolution`].
@@ -1106,8 +1221,7 @@ impl<'a> Meridian<'a> {
     /// The generator's point and first derivative at `s` in `f64`, the span at a break picked
     /// by `side`.
     fn slope(&self, s: f64, side: Approach) -> (Point3, Vec3) {
-        let g = self.profile.point_on(D1::u(s), s, side);
-        (g.map(|c| c.v), g.map(|c| c.du).to_vec())
+        end_slope(self.profile, s, side)
     }
 
     /// The pole the offset has at `s`, if `s` is an end on the axis.
@@ -1560,6 +1674,119 @@ impl NurbsRevolution {
         })
     }
 
+    /// The reading as handed out: turning along `turn`, with `gap`.
+    fn told(self, turn: ParamAxis, gap: f64) -> NetRevolution {
+        NetRevolution {
+            centre: self.centre,
+            axis: self.z,
+            meridian: self.profile,
+            turn,
+            gap,
+        }
+    }
+
+    /// How far, in mm, `n`, the net this was read from, may stand from the revolution of its first
+    /// column's curve about this axis: proved, in intervals. `None` where that is not finite.
+    ///
+    /// **The row that turns.** Its points less the centre, brought into the plane square to the axis,
+    /// are `R_i`, with weights `c_i`. On a span, `|sum B_i c_i R_i|^2 - r^2 (sum B_i c_i)^2` and
+    /// `(sum B_i c_i)^2` are quartics, and with positive weights the second one's Bernstein
+    /// coefficients are positive: their quotient, `|R(u)|^2 - r^2` on the row's curve `R`, is a mean of
+    /// the quotients of the coefficients, so at most the largest of them. Over `r` that bounds
+    /// `||R(u)| - r|`.
+    ///
+    /// **The net made of it.** With points `o + h_j k + s_j R_i` and weights `c_i w_j` it is
+    /// `o + h(v) k + s(v) R(u)`: at one `v` its height is one and its distance from the axis within
+    /// `max|s_j|` times that bound of `|s(v)| r`. So it is that near to a surface of revolution.
+    ///
+    /// **The net itself.** Its points stand off those by `d` at most and its weights are theirs times
+    /// `1 + e`, `|e| <= q < 1`. A mean whose weights change so moves by at most `2 q / (1 - q)` times
+    /// the farthest point's distance from the centre, and by `d`. The products of points and weights
+    /// a net keeps are rounded: [`ROUNDING`] of its size.
+    ///
+    /// The first column's curve is one line of the net, so its revolution is as near to that surface
+    /// again: twice the sum.
+    fn proved_gap(&self, n: &NurbsSurface<3>) -> Option<f64> {
+        let lift = |v: Vec3| v.map(Ivl::from);
+        let k = lift(self.z);
+        let k = k * (Ivl::from(1.0) / k.dot(k).sqrt());
+        let centre = lift(self.centre.to_vec());
+        let ring: Vec<Vec3<Ivl>> = self
+            .rows
+            .iter()
+            .map(|&r| {
+                let r = lift(r);
+                r - k * r.dot(k)
+            })
+            .collect();
+        let r = Ivl::from(self.radius);
+        if !self.ratios.iter().all(|c| c.positive()) {
+            return None;
+        }
+        let mut off = 0.0_f64;
+        for (p, c) in ring
+            .windows(3)
+            .step_by(2)
+            .zip(self.ratios.windows(3).step_by(2))
+        {
+            let (&[p0, p1, p2], &[c0, c1, c2]) = (p, c) else {
+                return None;
+            };
+            // the coefficients' quotients; the middle one is itself a mean of two
+            let over = |a: Vec3<Ivl>, b: Vec3<Ivl>| a.dot(b) - r.square();
+            let inner = Ivl::from(2.0) * Ivl::from(c1).square();
+            let outer = Ivl::from(c0) * Ivl::from(c2);
+            let middle = (inner * over(p1, p1) + outer * over(p0, p2)) / (inner + outer);
+            for f in [
+                over(p0, p0),
+                over(p0, p1),
+                middle,
+                over(p1, p2),
+                over(p2, p2),
+            ] {
+                off = cmax(off, f.mag());
+            }
+        }
+        let off = Ivl::from(off) / r;
+        let (pts, weights) = (n.points(), n.weights()?);
+        let (mut stand, mut far, mut scale, mut turn) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+        let mut size = 0.0_f64;
+        for j in 0..pts.ncols() {
+            let p0 = Point3::from_array(*pts.get(0, j)?) - self.centre;
+            let w0 = *weights.get(0, j)?;
+            if !w0.positive() {
+                return None;
+            }
+            let s = p0.dot(self.x) / self.radius;
+            if !s.is_finite() {
+                return None;
+            }
+            let up = k * Ivl::from(p0.dot(self.z));
+            scale = cmax(scale, s.abs());
+            for (i, (&ri, &ci)) in ring.iter().zip(&self.ratios).enumerate() {
+                let made = up + ri * Ivl::from(s);
+                let p = lift(Point3::from_array(*pts.get(i, j)?).to_vec());
+                stand = cmax(stand, longest(p - centre - made));
+                far = cmax(far, longest(made));
+                size = cmax(size, longest(p));
+                let w = Ivl::from(*weights.get(i, j)?) / (Ivl::from(ci) * Ivl::from(w0));
+                turn = cmax(turn, (w - Ivl::from(1.0)).mag());
+            }
+        }
+        let turn = Ivl::from(turn);
+        let kept = Ivl::from(1.0) - turn;
+        if !kept.is_positive() {
+            return None;
+        }
+        let two = Ivl::from(2.0);
+        let sum = Ivl::from(stand)
+            + two * turn / kept * Ivl::from(far)
+            + Ivl::from(scale) * off
+            + Ivl::from(ROUNDING) * Ivl::from(size);
+        let gap = (two * sum).hi;
+        gap.is_finite().then_some(gap)
+    }
+
     /// The net as the revolution of its first column's curve.
     fn revolution(&self) -> Result<Revolution, RevolvedError> {
         Revolution::new(
@@ -1770,6 +1997,11 @@ fn one_circle(pts: &[Point3], ws: &[f64], slack: f64) -> Option<(Point3, Vec3, f
     Some((centre, z, radius))
 }
 
+/// The most a vector's length can be.
+fn longest(v: Vec3<Ivl>) -> f64 {
+    norm3_upper(v.to_array().map(Ivl::mag))
+}
+
 /// The centre of the circular arc a rational quadratic segment `p0, p1, p2` with equal legs
 /// would be, and the axis it turns right-handed about: the point on the bisector at
 /// `p1 + (m - p1) L^2 / |m - p1|^2` (`m` the chord's middle, `L` a leg).
@@ -1791,6 +2023,7 @@ fn arc_centre(p0: Point3, p1: Point3, p2: Point3) -> Option<(Point3, Vec3)> {
 }
 
 mod normals;
+use normals::ROUNDING;
 mod turning;
 
 pub use turning::{Turning, turning};

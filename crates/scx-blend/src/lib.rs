@@ -83,7 +83,8 @@
 //! Between three faces (issue 669): [`blend_full`] replaces the face between two walls with the
 //! round of the one ball that touches all three ([`FullAsk`]). No size is asked: it reads the
 //! radius from the faces, hands the middle face's edges to [`blend`] and gives a [`MadeFull`]
-//! for each face made.
+//! for each face made. [`BlendedFull`] reports the design radii separately from the travel
+//! needed to reach the wall contacts at the ends of a wedge.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -91,13 +92,17 @@ mod angle_feet;
 mod apart;
 mod arched_top;
 mod asked_rail;
+mod balance;
 mod ball_crease;
 mod ball_ends;
 mod ball_filled;
 mod ball_seam;
 pub(crate) mod band_cut;
+mod behind_front;
+mod bend_corner;
 mod between;
 mod blended_fans;
+mod by_radius;
 mod capped_foot;
 mod carried;
 mod carried_down;
@@ -123,6 +128,7 @@ mod crease_trim;
 mod crossing_ends;
 mod cut_edges;
 mod delete_later;
+mod earlier_cut;
 mod edge_reach;
 mod end_face;
 mod end_fits;
@@ -136,17 +142,23 @@ mod enters_past_end;
 mod error;
 mod far_edge;
 mod fill;
+mod fill_ends;
 mod fill_past_rim;
 mod fit;
 pub mod fit_search;
 mod flat;
 mod flat_corner;
 mod flat_end;
+mod floor_section;
 mod foot;
+mod foot_on_foot;
 mod free_cap;
 mod full;
+pub mod full_exact;
+pub mod full_trace;
 mod gap_under;
 mod geom;
+mod graze;
 mod groove_net;
 mod groove_rim;
 mod groove_ring;
@@ -157,6 +169,7 @@ mod join_gap;
 pub mod keep_edge;
 mod keep_features;
 mod kept;
+mod kept_first;
 mod law_ball;
 mod law_coons;
 mod law_corner;
@@ -182,6 +195,7 @@ mod one_face;
 mod open_corners;
 mod open_end;
 mod opening;
+mod opposite;
 mod outline;
 mod overflow;
 mod own_plane;
@@ -189,6 +203,7 @@ mod own_splits;
 mod own_turn;
 mod passed_strip;
 mod past_ends;
+mod past_first;
 mod past_opening;
 mod past_part;
 mod past_voids;
@@ -222,6 +237,7 @@ mod set_aside;
 mod setback;
 mod short_box;
 mod short_seam;
+mod side_by_side;
 mod side_strip;
 mod side_trim;
 mod size;
@@ -244,6 +260,7 @@ mod tangent_split;
 mod tight;
 mod too_small;
 mod touch;
+mod touch_strip;
 mod touching_faces;
 mod trace;
 mod turn;
@@ -258,6 +275,7 @@ mod wedge;
 mod whole_rim;
 
 pub use band_cut::BAND_CUT_BASIS;
+pub use bend_corner::BendLimit;
 pub use between::{BetweenAsk, BetweenError, BlendedBetween, MadeBetween, blend_between};
 pub use capped_foot::{CappedFootError, FootPart};
 pub use carried::{
@@ -270,9 +288,9 @@ pub use corner::{
     BlendOptions, ChamferCorner, ChamfersMeet, CornerAt, CornerChoice, CornerError, CornerEvent,
     CornerRoute, CrossingMiss, EdgeExtension, EdgeOverflow, EdgeSetback, EdgeTurn, EndPickWhy,
     Fallback, LeastSetback, LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, Order2Fill,
-    SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SmallTurns, SurfaceExtension, SweptRefusal,
-    TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback, patch_sphere, setbacks,
-    vertex_least_setback,
+    PastSide, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SmallTurns, SurfaceExtension,
+    SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
+    patch_sphere, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};
@@ -339,7 +357,7 @@ pub use setback::{
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_VALUES_MAX, Size, SizeError, law_at_wedge};
 pub use split_back::BackError;
-pub use square_end::{SquareEnd, square_end_at, square_ends, square_ends_of};
+pub use square_end::{SquareEnd, folds_back, square_end_at, square_ends, square_ends_of};
 pub use tangent_roll::ROLL_BASIS;
 pub use too_small::{least_round, radius_supported};
 pub use touching_faces::TouchingError;

@@ -17,10 +17,15 @@ mesh does and does not show.
 - `mesh_with_budget` and the other `_with_budget` forms, for a shared work limit.
 - `panel::preview` for a known grid of straight through-holes.
 - `sections::preview` for a tube along a known open path.
+- `radial::mesh_with_budget` for a star-shaped solid with a known interior point.
 - `branch::mesh_with_budget` and `branch::fitted_with_budget`, for Boolean creases on shared vertices.
+- `branch::refined_with_budget` for an optional second grid pass after extra sign probes.
+- `crease::refine_with_budget` to insert a crease across existing triangles.
+- `crease::refine_chords_with_budget` to refine smooth arcs.
 - `Settings`: the cell size and the cell limit. `Coarsening`: the limits of an adaptive mesh.
 - `Mesh`, `AdaptiveMesh`, `BoundedMesh`.
 - `Mesh::is_closed_preview`, `Mesh::self_contact`, `Mesh::shell_orientations`.
+- `Mesh::shell_genera_with_budget` to compare topology across samplings.
 - `MeshError`.
 
 A mesh made here is for viewing. To get a body from a field, see
@@ -36,6 +41,70 @@ cargo run --release -p scx-field-mesh --example mesh_bench
 
 - Builds on [scx-num](../scx-num/README.md) and [scx-field](../scx-field/README.md).
 - Used by [scx-hybrid](../scx-hybrid/README.md).
+
+## Slivers near a crease
+
+A long, narrow triangle can give an otherwise straight crease a jagged
+outline. On a preview, call `Mesh::improve_slivers` with the original
+negative-inside field, a probe distance in model units, a work budget and
+a stop flag. It returns the number of diagonals changed. A failure leaves
+the mesh untouched. Vertex positions, face count and unresolved cells
+are unchanged.
+
+Each proposed triangle needs a normal consistent with the larger
+neighbor and the gradient at its center. The field must change sign in
+the right direction across its center and near each edge. Choose a
+probe distance small enough to stay inside the thinnest wall. The
+method can miss folds, especially when the field lacks gradients or
+the probes cross two surfaces. It cannot recover a missing feature.
+
+Check self-contact independently after the pass. When exporting, repeat
+the checks on the serialized triangles because rounding can introduce
+a new contact or collapse a face.
+
+## Smooth arcs
+
+An inscribed polygon can pass all the sign probes and still lose
+volume. For a finer preview use `crease::refine_chords_with_budget`.
+One pass tests the original edges for small turns with roughly
+symmetric endpoint slopes. It projects the midpoint along the normal
+bisector. The measured displacement must exceed a fifth of the sign
+probe distance and agree with the curvature estimate. This is a local
+sampling heuristic. It promises neither a tolerance nor an improvement
+on every solid. The same
+shared inserts, local tests and final audits apply as for a fold.
+
+## A fold across an existing preview
+
+Use `crease::refine_with_budget` on a closed, indexed preview with no
+unresolved cells. Supply the original stable field, a positive probe
+distance in model units, a triangle cap and a shared work limit. A
+budgeted point sampler is enough. The pass works without a Boolean tree
+or surface identifiers.
+
+Where an edge crosses a sharp change in normal, intersect the endpoint
+tangent planes and look for a sign change along their normal bisector.
+Both incident triangles share the new index. A face with two proposed
+points connects them directly. Original vertices stay in place. Each
+accepted point adds two triangles over the whole mesh.
+
+The probe distance controls both the central differences (one fiftieth
+of the distance) and sign checks at the centroid and near each side.
+Set it below the gap between nearby sheets. A split must keep the local
+orientation and the children together must have no more missed probes
+than the parent. A reversed probe on a child disqualifies the split
+unless a smaller offset at the same place succeeds. Removing one
+point can change the neighboring triangulation, so recheck the two
+incident faces when they still have cuts. Each round that schedules more
+work removes at least one point. The final link and contact checks spend
+from the same work budget.
+
+This is a local fit, and not every solid comes out closer to its surface.
+It cannot reconstruct an absent wall or distinguish
+all sharp folds from tightly curved surfaces. Nearly opposed normals,
+folds close to an endpoint and ambiguous corners can leave the original
+chord in place. Check the serialized coordinates separately if export
+rounds them to lower precision.
 
 ## Panels with a known layout
 
@@ -125,6 +194,28 @@ wall at both ends. If both walls meet at one apex, `Preview::pinched`
 is true. The two fans there have distinct indices at the same point.
 Treat that as self-contact even when the indexed closure check passes.
 
+## Radial previews
+
+Use `radial::mesh_with_budget(field, settings, budget, stop)` when every
+ray from the given center exits the material once and stays outside. The
+field must be continuous along the ray, negative at the center and positive
+at the enclosing radius. A hollow part, a hidden component or a return
+through a fold can violate this contract. The sample checks catch some
+violations. They cannot establish the contract.
+
+The preview starts with an octahedron. Each new vertex comes from a
+bracketed root. Failed two-sided tests at a face center or near an edge
+trigger refinement in angular coordinates. Both incident faces split at
+the same vertex. Set `Coordinates::Binary32` to check the coordinates
+after rounding for a binary STL. The probe offset is in model units. It
+does not bound the error between samples.
+
+By default unresolved tests, ambiguous zeros and exhausted limits refuse
+the preview. With explicit diagnostic allowances inspect `misses`,
+`at_round_limit` and the zero-band counters before using the geometry.
+Reversed crossings cannot be accepted under a miss allowance. Check the
+embedding separately with `Mesh::self_contact`.
+
 ## Guided tube previews
 
 Use `sections::preview(field, guide, settings, budget, stop)` for a solid
@@ -157,19 +248,57 @@ With `branch::fitted_with_budget`, three sweeps redistribute vertices along
 their patches or creases and project onto up to three active zero surfaces.
 Each move stays within 0.45 cell diagonals of the original vertex and
 preserves the local orientation relative to the original triangles. A
-singular solve or unavailable gradient skips that move. The mesh keeps its
-connectivity and unresolved cells. This does not exclude self-intersection
-or guarantee error bounds or survival under coordinate rounding. Walls much
-thinner than a cell are where the fit can make two surfaces cross. Check
-`Mesh::self_contact`, and use `branch::mesh_with_budget` there: it cuts both
-walls from the same simplices, which leaves them apart until the gap is near
-the rounding of the coordinates.
+singular solve or unavailable gradient skips that move. At seams the
+projection has up to eight iterations and can retry without sliding.
+Check contacts whenever fitting moves vertices, including within a
+single field and between triangles without a common vertex.
+A hierarchy in octree order encloses
+the original and proposed positions. Only overlapping boxes require
+further tests. First shorten or discard the displacements of ordinary
+patch vertices, then those of the shared crease if needed. Recheck
+orientations and contacts after every adjustment. Each vertex can
+retreat twice. Tree visits, candidate pairs and rechecks cost work.
+Dense clusters of overlapping boxes can exhaust the caller's budget.
+
+This preserves connectivity and unresolved cells. The guard cannot
+restore an opening missed by the sampling grid. Contacts in the
+original geometry may persist. Use an independent contact audit on
+the result. The fit gives no error bound or guarantee of survival
+under coordinate rounding. Walls much
+thinner than a cell are where it withdraws most moves and costs most.
+The search for contacts can take more than the rest: fitting one field on
+320 small blocks spent up to 3.5 times the work it does without the search.
+If the budget runs out there, no mesh is returned.
+`branch::mesh_with_budget` cuts both walls from the same simplices,
+which leaves them apart until the gap is near the rounding of the
+coordinates.
 
 Use `branch::mesh_with_budget` when the separate scalar fields are available.
 Pass the fields in order, plus a postfix program of `branch::Op`. For example,
 `[Field(0), Field(1), Difference]` removes the negative part of field 1
 from the negative part of field 0. Use the same index each time a field
 recurs. The limits are 64 fields and 255 instructions.
+
+Use `branch::refined_with_budget` when a small component or a narrow connection
+could fall between grid points. Supply `branch::Refinement { max_probes, fit }`.
+For a single field, the extra probes look for a sign change inside a cell
+that contributed no triangles. For several fields they look for a sign change
+of one field along another field's sampled zero surface. A sign change can
+add planes across the entire grid so both sides of each shared face agree.
+
+`max_probes` limits extra sample calls during this search, and only them: the
+work of the second pass is not in it. At a million probes a grid of one field took
+44 to 55 times the work of the plain one, one of several fields 3.5 to 6.9 times.
+Set it to
+zero to skip the search. When it runs out, extraction continues with the planes found
+so far. Inserting a plane can split distant cells too. Both passes spend the
+same work and cell budgets. Exhausting either limit aborts the operation.
+Set `fit` to true to project vertices on the final grid. These probes can miss
+features, and contacts already in the raw mesh may persist. The added planes can also
+meet a link error that ends the call. Compare with a mesh made without the
+search, but do not go by the number of shells alone. The plain grid can catch
+one speck of a long, thin cavity and so have the right number. The refined
+grid then shows more of the cavity, but perhaps in several pieces.
 
 Each finest cell uses six tetrahedra. Inside one tetrahedron each field
 interpolates linearly. The other fields split its zero polygon into patches.
@@ -279,6 +408,12 @@ even between adjacent triangles, returns a pair of zero-based face
 indices. Treat an exhausted budget, unresolved cells, degenerate triangles
 or any query error as insufficient evidence.
 
+`Mesh::shell_genera_with_budget` counts shells by number of handles, using
+the same link checks as `is_closed_preview`. Compare the counts at different
+resolutions or grid offsets before spending work on contact tests. A change
+shows a sampling disagreement. Matching counts can still hide missed
+features, intersections or different nesting.
+
 `Mesh::shell_orientations(pair_budget)` additionally requires closed links
 and computes each connected component's winding from the exact sign of
 its signed volume. An inward shell might bound a cavity. Neither this
@@ -297,7 +432,9 @@ Use `mesh_adaptive_preview` for a lighter display mesh when the field cannot
 resolve every cell. Supply the same fine settings and coarsening controls
 as below and a positive `Length` for the probe offset. At each proposed
 edge contraction, check the field on both sides of each changed triangle
-at its center and two incident edge midpoints. If the signs do not bracket
+at its center and two incident edge midpoints. Repeat the center check
+at a quarter of the requested offset. A wide probe can cross a second
+wall and miss a reversed face. If the signs do not bracket
 the surface in the outward direction, keep the vertex. Smaller offsets
 tend to keep more triangles on curved regions. Keep the offset well below
 the thinnest wall and gap: a longer one can step over a neighboring sheet,

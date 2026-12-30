@@ -23,7 +23,7 @@
 //! round is then the first form at every size, 15 high at most.
 //!
 //! A blend that fits on the ceiling, up to 3 deep, ends on the side's plane where the corner draws
-//! back past it (Brett, D132).
+//! back past it (row PF7818; the rule of a blend that names no end style, D193).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -32,8 +32,8 @@
 )]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, CornerKind, EdgeLaw, EndKind, InsertError, RollWhy, Size,
-    WallFoot, blend_with,
+    BlendAsk, BlendOptions, Chamfer, CornerKind, EdgeLaw, EndKind, EndStyle, InsertError, RollWhy,
+    Size, WallFoot, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity};
@@ -53,10 +53,9 @@ const OVER: f64 = 15.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Across {
     Chamfer,
-    /// A round picked alone: past the wall's thickness it keeps the ceiling's far edge.
+    /// A round: past the wall's thickness it keeps the ceiling's far edge, whatever else is
+    /// picked (row `PF7336`).
     Round,
-    /// A round picked with another edge: it rolls past that edge.
-    Rolled,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -79,7 +78,7 @@ impl Window {
 
     /// Whether a blend `d` deep fits on the ceiling beside a side of slope `m` whose corner draws
     /// back: its contact is on the ceiling along the whole edge and up to the side's plane. It then
-    /// ends on that plane, a recess behind it or not (Brett, D132).
+    /// ends on that plane, a recess behind it or not (row PF7818).
     fn fits(self, m: f64, d: f64) -> bool {
         let corner = self.half(m, d, true);
         self.at < d && d <= WALL && m + self.k < 0.0 && corner >= 15.0 && corner >= 15.0 + m * d
@@ -125,12 +124,7 @@ impl Window {
         let end = d.min(WALL);
         let h = |x: f64| height(d, across, x);
         // where the section is as high as the wall over the window
-        let top = if across == Across::Rolled {
-            d - (d * d - (d - OVER) * (d - OVER)).sqrt()
-        } else {
-            d - OVER
-        };
-        let top = if d > OVER { top } else { 0.0 };
+        let top = if d > OVER { d - OVER } else { 0.0 };
         let mut cuts = [0.0, self.at.min(end), top.clamp(0.0, end), end];
         cuts.sort_by(f64::total_cmp);
         let f = |t: f64| {
@@ -172,7 +166,6 @@ fn height(d: f64, across: Across, x: f64) -> f64 {
         Across::Chamfer => (d - x).min(OVER),
         Across::Round if d > WALL => round((d * d - (d - WALL) * (d - WALL)).sqrt()),
         Across::Round => round(d),
-        Across::Rolled => round(d).min(OVER),
     }
 }
 
@@ -488,6 +481,66 @@ fn a_blend_runs_on_to_a_corner_that_draws_back() {
             at: 1.0,
             k,
         }));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same corners on nets: a side that is a flat net ends a blend that fits as its plane does, or the blend is
+/// refused. Row `PF9585` read only a plane as flat, and ran on to the corner (117.1085 for 116.1365).
+#[test]
+fn a_blend_that_fits_on_nets_is_never_run_on_to_a_corner_that_draws_back() {
+    let mut wrong = Vec::new();
+    for (m, k) in [(0.0, -0.3), (-0.2, -0.3)] {
+        let w = Window {
+            m: [m; 2],
+            at: 1.0,
+            k,
+        };
+        let nets = scx_bodyq::nurbs_twin(&w.body(), &[]).unwrap().body;
+        for (is_round, across) in [(false, Across::Chamfer), (true, Across::Round)] {
+            if let Ok(done) = blended(&nets, 2.8, is_round, WallFoot::Stop, Proofs::Sample) {
+                let (took, want) = (vol(&nets) - vol(&done), w.taken(2.8, across, true));
+                if (took - want).abs() > 1e-4 {
+                    wrong.push(format!("{m} {k} round {is_round}: {took} for {want}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Sides that narrow, on nets: the blend's edges on them are lines, so the volume is read beside a strip of ceiling
+/// 0.001 wide too, and the check decides every pair of faces. Edges marched there (row `PF9585`, before its review)
+/// gave neither.
+#[test]
+fn a_blend_on_nets_whose_sides_narrow_is_written_so_that_its_volume_is_read() {
+    let mut wrong = Vec::new();
+    for (at, m, k, d, is_round) in [
+        (2.6, -0.5, 1.05, 2.999, false),
+        (2.6, -0.5, -0.3, 2.999, false),
+        (2.6, -0.5, -0.3, 2.999, true),
+        (2.6, -0.2, -0.3, 2.999, false),
+        (2.6, -0.2, -0.3, 2.999, true),
+        (1.0, -0.5, -0.3, 2.0, true),
+    ] {
+        let w = Window { m: [m; 2], at, k };
+        let nets = scx_bodyq::nurbs_twin(&w.body(), &[]).unwrap().body;
+        let done = blended(&nets, d, is_round, WallFoot::Stop, Proofs::Sample).unwrap();
+        let across = if is_round {
+            Across::Round
+        } else {
+            Across::Chamfer
+        };
+        let blend = (d, across, true);
+        let what = format!("{w:?} {d} round {is_round}");
+        judge(
+            &what,
+            [&nets, &done],
+            w.taken(d, across, true),
+            w,
+            blend,
+            &mut wrong,
+        );
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -1278,6 +1331,43 @@ fn a_corner_s_foot_is_read_whole_however_it_is_kept() {
             )
         },
     ));
+    // stopped on the front's plane (Brett D193): what lies past it stays, the rest as the side stands
+    let b = cut(
+        &block([0.0, -30.0, 0.0], [WALL, 60.0, CEILING + OVER]),
+        &extrude_xy(
+            window(&|out| vec![bow(0.0, 1.0, out)]),
+            Vec::new(),
+            15.0,
+            CEILING,
+        ),
+    );
+    let want = over(
+        &|x| {
+            let t = (0.5 * (x - 1.0)).max(0.0);
+            (15.0 + 0.4 * t - t * t).min(15.0)
+        },
+        5.0,
+    );
+    let opts = BlendOptions {
+        ends: EndStyle::Square,
+        ..BlendOptions::default()
+    };
+    let ask = BlendAsk {
+        edges: vec![edge_at(&b, [0.0, 0.0, CEILING])],
+        size: Size::Chamfer(Chamfer::Equal(mm(5.0))),
+        section: Section::Chord,
+    };
+    match with_cx(|cx| blend_with(&b, &[ask], &opts, cx)) {
+        Ok(x) => {
+            let got = vol(&b) - vol(&x.done.body);
+            if (got - want).abs() > 1e-5 {
+                wrong.push(format!("bow stopped: {got} against {want}"));
+            }
+        }
+        // the plane cut through a spline's outline is not built yet: refused, never run on
+        Err(InsertError::TooLarge { .. } | InsertError::IntoMaterial { .. }) => {}
+        Err(e) => wrong.push(format!("bow stopped: {want}: {e}")),
+    }
     // straight, 15 to 15.6, as a line and as a cubic
     let drawn = Window {
         m: [0.0; 2],
@@ -1330,19 +1420,19 @@ fn both_outer_edges_of_a_window_end_alike_in_either_order() {
     let (top, bottom) = ([0.0, 0.0, CEILING], [0.0, 0.0, 15.0]);
     let mut wrong = Vec::new();
     for (m, at, k, [chamfer, round]) in [
-        (-1.5, 1.0, 0.3, [574.6, 283.05247]),
-        (-0.2, 2.6, 1.05, [619.2, 301.46618]),
+        (-1.5, 1.0, 0.3, [574.6, 215.17928]),
+        (-0.2, 2.6, 1.05, [619.2, 227.83253]),
     ] {
         let w = Window { m: [m; 2], at, k };
         // the closed form itself, against the row's figures
-        for (across, want) in [(Across::Chamfer, chamfer), (Across::Rolled, round)] {
+        for (across, want) in [(Across::Chamfer, chamfer), (Across::Round, round)] {
             assert!((2.0 * w.taken(5.0, across, false) - want).abs() < 1e-5);
         }
         let b = w.body();
         for d in [5.0, 14.0, 15.5, 16.0] {
             for is_round in [false, true] {
                 let across = if is_round {
-                    Across::Rolled
+                    Across::Round
                 } else {
                     Across::Chamfer
                 };
@@ -1711,5 +1801,177 @@ fn a_blend_beside_a_slanted_recess_says_how_far_it_runs_at_its_own_setback() {
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF11453`: the step of [`a_blend_beside_a_step_ends_on_the_side_s_plane`] behind sides that
+/// lean `m` for each 1 in, alike or not, at both ends or beside a whole side. The blend ends on the
+/// sides' planes, all behind them given back, in the edge's own span too where they narrow. With
+/// `s` the sum of the slopes a chamfer of 5 takes `int_0^3 (5 - x)(30 + s x) dx = 315 + 13.5 s`; a round of 5
+/// keeps the ceiling's far edge, `int_0^3 (sqrt(21) - sqrt(25 - (5 - x)^2))(30 + s x) dx`. Before, the cut went on
+/// square from the edge's end past the step: 312.833 for 301.5 at slope -0.5.
+#[test]
+fn a_blend_beside_a_step_ends_on_the_plane_of_a_side_that_narrows() {
+    // `int sqrt(25 - u^2) du` and `int u sqrt(25 - u^2) du` from 2 to 5
+    let root = 21.0_f64.sqrt();
+    let area =
+        0.5 * (25.0 * core::f64::consts::FRAC_PI_2 - 2.0 * root - 25.0 * scx_num::fmath::asin(0.4));
+    let moment = 21.0 * root / 3.0;
+    let mut wrong = Vec::new();
+    for (m, both, at) in [
+        ([-0.2, -0.2], true, 1.0),
+        ([-0.5, -0.5], true, 1.0),
+        ([-0.5, -0.5], true, WALL - 1e-5),
+        ([-0.8, -0.8], true, 1.0),
+        ([-3.0, -3.0], true, 1.0),
+        ([-0.2, -0.8], true, 2.6),
+        ([-0.5, 0.3], true, 1.0),
+        ([-0.5, -0.8], false, 1.0),
+        ([0.0, 0.0], true, 1.0),
+        ([0.3, 0.3], true, 1.0),
+    ] {
+        let stepped = |m: f64| {
+            vec![
+                [-1.0, 15.0 - m],
+                [at, 15.0 + m * at],
+                [at, 40.0],
+                [4.0, 40.0],
+            ]
+        };
+        let whole = |m: f64| vec![[-1.0, 15.0 - m], [4.0, 15.0 + 4.0 * m]];
+        let other = if both { stepped(m[1]) } else { whole(m[1]) };
+        let mut plan: Vec<[f64; 2]> = stepped(m[0]).iter().map(|&[x, y]| [x, -y]).collect();
+        plan.extend(other.iter().rev());
+        let b = cut(
+            &block([0.0, -30.0, 0.0], [WALL, 60.0, CEILING + OVER]),
+            &extrude_xy(polygon(&plan), Vec::new(), 15.0, CEILING),
+        );
+        let s = m[0] + m[1];
+        for (is_round, want) in [
+            (false, 315.0 + 13.5 * s),
+            (
+                true,
+                30.0 * (3.0 * root - area) + s * (4.5 * root - 5.0 * area + moment),
+            ),
+        ] {
+            for foot in [WallFoot::Stop, WallFoot::CutUnder] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("{m:?} {both} {at} round {is_round} {foot:?} {proofs:?}");
+                    match blended(&b, 5.0, is_round, foot, proofs) {
+                        Ok(done) => {
+                            sound(&what, &done);
+                            let took = vol(&b) - vol(&done);
+                            if (took - want).abs() >= 1e-6 {
+                                wrong.push(format!("{what}: {took} against {want}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same windows under [`EndStyle::Square`] (Brett D193): each side ends the blend on the front's plane
+/// wherever the opening goes on past it. A corner that stands proud keeps its foot under
+/// [`WallFoot::Stop`]. Whatever the rule before builds, this builds too.
+#[test]
+fn a_blend_that_stops_ends_on_the_front_plane_of_every_window() {
+    let mut wrong = Vec::new();
+    let (mut built, mut both_refused) = (0, 0);
+    for m in [-1.5, -0.5, 0.0, 0.3] {
+        for k in [-1.25, -0.3, 0.3, 0.5, 1.5] {
+            for at in [1.0, 2.6] {
+                let w = Window { m: [m; 2], at, k };
+                let b = w.body();
+                for d in [at + 0.2, 3.0, 3.2, 14.0] {
+                    for (is_round, foot) in [
+                        (false, WallFoot::Stop),
+                        (false, WallFoot::CutUnder),
+                        (true, WallFoot::Stop),
+                        (true, WallFoot::CutUnder),
+                    ] {
+                        let across = if is_round {
+                            Across::Round
+                        } else {
+                            Across::Chamfer
+                        };
+                        let half = |x: f64| {
+                            let (side, corner) = (w.half(m, x, false), w.half(m, x, true));
+                            let side = if corner > side {
+                                15.0 + m * x
+                            } else {
+                                side.min(15.0 + m * x)
+                            };
+                            if foot == WallFoot::Stop {
+                                side.min(corner)
+                            } else {
+                                side
+                            }
+                        };
+                        let (n, end) = (4000_u32, d.min(WALL));
+                        let f = |t: f64| height(d, across, t * t) * half(t * t) * 4.0 * t;
+                        let mut want = 0.0;
+                        let c = at.min(end).sqrt();
+                        for (a, z) in [(0.0, c), (c, end.sqrt())] {
+                            let s = (z - a) / f64::from(n);
+                            for i in 0..n {
+                                let t = a + f64::from(i) * s;
+                                want += (f(t) + 4.0 * f(t + s / 2.0) + f(t + s)) * s / 6.0;
+                            }
+                        }
+                        let go = |ends| {
+                            let opts = BlendOptions {
+                                ends,
+                                wall_foot: foot,
+                                ..BlendOptions::default()
+                            };
+                            let ask = BlendAsk {
+                                edges: vec![edge_at(&b, [0.0, 0.0, CEILING])],
+                                size: if is_round {
+                                    Size::Radius(mm(d))
+                                } else {
+                                    Size::Chamfer(Chamfer::Equal(mm(d)))
+                                },
+                                section: if is_round {
+                                    Section::Circle
+                                } else {
+                                    Section::Chord
+                                },
+                            };
+                            with_cx(|cx| blend_with(&b, &[ask], &opts, cx)).map(|x| {
+                                let r = with_cx(|cx| {
+                                    scx_check::check(&x.done.body, cx, scx_check::Scope::Full)
+                                        .unwrap()
+                                });
+                                (vol(&b) - vol(&x.done.body), r.is_clean())
+                            })
+                        };
+                        let what =
+                            format!("m {m} k {k} at {at} d {d:.2} round {is_round} {foot:?}");
+                        match go(EndStyle::Square) {
+                            Ok((got, clean)) => {
+                                built += 1;
+                                if (got - want).abs() > 1e-5 || !clean {
+                                    let old = go(EndStyle::AsBefore).map(|x| x.0).ok();
+                                    wrong.push(format!("WRONG {what}: {got} against {want}, clean {clean}, before {old:?}"));
+                                }
+                            }
+                            Err(e) => match go(EndStyle::AsBefore) {
+                                Ok((old, _)) => wrong.push(format!(
+                                    "LOST {what}: {want}, before {old}: {}",
+                                    format!("{e:?}").chars().take(120).collect::<String>()
+                                )),
+                                Err(_) => both_refused += 1,
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(built > 400, "built {built}, refused by both {both_refused}");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

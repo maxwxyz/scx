@@ -195,6 +195,16 @@ pub(crate) fn segment_distance(p: Point3, a: Point3, b: Point3) -> f64 {
     ((w - along * t).length() + gamma(4) * (w.length() + along.length())) * (1.0 + gamma(2))
 }
 
+/// An upper bound on how far the hull of `points`, each within `rounding` of its true place
+/// along each coordinate, reaches from the segment from `p` to `q`.
+fn farthest(points: &[Point3], rounding: f64, p: Point3, q: Point3) -> f64 {
+    let far = points
+        .iter()
+        .map(|&x| segment_distance(x, p, q))
+        .fold(0.0_f64, f64::max);
+    (far + rounding * 3.0_f64.sqrt()) * (1.0 + gamma(1))
+}
+
 /// The angle between `a` and `b`: `atan2` of the cross product's length and the dot product.
 pub(crate) fn angle(a: Vec3, b: Vec3) -> f64 {
     fmath::atan2(a.cross(b).length(), a.dot(b))
@@ -1502,6 +1512,31 @@ impl Curve {
         gap: Length,
         stop: &Stop,
     ) -> Result<bool, CurveError> {
+        let free = &mut Budget::unlimited();
+        self.proved_apart_within(interval, other, other_interval, gap, free, stop)
+    }
+
+    /// [`Curve::proved_apart`] on `budget`: each pair of ranges is paid for, by the enclosures it
+    /// makes, and the stop heard, before it is read.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] when `budget` runs out, [`CurveError::Stopped`] when `stop` is
+    /// set: neither says anything of the curves.
+    pub fn proved_apart_within(
+        &self,
+        interval: Extent1d,
+        other: &Self,
+        other_interval: Extent1d,
+        gap: Length,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        let units = |c: &Self| match c {
+            Self::Nurbs(n) => enclosure_units(c) + n.points().len() as u64 / 16,
+            _ => 1,
+        };
+        let units = [units(self), units(other)];
         let gap = gap.mm();
         let clear = |p: &Ivl, q: &Ivl| p.hi < q.lo && round_down(q.lo - p.hi) >= gap;
         for (curve, d) in [(self, interval), (other, other_interval)] {
@@ -1522,6 +1557,8 @@ impl Curve {
             if visits > MAX_PIECES {
                 return Ok(false);
             }
+            let made = |h: &Option<Rc<Held>>, u: u64| if h.is_some() { 0 } else { u };
+            budget.charge(made(&ha, units[0]) + made(&hb, units[1]))?;
             let ha = ha.unwrap_or_else(|| Held::of(self, a));
             let hb = hb.unwrap_or_else(|| Held::of(other, b));
             let (x, y) = (ha.boxed, hb.boxed);
@@ -1799,13 +1836,66 @@ impl Curve {
     #[must_use]
     pub fn farthest_from_segment(&self, a: f64, b: f64, p: Point3, q: Point3) -> Option<f64> {
         let (points, rounding) = hull_points(self, a, b)?;
-        let grow = rounding * 3.0_f64.sqrt();
-        let far = points
-            .iter()
-            .map(|&x| segment_distance(x, p, q))
-            .fold(0.0_f64, f64::max);
-        let d = (far + grow) * (1.0 + gamma(1));
+        let d = farthest(&points, rounding, p, q);
         d.is_finite().then_some(d)
+    }
+
+    /// [`Self::farthest_from_segment`] where that is at most `radius`, a piece whose hull reaches
+    /// farther halved until its halves' hulls do not: the largest of the pieces' bounds. `None`
+    /// where the curve is not proved that near: a point of it stands farther, or
+    /// [`DEPTH`] halvings of a piece or [`MAX_PIECES`] in all do not tell. Charged as [`Self::walk_hull`]
+    /// is: the cuts before any is listed, then each piece before its hull is made, the stop
+    /// asked for each time.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] and [`CurveError::Stopped`], and no other.
+    pub fn near_segment(
+        &self,
+        interval: &Extent1d,
+        [p, q]: [Point3; 2],
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, CurveError> {
+        let (a, b) = (interval.min(), interval.max());
+        let Some(cuts) = charged_breaks(self, a, b, budget, stop)? else {
+            return Ok(None);
+        };
+        let units = enclosure_units(self);
+        // one point where the interval is one
+        let nexts = cuts.iter().skip(1).chain((cuts.len() == 1).then_some(&a));
+        let (mut points, mut halves) = (Vec::new(), Vec::new());
+        let (mut far, mut halved) = (0.0_f64, 0_usize);
+        for (&x, &y) in cuts.iter().zip(nexts) {
+            halves.push((x, y, DEPTH));
+            while let Some((x, y, depth)) = halves.pop() {
+                budget.charge(units)?;
+                stop.check()?;
+                points.clear();
+                let Some(rounding) = append_piece(&mut points, self, x, y) else {
+                    return Ok(None);
+                };
+                let d = farthest(&points, rounding, p, q);
+                if d <= radius {
+                    far = far.max(d);
+                    continue;
+                }
+                let mid = 0.5 * (x + y);
+                halved += 1;
+                // no halving brings a point of the curve nearer
+                if depth == 0
+                    || halved > MAX_PIECES
+                    || !(x < mid && mid < y)
+                    || segment_distance(self.point(mid), p, q) > radius
+                {
+                    return Ok(None);
+                }
+                halves.push((mid, y, depth - 1));
+                halves.push((x, mid, depth - 1));
+            }
+        }
+        Ok(Some(far))
     }
 
     /// A segment and a radius that enclose the piece of this curve over `[a, b]`: every

@@ -18,7 +18,9 @@
 //!
 //! **Where a reference leads.** An anchor becomes the entity of the same kind: a `DATUM` that of
 //! the new datum, a `PRODUCT_DEFINITION_SHAPE` that of the new part. Of an item with several
-//! entities, as a face between two solids or a body of several, it is the first. A representation
+//! entities, as a face between two solids or a body of several, it is the first: a whole one each
+//! time, as a face or an edge that is an anchor is never written in pieces
+//! ([`Uncut::Retained`](super::Uncut::Retained)). A representation
 //! of a part becomes the one that has the item which the same record names, as the usage of a face
 //! does; where it names none, the one with the part's solids, else that with its sheets or its
 //! meshes, and for a part with children the one that places them. The usage of a free curve names
@@ -54,7 +56,7 @@ use super::ids::{self, Target, There};
 use super::topology::Named;
 use super::{Part, WriteError, pmi, r, refs, s};
 use crate::nets::{Anchor, Net, Nets, PartRecord, PmiEntity, UseRecord};
-use crate::pmi::{Item, On, Record, Tolerance};
+use crate::pmi::{Filtration, Item, On, Record, Tolerance};
 use crate::unused::editions::Editions as Known;
 use crate::unused::refs as named_in;
 
@@ -174,6 +176,20 @@ impl KeptNets {
 
     fn item(&self, id: u64) -> Option<NewItem> {
         self.settled(id).ok()
+    }
+
+    /// A specification on a tolerance frame, resolved through the caller's mapping.
+    /// A filter of a feature or property is independent of the tolerance.
+    fn filter_frame(&self, e: &Instance, here: &Here) -> Option<(Frame, u64)> {
+        let params = e.record("GPS_FILTRATION_SPECIFICATION")?;
+        let source = params.first()?.as_ref_id()?;
+        let Anchor::Pmi { entity, .. } = self.anchor(source)? else {
+            return None;
+        };
+        let NewItem::Record { part, record } = here.item(self.item(source)?)? else {
+            return None;
+        };
+        Some(((part, record, entity), source))
     }
 
     /// Each record of a net that anchors name, with these.
@@ -494,6 +510,8 @@ pub(super) fn share<'a>(
     (structure, files)
 }
 
+pub(super) type Frame = (usize, Record, PmiEntity);
+
 /// The first and the last edition that has something.
 type Editions = (Ap242Edition, Ap242Edition);
 
@@ -503,6 +521,8 @@ pub(super) struct Held<'a> {
     sets: Vec<Set<'a>>,
     /// In the order they were handed in.
     pub left: Vec<(NetPlace, NetCause)>,
+    /// Frames handed in with a source specification, before checking the edition.
+    pub offered_filters: BTreeSet<Frame>,
     here: Here,
     /// The edges and vertices that are anchors, by part and body.
     named: BTreeMap<(usize, usize), Named>,
@@ -548,12 +568,25 @@ impl<'a> Held<'a> {
             frames: BTreeMap::new(),
             here: &given.here,
         };
+        let mut filters = BTreeMap::new();
+        for (&part, held) in records {
+            for (record, entity, t) in held.records.filtrations() {
+                filters.insert((part, record, entity), &t.filtration);
+            }
+        }
+        // The specifications that a net before has for its frame: one record is written once.
+        let mut had = BTreeSet::new();
         for (at, kept, nets) in &given.sets {
-            let looked = look(kept, nets, &names, &mut there);
+            let offered = &mut out.offered_filters;
+            let looked = look(kept, nets, &names, &mut there, &filters, &had, offered);
             let mut whole = Vec::new();
             for net in nets {
                 match editions_of(kept, *net, &looked) {
                     Ok(editions) => whole.push((*net, editions)),
+                    // A typed replacement supersedes the specification itself. Any
+                    // other net relying on the obsolete record is a real loss.
+                    Err(NetCause::ReplacedFilter { specification })
+                        if kept.root_of(*net) == Some(specification) => {}
                     Err(cause) => {
                         let at = NetPlace {
                             kept: *at,
@@ -561,6 +594,13 @@ impl<'a> Held<'a> {
                         };
                         out.left.push((at, cause));
                     }
+                }
+            }
+            if looked.iter().any(|l| l.filter_of.is_some()) {
+                for id in whole.iter().flat_map(|(net, _)| kept.records_of(*net)) {
+                    let at = looked.binary_search_by_key(id, |l| l.id).ok();
+                    let of = at.and_then(|at| looked.get(at)?.filter_of);
+                    had.extend(of.map(|frame| (frame, *id)));
                 }
             }
             out.sets.push(Set {
@@ -635,9 +675,10 @@ impl<'a> Held<'a> {
                 if let Some((part, on)) = item.and_then(NewItem::on) {
                     let named = self.named.entry((part, on.body)).or_default();
                     match on.item {
-                        Item::Edge(e) => named.edges.insert(e),
+                        Item::Edge(e) => named.edges.insert(e) | named.single_edges.insert(e),
                         Item::Vertex(v) => named.vertices.insert(v),
-                        Item::Face(_) | Item::Centre(_) | Item::CentreOf(_) => false,
+                        Item::Face(f) => named.single_faces.insert(f),
+                        Item::Centre(_) | Item::CentreOf(_) => false,
                     };
                 }
             }
@@ -646,12 +687,28 @@ impl<'a> Held<'a> {
         self
     }
 
+    /// The original specifications that survived both the anchor and edition checks.
+    pub fn filters(&self) -> BTreeSet<(Frame, u64)> {
+        let mut preserved = BTreeSet::new();
+        for set in &self.sets {
+            for &(id, e) in &set.records {
+                if let Some((frame, _)) = set.kept.filter_frame(e, &self.here) {
+                    preserved.insert((frame, id));
+                }
+            }
+        }
+        preserved
+    }
+
     /// Adds to `named` the edges and vertices of body `body` of part `part` that are anchors, so
-    /// that each is given an entity (a whole sphere's seam has none otherwise).
+    /// that each is given an entity (a whole sphere's seam has none otherwise), and the faces and
+    /// edges, so that each is given only one: a face that winds round its surface is not cut then.
     pub fn name_items(&self, part: usize, body: usize, named: &mut Named) {
         if let Some(own) = self.named.get(&(part, body)) {
             named.edges.extend(&own.edges);
             named.vertices.extend(&own.vertices);
+            named.single_faces.extend(&own.single_faces);
+            named.single_edges.extend(&own.single_edges);
         }
     }
 
@@ -899,16 +956,23 @@ struct Looked {
     editions: Option<Editions>,
     /// Why no net with it is written.
     cause: Option<NetCause>,
+    /// The frame that asks for it, a filtration specification.
+    filter_of: Option<Frame>,
 }
 
 /// The records of the nets `nets` of `kept`, by their ids. One that names a record with a cause has
-/// that cause too: a net has all that its records name.
+/// that cause too: a net has all that its records name. `had` are the specifications that a frame
+/// has from other nets.
 fn look(
     kept: &KeptNets,
     nets: &[usize],
     names: &Known,
     there: &mut Anchors<'_, '_>,
+    filters: &BTreeMap<Frame, &Filtration>,
+    had: &BTreeSet<(Frame, u64)>,
+    offered: &mut BTreeSet<Frame>,
 ) -> Vec<Looked> {
+    let here = there.here;
     let of = |net: &usize| kept.records_of(*net);
     let mut ids: Vec<u64> = nets.iter().flat_map(of).copied().collect();
     ids.sort_unstable();
@@ -927,6 +991,35 @@ fn look(
             Some(_) => Some(NetCause::NoForm { record: id }),
             None => Some(NetCause::Missing { record: id }),
         };
+        let mut filter_of = None;
+        if let Some((frame, source)) = record.and_then(|e| kept.filter_frame(e, here))
+            && let Some(filtration) = filters.get(&frame)
+        {
+            match filtration {
+                Filtration::FromFile {
+                    file,
+                    entity,
+                    specifications,
+                } => {
+                    // A number means a record only with its file.
+                    let asked = *file == kept.nets.file()
+                        && *entity == source
+                        && specifications.contains(&id);
+                    if asked && !had.contains(&(frame, id)) {
+                        offered.insert(frame);
+                        filter_of = Some(frame);
+                    } else {
+                        cause = Some(NetCause::OtherFilter { specification: id });
+                    }
+                }
+                Filtration::None | Filtration::Filters(_) => {
+                    if matches!(filtration, Filtration::None) {
+                        offered.insert(frame);
+                    }
+                    cause = Some(NetCause::ReplacedFilter { specification: id });
+                }
+            }
+        }
         for to in record.into_iter().flat_map(refs_of) {
             let place = ids.binary_search(&to).ok();
             match place.and_then(|p| named_by.get_mut(p)) {
@@ -943,6 +1036,7 @@ fn look(
             id,
             editions: record.and_then(|e| names.all(e)),
             cause,
+            filter_of,
         });
     }
     let faulty = |(at, l): (usize, &Looked)| l.cause.map(|_| at);
@@ -1304,6 +1398,11 @@ fn led(p: &Param, to: &dyn Fn(u64) -> Result<u64, WriteError>) -> Result<Param, 
         Param::Typed { name, value } => Param::typed(&**name, led(value, to)?),
         p => p.clone(),
     })
+}
+
+/// Move one record of a self-contained writer section past `offset` records.
+pub(super) fn shifted(e: &Instance, offset: u64) -> Result<Instance, WriteError> {
+    with(e, |p| led(p, &|id| Ok(offset + id)))
 }
 
 /// Whether `e` has one list, and nothing in it.

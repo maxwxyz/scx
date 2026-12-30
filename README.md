@@ -12,7 +12,7 @@
 
 <p align="center">
   <img alt="licence Apache-2.0" src="https://img.shields.io/badge/licence-Apache--2.0-2f63c9">
-  <img alt="Rust 1.100.0, edition 2024" src="https://img.shields.io/badge/rust-1.100.0%20%C2%B7%202024-1f428f">
+  <img alt="Rust 1.100.1, edition 2024" src="https://img.shields.io/badge/rust-1.100.1%20%C2%B7%202024-1f428f">
 </p>
 
 ---
@@ -123,7 +123,7 @@ this.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/layers-dark.svg">
-    <img src="docs/assets/layers-light.svg" alt="The 60 library crates in rows L0 to L14, coloured by the groups below, with lines from each crate to those it builds on" width="100%">
+    <img src="docs/assets/layers-light.svg" alt="The 61 library crates in rows L0 to L14, coloured by the groups below, with lines from each crate to those it builds on" width="100%">
   </picture>
 </p>
 
@@ -132,10 +132,11 @@ Build, dev and test-tool dependencies are not shown.</sub>
 
 ### Numbers and geometry
 
-Plain mathematics and geometry. Nothing here knows what a body is.
+Shared base helpers, plain mathematics and geometry. Nothing here knows what a body is.
 
 | Crate | What it is for |
 |---|---|
+| [scx-base](crates/scx-base/README.md) | Shared non-numeric helpers: error kinds, fixed hashing, seeded RNG and disjoint sets |
 | [scx-num](crates/scx-num/README.md) | Vectors, transforms, intervals, exact predicates, units and work budgets |
 | [scx-algo](crates/scx-algo/README.md) | Root finding, solvers, triangulation and search trees |
 | [scx-nurbs](crates/scx-nurbs/README.md) | Knot vectors and NURBS curves |
@@ -311,6 +312,7 @@ The [xtask README](xtask/README.md) lists the other checks.
 | [docs/08-glossary.md](docs/08-glossary.md) | What each word means |
 | [docs/09-tolerances.md](docs/09-tolerances.md) | Resolution, accuracy and certificates |
 | [docs/11-api.md](docs/11-api.md) | The API reference: an overview, then a page for each of the main crates |
+| [Known issues](https://github.com/tangency-labs/scx/issues?q=is%3Aissue+is%3Aopen+label%3A%22known+issue%22) | Known faults, as open issues, with a way round each where there is one |
 | [docs/04-decisions.md](docs/04-decisions.md) | Every decision, with its evidence |
 | [docs/research/](docs/research/README.md) | Investigations and plans |
 

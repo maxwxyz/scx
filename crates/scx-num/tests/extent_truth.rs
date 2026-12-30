@@ -22,10 +22,10 @@
     clippy::disallowed_methods
 )]
 
+use scx_base::hash::Rng;
 use scx_num::extent1d::{AtSeam, Extent1d, ExtentNd, ExtentPointType, Hull1d};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::{Extent3d, LineHit};
-use scx_num::hash::Rng;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -363,6 +363,41 @@ fn e1_periodic_intersection_holds_the_sampled_common_points_of_the_circle() {
                 let in_b = (-4..=4).any(|m| has(&b, k + m * P));
                 let covered = pieces.iter().any(|p| (-4..=4).any(|m| has(p, k + m * P)));
                 assert_eq!(covered, in_b, "{a:?} {b:?} {seam:?} k={k} {pieces:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn e1_periodic_intersection_is_the_overlap_with_every_translate() {
+    const P: i64 = 8;
+    let mut rng = Rng::new(0x7c);
+    for _ in 0..CASES {
+        // up to five periods, and an arc of less than one, each a few periods out
+        let (la, long) = (ri(&mut rng, -24, 24), ri(&mut rng, 0, 5 * P));
+        let (lb, arc) = (ri(&mut rng, -24, 24), ri(&mut rng, 0, P - 1));
+        let a = Extent1d::new(la, la + long).unwrap();
+        let b = Extent1d::new(lb, lb + arc).unwrap();
+        // the overlaps with the translates by whole periods, in order
+        let mut want = Vec::new();
+        for m in -16..=16_i64 {
+            let shift = (m * P) as f64;
+            if let Some(met) = a.intersect(Extent1d::new(lb + shift, lb + arc + shift).unwrap()) {
+                want.push(met);
+            }
+        }
+        for seam in [AtSeam::Join, AtSeam::Split] {
+            for period in [P as f64, -P as f64] {
+                let mut got = a.intersect_periodic(&b, period, seam).unwrap();
+                if long == P as f64 {
+                    // one period is the circle: its two ends are one point
+                    continue;
+                }
+                if long < P as f64 {
+                    // the start of the period, met by an arc that ends there, is given last
+                    got.sort_by(|x, y| x.min().total_cmp(&y.min()));
+                }
+                assert_eq!(got, want, "{a:?} {b:?} {period} {seam:?}");
             }
         }
     }
