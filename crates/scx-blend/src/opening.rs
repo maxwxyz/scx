@@ -22,11 +22,8 @@
 //! It is read from the loop's curves by enclosures, so the pieces the walls or the boundary are
 //! kept in, and the faces beside them, change nothing.
 
-use std::collections::BTreeMap;
-
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion as X;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -36,7 +33,6 @@ use scx_nurbs::Approach;
 use scx_surface::Plane;
 
 use crate::edge_reach::PIECES;
-use crate::flat::Halt;
 
 /// The unit vector `v` read along an enclosed displacement.
 fn along(d: Vec3<Ivl>, v: Vec3) -> Ivl {
@@ -120,90 +116,12 @@ pub(crate) fn ring_of(body: &Brep, face: FaceId, pick: EdgeId) -> Option<(Vec<Us
     })
 }
 
-/// One use of a loop, or one step as small, asked for the stop and paid for before it is read.
-pub(crate) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
-    stop.check().map_err(|_| Halt::Stopped)?;
-    budget.charge(1).map_err(Halt::Exhausted)
-}
-
-/// The piece `[a, b]` of `curve`, asked for the stop and paid for before it is enclosed: a unit for each span the
-/// enclosure goes over ([`Curve::spans_over`]), so that a long spline read whole is no one step.
-pub(crate) fn pay_over(
-    curve: &Curve,
-    [a, b]: [f64; 2],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), Halt> {
-    stop.check().map_err(|_| Halt::Stopped)?;
-    let spans = curve.spans_over(a.min(b), a.max(b)) as u64;
-    budget.charge(spans).map_err(Halt::Exhausted)
-}
-
-/// The loops of one face, and where each of its edges is first used in them.
-#[derive(Debug, Default)]
-pub(crate) struct Ring {
-    loops: Vec<Vec<Use>>,
-    at: BTreeMap<EdgeId, (usize, usize)>,
-}
-
-impl Ring {
-    /// The uses of the loop that holds the edge `pick`, in order, and where `pick` is in it.
-    fn of(&self, pick: EdgeId) -> Option<(&[Use], usize)> {
-        let &(k, at) = self.at.get(&pick)?;
-        Some((self.loops.get(k)?, at))
-    }
-
-    /// The edges before and after the edge `pick` in the loop that holds it.
-    pub(crate) fn beside(&self, pick: EdgeId) -> Option<[EdgeId; 2]> {
-        let (uses, at) = self.of(pick)?;
-        let n = uses.len();
-        let edge = |i: usize| uses.get(i % n).map(|&(e, _)| e);
-        Some([edge(at + n - 1)?, edge(at + 1)?])
-    }
-}
-
-/// The loops of the faces of one body asked for so far, each face walked once: a polygon with a picked
-/// edge at every corner is read as often as it has uses, not as often squared.
-#[derive(Debug, Default)]
-pub(crate) struct Loops(BTreeMap<FaceId, Ring>);
-
-impl Loops {
-    /// The loops of `face`: a unit to ask, and one for each use the first time.
-    ///
-    /// # Errors
-    ///
-    /// A spent budget or a stop; the face is then asked anew.
-    pub(crate) fn of(
-        &mut self,
-        body: &Brep,
-        face: FaceId,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<&Ring, Halt> {
-        pay(budget, stop)?;
-        let place = match self.0.entry(face) {
-            std::collections::btree_map::Entry::Occupied(x) => return Ok(x.into_mut()),
-            std::collections::btree_map::Entry::Vacant(x) => x,
-        };
-        let mut ring = Ring::default();
-        for l in body.face(face).into_iter().flat_map(scx_brep::Face::loops) {
-            let mut uses = Vec::new();
-            for u in l.uses() {
-                pay(budget, stop)?;
-                let (e, [a, b]) = (u.edge(), u.edge().ends());
-                let run = if u.sense() == Sense::Reversed {
-                    [b, a]
-                } else {
-                    [a, b]
-                };
-                let at = (ring.loops.len(), uses.len());
-                ring.at.entry(e.id()).or_insert(at);
-                uses.push((e.id(), run));
-            }
-            ring.loops.push(uses);
-        }
-        Ok(place.insert(ring))
-    }
+/// The edges of `face` before and after its edge `pick` in the loop that holds it.
+pub(crate) fn beside(body: &Brep, face: FaceId, pick: EdgeId) -> Option<[EdgeId; 2]> {
+    let (uses, at) = ring_of(body, face, pick)?;
+    let n = uses.len();
+    let edge = |i: usize| uses.get(i % n).map(|&(e, _)| e);
+    Some([edge(at + n - 1)?, edge(at + 1)?])
 }
 
 /// The edge of `pick`'s other face at the end of `pick` that the foot `foot` of `face` leaves.
@@ -213,32 +131,13 @@ impl Loops {
 /// with the edge, a shelf, whatever `face` does past there (a column beside a step, rows `PF6353`
 /// and `PF7133`). Beside a recess that other face, the front of the wall the opening is in, goes
 /// on past the end.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-pub(crate) fn other_foot(
-    body: &Brep,
-    face: FaceId,
-    [foot, pick]: [EdgeId; 2],
-    loops: &mut Loops,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<EdgeId>, Halt> {
-    let ends = || {
-        let (e, g) = (body.edge(pick)?, body.edge(foot)?);
-        let end = g.ends().into_iter().find(|v| e.ends().contains(v))?;
-        Some((end, e.fins().map(|f| f.face).find(|&f| f != face)?))
-    };
-    let Some((end, other)) = ends() else {
-        return Ok(None);
-    };
-    let beside = loops.of(body, other, budget, stop)?.beside(pick);
-    Ok(beside.and_then(|beside| {
-        beside
-            .into_iter()
-            .find(|&x| x != foot && body.edge(x).is_some_and(|x| x.ends().contains(&end)))
-    }))
+pub(crate) fn other_foot(body: &Brep, face: FaceId, [foot, pick]: [EdgeId; 2]) -> Option<EdgeId> {
+    let (e, g) = (body.edge(pick)?, body.edge(foot)?);
+    let end = g.ends().into_iter().find(|v| e.ends().contains(v))?;
+    let other = e.fins().map(|f| f.face).find(|&f| f != face)?;
+    beside(body, other, pick)?
+        .into_iter()
+        .find(|&x| x != foot && body.edge(x).is_some_and(|x| x.ends().contains(&end)))
 }
 
 /// What the run of wall feet that starts at the end of `pick` with the foot `foot` does past that
@@ -248,19 +147,16 @@ pub(crate) fn other_foot(
 ///
 /// # Errors
 ///
-/// `is_foot`'s, a spent budget or a stop: each use walked and each piece of a curve read is paid for.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn bound<E: From<Halt>>(
+/// `is_foot`'s.
+pub(crate) fn bound<E>(
     body: &Brep,
     (face, plane): (FaceId, &Plane),
     [foot, pick]: [EdgeId; 2],
     reach: f64,
     tol: f64,
-    loops: &mut Loops,
-    (budget, stop): (&mut Budget, &Stop),
-    mut is_foot: impl FnMut(EdgeId, &mut Budget) -> Result<bool, E>,
+    mut is_foot: impl FnMut(EdgeId) -> Result<bool, E>,
 ) -> Result<Option<Bound>, E> {
-    let Some((uses, at)) = loops.of(body, face, budget, stop)?.of(pick) else {
+    let Some((uses, at)) = ring_of(body, face, pick) else {
         return Ok(None);
     };
     let n = uses.len();
@@ -298,8 +194,7 @@ pub(crate) fn bound<E: From<Halt>>(
         let Some((e, _)) = step(ahead, i) else {
             return Ok(None);
         };
-        pay(budget, stop)?;
-        if !is_foot(e, budget)? {
+        if !is_foot(e)? {
             break;
         }
         let Some(p) = far(i) else {
@@ -316,7 +211,7 @@ pub(crate) fn bound<E: From<Halt>>(
         // the first point of the foot as deep as the blend is, wherever its vertices are
         let depth = |c: &Curve, p: [f64; 2]| over(c, p, seen.from, seen.into);
         let short = |c: &Curve, p: [f64; 2]| Ivl::from(reach + tol) - depth(c, p);
-        let Some(reached) = first_below(curve, [a, b], short, tol, budget, stop)? else {
+        let Some(reached) = first_below(curve, [a, b], short, tol) else {
             return Ok(None);
         };
         let Some(t) = reached else {
@@ -327,14 +222,13 @@ pub(crate) fn bound<E: From<Halt>>(
         }
         // (the foot may be told less deep after all when read finer, or no rounding tells where it
         // or the next gets just as deep: read on over the feet after it until one is so deep)
-        let mut past = seen.farthest(&run, &met, reach, tol, budget, stop)?;
+        let mut past = seen.farthest(&run, &met, reach, tol);
         let mut j = i;
         while past.open && j < n {
             let Some(next) = step(ahead, j) else {
                 break;
             };
-            pay(budget, stop)?;
-            if !is_foot(next.0, budget)? {
+            if !is_foot(next.0)? {
                 break;
             }
             // (a foot not read leaves the distance unknown, not where the blend ends)
@@ -345,12 +239,12 @@ pub(crate) fn bound<E: From<Halt>>(
             run.push(next);
             met.push(met_at(j));
             j += 1;
-            past = seen.farthest(&run, &met, reach, tol, budget, stop)?;
+            past = seen.farthest(&run, &met, reach, tol);
         }
         let past = past.by;
         // carried on straight from its end, the foot stays no less deep
         let over_reach = |c: &Curve, p: [f64; 2]| depth(c, p) - Ivl::from(reach - 2.0 * tol);
-        let Some(back) = first_below(curve, [t, b], over_reach, tol, budget, stop)? else {
+        let Some(back) = first_below(curve, [t, b], over_reach, tol) else {
             return Ok(None);
         };
         let Some(out) = heading(body, e, step(ahead, i - 1)) else {
@@ -358,7 +252,7 @@ pub(crate) fn bound<E: From<Halt>>(
         };
         if back.is_none() && out.dot(seen.into) >= -LEVEL {
             let whole = match step(ahead, i) {
-                Some((next, _)) => !is_foot(next, budget)?,
+                Some((next, _)) => !is_foot(next)?,
                 None => return Ok(None),
             };
             return Ok(Some(Bound::Across {
@@ -393,7 +287,7 @@ pub(crate) fn bound<E: From<Halt>>(
         feet,
         whole: true,
         until: None,
-        past: seen.farthest(&run, &met, reach, tol, budget, stop)?.by,
+        past: seen.farthest(&run, &met, reach, tol).by,
     };
     // back at the picked edge (a pocket), or on the end wall's plane or short of it
     if i == n || last.dot(seen.away) <= tol {
@@ -403,16 +297,13 @@ pub(crate) fn bound<E: From<Halt>>(
     if last.dot(seen.into) <= tol {
         return Ok(Some(Bound::Around));
     }
-    let mut rest: Vec<Stretch<'_>> = Vec::new();
-    for i in i..n {
-        pay(budget, stop)?;
-        let Some(next) = step(ahead, i).and_then(|u| stretch(body, u)) else {
-            return Ok(None);
-        };
-        rest.push(next);
-    }
-    let settled = seen.settled(&run, rest, reach, tol, budget, stop)?;
-    Ok(settled.map(|b| match b {
+    let rest: Option<Vec<Stretch<'_>>> = (i..n)
+        .map(|i| step(ahead, i).and_then(|u| stretch(body, u)))
+        .collect();
+    let Some(rest) = rest else {
+        return Ok(None);
+    };
+    Ok(seen.settled(&run, rest, reach, tol).map(|b| match b {
         Settled::Walls => across,
         Settled::Plane => Bound::Around,
     }))
@@ -454,15 +345,7 @@ impl Seen {
     /// first that is proved so deep (or the end of the run) the place may lie anywhere, so the
     /// distance is given only where it changes by `tol` at most over all of that, and where it is
     /// read within [`PIECES`] pieces.
-    fn farthest(
-        &self,
-        run: &[Stretch<'_>],
-        met: &[bool],
-        reach: f64,
-        tol: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Farthest, Halt> {
+    fn farthest(&self, run: &[Stretch<'_>], met: &[bool], reach: f64, tol: f64) -> Farthest {
         const UNREAD: Farthest = Farthest {
             by: None,
             open: false,
@@ -477,7 +360,6 @@ impl Seen {
         for (i, &(c, [a, b])) in run.iter().enumerate() {
             let mut left = vec![[a, b]];
             while let Some([s, e]) = left.pop() {
-                pay_over(c, [s, e], budget, stop)?;
                 let v = short(c, [s, e]);
                 if v.lo > 0.0 && may.is_none() {
                     continue;
@@ -489,7 +371,7 @@ impl Seen {
                     let m = 0.5 * (s + e);
                     made += 1;
                     if made > PIECES || !here.hi.is_finite() || m == s || m == e {
-                        return Ok(UNREAD);
+                        return UNREAD;
                     }
                     left.push([m, e]);
                     left.push([s, m]);
@@ -500,7 +382,7 @@ impl Seen {
                 }
                 let held = may.map_or(here, |x| x.hull(here));
                 if held.hi - held.lo > tol {
-                    return Ok(UNREAD);
+                    return UNREAD;
                 }
                 may = Some(held);
                 reached = all || short(c, [e, e]).hi <= 0.0;
@@ -522,15 +404,15 @@ impl Seen {
             }
         }
         let all = |_: &Curve, _: [f64; 2]| Ivl::new(1.0, 1.0);
-        let Some(read) = most(&clear, past, all, tol, budget, stop)? else {
-            return Ok(UNREAD);
+        let Some(read) = most(&clear, past, all, tol) else {
+            return UNREAD;
         };
         let at = may.unwrap_or(read);
         let (lo, hi) = (read.lo.max(at.lo).max(0.0), read.hi.max(at.hi).max(0.0));
-        Ok(Farthest {
+        Farthest {
             by: (hi - lo <= tol).then_some(lo),
             open: !reached,
-        })
+        }
     }
 
     /// Where the blend `reach` deep ends beside the run `run`, that leaves the end wall's plane and
@@ -541,44 +423,34 @@ impl Seen {
         rest: Vec<Stretch<'_>>,
         reach: f64,
         tol: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<Settled>, Halt> {
+    ) -> Option<Settled> {
         let all = |_: &Curve, _: [f64; 2]| Ivl::new(1.0, 1.0);
         let depth = |c: &Curve, p: [f64; 2]| over(c, p, self.from, self.into);
         let past = |c: &Curve, p: [f64; 2]| over(c, p, self.from, self.away);
         let less = |a: Ivl, b: f64| Ivl::from(b) - a;
         // the depths at which walls stand, and that at which the run last leaves the plane
-        let Some(deep) = most(run, depth, all, tol, budget, stop)? else {
-            return Ok(None);
-        };
-        let Some(left) = most(run, depth, |c, p| less(past(c, p), tol), tol, budget, stop)? else {
-            return Ok(None);
-        };
+        let deep = most(run, depth, all, tol)?;
+        let left = most(run, depth, |c, p| less(past(c, p), tol), tol)?;
         // the boundary after the run, as far as it stays past the plane
         let mut open = Vec::new();
         for (c, [a, b]) in rest {
-            let Some(back) = first_below(c, [a, b], past, tol, budget, stop)? else {
-                return Ok(None);
-            };
+            let back = first_below(c, [a, b], past, tol)?;
             open.push((c, [a, back.unwrap_or(b)]));
             if back.is_some() {
                 break;
             }
         }
         let bare = {
-            let Some(d) = most(&open, depth, all, tol, budget, stop)? else {
-                return Ok(None);
-            };
+            let d = most(&open, depth, all, tol)?;
             Ivl::new(d.lo.min(reach), d.hi.min(reach)) - deep
         };
         let walled = deep - left;
         // (what `most` reads is known to a quarter of `tol` either side)
         if bare.hi <= 2.0 * tol {
-            return Ok(Some(Settled::Walls));
+            return Some(Settled::Walls);
         }
         if walled.hi <= 2.0 * tol {
-            return Ok(Some(Settled::Plane));
+            return Some(Settled::Plane);
         }
         // (both where the run and what is behind it take 2 `tol` of the depth or less: the two
         // ends then differ over that sliver alone)
@@ -590,22 +462,16 @@ impl Seen {
         let short = |c: &Curve, p: [f64; 2]| Ivl::from(deep.lo + tol) - depth(c, p);
         let mut walls = Vec::new();
         for &(c, [a, b]) in run {
-            let Some(there) = first_below(c, [a, b], short, tol, budget, stop)? else {
-                return Ok(None);
-            };
+            let there = first_below(c, [a, b], short, tol)?;
             walls.push((c, [a, there.unwrap_or(b)]));
             if there.is_some() {
                 break;
             }
         }
-        let Some(stand) = most(&walls, past, all, tol, budget, stop)? else {
-            return Ok(None);
-        };
+        let stand = most(&walls, past, all, tol)?;
         let behind = |c: &Curve, p: [f64; 2]| depth(c, p) - (deep + Ivl::from(tol));
-        let Some(out) = most(&open, past, behind, tol, budget, stop)? else {
-            return Ok(None);
-        };
-        Ok((out.hi <= stand.lo + 2.0 * tol && bare.hi <= walled.lo).then_some(Settled::Walls))
+        let out = most(&open, past, behind, tol)?;
+        (out.hi <= stand.lo + 2.0 * tol && bare.hi <= walled.lo).then_some(Settled::Walls)
     }
 }
 
@@ -617,14 +483,11 @@ fn most(
     value: impl Fn(&Curve, [f64; 2]) -> Ivl,
     held: impl Fn(&Curve, [f64; 2]) -> Ivl,
     tol: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Ivl>, Halt> {
+) -> Option<Ivl> {
     let none = f64::NEG_INFINITY;
     let (mut found, mut upper) = (none, none);
     let mut left: Vec<Stretch<'_>> = Vec::new();
     for &(c, p) in of {
-        pay(budget, stop)?;
         left.push((c, p));
         // the ends themselves, where a greatest value often lies
         for t in p {
@@ -635,7 +498,6 @@ fn most(
     }
     let mut made = 0;
     while let Some((c, [a, b])) = left.pop() {
-        pay_over(c, [a, b], budget, stop)?;
         let v = value(c, [a, b]);
         let h = held(c, [a, b]);
         if h.hi < 0.0 || v.hi <= found {
@@ -652,12 +514,12 @@ fn most(
         }
         made += 1;
         if made > PIECES || !v.hi.is_finite() || m == a || m == b {
-            return Ok(None);
+            return None;
         }
         left.push((c, [a, m]));
         left.push((c, [m, b]));
     }
-    Ok(Some(Ivl::new(found, upper.max(found))))
+    Some(Ivl::new(found, upper.max(found)))
 }
 
 /// The first parameter of the stretch `[a, b]` of `curve` at which `value` may be `tol` or less,
@@ -669,29 +531,26 @@ fn first_below(
     [a, b]: [f64; 2],
     value: impl Fn(&Curve, [f64; 2]) -> Ivl,
     tol: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Option<f64>>, Halt> {
+) -> Option<Option<f64>> {
     let mut left = vec![[a, b]];
     let mut made = 0;
     while let Some([a, b]) = left.pop() {
-        pay_over(curve, [a, b], budget, stop)?;
         let v = value(curve, [a, b]);
         if v.lo > tol {
             continue;
         }
         if v.hi <= tol || v.hi - v.lo <= 0.25 * tol {
-            return Ok(Some(Some(a)));
+            return Some(Some(a));
         }
         let m = 0.5 * (a + b);
         made += 1;
         if made > PIECES || !v.hi.is_finite() || m == a || m == b {
-            return Ok(None);
+            return None;
         }
         left.push([m, b]);
         left.push([a, m]);
     }
-    Ok(Some(None))
+    Some(None)
 }
 
 /// The curve of the edge's use `u`, from its first vertex to its last; `None` for a closed edge or
@@ -735,36 +594,6 @@ fn seen_from(
     })
 }
 
-/// Where the end of `pick` at `foot` on the plane face `face` is, with the unit directions in from the
-/// edge and past the end wall's plane ([`Seen`]).
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-pub(crate) fn seen_at(
-    body: &Brep,
-    (face, plane): (FaceId, &Plane),
-    [foot, pick]: [EdgeId; 2],
-    loops: &mut Loops,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<(Point3, Vec3, Vec3)>, Halt> {
-    let Some((uses, at)) = loops.of(body, face, budget, stop)?.of(pick) else {
-        return Ok(None);
-    };
-    let n = uses.len();
-    Ok([true, false].into_iter().find_map(|ahead| {
-        let step = |i: usize| {
-            let j = if ahead { at + i } else { at + n - i };
-            let &(e, [a, b]) = uses.get(j % n)?;
-            Some((e, if ahead { [a, b] } else { [b, a] }))
-        };
-        step(1).filter(|&(e, _)| n > 1 && e == foot)?;
-        let seen = seen_from(body, plane, [step(0), step(1)], ahead)?;
-        Some((seen.from, seen.into, seen.away))
-    }))
-}
-
 /// The unit direction the edge `e` runs out of its far end in, as the walk runs it (`run`).
 fn heading(body: &Brep, e: EdgeId, run: Option<Use>) -> Option<Vec3> {
     let (_, [_, end]) = run?;
@@ -774,14 +603,9 @@ fn heading(body: &Brep, e: EdgeId, run: Option<Use>) -> Option<Vec3> {
 /// Whether a point of the edge's curve `curve` over `interval` lies more than `tol` past the plane
 /// through `from` of unit normal `away`, between the depths `tol` and `back` less `tol` along the
 /// unit direction `into` from `start`. Read over the whole curve by enclosures, its extremes
-/// included, so an edge split or kept as another kind of curve answers alike: `Some(false)` is proved,
-/// every rounding taken in, and `Some(true)` is read at a point of it. `None` where neither is found within
-/// [`PIECES`] pieces, or in a piece no number divides: each caller says what it takes that for.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-#[allow(clippy::too_many_arguments)]
+/// included, so an edge split or kept as another kind of curve answers alike: `false` is proved,
+/// every rounding taken in; what is left unread after [`PIECES`] pieces, or in a piece no number
+/// divides, is taken as past.
 pub(crate) fn comes_past(
     curve: &Curve,
     interval: Extent1d,
@@ -789,13 +613,10 @@ pub(crate) fn comes_past(
     (start, into): (Point3, Vec3),
     back: f64,
     tol: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<bool>, Halt> {
+) -> bool {
     let mut left = vec![[interval.min(), interval.max()]];
     let mut made = 1;
     while let Some([a, b]) = left.pop() {
-        pay_over(curve, [a, b], budget, stop)?;
         let past = over(curve, [a, b], from, away);
         let depth = over(curve, [a, b], start, into);
         if past.hi <= tol || depth.hi <= tol || depth.lo >= back - tol {
@@ -805,17 +626,14 @@ pub(crate) fn comes_past(
         let at = curve.point(m);
         let (p, d) = ((at - from).dot(away), (at - start).dot(into));
         let found = p > tol && d > tol && d < back - tol;
-        if found {
-            return Ok(Some(true));
-        }
-        if made >= PIECES || !(a < m && m < b) {
-            return Ok(None);
+        if found || made >= PIECES || !(a < m && m < b) {
+            return true;
         }
         left.push([a, m]);
         left.push([m, b]);
         made += 2;
     }
-    Ok(Some(false))
+    false
 }
 
 #[cfg(test)]

@@ -441,8 +441,7 @@ pub(crate) fn noted(
             kind,
         });
     }
-    // the charge a budget ends at is recorded, and was not granted
-    let work = (budget.used().min(budget.limit())).saturating_sub(spent);
+    let work = budget.used().saturating_sub(spent);
     cx.scratch.note_charged(work);
     let report = &mut made.done.report;
     report.work += work;

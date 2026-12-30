@@ -415,20 +415,6 @@ impl<O: SolutionObject> Solution<O> {
             && self.end == other.end
     }
 
-    /// Whether two nodes-only solutions name the same nodes. The nodes of a point or a range
-    /// only say where it was found, and are not compared.
-    fn same_nodes(&self, other: &Self) -> bool {
-        // perf: out of line, so that a point or a range pays for the test of its kind alone
-        #[inline(never)]
-        fn named_alike(
-            a: &[Option<NodeId>; MAX_OBJECTS],
-            b: &[Option<NodeId>; MAX_OBJECTS],
-        ) -> bool {
-            a == b
-        }
-        self.kind != SolutionKind::Nodes || named_alike(&self.nodes, &other.nodes)
-    }
-
     /// Where `other`'s start (or, for [`End::End`] and a range `other`, its end) lies against
     /// this solution (`ClassifySolutionEnd`).
     #[must_use]
@@ -600,8 +586,7 @@ impl<O: SolutionObject> Solution<O> {
 
     /// Whether `other` is the same solution (`IsEqual`): the same counts, kind and objects,
     /// values within `SM_EFF_ZERO_SQRT`, and every parameter (both ends of a range) within
-    /// the larger of `SM_EFF_ZERO` scaled and `1e-4` of its interval. Two nodes-only solutions
-    /// are the same only when they name the same nodes.
+    /// the larger of `SM_EFF_ZERO` scaled and `1e-4` of its interval.
     #[must_use]
     pub fn is_equal(&self, other: &Self) -> bool {
         self.object_count == other.object_count
@@ -609,7 +594,6 @@ impl<O: SolutionObject> Solution<O> {
             && self.kind == other.kind
             && EFF_ZERO_SQRT >= (self.start.value - other.start.value).abs()
             && self.same_objects(other)
-            && self.same_nodes(other)
             && self.parameters_match(other, 1.0)
     }
 }
@@ -621,7 +605,7 @@ pub enum Pairing {
     Identical(Prefer),
     /// Another kind, object or variable count, or value (`SM_SP_DIFFCOUNTS`).
     DifferentCounts,
-    /// Other objects, or other nodes of nodes-only solutions (`SM_SP_DIFFOBJECTS`).
+    /// Other objects (`SM_SP_DIFFOBJECTS`).
     DifferentObjects,
     /// Only the parameters differ (`SM_SP_DIFFPARAMETERS`).
     DifferentParameters,
@@ -638,9 +622,9 @@ pub enum Prefer {
 
 /// Whether two solutions are the same (`SmGlobalSolver::IdenticalSolutions`): the same
 /// counts, kind and objects, values within `SM_EFF_ZERO_SQRT`, and parameters within
-/// `100 SM_EFF_ZERO` scaled or `1e-4` of their interval (two nodes-only solutions also name
-/// the same nodes); then the smaller value is preferred, or the larger when
-/// `larger_is_better` (solidcore WR-21: the plain maximising operations).
+/// `100 SM_EFF_ZERO` scaled or `1e-4` of their interval; then the smaller value is
+/// preferred, or the larger when `larger_is_better` (solidcore WR-21: the plain maximising
+/// operations).
 #[must_use]
 pub fn identical<O: SolutionObject>(
     a: &Solution<O>,
@@ -654,7 +638,7 @@ pub fn identical<O: SolutionObject>(
     {
         return Pairing::DifferentCounts;
     }
-    if !a.same_objects(b) || !a.same_nodes(b) {
+    if !a.same_objects(b) {
         return Pairing::DifferentObjects;
     }
     // (SM_EFF_ZERO is too small to use here)

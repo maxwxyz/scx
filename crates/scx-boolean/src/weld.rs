@@ -1258,7 +1258,6 @@ pub(crate) fn seams_crossed(
                 tangent: false,
                 banded: false,
                 crossed: 0.0,
-                inside: Vec::new(),
             }
         };
         let held = |at: Point3, reach: f64| {

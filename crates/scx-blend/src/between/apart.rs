@@ -197,9 +197,8 @@ mod tests {
 
     const ZONE: f64 = 1e-5;
 
-    fn track(walls: [[f64; 2]; 2], apart: f64, size: f64) -> Track<'static> {
+    fn track(walls: [[f64; 2]; 2], apart: f64, size: f64) -> Track {
         Track {
-            law: None,
             flanks: walls.map(|[radius, fall]| Flank { radius, fall }),
             apart,
             size,

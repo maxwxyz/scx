@@ -50,11 +50,6 @@
 //! radii. Two complete coaxial cylindrical walls about a flat annulus give a torus of
 //! constant section.
 //!
-//! **Split middle.** In a single ask with one face per wall the middle may be split
-//! into patches of one plane. Only the named patches are joined. They must make one
-//! face, and all of it must go. The history starts at the original patches and each
-//! round names the patch at its original wall edge.
-//!
 //! **Split walls.** For one ask on a straight strip with a single flat middle,
 //! square walls on either side may each be split into faces of the same plane.
 //! The joins and the ends are read as [`crate::full_trace::trace`] reads them, and the
@@ -66,12 +61,8 @@
 //! contact, as on the unsplit wall. A ledge under just part of the run still cuts the
 //! round short.
 //!
-//! **Open curved strips.** One ask can also replace a straight extrusion
-//! with cylindrical supports, or follow circular rims between plane cuts.
-//! [`BlendedFull::contact_bounds`] reports the error on each support.
-//!
 //! Other wedges and rings ([`FullError::Wedge`], [`FullError::Ring`]), other curved faces
-//! ([`FullError::NotFlat`]) and several faces outside those cases
+//! ([`FullError::NotFlat`]) and several faces outside that case
 //! ([`FullError::SeveralFaces`]) are unsupported.
 
 use std::borrow::Cow;
@@ -98,9 +89,7 @@ use crate::{
     BlendAsk, BlendOptions, Blended, EdgeOverflow, MadeBlend, Size, blend_with, radius_supported,
 };
 
-mod envelope;
 mod error;
-mod middle;
 mod split;
 
 pub use error::FullError;
@@ -142,7 +131,7 @@ const SMOOTH: f64 = 0.008_726_535_498_373_935;
 pub struct FullAsk {
     /// The faces of side A and of side B: the walls the round runs on into.
     pub sides: [Vec<FaceId>; 2],
-    /// The face between them, or the patches of a split middle. All of them go.
+    /// The face between them. All of it goes.
     pub middle: Vec<FaceId>,
 }
 
@@ -163,12 +152,6 @@ pub struct BlendedFull {
     /// The range including the extra travel to reach the wall contacts at a wedge's ends.
     /// In the other cases this is the same as [`Self::radii`].
     pub construction_radii: Vec<[Length; 2]>,
-    /// For a single round built from a curved trace: the maximum radial
-    /// contact error on side A, side B and middle, respectively. Bounds
-    /// both the interpolated trace and all built centre lines or circles,
-    /// including end extensions on the underlying supports. Other paths
-    /// return `None`.
-    pub contact_bounds: Option<[Length; 3]>,
 }
 
 impl Outcome for BlendedFull {
@@ -226,14 +209,6 @@ impl MadeFull {
     }
 }
 
-impl BlendedFull {
-    /// Books `units` paid after the rounds were built, which [`build_on`] has not.
-    fn book(&mut self, units: u64, cx: &mut Cx<'_>) {
-        cx.scratch.note_charged(units);
-        self.done.report.work += units;
-    }
-}
-
 /// `body` with the middle face of each of `asks` replaced by the round of the ball that touches
 /// it and both its walls (the module docs), within `cx.doc`'s resolution.
 ///
@@ -247,7 +222,7 @@ impl BlendedFull {
 ///   middle does not lie between, a step, a middle too narrow to round, a wall too short for
 ///   the ball;
 /// - unsupported: wedges and rings outside the cases above, other curved faces, several
-///   faces outside the split cases above;
+///   faces outside the split-wall case above;
 /// - a failed trace of a split wall ([`FullError::Trace`]);
 /// - what [`blend`] answers for the two edge rounds ([`FullError::Blend`]);
 /// - a spent budget, a stop, or a defect.
@@ -262,9 +237,6 @@ pub fn blend_full(
     cx.own_budget(
         |budget, cx| match (asks, named(body, asks, budget, cx.stop)) {
             (_, Ok(faces)) => rounded(body, &faces, budget, cx),
-            ([ask], Err(e @ FullError::SeveralFaces { .. })) if ask.middle.len() > 1 => {
-                middle::round(body, ask, e, budget, cx)
-            }
             ([ask], Err(e @ FullError::SeveralFaces { .. })) => {
                 let (round, walls) = split::read(body, ask, e, budget, cx)?;
                 build(body, vec![round], walls, budget, cx)
@@ -383,12 +355,7 @@ fn rounded(
     let mut rounds = Vec::with_capacity(named.len());
     for faces in named {
         cx.stop.check()?;
-        match Full::read(body, *faces, None, budget, cx.stop) {
-            Err(e @ (FullError::NotFlat { .. } | FullError::Ring)) if named.len() == 1 => {
-                return envelope::curved(body, *faces, e, budget, cx);
-            }
-            other => rounds.push(other?),
-        }
+        rounds.push(Full::read(body, *faces, budget, cx.stop)?);
     }
     shared_walls(body, &rounds, budget, cx.stop)?;
     build(body, rounds, None, budget, cx)
@@ -397,20 +364,8 @@ fn rounded(
 /// Build the edge rounds once, after all wall checks.
 fn build(
     body: &Brep,
-    rounds: Vec<Full>,
-    walls: Option<split::Walls>,
-    budget: &mut Budget,
-    cx: &mut Cx<'_>,
-) -> Result<BlendedFull, FullError> {
-    build_on(body, rounds, walls, None, budget, cx)
-}
-
-/// When the middle was joined, keep the input faces for the records and refusals.
-fn build_on(
-    body: &Brep,
     mut rounds: Vec<Full>,
     walls: Option<split::Walls>,
-    panels: Option<&middle::Panels<'_>>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<BlendedFull, FullError> {
@@ -436,14 +391,10 @@ fn build_on(
             None => blend_with(body, &edges, &past, cx),
         })
         .map_err(FullError::blend)?;
-    for round in &rounds {
-        if let Some(left) = remainder(&blended, round.faces.middle) {
-            let face = match panels {
-                Some(parts) => parts.owner(&blended.done.body, left, budget, cx.stop)?,
-                None => round.faces.middle,
-            };
-            return Err(FullError::MiddleStays { face });
-        }
+    if let Some(left) = rounds.iter().find(|r| stays(&blended, r.faces.middle)) {
+        return Err(FullError::MiddleStays {
+            face: left.faces.middle,
+        });
     }
     let Blended { mut done, made, .. } = blended;
     done.report.work += read;
@@ -463,15 +414,11 @@ fn build_on(
             .edge(m.edge)
             .and_then(|e| across(&e, round.faces.middle))
             .ok_or(FullError::NotPlaced)?;
-        let middle = match panels {
-            Some(parts) => parts.at(wall, m.edge)?,
-            None => round.faces.middle,
-        };
         by_side.push((
             side,
             MadeFull {
                 face: m.face,
-                between: [wall, middle],
+                between: [wall, round.faces.middle],
                 ask,
                 blend: m.blend,
             },
@@ -482,21 +429,20 @@ fn build_on(
         done,
         made: by_side.into_iter().map(|(_, m)| m).collect(),
         radii: rounds.iter().map(|r| r.plan.design).collect(),
-        contact_bounds: None,
         construction_radii: rounds.iter().map(|r| r.plan.construction).collect(),
     })
 }
 
-/// A part of the flat face `middle` of the body asked left in the blended one: a flat
+/// Whether a part of the flat face `middle` of the body asked is left in the blended one: a flat
 /// face that comes from it and is none the blend made.
-fn remainder(blended: &Blended, middle: FaceId) -> Option<FaceId> {
+fn stays(blended: &Blended, middle: FaceId) -> bool {
     let flat = |f: FaceId| {
         let left = blended.done.body.face(f);
         left.is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     };
     let made = |f: FaceId| blended.made.iter().any(|m| m.face == f);
     let kept = blended.done.changes.faces.kept(middle);
-    kept.into_iter().find(|&f| !made(f) && flat(f))
+    kept.into_iter().any(|f| !made(f) && flat(f))
 }
 
 /// A round between three faces as it is asked of [`blend`]: the edges the middle face has with
@@ -522,7 +468,6 @@ impl Full {
     fn read(
         body: &Brep,
         faces: Named,
-        panels: Option<&middle::Panels<'_>>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, FullError> {
@@ -590,11 +535,6 @@ impl Full {
         let place = |p: Point3| (p - a.at).dot(across);
         let [near, far] = extent(body, middle, place);
         if near < -zone || far > width + zone || width <= zone {
-            if let Some(parts) = panels
-                && let Some(face) = parts.outside(place, width)
-            {
-                return Err(FullError::MiddleStays { face });
-            }
             return Err(FullError::NotBetween { face: middle });
         }
         if let Some(face) = beside(body, middle, [&a, &b], (along, across), zone) {
@@ -1914,9 +1854,9 @@ mod tests {
                     };
                     let what = format!("{weights:?} [{a}, {b}] {backwards} {down}");
                     let clipped = read([ZONE, 6.0 - ZONE]);
-                    // A single clamped span has a control hull even when no float lies
-                    // inside it. The reversed weighted three-step span still needs a split.
-                    let is_read = weights.is_none() || a == 0.0 || b - a == step || !backwards;
+                    // the slope of a weighted piece that no parameter parts is not known to
+                    // keep its sign, but for the three steps read forwards
+                    let is_read = weights.is_none() || a == 0.0 || (b - a > step && !backwards);
                     assert_eq!(clipped.is_some(), is_read, "{what}");
                     let Some([least, greatest]) = clipped else {
                         continue;

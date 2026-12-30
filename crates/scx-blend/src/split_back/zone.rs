@@ -162,7 +162,7 @@ impl Zone {
 }
 
 /// How many knots of a spline are read between two looks at the stop.
-pub(crate) const BLOCK: usize = 64;
+const BLOCK: usize = 64;
 
 /// An enclosure of `curve` over `[a, b]`: a long spline's block by block, each paid before it is read.
 ///
@@ -178,42 +178,28 @@ pub(super) fn boxed(
         Curve::Nurbs(n) => n.knots(),
         _ => &[],
     };
+    let inside = knots.partition_point(|&k| k <= a)..knots.partition_point(|&k| k < b);
     let mut all: Option<Point3<Ivl>> = None;
-    in_blocks(knots, [a, b], m, |from, to| {
+    let mut from = a;
+    let mut read = |to: f64, knots: usize, m: &mut Meter<'_>| {
+        m.pay(1 + knots as u64)?;
         let next = curve.enclose_over(from, to);
+        from = to;
         all = Some(all.map_or(next, |x| {
             Point3::new(x.x.hull(next.x), x.y.hull(next.y), x.z.hull(next.z))
         }));
-    })?;
-    Ok(all.unwrap_or_else(|| curve.enclose_over(a, b)))
-}
-
-/// `read` over `[a, b]` cut into blocks of a spline's `knots`, each paid before it is read.
-///
-/// # Errors
-///
-/// A spent budget, a unit for a block and one for each knot inside it, and a stop.
-pub(crate) fn in_blocks(
-    knots: &[f64],
-    [a, b]: [f64; 2],
-    m: &mut Meter<'_>,
-    mut read: impl FnMut(f64, f64),
-) -> Result<(), InsertError> {
-    let inside = knots.partition_point(|&k| k <= a)..knots.partition_point(|&k| k < b);
-    let mut from = a;
+        Ok::<_, InsertError>(())
+    };
     // a block ends at a knot and takes in all its repeats, no more than the degree and one; the last runs
     // on to `b`
     let mut left = knots.get(inside).unwrap_or(&[]);
     while let Some(&to) = left.get(BLOCK - 1) {
         let (block, rest) = left.split_at(left.partition_point(|&k| k <= to));
         left = rest;
-        m.pay(1 + block.len() as u64)?;
-        read(from, to);
-        from = to;
+        read(to, block.len(), m)?;
     }
-    m.pay(1 + left.len() as u64)?;
-    read(from, b);
-    Ok(())
+    read(b, left.len(), m)?;
+    Ok(all.unwrap_or_else(|| curve.enclose_over(a, b)))
 }
 
 /// How far back from the edge `e` the blend `ask` stands on its faces at most, and the most it is

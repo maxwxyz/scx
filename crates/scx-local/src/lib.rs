@@ -67,15 +67,13 @@ mod fans;
 mod feet;
 mod grown;
 mod junction;
-mod least_gap;
 mod left_standing;
 mod loops;
-mod merge;
 mod motion;
 mod net_check;
+mod nets_back;
 mod part;
 pub mod passes;
-mod places;
 mod plug;
 mod project_trim;
 mod reach;
@@ -89,7 +87,6 @@ mod runs_on;
 mod seams;
 mod subdivide;
 mod swept;
-mod touch_edges;
 mod turns;
 mod untrim;
 mod web_tip;
@@ -117,9 +114,9 @@ pub use delete::{
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
-    AXIS_ALONG_PULL, CutThrough, DraftAngle, DraftPicks, DraftRefusal, DraftUnsupported, Drafted,
+    AXIS_ALONG_PULL, CutThrough, DraftPicks, DraftRefusal, DraftUnsupported, Drafted,
     HINGE_CONDITION, MissedWall, PLANE_ACROSS_PULL, PULL_ACROSS_PLANE, THROUGH_POINTS, draft_faces,
-    draft_faces_with, draft_picks, draft_surfaces, missed_wall,
+    draft_picks, draft_surfaces, missed_wall,
 };
 pub use edge_edit::{
     EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
@@ -134,15 +131,14 @@ pub use extend::{
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, stranded_faces};
 pub use junction::{remove_crossing_pair, remove_round_junction};
-pub use least_gap::LeastGap;
 pub use left_standing::{Goes, say_left_standing};
-pub use loops::{flat_face, loops_bound, nurbs_spans};
+pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
-    AtPlate, Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
-    move_faces_alone, move_faces_through, move_faces_unread, move_faces_with, nets_read,
-    replace_faces_unread,
+    Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
+    move_faces_alone, move_faces_through, move_faces_unread, replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
+pub use nets_back::NetsRead;
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
     project_and_trim,
@@ -159,6 +155,5 @@ pub use seams::common_ray;
 pub use seams::poles::{poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 pub use swept::{moved_through, none_left_behind, walls_turned};
-pub use touch_edges::{TouchSide, TouchSplit, join_touching_edges, split_touching_edge};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
 pub use web_tip::without_web_tips;

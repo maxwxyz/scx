@@ -513,14 +513,7 @@ fn edits(part: Part, by: &Affine, nets: bool, cx: &mut Cx<'_>) -> Said {
             way(Vec3::X),
         );
         let foot = Plane::new(foot.unwrap());
-        let got = draft_faces(
-            &b,
-            &[front],
-            &foot,
-            foot.frame().z(),
-            scx_local::DraftAngle::FromPull(a),
-            cx,
-        );
+        let got = draft_faces(&b, &[front], &foot, foot.frame().z(), a, cx);
         said.push(("draft front".into(), holds(told(got, |m| m.body), want, cx)));
     }
     if !part.rims.contains(&Rim::Below) {
@@ -748,7 +741,7 @@ fn a_front_drafted_under_rims_mitred_over_an_upright_is_refused() {
                 &[front],
                 &foot,
                 foot.frame().z(),
-                scx_local::DraftAngle::FromPull(degrees.to_radians()),
+                degrees.to_radians(),
                 cx,
             );
             assert!(

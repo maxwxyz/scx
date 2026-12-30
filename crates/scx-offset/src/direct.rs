@@ -87,7 +87,6 @@ mod eccentric;
 mod end;
 pub(crate) mod feature;
 mod lip;
-mod overrun;
 pub(crate) mod pull;
 mod return_bevel;
 mod rim;
@@ -171,10 +170,7 @@ pub fn delete_faces(
 /// The rebuilt round must lie on that cylinder. Otherwise an open
 /// round goes where its cylinder is put, as any other face: it is cut
 /// at a wall it no longer touches, or a step closes the gap between
-/// them. An isolated convex round is spent when its whole contact
-/// with the carried plane passes the other wall between its flat ends,
-/// or stands inside it by less than the resolution.
-/// If a mixed corner is selected with a support, its full
+/// them. If a mixed corner is selected with a support, its full
 /// replacement surface must agree with the corner rebuilt on the
 /// selected supports.
 ///
@@ -339,20 +335,18 @@ fn edit(
             Request::Motion(by) => with_round(body, faces, by),
             Request::Supports(_) => None,
         };
-        let (with, by) = match request {
-            Request::Supports(with) => (Some(with), None),
-            Request::Motion(by) => (carried.as_deref(), Some(by)),
+        let with = match request {
+            Request::Supports(with) => Some(with),
+            Request::Motion(_) => carried.as_deref(),
         };
+        let mut request = request;
         if let Some(with) = with {
             let corner = corner.as_ref().map_or(&[][..], |(ids, _)| ids.as_slice());
             match cx.metered(&mut budget, |cx| {
-                replace_chain(body, (with, by), corner, noted, cx)
+                replace_chain(body, with, corner, noted, cx)
             })? {
                 Chain::Built(out) => return Ok(*out),
-                Chain::Faces(hair) => {
-                    return cx
-                        .metered(&mut budget, |cx| each(body, (faces, with), hair, noted, cx));
-                }
+                Chain::Faces => request = Request::Supports(with),
                 Chain::Not => {}
             }
         }
@@ -396,76 +390,13 @@ fn as_faces(
     })
 }
 
-/// `faces` put on their new surfaces `with`, each by itself ([`Chain::Faces`]). A `hair`, a round of
-/// which a strip about as wide as the resolution is left, may not cross what stands beside it, nor
-/// itself.
-fn each(
-    body: &Brep,
-    (faces, with): (&[FaceId], &[(FaceId, Surface)]),
-    hair: Option<overrun::Hair>,
-    noted: &mut Vec<Relied>,
-    cx: &mut Cx<'_>,
-) -> Result<Done<Moved>, OffsetError> {
-    let mut budget = cx.budget();
-    let put = hair.as_ref().and_then(|h| Some((h.round, h.put.clone()?)));
-    let moved = put.map(|(round, to)| {
-        let mut with = with.to_vec();
-        for w in with.iter_mut().filter(|w| w.0 == round) {
-            w.1 = to.clone();
-        }
-        with
-    });
-    let request = Request::Supports(moved.as_deref().unwrap_or(with));
-    let made = cx.metered(&mut budget, |cx| as_faces(body, faces, request, noted, cx))?;
-    if let Some(hair) = hair {
-        hair_clear(hair.round, faces, &made, &mut budget, cx)?;
-    }
-    Ok(made)
-}
-
-/// Asks whether the `round`, of which the edit of `faces` leaves a strip about as wide as the resolution, crosses
-/// another face of `made` ([`hairs_stand`]) or an edge of its own or of a face beside it: a wedge that wide at its one
-/// end alone may lie on its own other edge.
-///
-/// # Errors
-///
-/// As [`hairs_stand`]: a reading that ran out of its grant is no answer.
-// perf: only with a hair left; the round's edges against those of the faces beside it, once.
-fn hair_clear(
-    round: FaceId,
-    faces: &[FaceId],
-    made: &Done<Moved>,
-    budget: &mut scx_num::budget::Budget,
-    cx: &mut Cx<'_>,
-) -> Result<(), OffsetError> {
-    let asks: Vec<_> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    hairs_stand(&[round], &asks, made, budget, cx)?;
-    for strip in made.changes.faces.kept(round) {
-        let Some(strip) = made.body.face(strip) else {
-            continue;
-        };
-        let used = budget.used();
-        let found = scx_check::loops_cross_beside(&made.body, strip, budget, cx.stop);
-        cx.scratch.note_charged(budget.used() - used);
-        let (list, _) = found.map_err(|e| match e {
-            scx_check::CheckError::Cancelled => OffsetError::Stopped,
-            _ => OffsetError::Exhausted,
-        })?;
-        if !list.is_empty() {
-            return Err(crate::between::closes(Some(round), &asks));
-        }
-    }
-    Ok(())
-}
-
 /// What [`replace_chain`] made of an edit.
 enum Chain {
     /// The run came off and went back on.
     Built(Box<Done<Moved>>),
     /// A run, one of whose named rounds cannot come off with it: every named face is put on its
-    /// new surface by itself, a rigid motion too (row PF9819). Of the round given, if any, a strip
-    /// about as wide as the resolution is left, and what is built is held to it ([`hairs_stand`]).
-    Faces(Option<overrun::Hair>),
+    /// new surface by itself, a rigid motion too (row PF9819).
+    Faces,
     /// No run.
     Not,
 }
@@ -1006,7 +937,7 @@ fn corner_target(body: &Brep, patch: FaceId, by: Motion) -> Result<Surface, Offs
 /// check the whole cylinder: a radius alone does not fix its axis.
 fn replace_chain(
     body: &Brep,
-    (with, by): (&[(FaceId, Surface)], Option<Motion>),
+    with: &[(FaceId, Surface)],
     corner: &[FaceId],
     noted: &mut Vec<Relied>,
     cx: &mut Cx<'_>,
@@ -1045,23 +976,6 @@ fn replace_chain(
         else {
             continue;
         };
-        if !rail.closed && chain.faces().len() == 1 && with.len() == 2 {
-            tick(cx, &mut budget)?;
-            match overrun::read(body, *id, supports, c, (with, by)) {
-                Some(overrun::Reach::Trim(hair)) => return Ok(Chain::Faces(hair)),
-                Some(overrun::Reach::Unplaced) => {
-                    let asks: Vec<_> = with.iter().map(|w| (w.0, Length::ZERO)).collect();
-                    return Err(crate::between::closes(Some(*id), &asks));
-                }
-                Some(overrun::Reach::Spent(wall, fixed)) => {
-                    let done = cx.metered(&mut budget, |cx| {
-                        overrun::sharpen(body, *id, wall, fixed, noted, cx)
-                    })?;
-                    return Ok(Chain::Built(Box::new(done)));
-                }
-                None => {}
-            }
-        }
         if !rail.closed && !keeps_rails(body, *id, c, supports, with) {
             continue;
         }
@@ -1174,7 +1088,7 @@ fn replace_chain(
             continue;
         }
         if corner.is_empty() {
-            return Ok(Chain::Faces(None));
+            return Ok(Chain::Faces);
         }
         return Err(crate::blends::unsupported(id, crate::BlendWhy::Unread));
     }
@@ -1489,13 +1403,13 @@ impl Prepared<'_> {
         if self.chamfers.is_empty()
             && let Some(with) = with_round(body, &self.faces, by)
         {
-            match cx.metered(&mut budget, |cx| {
-                replace_chain(body, (&with, Some(by)), &[], noted, cx)
-            })? {
+            match cx.metered(&mut budget, |cx| replace_chain(body, &with, &[], noted, cx))? {
                 Chain::Built(done) => return Ok(*done),
-                Chain::Faces(hair) => {
-                    let to = (&self.faces[..], &with[..]);
-                    return cx.metered(&mut budget, |cx| each(body, to, hair, noted, cx));
+                Chain::Faces => {
+                    let request = Request::Supports(&with);
+                    return cx.metered(&mut budget, |cx| {
+                        as_faces(body, &self.faces, request, noted, cx)
+                    });
                 }
                 Chain::Not => {}
             }
@@ -1615,6 +1529,12 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    // Between nets a face is seen to close on the planes they are.
+    if closes.is_none()
+        && let Some(made) = cx.metered(&mut budget, |cx| pull::closed(body, faces, request, cx))?
+    {
+        return Ok(made);
+    }
     // Only some of the selected faces may have reached their ridges.
     // Delete those first, then offset the survivors by the full request.
     // Both steps must succeed, with one history and one shared budget.
@@ -1859,6 +1779,21 @@ fn without_corners(
     if let Some(asks) = levels(body, faces, request)
         && (walked(body, &asks, hairs, remaining, cx)?
             || crate::planar::past_ends(body, &asks, remaining, cx.stop)?.is_some())
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            remaining,
+            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
+    }
+    // A whole body whose faces are pieces of one round surface keeps the edges between them: no two of the
+    // new surfaces meet in one, and the face offset carries them.
+    if let Some(asks) = levels(body, faces, request)
+        && pull::in_pieces(body, &asks)
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
@@ -2424,14 +2359,8 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // And the one for edges of a bar that may leave its wall: this body has none.
     let shared = end::corner::shared::of(&cut, &[id], &mut scan.cx(&doc), &mut unmetered).unwrap();
     assert!(shared.is_empty());
-    // And the one for a wider part of a post under it: a side of this face is not square to it.
-    let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
-    assert!(end.is_none());
-    let asks = levels(&cut, &[id], request).unwrap();
-    // And the one for a parallel face it comes flush with.
-    let flush = pull::past_flush(&cut, &asks, &mut scan.cx(&doc)).unwrap();
-    assert!(flush.is_none());
     // And the one for a face beside it whose end it runs on past: it goes out of the stock.
+    let asks = levels(&cut, &[id], request).unwrap();
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
@@ -2455,13 +2384,10 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let only = total - 1;
     let mut alone = PlainCx::with_budget(only);
     let mut local = scx_local::move_faces_unread(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
-    // What the edit read of the gaps between its loops is charged, and is not in its own report.
-    let own = &local.report;
-    let read = alone.charged() - own.work;
     // The gate on what the edit touched is charged after it (row PF6377).
     let mut gate = PlainCx::new();
     let pairs = scx_check::pairs_since(&local.body, &cut);
-    let through = crate::breakthrough::read(
+    let read = crate::breakthrough::read(
         &cut,
         &levels(&cut, &[id], request).unwrap(),
         &local,
@@ -2469,16 +2395,14 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
         &mut gate.cx(&doc),
     )
     .unwrap();
-    let Read::Clear(clear) = through else {
+    let Read::Clear(clear) = read else {
         panic!("the small move breaks through nothing");
     };
     crate::join::gate_since(&cut, &mut local.body, &pairs, &clear, &mut gate.cx(&doc)).unwrap();
     let discovery = window_work(&cut, local.body.face(id).unwrap());
     assert_eq!(
         report,
-        &local
-            .report
-            .plus_work(read + prior + gate.charged() + discovery)
+        &local.report.plus_work(prior + gate.charged() + discovery)
     );
     // One unit short of the local edit there is no body. Nor is there one short only of the
     // gate's search, which owes no pair the caller's budget left open: the budget sweeps in
@@ -2541,12 +2465,6 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     assert!(strip.is_none() && end.is_none() && recess.is_none());
     // And for a face beside it whose end it runs on past.
     let asks = levels(&cut, &[id], request).unwrap();
-    // And for a parallel face it comes flush with: its first wall leans, which ends that one.
-    assert!(
-        pull::past_flush(&cut, &asks, &mut scan.cx(&doc))
-            .unwrap()
-            .is_none()
-    );
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));

@@ -106,16 +106,11 @@ impl StitchReport {
     /// more it may join them.
     #[must_use]
     pub fn spent(&self) -> Option<Exhausted> {
-        spent(&self.left)
+        self.left.iter().find_map(|l| match l {
+            Left::Undecided { spent, .. } => *spent,
+            Left::Ambiguous { .. } => None,
+        })
     }
-}
-
-/// The first budget share that ran out on one of `left`.
-pub(crate) fn spent(left: &[Left]) -> Option<Exhausted> {
-    left.iter().find_map(|l| match l {
-        Left::Undecided { spent, .. } => *spent,
-        Left::Ambiguous { .. } => None,
-    })
 }
 
 /// An edge cut at another sheet's vertex.

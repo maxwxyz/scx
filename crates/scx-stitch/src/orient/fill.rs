@@ -598,16 +598,11 @@ impl Build<'_> {
 
     /// Whether the draft is solids and nothing else, every face with material on a side of it;
     /// what is left open or a sheet otherwise, as [`Want::Solid`](crate::Want::Solid) refuses it.
-    pub(crate) fn solids_only(
-        &self,
-        left: &[Left],
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<(), StitchError> {
+    pub(crate) fn solids_only(&self, left: &[Left]) -> Result<(), StitchError> {
         let d = &self.draft;
         for e in d.edges() {
             if !matches!(e.shape(), Some(EdgeShape::Collapsed)) && e.fins().count() == 1 {
-                return Err(self.open(e.id(), left, budget, stop));
+                return Err(self.open(e.id(), left));
             }
         }
         self.nothing_loose()?;

@@ -76,7 +76,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{Step, descendants};
-use scx_brep::op::{Cx, Done, Skipped};
+use scx_brep::op::{Cx, Done, Report, Skipped};
 use scx_brep::{Brep, Changes, Draft, EdgeId, Entity, EntityChanges, FaceId};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
@@ -267,8 +267,9 @@ pub fn defeature(
     if features.is_empty() {
         return Err(LocalRefusal::NoFaces.into());
     }
-    let mut made: Option<Done<Deleted>> = None;
+    let mut made: Option<Done<LocalRefusal>> = None;
     let mut kept: Vec<Skipped<LocalRefusal>> = Vec::new();
+    let mut work = 0_u64;
     for (item, asked) in features.iter().enumerate() {
         let (now, feature) = match &made {
             None => (body, Named::Now(asked.clone())),
@@ -289,10 +290,20 @@ pub fn defeature(
         };
         match off(now, &feature, cx) {
             Ok(next) => {
-                made = Some(match made {
-                    None => next,
-                    Some(was) => was.then(next),
-                });
+                work = work.saturating_add(next.report.work);
+                let mut raised = next.report.raised;
+                let changes = match made {
+                    None => next.changes,
+                    Some(was) => {
+                        raised.extend(was.report.raised);
+                        was.changes.then(next.changes, &next.body, |o| o)
+                    }
+                };
+                made = Some(Done::new(
+                    next.body,
+                    changes,
+                    Report::new(Vec::new(), Vec::new(), raised, work),
+                ));
             }
             Err(LocalError::Refused(cause)) => kept.push(Skipped {
                 item,
@@ -306,9 +317,11 @@ pub fn defeature(
         let first = kept.into_iter().next().map(|k| k.cause);
         return Err(first.unwrap_or(LocalRefusal::NoFaces).into());
     };
-    let mut done = done.kind();
-    done.report.skipped = kept;
-    Ok(done)
+    Ok(Done::new(
+        done.body,
+        done.changes,
+        Report::new(done.report.warnings, kept, done.report.raised, work),
+    ))
 }
 
 /// A feature of a [`defeature`] call as it names the body the features before it left.
@@ -495,7 +508,16 @@ fn off(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Done<Deleted>,
         Own::Hollow(own) => (own, BooleanOp::Union),
     };
     match scx_boolean::boolean(body, &own, op, cx) {
-        Ok(done) => Ok(done.kind()),
+        Ok(done) => Ok(Done::new(
+            done.body,
+            done.changes,
+            Report::new(
+                done.report.warnings,
+                Vec::new(),
+                done.report.raised,
+                done.report.work,
+            ),
+        )),
         Err(BooleanError::Cancelled) => Err(LocalError::Stopped),
         Err(e) => Err(LocalError::Boolean(e)),
     }

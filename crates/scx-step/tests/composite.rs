@@ -18,7 +18,6 @@ mod composite {
     mod findings;
     mod land;
     mod mesh;
-    mod no_splice;
     mod numbers;
     mod read;
     mod review;

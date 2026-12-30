@@ -65,9 +65,7 @@ impl Band {
         (k, se): (&Plane, &Extent2d),
         (plane, pe): (&Plane, &Extent2d),
         tol: f64,
-        Rims {
-            planes: [rk, rp], ..
-        }: Rims,
+        Rims([rk, rp]): Rims,
     ) -> Option<Self> {
         let (fs, fp) = (k.frame(), plane.frame());
         let (nk, n) = (*fs.z(), *fp.z());
@@ -530,7 +528,7 @@ mod tests {
         let s = fmath::sin(t);
         // The face's box over the tilted plane: its heights are the box's, as read there.
         let reach = 2.0 * (2.0_f64).sqrt() * s + d.abs();
-        let planes = [
+        crate::analytic::Rims([
             Some(crate::analytic::Rim {
                 heights: [-reach, reach],
                 solid_along_z: face_up,
@@ -541,11 +539,7 @@ mod tests {
                 solid_along_z: cap_up,
                 within: true,
             }),
-        ];
-        crate::analytic::Rims {
-            planes,
-            facing: false,
-        }
+        ])
     }
 
     #[test]
@@ -568,14 +562,11 @@ mod tests {
         let (d, t) = (5e-6, 1e-4);
         let held = rims(d, t, 0.07, false, true);
         assert!(band_with(d, t, 0.07, held).is_some());
-        let [face, cap] = held.planes;
-        let loose = crate::analytic::Rims {
-            planes: [
-                face,
-                cap.map(|r| crate::analytic::Rim { within: false, ..r }),
-            ],
-            ..held
-        };
+        let crate::analytic::Rims([face, cap]) = held;
+        let loose = crate::analytic::Rims([
+            face,
+            cap.map(|r| crate::analytic::Rim { within: false, ..r }),
+        ]);
         assert!(band_with(d, t, 0.07, loose).is_none());
     }
 

@@ -1563,10 +1563,7 @@ impl std::error::Error for WriteError {
 
 impl From<P21Error> for WriteError {
     fn from(e: P21Error) -> Self {
-        match e {
-            P21Error::Cancelled => Self::Cancelled,
-            _ => Self::Exchange(Box::new(e)),
-        }
+        Self::Exchange(Box::new(e))
     }
 }
 

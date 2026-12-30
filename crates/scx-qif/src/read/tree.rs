@@ -80,8 +80,6 @@ struct Node<'a> {
     holds: bool,
     /// Whether only what XML calls white space goes from its text and its attributes.
     exact: bool,
-    /// Whether more than that went from its number, which the schemas then call none.
-    loose: bool,
 }
 
 impl Node<'_> {
@@ -268,11 +266,9 @@ impl<'a> Tree<'a> {
             }
             let mut given = e.given;
             let blank = if exact { xml_space } else { blank };
-            let mut loose = false;
             for (n, v) in &mut given {
                 let bare = v.trim_matches(blank);
                 if !keep_attribute_spaces(name, n) && bare.len() != v.len() {
-                    loose |= n == "id" && v.trim_matches(xml_space).len() != bare.len();
                     *v = bare.to_owned();
                 }
             }
@@ -288,7 +284,6 @@ impl<'a> Tree<'a> {
                 weight,
                 holds: false,
                 exact,
-                loose,
             });
             open.push((index, 0));
         }
@@ -363,7 +358,6 @@ fn keep_spaces(name: &str) -> bool {
     matches!(
         name,
         "ReportNumber"
-            | "OtherStatsEvalStatus"
             | "ReferencedQIFPlan"
             | "TextInstruction"
             | "OtherMeasureActionGroupFunction"
@@ -466,12 +460,6 @@ impl<'t, 'a> At<'t, 'a> {
     /// Its number (`QIFIdType`), if it has one.
     pub fn number(self) -> Option<u32> {
         self.given("id").and_then(id)
-    }
-
-    /// [`At::number`] if only what XML calls white space stands round it, as a link asks.
-    pub(super) fn exact_number(self) -> Option<u32> {
-        self.number()
-            .filter(|_| self.node().is_some_and(|n| !n.loose))
     }
 
     /// Its number, which it must have.

@@ -83,9 +83,6 @@ const RESOLVE: f64 = 1e-7;
 /// ([`Surface::transformed`], an exact image up to rounding), so its settling and the contact
 /// below are measured on the ball's own scale wherever the body stands (row PF6204).
 ///
-/// `loose` is how far a contact may miss where that is more than [`CONTACT`] allows: 0 for the
-/// pin's X, a search's own tolerance for an estimate ([`super::ball_foot`]).
-///
 /// X is taken only where each foot is a true contact: the ball's centre stands the radius
 /// off it along its face's signed normal, the whole offset within [`CONTACT`] of the ball's
 /// local size, with the moved faces' [`rounding`] added (a foot held on a bounded face's edge
@@ -123,7 +120,7 @@ pub(super) fn ball_foot(
     ball_on(
         s,
         surface(support_b)?,
-        (r, 0.0),
+        r,
         (near, toward),
         rounds,
         budget,
@@ -149,11 +146,12 @@ fn points_moved(s: &Surface) -> u64 {
 }
 
 /// [`ball_foot`] on the faces' surfaces `s` and B's share of the support `support_b`, in the
-/// frame centred at `near`.
-pub(super) fn ball_on(
+/// frame centred at `near`. The trace asks it too, before there are rails, how far past a concave
+/// corner they cross (row PF11522).
+pub(crate) fn ball_on(
     s: [&Surface; 3],
     support_b: &Surface,
-    (r, loose): (f64, f64),
+    r: f64,
     (near, toward): (Point3, Point3),
     [in_a, in_b]: [Point3; 2],
     budget: &mut Budget,
@@ -191,7 +189,7 @@ pub(super) fn ball_on(
     let got = ball_local(
         [&s0, &s1, &s2],
         sb,
-        (r, loose),
+        r,
         (Point3::ORIGIN, local(toward)),
         [local(in_a), local(in_b)],
         budget,
@@ -214,7 +212,7 @@ pub(super) fn ball_on(
 fn ball_local(
     s: [&Surface; 3],
     support_b: &Surface,
-    (r, loose): (f64, f64),
+    r: f64,
     (near, toward): (Point3, Point3),
     [in_a, in_b]: [Point3; 2],
     budget: &mut Budget,
@@ -290,7 +288,7 @@ fn ball_local(
             let touches = feet
                 .iter()
                 .zip(g)
-                .all(|(q, n)| ((c - *q) - n * r).length() <= loose.max(CONTACT * size));
+                .all(|(q, n)| ((c - *q) - n * r).length() <= CONTACT * size);
             // the ball on B's side of B's share of the support, read afresh at the ball, and
             // that side agreeing with A's signed normal of the support at X
             let [q0, _, _] = feet;
@@ -585,7 +583,7 @@ mod tests {
         ball_on(
             s,
             support_b,
-            (1.0, 0.0),
+            1.0,
             (NEAR + d, TOWARD + d),
             rounds.map(|p| p + d),
             &mut budget,
@@ -731,7 +729,7 @@ mod tests {
             ball_on(
                 [&support, &x, &y],
                 b,
-                (1.0, 0.0),
+                1.0,
                 (NEAR, TOWARD),
                 [A, B],
                 budget,

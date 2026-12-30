@@ -23,9 +23,6 @@ use crate::presentation::{Presentation, presentation};
 /// An item beside a solid, shell, wire or set that has it is not in `listed`. Where that then
 /// does not read, for the others leave too little of the limits, [`import`](crate::import) reads
 /// the item by itself; this does not, as it reads `listed` alone.
-///
-/// Uses the default mesh options. Use [`read_with_options`] to retain boundary edges
-/// or apply a lower point-cloud limit.
 #[must_use]
 pub fn read(
     ex: &Exchange,
@@ -33,22 +30,10 @@ pub fn read(
     doc: &Document,
     stop: &Stop,
 ) -> Vec<ImportedMesh> {
-    read_with_options(ex, listed, &crate::ReadOptions::default(), doc, stop)
-}
-
-/// Like [`read`], with the mesh options passed to [`crate::read`] when listing the items.
-#[must_use]
-pub fn read_with_options(
-    ex: &Exchange,
-    listed: &[ListedMesh],
-    opts: &crate::ReadOptions,
-    doc: &Document,
-    stop: &Stop,
-) -> Vec<ImportedMesh> {
     if listed.is_empty() {
         return Vec::new();
     }
-    Reads::new(ex, doc, stop, &presentation(ex), opts).of(listed)
+    Reads::new(ex, doc, stop, &presentation(ex), None).of(listed)
 }
 
 /// The items of a file read so far, with one budget.
@@ -70,7 +55,7 @@ impl<'a> Reads<'a> {
         doc: &'a Document,
         stop: &'a Stop,
         look: &'a Presentation,
-        opts: &crate::ReadOptions,
+        max_scan_points: Option<usize>,
     ) -> Self {
         let Presentation {
             styles,
@@ -96,7 +81,7 @@ impl<'a> Reads<'a> {
             ex,
             doc,
             stop,
-            reader: Reader::styled(ex, styles.collect(), opts),
+            reader: Reader::styled(ex, styles.collect(), max_scan_points),
             layers: on,
             invisible,
             kept: BTreeMap::new(),

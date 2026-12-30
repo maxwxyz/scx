@@ -14,12 +14,11 @@
 //! what cannot be read never look alike.
 //!
 //! Device and process references are checked against this document's tables. The reader
-//! leaves out resource details, the model, measurement plans, addresses of other documents, the number
-//! of digits a value claims and elements of other namespaces. For a simple study it reads
-//! the plan and its sample count, the reported status and count, and links to result sets.
+//! leaves out resource details, the model, plans, addresses of other documents, the number
+//! of digits a value claims and elements of other namespaces. It names statistics and keeps
+//! white space round a text only for report numbers.
 
 mod resources;
-mod studies;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,7 +31,6 @@ use crate::uuid::Uuid;
 
 pub use super::units::Quantity;
 pub use resources::{DeviceId, ProcessId, ResourceError, ResourceRole};
-pub use studies::{SimpleStudy, SimpleStudyPlan, StudyInput, StudyInputs, StudyPlanReference};
 
 /// A part that was measured (`ActualComponent`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,10 +55,6 @@ pub struct Results {
     pub document: Uuid,
     /// Its result sets (`MeasurementResults`), such as one for each part measured.
     pub sets: Vec<ResultSet>,
-    /// Simple study plans in document order, including ones no result names.
-    pub study_plans: Vec<SimpleStudyPlan>,
-    /// Simple statistical studies, in document order, even if a report is missing.
-    pub studies: Vec<SimpleStudy>,
     /// The parts measured, those the document names.
     pub components: Vec<Component>,
     /// What of them is not read.
@@ -155,9 +149,9 @@ pub struct Measurement {
     pub requirement: Requirement,
 }
 
-/// The verdict on a characteristic, an inspection or part, or a statistical study.
-/// Each has its own vocabulary. A study can report `Pass`, `Fail`, `Informational`,
-/// `Undefined` or its own text.
+/// The verdict on a characteristic (`CharacteristicStatusEnumType`), an inspection or a part
+/// (`InspectionStatusEnumType`). The two lists differ: `Indeterminate`, `NotAnalyzed` and `Basic`
+/// are only of the first, `Unknown`, `NotCalculated` and `NotMeasured` only of the second.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 #[non_exhaustive]
@@ -171,12 +165,10 @@ pub enum Status {
     /// A basic or theoretically exact dimension, which has no verdict.
     Basic,
     Undefined,
-    /// A statistical evaluation given for information only.
-    Informational,
     Unknown,
     NotCalculated,
     NotMeasured,
-    /// The document's own word, including `OtherStatsEvalStatus` on a study.
+    /// The document's own word (`OtherCharacteristicStatus`, `OtherInspectionStatus`).
     Other(String),
 }
 
@@ -239,11 +231,11 @@ pub enum Skipped {
         /// Its name (`MeasuredFeatures`), after the element it is in where that is read as a
         /// part of the same thing (`InspectionTraceability/InspectionEnd`, `Value/meanError`).
         name: String,
-        /// The measurements or, outside of a set, the parts, plans or studies that have it, by their
+        /// The measurements or, outside of a set, the parts measured that have it, by their
         /// numbers; none for what the set or the results have themselves.
         of: Vec<u32>,
     },
-    /// A verdict that is none of the schema's, on a result set, part or study, by the
+    /// A verdict that is none of the schema's, on a result set or a part measured, by the
     /// number of either.
     Status {
         /// The number.
@@ -400,7 +392,7 @@ const LENGTHS: [&str; 38] = [
 ];
 
 /// Elements that are not read and may be large: their names are, and what is in them is passed over.
-const PASSED_OVER: &[&str] = &[
+const PASSED_OVER: [&str; 9] = [
     "ActualTransforms",
     "Attributes",
     "CharacteristicGroupStatuses",
@@ -409,12 +401,7 @@ const PASSED_OVER: &[&str] = &[
     "MeasuredFeatures",
     "MeasuredPointSets",
     "PointDeviations",
-    "CorrectiveActionPlans",
-    "ResultsQPIds",
-    "ResultsFiles",
-    "AverageFeatures",
-    "CharacteristicsStats",
-    "StudyIssues",
+    "Statistics",
 ];
 
 /// What is read of a measured characteristic.
@@ -440,19 +427,11 @@ const MEASUREMENT: [&str; 9] = [
 /// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose
 /// numbers, identifiers, units or structure are wrong, so that no reference in it could be
 /// trusted. A wrong or repeated number in the tables of devices and processes is no such
-/// error: it is told of the links that ask for it, in [`Skipped::Resource`]. Nor is a wrong
-/// number or a repeated element of the statistics: such a study is named, or its link says so.
-/// What is wrong with the XML in either, text beside elements there and a limit are.
+/// error: it is told of the links that ask for it, in [`Skipped::Resource`]. What is wrong
+/// with the XML there, text beside elements in a table and a limit are.
 pub fn results(bytes: &[u8], options: &ReadOptions) -> Result<Results, ReadError> {
     let text = super::xml::decode(bytes, options.limits.bytes)?;
-    let blank = char::is_whitespace;
-    let tree = Tree::read_exact(&text, &options.limits, blank, resources::is_exact, keep)?;
-    let numbers = resources::Numbers::count(&tree, options.limits.nodes)?;
-    read(&tree, numbers, options).map_err(|w| tree.place(w))
-}
-
-fn keep(parent: &str, name: &str) -> bool {
-    match parent {
+    let keep = |parent: &str, name: &str| match parent {
         "QIFDocument" => matches!(
             name,
             "QPId"
@@ -469,11 +448,12 @@ fn keep(parent: &str, name: &str) -> bool {
         "ManufacturingProcessTraceability" => false,
         device if resources::is_device(device) => false,
         "Characteristics" => matches!(name, "CharacteristicNominals" | "CharacteristicItems"),
-        "SimpleStudyResults" | "SimpleStudyPlan" => true,
-        _ if parent.ends_with("StudyPlan") => false,
-        _ if parent.ends_with("StudyResults") || parent.ends_with("StatsSummaries") => false,
         _ => !PASSED_OVER.contains(&parent),
-    }
+    };
+    let blank = char::is_whitespace;
+    let tree = Tree::read_exact(&text, &options.limits, blank, resources::is_exact, keep)?;
+    let numbers = resources::Numbers::count(&tree, options.limits.nodes)?;
+    read(&tree, numbers, options).map_err(|w| tree.place(w))
 }
 
 fn read(
@@ -488,8 +468,6 @@ fn read(
             .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
             .uuid()?,
         sets: Vec::new(),
-        study_plans: Vec::new(),
-        studies: Vec::new(),
         components: Vec::new(),
         skipped: Vec::new(),
     };
@@ -502,7 +480,9 @@ fn read(
         work: Work::new(options.limits.work),
     };
     let mut unread = Unread::default();
-    reader.studies(root, &mut unread, &mut out);
+    if root.child("Statistics").is_some() {
+        unread.add(None, "Statistics", None);
+    }
     let Some(results) = root.only("Results")? else {
         unread.name(None, &mut out.skipped);
         return Ok(out);

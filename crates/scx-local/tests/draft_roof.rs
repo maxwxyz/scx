@@ -51,16 +51,7 @@ fn floor() -> Plane {
 }
 
 fn draft(b: &Brep, faces: &[FaceId], angle: f64) -> Result<Done<Drafted>, LocalError> {
-    with_cx(|cx| {
-        draft_faces(
-            b,
-            faces,
-            &floor(),
-            UnitVec3::Z,
-            scx_local::DraftAngle::FromPull(angle),
-            cx,
-        )
-    })
+    with_cx(|cx| draft_faces(b, faces, &floor(), UnitVec3::Z, angle, cx))
 }
 
 /// The prism over `pts` (counter-clockwise), `h` high: its body and its sides.
