@@ -39,6 +39,9 @@
 //! between the two by its share of the rail's way ([`Along::laid`]). Two equal sections give the same bar
 //! from both sides.
 //!
+//! **Where the rail climbs** and the sections stand upright, they go round with the way it has in the plan
+//! ([`Along::upright`]).
+//!
 //! **How the loft goes through them.** Straight along each straight stretch ([`Rows::legs`]), with one
 //! tangent into the bend beside it, and at a corner ([`Along::corners`]) on its own way on either side. One
 //! smooth curve through sections that stand close together, as those at the ends of a short bend do, would
@@ -119,6 +122,8 @@ pub(super) struct Along<'a> {
     pub(super) curves: &'a CompatibleCurves<3>,
     pub(super) tol: f64,
     pub(super) res: f64,
+    /// The line (unit) the sections all stand along while the rail climbs ([`Along::upright`]).
+    pub(super) up: Option<Vec3>,
 }
 
 /// A section laid in.
@@ -146,6 +151,8 @@ pub(super) struct Rows {
     /// Of each two neighbouring rows, whether the rail runs straight from the one to the other and the loft is
     /// to do so too.
     legs: Vec<bool>,
+    /// [`Along::up`].
+    up: Option<Vec3>,
 }
 
 impl Rows {
@@ -162,6 +169,11 @@ impl Rows {
     /// The corner the rail turns at row `k`.
     pub(super) fn corner(&self, k: usize) -> Option<Drawn> {
         self.corners.get(k).copied().flatten()
+    }
+
+    /// The way the sections go round with where the rail goes `way` ([`level`]).
+    pub(super) fn round(&self, way: Vec3) -> Vec3 {
+        level(way, self.up)
     }
 
     /// Of each two neighbouring rows, whether the loft runs straight from the one to the other as the rail
@@ -239,10 +251,14 @@ struct Stretch {
     /// Its ends: the rail's parameters and points.
     at: [f64; 2],
     ends: [Point3; 2],
-    /// The ways the rail goes along it (unit), from the one it leaves by to the one it comes in by.
+    /// The ways the rail goes along it (unit), from the one it leaves by to the one it comes in by, as the
+    /// sections go round with them ([`level`]), and those two as they are drawn.
     ways: Vec<Vec3>,
+    drawn: [Vec3; 2],
     long: f64,
     straight: bool,
+    /// [`Along::up`].
+    up: Option<Vec3>,
 }
 
 impl Stretch {
@@ -257,7 +273,8 @@ impl Stretch {
     /// The way halfway along it.
     fn middle(&self) -> Vec3 {
         let chord = (self.ends[1] - self.ends[0]).normalized();
-        let chord = chord.filter(|_| self.straight).map(UnitVec3::as_vec);
+        let chord = chord.filter(|_| self.straight);
+        let chord = chord.map(|way| level(way.as_vec(), self.up));
         let mid = self.ways.get(self.ways.len() / 2).copied();
         chord.or(mid).unwrap_or(Vec3::ZERO)
     }
@@ -314,6 +331,15 @@ fn undone(m: &Turn) -> Turn {
     ]
 }
 
+/// `way` (unit) without its part along `up`: how sections that stand along `up` go round with a rail that
+/// climbs. The way itself where it goes along `up`.
+fn level(way: Vec3, up: Option<Vec3>) -> Vec3 {
+    let flat = up.map(|up| way - up * way.dot(up));
+    let flat = flat.filter(|v| v.length() > ALONG);
+    flat.and_then(Vec3::normalized)
+        .map_or(way, UnitVec3::as_vec)
+}
+
 /// The way (unit) `rail` goes from its point at `t`, `up` or down; `None` where it stands still to its end.
 fn heading(
     rail: &NurbsCurve<3>,
@@ -364,8 +390,10 @@ fn stretch(
         at: [a, b],
         ends,
         ways: Vec::new(),
+        drawn: [Vec3::ZERO; 2],
         long,
         straight,
+        up: all.up,
     };
     if long.is_nan() || long <= 0.0 {
         out.long = 0.0;
@@ -385,6 +413,10 @@ fn stretch(
         }
     }
     out.ways.push(-back);
+    out.drawn = [leaves, -back];
+    for way in &mut out.ways {
+        *way = level(*way, all.up);
+    }
     Ok(Some(out))
 }
 
@@ -420,6 +452,7 @@ fn stretches(
         {
             last.at[1] = next.at[1];
             last.ends[1] = next.ends[1];
+            last.drawn[1] = next.drawn[1];
             last.long += next.long;
             continue;
         }
@@ -840,7 +873,14 @@ impl Span<'_> {
             return Ok(Some((ends[0], a, normal)));
         }
         // A step across a corner: where the two legs drawn on come nearest, and the rail there.
-        let (u, v, w) = (sides.into, sides.on, b - a);
+        // (as they climb, too: where one begins to is where they meet)
+        let legs = self.all.up.and_then(|_| {
+            let before = stand.first.checked_sub(1)?;
+            let [before, after] = [before, stand.last].map(|j| self.stretches.get(j));
+            Some((before?.drawn[1], after?.drawn[0]))
+        });
+        let (u, v) = legs.unwrap_or((sides.into, sides.on));
+        let w = b - a;
         let cos = u.dot(v);
         let square = 1.0 - cos * cos;
         if square <= 0.0 {
@@ -1371,6 +1411,7 @@ impl Along<'_> {
             (None, Some(on)) => (on, on),
             (None, None) => return Ok(None),
         };
+        let [into, on] = [into, on].map(|way| level(way, self.up));
         Ok(Some(Given {
             normal: if n.dot(into + on) < 0.0 { -n } else { n },
             sides: Sides { into, on },
@@ -1420,7 +1461,40 @@ impl Along<'_> {
             }
         }
         let tol = self.tol.min((SIZED * size).max(self.res));
-        Along { tol, ..*self }.rows_to_size(budget, stop)
+        let up = self.upright(budget, stop)?;
+        Along { tol, up, ..*self }.rows_to_size(budget, stop)
+    }
+
+    /// The line (unit) that all the sections stand along, if their planes turn about one and each of them
+    /// faces as the rail goes there but for its climb: upright sections along a rail that climbs. Turned from
+    /// one way of the rail to the next, one would lean over in the bend, and stand up again by the next one
+    /// given. `None` where a section is at another angle to the rail, or the planes turn about no one line.
+    fn upright(&self, budget: &mut Budget, stop: &Stop) -> Result<Option<Vec3>, LoftError> {
+        pay(self.planes.len(), budget, stop)?;
+        let normals = || self.planes.iter().flatten().filter_map(|n| n.normalized());
+        let mut pairs = normals().zip(normals().skip(1));
+        let up = pairs.find_map(|(a, b)| {
+            let [a, b] = [a.as_vec(), b.as_vec()];
+            a.cross(b).normalized().filter(|_| lean(a, b) > CORNER)
+        });
+        let Some(up) = up.map(UnitVec3::as_vec) else {
+            return Ok(None);
+        };
+        if normals().any(|n| n.dot(up).abs() > CORNER) {
+            return Ok(None);
+        }
+        for k in 0..self.met.len() {
+            let up = Some(up);
+            let Some(own) = Along { up, ..*self }.stood(k, None, budget, stop)? else {
+                return Ok(None);
+            };
+            let Sides { into, on } = own.sides;
+            let between = turn(into, own.normal).length() + turn(own.normal, on).length();
+            if between > turn(into, on).length() + CORNER {
+                return Ok(None);
+            }
+        }
+        Ok(Some(up))
     }
 
     /// [`Along::rows`] past their size.
@@ -1481,6 +1555,7 @@ impl Along<'_> {
                 at: Vec::with_capacity(corners.len()),
                 laid: Vec::new(),
                 legs: vec![false; corners.len().saturating_sub(1)],
+                up: self.up,
                 corners,
             };
             let mut other = None;
@@ -1620,7 +1695,7 @@ impl Along<'_> {
             let [a, b] = [span, span + 1].map(|k| self.curves.curve(k));
             let (a, b) = (a.ok_or(bad)?, b.ok_or(bad)?);
             pay(a.points().len().saturating_mul(2), budget, stop)?;
-            let way = one.leaves();
+            let way = one.ends[1] - one.ends[0];
             if let Some([least, most]) = goes_by(&a, &b, way, budget, stop)? {
                 if least < -self.res
                     && let Some(way) = way.normalized()
@@ -2188,6 +2263,7 @@ mod tests {
                 curves,
                 tol,
                 res,
+                up: None,
             }
             .rows(budget, stop)
         }

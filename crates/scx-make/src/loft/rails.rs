@@ -257,6 +257,7 @@ fn lay_in(
         curves: &plan.curves,
         tol,
         res,
+        up: None,
     }
     .rows(budget, stop)?;
     let ends = plan.ends;

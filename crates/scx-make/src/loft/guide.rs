@@ -410,6 +410,7 @@ pub(super) fn rail_corners(
             *s = runs_straight(rail, at, end, tol, budget, stop)?;
         }
         let [into, on] = level.map_or([-back, on], |way| [way; 2]);
+        let [into, on] = [into, on].map(|way| rows.map_or(way, |rows| rows.round(way)));
         out.push((k + 1, Corner { into, on, straight }, turn));
     }
     Ok(out)
