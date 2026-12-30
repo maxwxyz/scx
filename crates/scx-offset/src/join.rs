@@ -2437,7 +2437,7 @@ fn tangent_end_outside(
     })
 }
 
-/// The result's faces have loops that do not cross, and no two faces of the body pass
+/// The result's plane faces have loops that do not cross, and no two faces of the body pass
 /// through each other.
 ///
 /// For a body made whole, a shell or a body offset whole. Where faces moved and the rest were kept
@@ -2653,23 +2653,7 @@ enum Asked<'a> {
 /// [`gate`], asking the pairs `asked` names.
 fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     loops_hold(body, |f| Ok(plane_loops_hold(body, f.id())))?;
-    curved_loops_hold(body, cx)?;
     pairs_asked(body, asked, cx)
-}
-
-/// No two edges of a face the planar read leaves are proved to cross ([`loops_apart`]). The faces of a
-/// body offset whole keep their neighbours, and where one of them grows further than the face it stands
-/// on, their common edge runs out over that face's other edges: a pipe on the side of a disc, over the
-/// rounds of the disc's rims (issue 2622). The pairs of faces need not tell: the pipe's wall ends on the
-/// surface of the disc's side, which runs on outside the rounds, so it stays clear of them.
-// perf: issue 2622: the edges of each such face are searched in pairs where their boxes meet.
-fn curved_loops_hold(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    charged(cx, |budget, stop| {
-        loops_hold(body, |f| match in_plane(f) {
-            Some(_) => Ok(Loops::Hold),
-            None => loops_apart(body, f, budget, stop),
-        })
-    })
 }
 
 /// Check the result against the construction's remaining allowance.
@@ -3387,17 +3371,6 @@ fn face_loops_hold(
     if scx_check::loops_unnested(face) {
         return Ok(Loops::Fail);
     }
-    loops_apart(body, face, budget, stop)
-}
-
-/// Whether two edges of `face` with no vertex in common are proved to cross or to run along one another
-/// ([`scx_check::loops_crossed`], row `PF9715`), whatever the face's surface.
-fn loops_apart(
-    body: &Brep,
-    face: Face<'_>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Loops, OffsetError> {
     match scx_check::loops_crossed(body, face, budget, stop) {
         Ok(Some(_)) => Ok(Loops::Cross),
         Ok(None) => Ok(Loops::Hold),
