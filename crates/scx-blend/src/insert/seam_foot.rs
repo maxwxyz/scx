@@ -354,9 +354,8 @@ impl Insert<'_> {
     /// The roll-on off a face and back that `f` is part of ([`Insert::backs`]), where `face` is that
     /// face or the one rolled onto.
     pub(super) fn back_of(&self, f: &BlendFace, face: FaceId) -> Option<crate::plan::Back> {
-        (self.backs().into_iter()).find(|b| {
-            (b.off == face || b.onto == face) && b.edges.iter().any(|&e| f.covers(e))
-        })
+        (self.backs().into_iter())
+            .find(|b| (b.off == face || b.onto == face) && b.edges.iter().any(|&e| f.covers(e)))
     }
 
     /// Whether the loop of `face`, one of `f`'s own edge's, runs along the rail of `f` against its

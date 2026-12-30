@@ -368,7 +368,11 @@ fn run_on(run: &[SeamEdge], v: VertexId) -> Vec<(EdgeId, VertexId)> {
     let mut at = v;
     let mut out = Vec::with_capacity(run.len());
     for s in run {
-        at = if s.ends[0] == at { s.ends[1] } else { s.ends[0] };
+        at = if s.ends[0] == at {
+            s.ends[1]
+        } else {
+            s.ends[0]
+        };
         out.push((s.edge, at));
     }
     out
@@ -798,7 +802,9 @@ impl Insert<'_> {
 
     /// Whether edge `e` is closed: it has one vertex.
     fn closes(&self, e: EdgeId) -> bool {
-        self.draft.edge(e).is_some_and(|x| x.ends()[0] == x.ends()[1])
+        self.draft
+            .edge(e)
+            .is_some_and(|x| x.ends()[0] == x.ends()[1])
     }
 
     /// Whether rail `r` between its parameters `a` and `b` stays within the zone of the piece `s`

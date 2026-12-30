@@ -29349,6 +29349,10 @@ impl Insert<'_> {
                 return None;
             }
             let seam = self.end_seam(e, v)?;
+            // one the round goes over and back is notched ([`Self::back_on`])
+            if self.backs().iter().any(|b| b.boundary == seam) {
+                return None;
+            }
             let ends = self.draft.edge(seam)?.ends();
             (!ends.contains(&v) && ends.contains(&w)).then_some(seam)
         })?;
@@ -29396,7 +29400,6 @@ impl Insert<'_> {
         free: Vec<FreePiece>,
         budget: &mut Budget,
     ) -> Result<Vec<FreePiece>, InsertError> {
-        let mut free = free;
         let mut off: Vec<(FaceId, Vec<EdgeId>)> = Vec::new();
         for b in self.backs() {
             budget.charge(1)?;
@@ -29453,7 +29456,9 @@ impl Insert<'_> {
             let mut pieces: Vec<FacePiece> = Vec::with_capacity(mine.len());
             for piece in mine {
                 for (_, mut news, mut ends, _) in self.parted_at(piece, &carried, budget)? {
-                    let way = news.first().and_then(|u| Some((u.sense, self.ways.get(&u.edge)?)));
+                    let way = news
+                        .first()
+                        .and_then(|u| Some((u.sense, self.ways.get(&u.edge)?)));
                     let (sense, &back) = way.ok_or(InsertError::Loop { face })?;
                     if (sense == Sense::Reversed) != back {
                         turned_uses(&mut news);
@@ -35071,11 +35076,11 @@ impl Insert<'_> {
     /// Whether the round rolls off `face` and back onto it ([`Self::back_on`]) by a piece not yet in
     /// the face's loops whose rail passes `q`.
     fn comes_back_through(&self, face: FaceId, q: VertexId) -> bool {
-        let through = |u: &EdgeUse| {
-            (self.draft.edge(u.edge)).is_some_and(|e| e.ends().contains(&q))
-        };
+        let through =
+            |u: &EdgeUse| (self.draft.edge(u.edge)).is_some_and(|e| e.ends().contains(&q));
         self.backs().iter().any(|b| b.off == face)
-            && (self.free_pieces.iter()).any(|(on, news, ..)| *on == face && news.iter().any(through))
+            && (self.free_pieces.iter())
+                .any(|(on, news, ..)| *on == face && news.iter().any(through))
     }
 
     /// Whether a new vertex made at old vertex `key` lies on `seam` (its foot on it within

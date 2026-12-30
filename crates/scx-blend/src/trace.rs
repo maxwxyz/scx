@@ -75,9 +75,8 @@ pub(crate) use past_end::{EXTENSION, past_end};
 pub(crate) use roll_on::{
     Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
     joins_at_crossing_on as roll_on_joins_at_crossing_on, meets_across as roll_on_meets_across,
-    meets_at as roll_on_meets_at,
-    next_of as roll_on_next, next_on as roll_on_next_on, piece as roll_on_piece,
-    pieces_meet as roll_on_pieces_meet, to_end as roll_on_to_end,
+    meets_at as roll_on_meets_at, next_of as roll_on_next, next_on as roll_on_next_on,
+    piece as roll_on_piece, pieces_meet as roll_on_pieces_meet, to_end as roll_on_to_end,
 };
 pub(crate) use seam_ball::SeamCross;
 pub(crate) use sections::SETTLED;
