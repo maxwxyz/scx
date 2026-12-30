@@ -1,13 +1,14 @@
 // Written for solidcorex. Apache-2.0.
-//! A disc or a ring swept along a free path: an ellipse or a part of one, or a spline of degree 2 or 3
-//! ([`Way`]).
+//! A disc or a ring swept along a path that is free somewhere: parts of an ellipse or a parabola, splines
+//! of degree 2 or 3, and the lines and arcs between them ([`Way`]).
 //!
 //! 0. **It has no corner**: where one run of the path ends the next goes on, as far as a disc so wide
-//!    tells, and where the path comes back to its start it goes on as it began.
+//!    tells, and where the path comes back to its start it goes on as it began. What rounded numbers
+//!    leave of a joint is taken out of it.
 //! 1. **No two sections meet** ([`clear`]): the path bends less than the disc is wide, wherever the
 //!    disc goes, and where it comes back it keeps clear of itself.
-//! 2. **The walls** ([`wall`]) are cubics in the path's own parameter through the circles at
-//!    stations. Each carries a bound of how far it is from the tube, between the stations too, and a
+//! 2. **The walls** ([`wall`]) are cylinders along lines and tori along arcs, and else cubics in the
+//!    path's own parameter through the circles at stations. Each carries a bound of how far it is from the tube, between the stations too, and a
 //!    proof that it has no fold; it has more stations where that is too much or there is none.
 //! 3. **The solid** ([`solid`]) is laid out: the walls, the circles between them, their seams and
 //!    the caps. A circle is an exact one.
@@ -50,7 +51,10 @@ pub(super) fn tube(
     let stop = cx.stop;
     let (radius, inner) = radii;
     way.closed |= way.ends().is_some_and(|joint| joint.gap <= allowed);
-    let way = way;
+    let (way, ends) = match way.aligned(radius, allowed - ends) {
+        Some((aligned, by)) => (aligned, ends + by),
+        None => (way, ends),
+    };
     let fault = |at: usize, cause| {
         let run = way.runs.get(at);
         let entity = run.map_or(node, |run| run.entity);
