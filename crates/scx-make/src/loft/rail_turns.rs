@@ -57,7 +57,7 @@
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::bezier::{bezier_spans, binomial, split};
+use scx_nurbs::bezier::{bezier_spans, split};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
@@ -957,12 +957,22 @@ fn clear(
 /// The product of two polynomials of one degree by their Bernstein coefficients.
 fn product(a: &[f64], b: &[f64]) -> Option<Vec<f64>> {
     let n = a.len().checked_sub(1)?;
+    if b.len() != a.len() {
+        return None;
+    }
     let mut out = vec![0.0; 2 * n + 1];
+    // The share of `a_i b_j` in the coefficient `i + j` is `C(n, i) C(n, j) / C(2 n, i + j)`. Each is told from
+    // the one before: past degree 28 the last of the three is no exact double.
+    let mut first = 1.0;
     for (i, x) in a.iter().enumerate() {
+        let mut share = first;
         for (j, y) in b.iter().enumerate() {
-            let share = binomial(n, i)? * binomial(n, j)? / binomial(2 * n, i + j)?;
+            if j > 0 {
+                share *= ((n + 1 - j) * (i + j)) as f64 / (j * (2 * n + 1 - i - j)) as f64;
+            }
             *out.get_mut(i + j)? += share * x * y;
         }
+        first *= (n - i) as f64 / (2 * n - i).max(1) as f64;
     }
     Some(out)
 }
@@ -990,6 +1000,9 @@ fn nowhere_below(
 /// Whether each point of the second of `curves` is on along the unit `way` from its own of the first, by
 /// `least` or more, whatever the weights of the two: told from the curves, not from their control points,
 /// which may stand out past them. The two are on the same knots.
+///
+/// A curve is the same with all its weights scaled: each span's are taken by the largest of them, as the products
+/// of two small ones would be nothing.
 fn on_by(
     curves: [&NurbsCurve<3>; 2],
     way: Vec3,
@@ -1008,8 +1021,9 @@ fn on_by(
     for (a, b) in a.iter().zip(&b) {
         // each times its weight, so `b / wb - a / wa >= least` is `b wa - a wb - least wa wb >= 0`
         let along = |s: &[([f64; 3], f64)]| -> (Vec<f64>, Vec<f64>) {
+            let most = s.iter().fold(0.0_f64, |most, (_, w)| most.max(*w));
             s.iter()
-                .map(|&(p, w)| (Vec3::from_array(p).dot(way), w))
+                .map(|&(p, w)| (Vec3::from_array(p).dot(way) / most, w / most))
                 .unzip()
         };
         let ((a, wa), (b, wb)) = (along(a), along(b));
@@ -2113,7 +2127,7 @@ mod tests {
 
     use core::f64::consts::PI;
 
-    use scx_nurbs::KnotVector;
+    use scx_nurbs::{KnotVector, MAX_DEGREE};
 
     use super::*;
 
@@ -2380,6 +2394,53 @@ mod tests {
         let stop = Stop::new();
         let spent = on_by([&a, &b], Vec3::Z, 0.0, &mut Budget::new(3), &stop);
         assert!(matches!(spent, Err(LoftError::Exhausted(_))), "{spent:?}");
+        // weights as small or as large as their products are no double
+        for [s, t] in [[1e-200, 2e-200], [1e200, 2e200], [1e-200, 1e200]] {
+            let scaled = |c: &NurbsCurve<3>, by: f64| {
+                let weights = c.weights().map(|w| w.iter().map(|w| w * by).collect());
+                NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), weights).unwrap()
+            };
+            let a = scaled(&a, s);
+            assert!(!told(&a, &scaled(&arch([1.0, 5.5, 1.0], 0.2), t)));
+            assert!(told(&a, &scaled(&b, t)));
+        }
+    }
+
+    /// `t (1 - t)` by its two factors, of any degree a curve may have.
+    #[test]
+    fn products_are_told_to_the_highest_degree() {
+        for n in 1..=MAX_DEGREE {
+            let of = |i: usize| i as f64 / n as f64;
+            let up: Vec<f64> = (0..=n).map(of).collect();
+            let down: Vec<f64> = up.iter().rev().copied().collect();
+            let both = product(&up, &down).unwrap();
+            assert_eq!(both.len(), 2 * n + 1);
+            for (k, got) in both.iter().enumerate() {
+                let right = (k * (2 * n - k)) as f64 / (2 * n * (2 * n - 1)) as f64;
+                assert!((got - right).abs() < 1e-13, "{n}, {k}: {got} for {right}");
+            }
+        }
+    }
+
+    /// Two sections of a high degree, of other weights, the one behind 1 on.
+    #[test]
+    fn sections_of_a_high_degree_are_told_apart() {
+        for n in 28..=MAX_DEGREE {
+            let row = |z: f64, w: f64| {
+                let mut knots = vec![0.0; n + 1];
+                knots.resize(2 * n + 2, 1.0);
+                let points = (0..=n).map(|i| [i as f64, 0.0, z]).collect();
+                let weights = (0..=n).map(|i| if i % 2 == 0 { 1.0 } else { w });
+                let knots = KnotVector::new(n, knots).unwrap();
+                NurbsCurve::new(knots, points, Some(weights.collect())).unwrap()
+            };
+            let (a, b) = (row(0.0, 1.0), row(1.0, 0.5));
+            for (least, right) in [(0.999, true), (1.001, false)] {
+                let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+                let told = on_by([&a, &b], Vec3::Z, least, budget, &stop).unwrap();
+                assert_eq!(told, right, "{n}, {least}");
+            }
+        }
     }
 
     /// Control points stand out past their curve: a bow whose middle one goes 2 back is still on by 1 at
