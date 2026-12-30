@@ -93,12 +93,17 @@ fn after(u: Use<'_>) -> Use<'_> {
 /// The other use of `u`'s edge, where the edge lies between two of the faces `of` or twice on one.
 fn across<'a>(u: Use<'a>, of: &BTreeSet<FaceId>) -> Option<Use<'a>> {
     let edge = u.edge();
-    let mut uses = edge.uses();
-    let (Some(a), Some(b), None) = (uses.next(), uses.next(), uses.next()) else {
+    let mut fins = edge.fins();
+    let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
         return None;
     };
-    let other = if a.fin() == u.fin() { b } else { a };
-    of.contains(&other.face().id()).then_some(other)
+    let other = if a == u.fin() { b } else { a };
+    // The use behind a fin is looked for in its face's loops: only where the walk goes on over it.
+    if !of.contains(&other.face) {
+        return None;
+    }
+    edge.uses_on(|f| f.id() == other.face)
+        .find(|x| x.fin() == other)
 }
 
 /// How far `u`'s edge, run as its loop runs it, turns counter-clockwise about the axis of `at` seen

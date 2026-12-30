@@ -108,14 +108,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use core::f64::consts::FRAC_PI_2;
 
 use scx_bodyq::{
-    PointClass, box_along, classify_point_under, face_normal_angle, face_normal_at,
-    face_range_along, face_uv, pick, point_within_face_outline,
+    BodyqError, BodyqRefusal, PointClass, box_along, classify_point_under, face_normal_angle,
+    face_normal_at, face_range_along, face_uv, pick, point_within_face_outline,
 };
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, Entity, EntityKind, Face, FaceId, FaceSide, PartError, RegionId};
 use scx_curve::Curve;
 use scx_make::{Defect, MakeError, Turn, revolve};
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -1044,6 +1045,21 @@ struct SitsOn<'b> {
     across: bool,
 }
 
+/// [`face_normal_at`], and `None` for a wall between two cells: material on both its sides, it
+/// bounds nothing a datum could sit on.
+fn bounding_normal_at(
+    body: &Brep,
+    face: FaceId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, BodyqError> {
+    match face_normal_at(body, face, p, budget, stop) {
+        Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { .. })) => Ok(None),
+        n => n,
+    }
+}
+
 /// The faces of `body` the datum sits on, by `class`, its origin's class in `body`, each with
 /// the axis going into the material there (the face's normal out of the material at the
 /// origin leans against the axis, or lies across it within the angular resolution: `enters`'
@@ -1108,7 +1124,7 @@ fn sits_on<'b>(
     };
     // How the face leans at the origin; `None` where its surface does not hold it.
     let mut lean = |face: Face<'_>| {
-        let m = face_normal_at(body, face.id(), o, &mut budget, cx.stop).map_err(query)?;
+        let m = bounding_normal_at(body, face.id(), o, &mut budget, cx.stop).map_err(query)?;
         Ok::<_, CutError>(m.map(|m| m.dot(n)))
     };
     let mut on = Vec::new();
@@ -1131,8 +1147,8 @@ fn sits_on<'b>(
     if !opened.is_empty() {
         let start = on.iter().filter(|s| !s.across).map(|s| s.face.id());
         let start = start.chain(opened.iter().map(|f| f.id())).collect();
-        let round = faces_round(body, &start, at, cx.stop)
-            .map_err(|_| query(scx_bodyq::BodyqError::Cancelled))?;
+        let round =
+            faces_round(body, &start, at, cx.stop).map_err(|_| query(BodyqError::Cancelled))?;
         opened.retain(|f| round.contains(&f.id()));
         on.extend(opened.into_iter().map(|face| SitsOn {
             face,
@@ -1234,8 +1250,8 @@ fn rises_from(
             *point.insert(c)
         };
         let (Some(a), Some(b)) = (
-            face_normal_at(met, face.id(), p, &mut budget, cx.stop).map_err(query)?,
-            face_normal_at(body, f.id(), p, &mut budget, cx.stop).map_err(query)?,
+            bounding_normal_at(met, face.id(), p, &mut budget, cx.stop).map_err(query)?,
+            bounding_normal_at(body, f.id(), p, &mut budget, cx.stop).map_err(query)?,
         ) else {
             continue;
         };
