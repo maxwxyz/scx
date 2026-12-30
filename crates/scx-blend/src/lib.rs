@@ -185,7 +185,6 @@ mod narrow_end;
 mod narrow_split;
 mod narrowing;
 mod nested;
-mod net_wall;
 mod off_judge;
 mod on_edge;
 mod one_face;
@@ -283,10 +282,10 @@ pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, ChamfersMeet, CornerAt, CornerChoice, CornerError, CornerEvent,
     CornerRoute, CrossingMiss, EdgeExtension, EdgeOverflow, EdgeSetback, EdgeTurn, EndPickWhy,
-    Fallback, LeastSetback, LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, NetGoal,
-    Order2Fill, PastSide, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SmallTurns,
-    SurfaceExtension, SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify,
-    least_setback, patch_sphere, setbacks, vertex_least_setback,
+    Fallback, LeastSetback, LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, Order2Fill,
+    PastSide, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SmallTurns, SurfaceExtension,
+    SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
+    patch_sphere, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};
