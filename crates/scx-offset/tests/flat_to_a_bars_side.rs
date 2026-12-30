@@ -11,6 +11,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::Motion;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::sin_cos;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -90,7 +91,7 @@ fn is(b: &Brep, faces: usize, want: f64, name: &str) {
 #[test]
 fn a_bars_flat_is_moved_out_to_its_side_beside_a_leaning_end() {
     for lean in [0_f64, 6., 20.] {
-        let (sin, cos) = lean.to_radians().sin_cos();
+        let (sin, cos) = sin_cos(lean.to_radians());
         let whole = PI * 121. * (8.5 + 4. / cos);
         let ways = [Vec3::X, -Vec3::X, Vec3::Y];
         // The seam under the flat, across from it and beside it.

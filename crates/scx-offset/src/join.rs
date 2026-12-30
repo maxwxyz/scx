@@ -1314,16 +1314,18 @@ fn swept(
         return Ok(None);
     };
     match scx_local::moved_through(body, &with, cx) {
-        Ok(Some(done)) => {
+        Ok(done) => {
             let Some(nets) = &nets else {
-                return Ok(Some(done));
+                return Ok(done);
+            };
+            let Some(done) = done else {
+                return Ok(None);
             };
             let before = budget.used();
             let back = nets.back(done, &mut budget, cx);
             cx.scratch.note_unreported(budget.used() - before);
             back.map_err(OffsetError::of_move)
         }
-        Ok(None) => Ok(None),
         Err(LocalError::Stopped) => Err(OffsetError::Stopped),
         Err(LocalError::Boolean(BooleanError::Exhausted { .. })) => Err(OffsetError::Exhausted),
         // A body parted or left touching itself, or a face of the result whose loops touch: the

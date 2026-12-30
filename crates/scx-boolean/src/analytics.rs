@@ -427,7 +427,7 @@ pub fn with_nets(
             return Ok(None);
         }
         // The same parameters over no more than the face takes: its loops stand.
-        let Some(uv) = draft.face(f).and_then(|g| g.uv_box()) else {
+        let Some(uv) = draft.face(f).and_then(scx_brep::Face::uv_box) else {
             return Ok(None);
         };
         let Some(Ok(held)) = past(own, uv).map(|to| scx_surface::extend(&net, to)) else {
