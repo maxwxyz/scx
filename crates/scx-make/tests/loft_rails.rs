@@ -968,7 +968,8 @@ fn two_flat_sides_crossing_at_a_small_angle_are_both_kept() {
         let top = Point3::new(0.0, 0.0, 40.0);
         let rails = [-Vec3::X, Vec3::new(cos, sin, 0.0)]
             .map(|way| bowed(Point3::ORIGIN + way * 10.0, top + way * 6.0, way));
-        let truth = 40.0 * area * integral(|t| (1.0 - 0.4 * t + 0.4 * t * (1.0 - t)).powi(2));
+        let sized = |t: f64| 1.0 - 0.4 * t + 0.4 * t * (1.0 - t);
+        let truth = 40.0 * area * integral(|t| sized(t) * sized(t));
         for fit in [RailFit::Scale, RailFit::Stretch] {
             let m = kept(&sections, &rails, fit, 1e-5);
             for n in [Vec3::Y, Vec3::new(-sin, cos, 0.0)] {
