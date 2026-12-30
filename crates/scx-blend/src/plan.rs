@@ -642,6 +642,7 @@ impl Planned {
                 boundary: s.boundary,
                 off: *run.faces().get(s.at.rail)?,
                 onto: s.at.onto,
+                kept: *run.faces().get(1 - s.at.rail)?,
             })
         };
         let mut out: Vec<Back> = (self.seams.iter())
@@ -2970,6 +2971,8 @@ pub(crate) struct Back {
     pub(crate) off: FaceId,
     /// The face rolled onto, notched at the seam between the two crossings.
     pub(crate) onto: FaceId,
+    /// The run's other face, which its rail there stays on.
+    pub(crate) kept: FaceId,
 }
 
 /// A roll-on off and back onto a run's own faces mid-link (row `PF4306`, [`back_on`]): the
