@@ -389,23 +389,46 @@ fn a_round_cut_by_a_relief_is_not_moved_about_its_axis() {
 }
 
 /// Two rounds mitred at a corner beside a split lid: a chain comes off whole, and the split with it.
-/// Refused by name for either round and for the lid.
+/// Refused by name for either round and for the lid. With both on their nets the one that lies on one
+/// piece alone changes its radius as beside the lid whole, where the other stays or moves with the
+/// faces it rolls on.
 #[test]
 fn a_chain_beside_a_split_lid_is_refused() {
-    let b = fillet(
+    let whole = fillet(
         &block([0.0; 3], [40.0, 30.0, 20.0]),
         &[[20.0, 0.0, 20.0], [0.0, 15.0, 20.0]],
         3.0,
     );
-    let b = split(&b, LID, [23.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let b = split(&whole, LID, [23.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let side = [3.0 * IN, 20.0, 20.0 - 3.0 * IN];
+    let on = |b: &Brep| {
+        let rounds = [face_at(b, ROUND), face_at(b, side)];
+        nurbs_twin_of(b, &rounds).unwrap().body
+    };
+    let (nets, whole) = (on(&b), on(&whole));
     let mut bad = Vec::new();
     for of in [
         &[(ROUND, 1.0)][..],
         &[(ROUND, -1.0)],
-        &[([3.0 * IN, 20.0, 20.0 - 3.0 * IN], 1.0)],
+        &[(side, 1.0)],
         &[(LID, 1.0)],
+        &[(LID, 1.0), (side, 1.0)],
     ] {
-        bad.extend(refused(&format!("{of:?}"), &b, &asks(&b, of), supports));
+        let (name, asks) = (format!("{of:?}"), asks(&b, of));
+        bad.extend(refused(&name, &b, &asks, supports));
+        if of != [(side, 1.0)] {
+            bad.extend(refused(&format!("{name}, nets"), &nets, &asks, supports));
+        }
+    }
+    for d in [1.0, -1.0] {
+        for of in [
+            &[(side, d)][..],
+            &[(side, d), (ROUND, d), (LID, d), (WALL, d)],
+        ] {
+            let want = offset(&whole, &asks(&whole, of), Proofs::Prove).unwrap();
+            let want = vol(&want.body);
+            bad.extend(built(&format!("{of:?}"), &nets, &asks(&b, of), want, false));
+        }
     }
     none(&bad);
 }
