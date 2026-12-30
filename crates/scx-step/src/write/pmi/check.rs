@@ -36,6 +36,13 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
         let rest = |t: &Tolerance<On>| pmi.untoleranced(&faces, t.kind);
         out.records.rest = pmi.unspecified.iter().map(rest).collect();
     }
+    // A datum of targets alone is there where it has a target.
+    let on_targets: BTreeSet<&str> = pmi.on_targets.iter().map(String::as_str).collect();
+    let on_targets = pmi
+        .targets
+        .iter()
+        .filter_map(|t| on_targets.get(t.datum.as_str()));
+    let on_targets = on_targets.copied().filter(|letters| !letters.is_empty());
     let of_sizes = pmi.dimensions.iter().filter_map(|d| d.datum.as_deref());
     let mut seen = Seen {
         bodies: bodies.iter().map(|b| (b.body, writable(b.body))).collect(),
@@ -53,6 +60,7 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
             .iter()
             .map(|d| d.letters.as_str())
             .chain(of_sizes)
+            .chain(on_targets)
             .collect(),
         datums: BTreeSet::new(),
         targets: BTreeSet::new(),

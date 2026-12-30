@@ -608,6 +608,7 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
             }
         }
     }
+    r.on_targets(&mut parts);
     // What no chain led to: a cycle of frames below one another, or a relationship of one.
     for &id in &r.lowers {
         if done.frames.insert(id) {
@@ -1783,6 +1784,30 @@ impl<'a> Reader<'a> {
             }
             all
         })
+    }
+
+    /// Names the datums of `parts` that have targets and no feature in the file, read or not.
+    fn on_targets(&self, parts: &mut BTreeMap<u64, (Pmi<FileItem>, RecordIds)>) {
+        if parts.values().all(|(pmi, _)| pmi.targets.is_empty()) {
+            return;
+        }
+        let features = ["DATUM_FEATURE", "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE"];
+        let all = self.all.iter();
+        let featured = all.filter(|(_, e)| features.iter().any(|n| e.has(n)));
+        let featured: BTreeSet<u64> = featured
+            .filter_map(|(id, _)| Some(self.established(id)?.1))
+            .collect();
+        for (pmi, ids) in parts.values_mut() {
+            // Of two datums with the same letters the one with a feature is the one meant.
+            let of_sizes = pmi.dimensions.iter().filter_map(|d| d.datum.as_deref());
+            let given = pmi.datums.iter().map(|d| d.letters.as_str());
+            let mut given: BTreeSet<&str> = given.chain(of_sizes).collect();
+            for (t, datum) in pmi.targets.iter().zip(&ids.targets) {
+                if !featured.contains(datum) && given.insert(&t.datum) {
+                    pmi.on_targets.push(t.datum.clone());
+                }
+            }
+        }
     }
 
     /// Whether the letters of the `DATUM` `datum` name another one in the part `shape`, and it is

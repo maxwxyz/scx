@@ -481,7 +481,12 @@ datum (`A1`'s `1`) and a `TargetKind`:
   optional `movable` direction (§6.6.4).
 - **Explicit** (`DATUM_TARGET`, §6.6.2): `Area` or `Curve` with the items its usages name.
   Their geometry is supplemental, so they are read only: the writer refuses them
-  (`step_pmi_target_geometry`), as the only supplemental geometry it writes is a centre's axis.
+  (`step_pmi_target_geometry`).
+
+A datum may have no feature and be established by its targets alone (NIST ctc_02: A, B, C and K).
+The reader names its letters in `Pmi::on_targets`, and the writer makes the `DATUM` with the first
+of its targets that writes. It is no record of its own. Without a target left it is gone, and what
+names it goes too. Letters that neither a datum, a size nor `on_targets` gives stay unknown.
 
 The writer writes each placed target after the datums and sizes (it relates to its `DATUM` by a
 `SHAPE_ASPECT_RELATIONSHIP` named `datum target`), its placement and sizes in the

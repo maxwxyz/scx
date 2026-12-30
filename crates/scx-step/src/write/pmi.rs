@@ -387,10 +387,16 @@ impl Out<'_, '_, '_> {
 
     /// The `DATUM` of `letters` established by `feature`.
     fn datum_of(&mut self, letters: &str, feature: u64) -> R<u64> {
+        let datum = self.new_datum(letters)?;
+        self.relate(feature, datum)?;
+        Ok(datum)
+    }
+
+    /// The `DATUM` of `letters`, for what establishes it to relate to.
+    fn new_datum(&mut self, letters: &str) -> R<u64> {
         let mut p = self.four("", false);
         p.push(s(letters));
         let datum = self.add("DATUM", p)?;
-        self.relate(feature, datum)?;
         self.datums.insert(letters.to_owned(), datum);
         Ok(datum)
     }
@@ -649,11 +655,12 @@ impl Out<'_, '_, '_> {
         else {
             return Err(no(PmiCause::TargetGeometry));
         };
-        let datum = *self.datums.get(&t.datum).ok_or_else(|| {
-            no(PmiCause::UnknownDatum {
-                letters: t.datum.clone(),
-            })
-        })?;
+        // One that no feature established before is of its targets alone ([`Pmi::on_targets`]), or
+        // the target would not be among the records: the first of them makes it.
+        let datum = match self.datums.get(&t.datum) {
+            Some(&datum) => datum,
+            None => self.new_datum(&t.datum)?,
+        };
         let sizes = match *shape {
             TargetShape::Point => vec![],
             TargetShape::Line { length } => vec![("target length", length)],
