@@ -32,7 +32,6 @@
 //!   changed by hand, with two DATA sections or more. One that was read has them sorted. So no
 //!   lookup does.
 //! - [`Resolver::into_root`] finds the caller's key once for all lookups from that document.
-//!   [`Root::resolve_from`] goes on from a target it gave, and compares numbers alone too.
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -79,8 +78,6 @@ pub struct Target<'a> {
     pub id: u64,
     /// The instance in that exchange, without copying or renumbering it.
     pub instance: &'a Instance,
-    /// Where `document` stands among those of the resolver.
-    at: usize,
 }
 
 /// Why one reference could not be bound. Other references can still be resolved.
@@ -346,7 +343,6 @@ impl<'a> Resolver<'a> {
                         document: key,
                         id,
                         instance,
-                        at,
                     })
                     .ok_or_else(|| finding(Problem::MissingInstance));
             };
@@ -388,7 +384,7 @@ impl<'a> Root<'a> {
 
     /// The local ids its REFERENCE section gives, in id order, each once (also one defined twice,
     /// whose lookup is [`Problem::RepeatedId`]).
-    pub fn ids(&self) -> impl DoubleEndedIterator<Item = u64> + ExactSizeIterator + '_ {
+    pub fn ids(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
         self.references().iter().map(|(id, _)| *id)
     }
 
@@ -409,28 +405,6 @@ impl<'a> Root<'a> {
             problem: Problem::MissingDocument(document),
         };
         self.resolver.follow_from(self.at, unknown)
-    }
-
-    /// The entity that `from` calls `#id`: an instance names others by the ids of its own exchange.
-    /// Like [`Self::resolve`], but from the document of `from`, a target that this root gave. It
-    /// follows up to [`MAX_HOPS`] references of its own, and the finding's source is `id`. A target
-    /// of a root over other files is [`Problem::MissingDocument`], also where the two share a key.
-    pub fn resolve_from(&self, from: &Target<'a>, id: u64) -> Result<Target<'a>, Finding<'_>> {
-        let unknown = Finding {
-            source: id,
-            document: from.document,
-            id,
-            problem: Problem::MissingDocument(from.document),
-        };
-        // The target is one of this resolver if its key and its instance are, told by their places
-        // in memory. The key alone does not tell: another resolver may have it for another file.
-        let own = (self.resolver.documents.get(from.at))
-            .filter(|d| core::ptr::eq(d.key, from.document))
-            .and_then(|d| self.resolver.files.get(d.file)?.exchange.get(from.id));
-        if !own.is_some_and(|instance| core::ptr::eq(instance, from.instance)) {
-            return Err(unknown);
-        }
-        self.resolver.follow_from(from.at, unknown)
     }
 }
 

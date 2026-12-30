@@ -24,7 +24,7 @@ fn model() -> Exchange {
     ))
 }
 
-pub(super) fn member(anchors: &str, data: &str) -> Exchange {
+fn member(anchors: &str, data: &str) -> Exchange {
     exchange(&format!(
         "ISO-10303-21;HEADER;ENDSEC;ANCHOR;{anchors}ENDSEC;DATA;{data}ENDSEC;END-ISO-10303-21;"
     ))
@@ -36,7 +36,7 @@ fn bind<'d>(delivery: &'d Delivery<'_>) -> Bound<'d> {
         .unwrap()
 }
 
-pub(super) fn built(ex: &Exchange) -> Import {
+fn built(ex: &Exchange) -> Import {
     run(|cx| import(ex, &ReadOptions::default(), cx)).unwrap()
 }
 
