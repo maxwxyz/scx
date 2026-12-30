@@ -22,6 +22,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::Segment;
 use scx_surface::Surface;
 
@@ -143,6 +144,30 @@ impl Bend {
         standing(x, y, if far < 0.0 { 0.0 } else { self.turn }, loop_)
     }
 
+    /// How far `body` stands out of the pipe of radius 5 about the middle at most.
+    fn stands_out(&self, body: &scx_brep::Brep) -> f64 {
+        let (s, c) = (fmath::sin(self.turn), fmath::cos(self.turn));
+        let mut most = f64::NEG_INFINITY;
+        for face in body.faces() {
+            let Surface::Nurbs(skin) = face.surface() else {
+                continue;
+            };
+            let [us, vs] = [ParamAxis::U, ParamAxis::V].map(|axis| {
+                let knots = skin.knots(axis);
+                let (lo, hi) = (knots[0], knots[knots.len() - 1]);
+                (0..=60).map(move |i| lo + (hi - lo) * f64::from(i) / 60.0)
+            });
+            for (u, v) in us.flat_map(|u| vs.clone().map(move |v| (u, v))) {
+                let [x, y, z] = skin.point([u, v], [Approach::Below; 2]).unwrap();
+                // (past the mitre, which is halfway between the two legs, the other leg)
+                let past = x * -s + y * (1.0 + c) > 0.0;
+                let out = if past { x * c + y * s } else { x };
+                most = most.max(fmath::hypot(out, z) - 5.0);
+            }
+        }
+        most
+    }
+
     /// `loop_` at both ends.
     fn ends(&self, loop_: &[Segment]) -> [Section; 2] {
         [-30.0, 30.0].map(|far| self.section(far, loop_.to_vec()))
@@ -181,6 +206,26 @@ fn ring(seam: f64) -> Vec<Segment> {
     let o = Point2::new(0.0, 0.0);
     let at = Point2::new(5.0 * fmath::cos(seam), 5.0 * fmath::sin(seam));
     vec![Segment::circle_seamed_at(o, 5.0, at, Sense::Forward).unwrap()]
+}
+
+/// The bar's outline as a curve with its plane, `far` past the turn of `bend` or before it.
+fn square(bend: &Bend, far: f64) -> CurveSection {
+    let p = [
+        [-5.0, -5.0],
+        [5.0, -5.0],
+        [5.0, 5.0],
+        [-5.0, 5.0],
+        [-5.0, -5.0],
+    ];
+    let [x, y] = bend.at(far, 0.0);
+    let turn = if far < 0.0 { 0.0 } else { bend.turn };
+    let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+    CurveSection {
+        curve: chords(&p.map(|[a, z]| [x + a * c, y + a * s, z])),
+        plane: Vec3::new(-s, c, 0.0)
+            .normalized()
+            .map(|n| (Point3::new(x, y, 0.0), n)),
+    }
 }
 
 fn fine() -> Document {
@@ -240,6 +285,38 @@ fn volume(body: &scx_brep::Brep) -> f64 {
     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
     let mass = mass(body, &spec, &mut Scratch::new(), budget, stop);
     mass.unwrap().volume
+}
+
+/// That no wall comes back on its way from one section to the next: along a straight run that changes no
+/// volume.
+fn onward(body: &scx_brep::Brep, what: &str) {
+    let ways = |knots: &[f64]| {
+        let mut all = knots.to_vec();
+        all.dedup();
+        all
+    };
+    for face in body.faces() {
+        let Surface::Nurbs(skin) = face.surface() else {
+            continue;
+        };
+        let along = ways(skin.knots(ParamAxis::V));
+        for u in ways(skin.knots(ParamAxis::U)) {
+            let at = |v: f64, side: Approach| {
+                Point3::from_array(skin.point([u, v], [Approach::Above, side]).unwrap())
+            };
+            for w in along.windows(2) {
+                let way = at(w[1], Approach::Below) - at(w[0], Approach::Above);
+                let mut before = at(w[0], Approach::Above);
+                for i in 1..=50 {
+                    let share = f64::from(i) / 50.0;
+                    let next = at(w[0] + (w[1] - w[0]) * share, Approach::Below);
+                    let on = (next - before).dot(way) / way.length();
+                    assert!(on > -1e-6, "{what}: {:?} at {u}, {w:?}: {on}", face.id());
+                    before = next;
+                }
+            }
+        }
+    }
 }
 
 #[track_caller]
@@ -353,6 +430,161 @@ fn a_bar_runs_round_a_bend_between_two_straight_runs() {
     }
 }
 
+/// A bend whose axis is close to the bar's side, on the rail's side of it or on the other: the points there
+/// hardly go on round it, and with the speed they have on the straight runs they shot past its end and came
+/// back, so the loft was refused for passing through itself. With the sections at the ends alone, with one
+/// where the bend begins and one where it ends, and with one a little past it; of outlines and of curves. No
+/// edge is laid across the walls.
+#[test]
+fn a_bend_whose_axis_is_close_to_the_bar_is_built() {
+    for degrees in [2.0, 9.0, 30.0, 60.0, 90.0] {
+        for (side, up) in [(5.0, 0.0), (-5.0, 0.0), (0.0, 5.0)] {
+            let bend = Bend::new(degrees, side, up);
+            for inside in [0.3, 1.0, 3.0] {
+                // (the rail's own radius, on the right of a bend to the left)
+                let r = inside + 5.0 + side;
+                if r / fmath::cos(0.5 * bend.turn) - r < 0.5 * TOL {
+                    continue; // (the tolerance hides it)
+                }
+                let back = (r - side) * fmath::tan(0.5 * bend.turn);
+                for by in [By::Arc(r), By::Chords(r, 40)] {
+                    let given = [
+                        vec![-30.0, 30.0],
+                        vec![-30.0, -back, back, 30.0],
+                        vec![-30.0, back + 1.25, 30.0],
+                    ];
+                    for given in given {
+                        let what = format!("{bend:?}, {by:?}, sections at {given:?}");
+                        let right = 100.0 * bend.way(by);
+                        let sections: Vec<Section> = given
+                            .iter()
+                            .map(|&far| bend.section(far, block(-5.0, 5.0, 0)))
+                            .collect();
+                        let made = lofted(&sections, &bend.rail(by), &what);
+                        near(volume(&made.body), right, 1e-3, &what);
+                        onward(&made.body, &what);
+                        assert_eq!(made.faces.walls.len(), 4, "{what}");
+                        let sections: Vec<CurveSection> =
+                            given.iter().map(|&far| square(&bend, far)).collect();
+                        let made = loft_rails_space(
+                            &sections,
+                            &[bend.rail(by)],
+                            RailFit::Scale,
+                            accuracy(TOL),
+                            SpaceEnds::Capped,
+                            &mut PlainCx::new().cx(&fine()),
+                        );
+                        let made = made.unwrap_or_else(|e| panic!("{what}, of curves: {e}"));
+                        near(volume(&made.body), right, 1e-3, &what);
+                        onward(&made.body, &what);
+                        for face in made.body.faces() {
+                            let Surface::Nurbs(skin) = face.surface() else {
+                                continue;
+                            };
+                            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+                            let through = skin.crosses_itself(1e-5, budget, &stop).unwrap();
+                            assert!(through.is_none(), "{what}, of curves: {through:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A tight bend, a short straight run and a wide bend, the rail up the bar's outer side, with a section where
+/// the tight one ends or halfway to the other: the points on its inside go on up to twenty times as fast past
+/// that section as before it, and came back there.
+#[test]
+fn a_section_between_a_tight_bend_and_a_wide_one_is_run_through() {
+    for (tight, r) in [(30.0, 10.5), (60.0, 11.0), (86.0, 12.0)] {
+        for run in [2.5, 5.0] {
+            for wide in [-3.0, 3.0] {
+                for at in [0.0, 0.5] {
+                    let what = format!("{tight} by {r}, {run} on, {wide} by 60, section at {at}");
+                    let ([mut x, mut y], mut way, mut a) = ([0.0, 0.0], 0.0, 0.0);
+                    let mut points = vec![[0.0; 3]];
+                    let bar = |[x, y, _]: [f64; 3], a: f64| standing(x, y, a, block(-10.0, 0.0, 0));
+                    let mut sections = vec![bar(points[0], a)];
+                    for (degrees, r, on) in [(0.0, 0.0, 30.0), (tight, r, run), (wide, 60.0, 20.0)]
+                    {
+                        let step = degrees * PI / 180.0 / 40.0;
+                        for i in 0..40 {
+                            let chord = 2.0 * r * fmath::sin(0.5 * step.abs());
+                            let b = a + (f64::from(i) + 0.5) * step;
+                            x -= chord * fmath::sin(b);
+                            y += chord * fmath::cos(b);
+                            if chord > 0.0 {
+                                points.push([x, y, 0.0]);
+                            }
+                            way += chord - 10.0 * fmath::sin(0.5 * step);
+                        }
+                        a += 40.0 * step;
+                        let [u, v] = [-fmath::sin(a), fmath::cos(a)];
+                        if degrees == tight {
+                            sections.push(bar([x + at * on * u, y + at * on * v, 0.0], a));
+                        }
+                        [x, y] = [x + on * u, y + on * v];
+                        points.push([x, y, 0.0]);
+                        way += on;
+                    }
+                    sections.push(bar([x, y, 0.0], a));
+                    let made = lofted(&sections, &chords(&points), &what);
+                    near(volume(&made.body), 100.0 * way, 1e-3, &what);
+                    onward(&made.body, &what);
+                    assert_eq!(made.faces.walls.len(), 4, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Along a rail that climbs as it turns, evenly or only from the turn on, the sections given stay upright and so
+/// do those laid in: over each place in the plan the bar is 10 high, so it has the volume of the level one,
+/// wherever its sections begin. Turned as the climbing rail turns they leaned over in the bend, and nothing
+/// said so: by 60 degrees, the rail up the middle of its top and 20 up in all, the bar had 41 % too much
+/// round the corner and 29 % round the arc.
+#[test]
+fn a_bar_that_climbs_round_a_turn_stays_upright() {
+    for degrees in [10.0, 60.0, 90.0] {
+        for (side, up) in SIDES {
+            let bend = Bend::new(degrees, side, up);
+            for by in [By::Corner, By::Arc(20.0), By::Chords(20.0, 60)] {
+                for (climb, late) in [(2.0, false), (20.0, false), (-20.0, false), (20.0, true)] {
+                    let rail = bend.rail(by);
+                    let mut points = rail.points().to_vec();
+                    let legs: Vec<f64> = points
+                        .windows(2)
+                        .map(|w| fmath::hypot(w[1][0] - w[0][0], w[1][1] - w[0][1]))
+                        .collect();
+                    // (the run up to an arc is two legs of its control points)
+                    let runs = if matches!(by, By::Arc(_)) { 2 } else { 1 };
+                    let from: f64 = legs.iter().take(if late { runs } else { 0 }).sum();
+                    let whole = legs.iter().sum::<f64>() - from;
+                    let mut far = 0.0;
+                    for (p, leg) in points.iter_mut().skip(1).zip(&legs) {
+                        far += leg;
+                        p[2] += climb * f64::max(far - from, 0.0) / whole;
+                    }
+                    let knots = rail.knot_vector().clone();
+                    let weights = rail.weights().map(<[f64]>::to_vec);
+                    let rail = NurbsCurve::new(knots, points, weights).unwrap();
+                    for from in [0, 1] {
+                        let what = format!("{bend:?}, {by:?}, climbs {climb}, {late}, from {from}");
+                        let [first, last] = bend.ends(&block(-5.0, 5.0, from));
+                        let frame = last.frame;
+                        let raised = frame.origin() + Vec3::new(0.0, 0.0, climb);
+                        let (z, x) = (frame.z().as_vec(), frame.x().as_vec());
+                        let last = Section::new(Frame::new(raised, z, x).unwrap(), last.segments);
+                        let made = lofted(&[first, last], &rail, &what);
+                        near(volume(&made.body), 100.0 * bend.way(by), 3e-3, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A round pipe, its circle's seam in several places, and the bar drawn from each of its corners: the same
 /// volume, and as many walls, wherever the section begins.
 #[test]
@@ -373,6 +605,172 @@ fn a_pipe_and_a_bar_are_mitred_wherever_their_sections_begin() {
                 near(volume(&made.body), 25.0 * PI * bend.way(by), 1e-4, &what);
                 assert_eq!(made.faces.walls.len(), walls, "{what}");
             }
+        }
+    }
+}
+
+/// The circle of radius 5 about `(x, y, 0)`, square to the way `turn` to the left of the y axis, as a curve
+/// with its plane.
+fn round([x, y]: [f64; 2], turn: f64, seam: f64) -> CurveSection {
+    let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+    let w = 0.5_f64.sqrt();
+    let weight = |i: u32| if i % 2 == 1 { w } else { 1.0 };
+    let at = |i: u32| {
+        let a = seam + f64::from(i) * PI / 4.0;
+        let (out, up) = (
+            5.0 * fmath::cos(a) / weight(i),
+            5.0 * fmath::sin(a) / weight(i),
+        );
+        [x + out * c, y + out * s, up]
+    };
+    let knots = [
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    let curve = NurbsCurve::new(
+        KnotVector::new(2, knots.to_vec()).unwrap(),
+        (0..9).map(at).collect(),
+        Some((0..9).map(weight).collect()),
+    );
+    let normal = Vec3::new(-s, c, 0.0).normalized();
+    CurveSection {
+        curve: curve.unwrap(),
+        plane: normal.map(|n| (Point3::new(x, y, 0.0), n)),
+    }
+}
+
+/// A pipe of radius 5 round a corner, and a rail on it that goes round the pipe on its way: at the first
+/// section it is on one side of it, at the last on another, and at the mitre as far between them as along the
+/// way. The two circles brought there run through the rail at different places of theirs. What was halfway
+/// between them was beside the rail by 0.019 for 10 degrees, and the loft of curves was refused for it, naming
+/// the last section; that of outlines was built with a mitre too small by `cos(a / 2)`, 4 % too little for 30
+/// degrees; and with the rail on top of the pipe or under it the corner was not seen, for up to 60 % too much.
+/// Mitred halfway between the rail's ways, and not between its own, it stood out by 0.07 beside the mitre for 10
+/// degrees.
+///
+/// It is the pipe but for the straight stretches. Those are sized by a rail that is a chord of the circle seen
+/// along them: a fraction `f` on, the square of its distance from the middle is less by `2 f (1 - f) (1 - cos
+/// a)`, a third of `1 - cos a` over the whole. Where the circles begin makes no difference.
+#[test]
+fn a_rail_that_goes_round_its_pipe_is_followed() {
+    for degrees in [30.0, 60.0, 90.0, -60.0] {
+        let bend = Bend::new(degrees, 0.0, 0.0);
+        for (from, to) in [
+            (0.0, 2.0),
+            (0.0, 10.0),
+            (0.0, 30.0),
+            (95.0, 85.0),
+            (90.0, 100.0),
+            (90.0, 92.0),
+            (265.0, 275.0),
+            (60.0, 120.0),
+            (170.0, 200.0),
+            (0.0, 120.0),
+        ] {
+            for before in [30.0, 15.0] {
+                let place = |share: f64| (from + (to - from) * share) * PI / 180.0;
+                // The mitre's share of the rail's way: that is longer outside the corner than the middle's.
+                let mut share = before / (before + 30.0);
+                for _ in 0..50 {
+                    let more = 5.0 * fmath::cos(place(share)) * fmath::tan(0.5 * bend.turn);
+                    share = (before + more) / (before + 30.0 + 2.0 * more);
+                }
+                let out = |share: f64| {
+                    let a = place(share);
+                    [5.0 * fmath::cos(a), 5.0 * fmath::sin(a)]
+                };
+                let ([a, p], [b, q], [c, r]) = (out(0.0), out(share), out(1.0));
+                let [x, y] = bend.at(30.0, c);
+                let mitre = [b, b * fmath::tan(0.5 * bend.turn), q];
+                let rail = chords(&[[a, -before, p], mitre, [x, y, r]]);
+                let bow = |share: f64| 1.0 - fmath::cos((to - from) * share * PI / 180.0);
+                let less = |share: f64| 1.0 - bow(share) / 3.0;
+                let right = 25.0 * PI * (before * less(share) + 30.0 * less(1.0 - share));
+                let within = 2.0 * TOL / 5.0 + 0.02 * bow(share.max(1.0 - share));
+                for seam in [0.0, place(1.0), 2.5] {
+                    let what =
+                        format!("{bend:?}, {from} to {to}, {before} before it, seam at {seam}");
+                    let first = standing(0.0, -before, 0.0, ring(seam));
+                    let made = lofted(&[first, bend.section(30.0, ring(seam))], &rail, &what);
+                    near(volume(&made.body), right, within, &what);
+                    assert_eq!(made.faces.walls.len(), 2, "{what}");
+                    let out = bend.stands_out(&made.body);
+                    assert!(out < 3.0 * TOL, "{what}: {out}");
+                    let ends = [
+                        round([0.0, -before], 0.0, seam),
+                        round(bend.at(30.0, 0.0), bend.turn, seam),
+                    ];
+                    let made = loft_rails_space(
+                        &ends,
+                        core::slice::from_ref(&rail),
+                        RailFit::Scale,
+                        accuracy(TOL),
+                        SpaceEnds::Capped,
+                        &mut PlainCx::new().cx(&fine()),
+                    );
+                    let made = made.unwrap_or_else(|e| panic!("{what}, of curves: {e}"));
+                    near(volume(&made.body), right, within, &what);
+                    let out = bend.stands_out(&made.body);
+                    assert!(out < 3.0 * TOL, "{what}, of curves: {out}");
+                }
+            }
+        }
+    }
+}
+
+/// Where the rail goes to the other side of the pipe past a corner, it does not say which way round it goes:
+/// refused by name for outlines and for curves alike.
+#[test]
+fn a_rail_half_round_its_pipe_does_not_say_which_way() {
+    let bend = Bend::new(60.0, 0.0, 0.0);
+    for to in [180.0, 175.0, 150.0] {
+        let out = |degrees: f64| {
+            let a = degrees * PI / 180.0;
+            [5.0 * fmath::cos(a), 5.0 * fmath::sin(a)]
+        };
+        let ([a, p], [b, q], [c, r]) = (out(0.0), out(0.5 * to), out(to));
+        let [x, y] = bend.at(30.0, c);
+        let mitre = [b, b * fmath::tan(0.5 * bend.turn), q];
+        let rail = chords(&[[a, -30.0, p], mitre, [x, y, r]]);
+        let sections = [
+            standing(0.0, -30.0, 0.0, ring(0.0)),
+            bend.section(30.0, ring(0.0)),
+        ];
+        let undecided = LoftError::Refused(LoftRefusal::TurnUndecided { span: 0 });
+        let e = tried(&sections, &rail, RailFit::Scale).unwrap_err();
+        assert_eq!(e, undecided, "{to}");
+        let ends = [
+            round([0.0, -30.0], 0.0, 0.0),
+            round(bend.at(30.0, 0.0), bend.turn, 0.0),
+        ];
+        let e = loft_rails_space(
+            &ends,
+            core::slice::from_ref(&rail),
+            RailFit::Scale,
+            accuracy(TOL),
+            SpaceEnds::Capped,
+            &mut PlainCx::new().cx(&fine()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&e, MakeError::Loft(e) if *e == undecided),
+            "{to}, of curves: {e:?}"
+        );
+    }
+}
+
+/// A bar whose rail goes along its outer side from one place of it to another is the bar: what is halfway
+/// between the two brought to the mitre has the rail at the place halfway between.
+#[test]
+fn a_rail_that_goes_along_the_side_of_a_bar_leaves_it_as_it_is() {
+    for degrees in [30.0, 90.0] {
+        let bend = Bend::new(degrees, 5.0, 0.0);
+        for (from, to) in [(0.0, 3.0), (-4.0, 4.0)] {
+            let what = format!("{bend:?}, {from} to {to}");
+            let [[ax, ay, _], [bx, by, _], [cx, cy, _]] =
+                <[[f64; 3]; 3]>::try_from(bend.points(By::Corner)).unwrap();
+            let rail = chords(&[[ax, ay, from], [bx, by, 0.5 * (from + to)], [cx, cy, to]]);
+            let made = lofted(&bend.ends(&block(-5.0, 5.0, 0)), &rail, &what);
+            near(volume(&made.body), 6000.0, 1e-3, &what);
         }
     }
 }
@@ -619,27 +1017,8 @@ fn a_tube_in_space_is_mitred_too() {
                 if side > 0.0 && degrees == 90.0 && matches!(by, By::Flat(_)) {
                     continue; // (too short a flat for the bar's other side)
                 }
-                let outline = |far: f64| {
-                    let p = [
-                        [-5.0, -5.0],
-                        [5.0, -5.0],
-                        [5.0, 5.0],
-                        [-5.0, 5.0],
-                        [-5.0, -5.0],
-                    ];
-                    let [x, y] = bend.at(far, 0.0);
-                    let turn = if far < 0.0 { 0.0 } else { bend.turn };
-                    let (s, c) = (fmath::sin(turn), fmath::cos(turn));
-                    let curve = chords(&p.map(|[a, z]| [x + a * c, y + a * s, z]));
-                    CurveSection {
-                        curve,
-                        plane: Vec3::new(-s, c, 0.0)
-                            .normalized()
-                            .map(|n| (Point3::new(x, y, 0.0), n)),
-                    }
-                };
                 let made = loft_rails_space(
-                    &[outline(-30.0), outline(30.0)],
+                    &[square(&bend, -30.0), square(&bend, 30.0)],
                     &[bend.rail(by)],
                     RailFit::Scale,
                     accuracy(TOL),
