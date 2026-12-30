@@ -9,12 +9,14 @@
 //! and the end face cuts their shared section between its feet. A blend that ends on one piece only
 //! has the wrong support in the corner there.
 //!
-//! [`ends`] tells the case from the sections alone: the chain's end run is marched on past its
+//! [`parted_end`] tells the case from the sections alone: the chain's end run is marched on past its
 //! end face, its supports changed over each smooth seam and over the seam's line run on
 //! ([`crate::trace::pieces`]), and a change whose feet the end face parts is one. The blend is then the
 //! sheet of those pieces ([`sheet_of`]), run on past the end faces, cut by them and by the body's walls,
 //! and sewn in. A concave chain's sheet stands outside the material: its end face grows by the flat
-//! piece between the sheet's cut and the edges it had there ([`grown`]). Where the sheet is refused the blend is, by name: it is never built on one piece.
+//! piece between the sheet's cut and the edges it had there ([`grown`]). Where the sheet is refused the
+//! blend is, by name: it is never built on one piece, but where the two supports are not told apart
+//! ([`Parting::Close`]).
 
 use std::sync::Arc;
 
@@ -29,7 +31,7 @@ use super::{Inside, Lies, START, sheet_of, trimmed_in};
 use crate::chain::Link;
 use crate::crease_trim::{Creased, Cut, end_face_plane};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_face};
-use crate::trace::{Chord, Run};
+use crate::trace::{Chord, Run, SeamSection};
 use crate::{BlendAsk, InsertError, Plan, Trace, TraceError};
 
 /// How many times an end run is marched farther before its sections are taken not to pass the end
@@ -37,9 +39,15 @@ use crate::{BlendAsk, InsertError, Plan, Trace, TraceError};
 const FARTHER: usize = 24;
 
 /// How many steps the run is marched in where its supports are told apart, and how many places are
-/// read between two of its sections ([`supports_differ`]).
+/// read between two of its sections ([`parting`]).
 const FINE: usize = 64;
 const BETWEEN: usize = 8;
+
+/// How far inside the end face, in zones, a changing foot may be for the general route to take it as
+/// on that face (within two, the edge's and the face's) and hold it to the support left: with one to
+/// spare. From half a zone in, the sheet's edge from the change to the end face is no longer than
+/// its ends' zones, and neither route is right ([`Parting::Hair`]).
+const AT_END: f64 = 3.0;
 
 /// How far, in sizes of the blend, a smooth edge's end on the end face may stand from the chain's end
 /// for its line to be crossed there.
@@ -148,77 +156,122 @@ fn beside_a_seam(
 struct Past {
     /// The parameter it is marched to, where its whole section is past the end face.
     to: f64,
-    /// Whether the end face parts the feet of a section where the support changes, and the two
-    /// supports differ within the body past it ([`supports_differ`]).
-    parted: bool,
+    /// The run's whole reach then.
+    over: [f64; 2],
+    /// The sections where its support changes, in increasing parameter.
+    seams: Vec<SeamSection>,
 }
 
-/// Whether a blend that keeps its support past a change of it differs, within the end face, by more
-/// than the approximation from the one that changes it. The two supports touch along the seam, so
-/// they part from each other with the square of the way past it: a change just inside the end face
-/// leaves no place where they are told apart, and the blend run on over one of them is right.
+/// What an end face does to the sections where the support changes, the more telling later.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Parting {
+    /// It cuts none of them.
+    Clear,
+    /// It cuts one, and the two supports are not told apart within it.
+    Close,
+    /// It passes one within a few zones of the foot that changes, inside the body.
+    Hair,
+    /// It cuts one, and the two supports are apart within it.
+    Told,
+}
+
+/// What `end`'s face does to the sections of `out` where the support changes.
 ///
-/// Read over the sections marched from the change on, `over` the run's: how far the changed foot is
-/// from the support left, less where only the part of the section by the other foot is inside.
-/// `true` where the pieces are not known.
+/// A blend that keeps its support past a change of it differs from the one that changes it. The two
+/// supports touch along the seam, so they part from each other with the square of the way past it: a
+/// change just inside the end face leaves no place where they are told apart, and the blend run on
+/// over one of them is right. Read over the sections marched from the change on: how far the
+/// changed foot is from the support left, less where only the part of the section by the other foot
+/// is inside, against the approximation.
+///
+/// [`Parting::Told`] where the pieces are not known.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn supports_differ(
+fn parting(
     body: &Brep,
     end: &End<'_>,
-    over: [f64; 2],
+    out: &Past,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Parting, InsertError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let depth = |q: Point3| (q - end.cut.at).dot(end.cut.normal);
+    // perf: the pieces are marched only where a section may be cut
+    let cut = |c: &Chord| {
+        let [a, b] = c.feet.map(depth);
+        a.min(b) <= AT_END * zone && a.max(b) > zone
+    };
+    if !out.seams.iter().any(|(_, c)| cut(c)) {
+        return Ok(Parting::Clear);
+    }
     let tol = cx.doc.resolution().approx().mm();
-    let [lo, hi] = over;
+    let [lo, hi] = out.over;
     let ts: Vec<f64> = (0..=FINE)
         .map(|i| lo + (hi - lo) * (i as f64) / (FINE as f64))
         .collect();
-    let mut pieces = match crate::trace::pieces(body, end.run, over, &ts, tol, budget, cx.stop) {
+    let mut pieces = match crate::trace::pieces(body, end.run, out.over, &ts, tol, budget, cx.stop)
+    {
         Ok(Some(p)) => p,
         Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
         Err(TraceError::Stopped) => return Err(InsertError::Stopped),
-        _ => return Ok(true),
+        _ => return Ok(Parting::Told),
     };
+    let mut seams: Vec<&SeamSection> = out.seams.iter().collect();
+    if pieces.len() != seams.len() + 1 {
+        return Ok(Parting::Told);
+    }
     // on towards the end
     if !end.top {
+        seams.reverse();
         pieces.reverse();
         for p in &mut pieces {
             p.met.reverse();
         }
     }
-    let depth = |q: Point3| (q - end.cut.at).dot(end.cut.normal);
-    for (left, next) in pieces.iter().zip(pieces.iter().skip(1)) {
+    let mut most = Parting::Clear;
+    for ((_, at), (left, next)) in (seams.iter()).zip(pieces.iter().zip(pieces.iter().skip(1))) {
+        if !cut(at) {
+            continue;
+        }
         let ([a, b], [c, d]) = (left.faces, next.faces);
         let first = match (a == c, b == d) {
             (false, true) => true,
             (true, false) => false,
-            _ => return Ok(true),
+            _ => return Ok(Parting::Told),
         };
         let (was, now, kept) = if first { (a, c, d) } else { (b, d, c) };
         let [Some(was), Some(now), Some(kept)] = [was, now, kept].map(|f| body.face(f)) else {
-            return Ok(true);
+            return Ok(Parting::Told);
+        };
+        let [x, y] = at.feet.map(depth);
+        let (changed, other) = if first { (x, y) } else { (y, x) };
+        let cuts = if other <= zone || changed <= 0.5 * zone {
+            Parting::Told
+        } else if changed <= AT_END * zone {
+            Parting::Hair
+        } else {
+            continue;
         };
         // the section before: the root of how far the supports are apart, and the feet's depths
         let mut before: Option<[f64; 3]> = None;
+        let mut apart_there = false;
         for &(_, [u, v]) in &next.met {
             budget.charge(1)?;
             cx.stop.check()?;
             let (u, v) = if first { (u, v) } else { (v, u) };
             let foot = now.surface().point(u);
             let Ok(on) = (was.surface()).invert(foot, None, None, budget, cx.stop) else {
-                return Ok(true);
+                return Ok(Parting::Told);
             };
-            let apart = on.foot().point.distance(foot).sqrt();
-            let here = [apart, depth(foot), depth(kept.surface().point(v))];
-            let from = before.unwrap_or([0.0, here[1], here[2]]);
+            let x1 = on.foot().point.distance(foot).sqrt();
+            let (y1, z1) = (depth(foot), depth(kept.surface().point(v)));
+            let [x0, y0, z0] = before.unwrap_or([0.0, y1, z1]);
             for k in 0..=BETWEEN {
                 let w = k as f64 / BETWEEN as f64;
-                let [apart, foot, other] =
-                    core::array::from_fn(|i| from[i] + w * (here[i] - from[i]));
+                let at = |from: f64, to: f64| from + w * (to - from);
+                let (apart, foot, other) = (at(x0, x1), at(y0, y1), at(z0, z1));
                 let part = if foot >= 0.0 {
                     1.0
                 } else if other > 0.0 {
@@ -226,14 +279,17 @@ fn supports_differ(
                 } else {
                     0.0
                 };
-                if part * apart * apart > tol {
-                    return Ok(true);
-                }
+                apart_there |= part * apart * apart > tol;
             }
-            before = Some(here);
+            before = Some([x1, y1, z1]);
         }
+        most = most.max(match (apart_there, cuts) {
+            (true, cuts) => cuts,
+            (false, Parting::Told) => Parting::Close,
+            (false, _) => Parting::Clear,
+        });
     }
-    Ok(false)
+    Ok(most)
 }
 
 /// `end`'s run marched on until its section is past the end face; `None` where a station does not
@@ -245,7 +301,6 @@ fn past(
     cx: &Cx<'_>,
 ) -> Result<Option<Past>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
-    let zone = cx.doc.resolution().zone().mm();
     let told = |e: TraceError| match e {
         TraceError::Exhausted(x) => Err(InsertError::Exhausted(x)),
         TraceError::Stopped => Err(InsertError::Stopped),
@@ -293,13 +348,8 @@ fn past(
         }
         let left = by + beyond;
         if by < 0.0 {
-            let parted = seams.iter().any(|(_, c)| {
-                let [a, b] = inside(c);
-                a.min(b) <= zone && a.max(b) > zone
-            });
-            let parted = parted && supports_differ(body, end, over, budget, cx)?;
             let to = if end.top { hi } else { lo };
-            let out = Past { to, parted };
+            let out = Past { to, over, seams };
             if left <= 0.0 {
                 return Ok(Some(out));
             }
@@ -428,45 +478,94 @@ pub(crate) fn cut_seam_refused(refused: &InsertError) -> Option<EdgeId> {
     }
 }
 
-/// `body` with `plan`'s one chain built as the sheet of its pieces, where an end face cuts the
-/// section its foot changes support at; `None` where none does.
+/// An end face that cuts the section a chain's foot changes support at.
+#[derive(Clone, Copy)]
+pub(crate) struct Parted {
+    chain: usize,
+    /// The chain's edge at that end, or where the chain ran on to it the first one asked.
+    edge: EdgeId,
+    face: FaceId,
+    /// Whether the change is within the body, a few zones from the end face ([`Parting::Hair`]).
+    hair: bool,
+}
+
+/// The last end face that cuts the section a chain of `plan` changes support at; `None` where none
+/// does. Where the two supports are not told apart there ([`Parting::Close`]) the blend on one of
+/// them is right as well: that end is named only where `close` asks for it.
 ///
 /// # Errors
 ///
-/// [`InsertError::Unrolled`] ([`cut_seam_refused`]) where the sheet is refused, as it is of more
-/// than one chain, or its corner on the end face is not told ([`corners_told`]); a spent budget or a
-/// stop.
-pub(crate) fn cut_seam(
+/// A spent budget or a stop.
+pub(crate) fn parted_end(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
+    close: bool,
     budget: &mut Budget,
-    cx: &mut Cx<'_>,
-) -> Result<Option<Creased>, InsertError> {
+    cx: &Cx<'_>,
+) -> Result<Option<Parted>, InsertError> {
     let mut parted = None;
     for (chain, planned) in plan.chains().iter().enumerate() {
         let Some(trace) = planned.trace() else {
             continue;
         };
         for end in ends(body, planned, trace).iter().flatten() {
-            let near = beside_a_seam(body, end, planned, budget, cx)?;
-            if near && past(body, end, budget, cx)?.is_some_and(|p| p.parted) {
-                // the edge at that end, or where the chain ran on to it the first one asked
+            if !beside_a_seam(body, end, planned, budget, cx)? {
+                continue;
+            }
+            let Some(out) = past(body, end, budget, cx)? else {
+                continue;
+            };
+            let cuts = parting(body, end, &out, budget, cx)?;
+            if cuts > Parting::Close || close && cuts == Parting::Close {
                 let asked =
                     |e: &EdgeId| (asks.get(planned.ask())).is_some_and(|a| a.edges.contains(e));
+                let lead = end.run.lead();
                 let leads = planned.chain().links().iter().map(Link::lead);
-                let at = core::iter::once(end.run.lead()).chain(leads).find(asked);
-                parted = Some((chain, at.unwrap_or_else(|| end.run.lead()), end.face));
+                parted = Some(Parted {
+                    chain,
+                    edge: core::iter::once(lead)
+                        .chain(leads)
+                        .find(asked)
+                        .unwrap_or(lead),
+                    face: end.face,
+                    hair: cuts == Parting::Hair,
+                });
             }
         }
     }
-    let Some((chain, edge, face)) = parted else {
-        return Ok(None);
-    };
+    Ok(parted)
+}
+
+/// `body` with `plan`'s one chain, which has the end `parted`, built as the sheet of its pieces.
+///
+/// # Errors
+///
+/// [`InsertError::Unrolled`] ([`cut_seam_refused`]) where the sheet is refused, as it is of more
+/// than one chain, where the change is a hair inside the end face, or its corner on the end face is not told ([`corners_told`]); a spent budget or a
+/// stop.
+pub(crate) fn cut_seam(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    parted: Parted,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Creased, InsertError> {
+    let Parted {
+        chain,
+        edge,
+        face,
+        hair,
+    } = parted;
     let refused = InsertError::Unrolled {
         overflow: Box::new(crate::Overflow::Off { chain, edge, face }),
         why: crate::RollWhy::PartedEnd { face },
     };
+    // its edge from the change to the end face would be about as long as a zone
+    if hair {
+        return Err(refused);
+    }
     let tolerance = cx.doc.resolution().approx();
     let reads = plan.reads(cx.settings.proofs);
     let Some(rolled) = super::planned_past(body, asks, reads, tolerance, budget, cx)? else {
@@ -490,7 +589,7 @@ pub(crate) fn cut_seam(
         return Err(refused);
     };
     if corners_told(body, &made.0, cx)? {
-        Ok(Some(made))
+        Ok(made)
     } else {
         Err(refused)
     }

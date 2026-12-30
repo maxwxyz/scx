@@ -117,7 +117,7 @@ const START: usize = 16;
 
 mod ring;
 
-pub(crate) use cut_seam::{cut_seam, cut_seam_refused};
+pub(crate) use cut_seam::{cut_seam, cut_seam_refused, parted_end};
 pub(crate) use ring::{net_ring, ring_trim};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
