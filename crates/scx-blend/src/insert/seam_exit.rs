@@ -208,6 +208,17 @@ struct Touched {
     key: Option<VertexId>,
 }
 
+/// Where the strip's border leaves what was read of a seam for the last time ([`Border::last_exit`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Last {
+    /// Here, out of the strip.
+    Out(Passage),
+    /// It does not come to what was read at all.
+    Elsewhere,
+    /// The seam ends in the strip, or the border comes to it again beside that passage or past it.
+    Undecided,
+}
+
 /// What the rails of a strip do with one seam.
 #[derive(Debug, Default)]
 struct Border {
@@ -244,16 +255,21 @@ impl Border {
         (p.out && !touches_kept).then_some(p)
     }
 
-    /// The passage farthest from the foot, where it goes out of the strip: `Some(None)` where the
-    /// border does not come to what was read of the seam at all. `None` where the seam ends in the strip,
-    /// or where the border comes to it again within `reach` of that passage or past it.
-    fn last_exit(mut self, reach: f64) -> Option<Option<Passage>> {
-        self.at_ends(reach)?;
+    /// The passage farthest from the foot, where it goes out of the strip and the border does not come to
+    /// the seam again within `reach` of it or past it.
+    fn last_exit(mut self, reach: f64) -> Last {
+        if self.at_ends(reach).is_none() {
+            return Last::Undecided;
+        }
         let along = |p: &&Passage| p.place.along;
         let last = (self.passed.iter())
             .max_by(|a, b| along(a).partial_cmp(&along(b)).unwrap_or(Ordering::Equal));
         let Some(&last) = last else {
-            return self.touched.is_empty().then_some(None);
+            return if self.touched.is_empty() {
+                Last::Elsewhere
+            } else {
+                Last::Undecided
+            };
         };
         let near = |p: Point3| p.distance(last.point) <= reach;
         let again = (self.passed.iter()).filter(|p| near(p.point)).count() > 1
@@ -261,7 +277,11 @@ impl Border {
                 !(t.key.is_some() && t.key == last.key)
                     && (t.along >= last.place.along || near(t.point))
             });
-        (last.out && !again).then_some(Some(last))
+        if last.out && !again {
+            Last::Out(last)
+        } else {
+            Last::Undecided
+        }
     }
 
     /// Whether the seam's foot is outside the strip: the border's first passage over the seam goes
@@ -911,9 +931,9 @@ impl Insert<'_> {
                 }
             }
             match border.last_exit(self.reach) {
-                None => return Ok(None),
-                Some(None) => {}
-                Some(Some(p)) => return Ok(run.exit(foot, &p, owed)),
+                Last::Undecided => return Ok(None),
+                Last::Elsewhere => {}
+                Last::Out(p) => return Ok(run.exit(foot, &p, owed)),
             }
         }
         Ok(None)
@@ -1109,7 +1129,7 @@ impl Insert<'_> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::{Along, At, Border, Passage, Place, Point3, Standing, Touched, VertexId};
+    use super::{Along, At, Border, Last, Passage, Place, Point3, Standing, Touched, VertexId};
     use scx_brep::Draft;
     use scx_brep::record::VertexRecord;
 
@@ -1234,13 +1254,19 @@ mod tests {
         let all = [last, first, back];
         assert!(border(&all, &[]).one_exit(REACH).is_none());
         let got = border(&all, &[]).last_exit(REACH);
-        assert_eq!(got, Some(Some(last)));
+        assert_eq!(got, Last::Out(last));
         // it ends in the strip, or goes back in at the same place: not decided
-        assert_eq!(border(&[first, back], &[]).last_exit(REACH), None);
+        assert_eq!(
+            border(&[first, back], &[]).last_exit(REACH),
+            Last::Undecided
+        );
         let beside = passage(0, (1, 8.0 - 0.5 * REACH), None, false);
-        assert_eq!(border(&[last, beside], &[]).last_exit(REACH), None);
+        assert_eq!(
+            border(&[last, beside], &[]).last_exit(REACH),
+            Last::Undecided
+        );
         // nothing of the border here: the piece before is asked
-        assert_eq!(Border::default().last_exit(REACH), Some(None));
+        assert_eq!(Border::default().last_exit(REACH), Last::Elsewhere);
         // a touch goes with what is nearer the foot, and is not decided past the exit or alone
         let touched = |x: f64, passed: &[Passage]| {
             let mut b = border(passed, &[]);
@@ -1251,9 +1277,9 @@ mod tests {
             });
             b.last_exit(REACH)
         };
-        assert_eq!(touched(3.0, &[last]), Some(Some(last)));
-        assert_eq!(touched(9.0, &[last]), None);
-        assert_eq!(touched(3.0, &[]), None);
+        assert_eq!(touched(3.0, &[last]), Last::Out(last));
+        assert_eq!(touched(9.0, &[last]), Last::Undecided);
+        assert_eq!(touched(3.0, &[]), Last::Undecided);
     }
 
     #[test]

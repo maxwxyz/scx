@@ -16,7 +16,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_num::fmath::{cos, sin};
+use scx_num::fmath::{cos, hypot, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -124,7 +124,7 @@ impl Kind {
 }
 
 /// Whether `e` lies at the height `z` and is no seam.
-fn level(b: &Brep, e: Edge<'_>, z: f64) -> bool {
+fn level(e: Edge<'_>, z: f64) -> bool {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return false;
     };
@@ -134,14 +134,12 @@ fn level(b: &Brep, e: Edge<'_>, z: f64) -> bool {
             .iter()
             .all(|&t| {
                 let p = curve.point(t);
-                (p.z - z).abs() < 1e-6 && (p.x - 20.0).hypot(p.y - 20.0) < 12.0
+                (p.z - z).abs() < 1e-6 && hypot(p.x - 20.0, p.y - 20.0) < 12.0
             })
 }
 
 fn rim(b: &Brep, z: f64) -> Vec<EdgeId> {
-    let on: Vec<EdgeId> = (b.edges().filter(|e| level(b, *e, z)))
-        .map(|e| e.id())
-        .collect();
+    let on: Vec<EdgeId> = (b.edges().filter(|e| level(*e, z))).map(Edge::id).collect();
     assert!(!on.is_empty(), "{z}");
     on
 }
@@ -332,20 +330,28 @@ fn other_walls_give_what_the_part_made_in_one_gives() {
     }
 }
 
-/// The pulled plate as nets. The blend is a fit there, 2e-5 off on the plate made in one too.
+/// The pulled plate as nets gives what the plate made in one gives as nets: the blend is a fit
+/// there, up to 1.7e-4 off the closed form on both.
 #[test]
 fn a_rim_of_nets_takes_every_size_after_a_pull() {
-    let b = Kind::Hole.pulled(&[2.0], 30.0);
-    let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
-    assert!((net.faces()).all(|f| matches!(f.surface(), Surface::Nurbs(_))));
+    let nets = |b: Brep| {
+        let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        assert!((net.faces()).all(|f| matches!(f.surface(), Surface::Nurbs(_))));
+        net
+    };
+    let b = nets(Kind::Hole.pulled(&[2.0], 30.0));
+    let one = nets(Kind::Hole.part(0.0, 12.0, 0.0));
     for proofs in BOTH {
         for round in [true, false] {
             for s in [1.0, 2.0, 2.1, 3.0, 4.0] {
-                let made = blended(&net, &[(12.0, round, s)], proofs);
+                let ask = [(12.0, round, s)];
+                let made = blended(&b, &ask, proofs);
                 let (volume, faces, _) = made.unwrap_or_else(|e| panic!("{round} {s}: {e}"));
-                let off = (volume - hole_left(12.0, round, s)).abs();
-                assert!(off < 1e-4, "{round} {s}: {volume}, off {off}");
+                let (want, ..) = blended(&one, &ask, proofs).unwrap();
+                assert!((volume - want).abs() < 1e-6, "{round} {s}: {volume} {want}");
                 assert_eq!(faces, 8, "{round} {s}");
+                let off = (volume - hole_left(12.0, round, s)).abs();
+                assert!(off < 2e-4, "{round} {s}: {volume}, off {off}");
             }
         }
     }
