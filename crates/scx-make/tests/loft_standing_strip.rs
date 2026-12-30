@@ -517,10 +517,10 @@ fn a_rail_up_the_middle_carries_the_lines_however_far_it_bows() {
             None,
         )
         .unwrap();
-        // A parabola: the way is 10 sqrt(1 + (4 h x / 100)^2) on x, `h` = 2 `bow`.
+        // A parabola over a chord of 10, this steep at its ends.
         let steep = 0.2 * bow;
         let root = (1.0 + steep * steep).sqrt();
-        let long = 5.0 * (root + (steep + root).ln() / steep);
+        let long = 5.0 * (root + fmath::ln(steep + root) / steep);
         let what = format!("bows {bow}");
         let (body, _) = lofted(&sections, &[rail], &what);
         has_area(&body, 20.0 * long, 3e-4, &what);

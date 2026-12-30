@@ -31,8 +31,8 @@ pub(super) struct AlongRail<'a> {
     within: f64,
     /// The resolution.
     res: f64,
-    /// Where it meets each section, once that is asked ([`AlongRail::meets`]).
-    met: Vec<Option<Option<f64>>>,
+    /// Where it meets each section, once that is found ([`AlongRail::meets`]).
+    met: Vec<Option<f64>>,
 }
 
 impl<'a> AlongRail<'a> {
@@ -61,8 +61,8 @@ impl<'a> AlongRail<'a> {
     /// `None` where the rail does not meet the section or the one beside it, has no direction there, or runs
     /// almost along the section ([`ACROSS`]).
     ///
-    /// **Cost.** A search of the rail for its nearest place to each section ([`space_hit`]), once, and its
-    /// joints near that place.
+    /// **Cost.** A search of the rail for its nearest place to each section ([`space_hit`]), once if it meets
+    /// it, and its joints near that place.
     ///
     /// # Errors
     ///
@@ -118,8 +118,8 @@ impl<'a> AlongRail<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, LoftError> {
-        if let Some(Some(met)) = self.met.get(i) {
-            return Ok(*met);
+        if let Some(Some(t)) = self.met.get(i) {
+            return Ok(Some(*t));
         }
         let (Some(on), Some(curve)) = (self.on.get(i), self.curves.get(i)) else {
             return Ok(None);
@@ -127,7 +127,7 @@ impl<'a> AlongRail<'a> {
         let hit = space_hit(self.rail, on, curve, self.within, budget, stop)?;
         let met = (hit.foot.distance <= self.within).then_some(hit.t);
         if let Some(slot) = self.met.get_mut(i) {
-            *slot = Some(met);
+            *slot = met;
         }
         Ok(met)
     }

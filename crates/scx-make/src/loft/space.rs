@@ -30,6 +30,8 @@
 //! lengths, of degree `min(3, sections - 1)`: the plain loft. A section's normal is its
 //! plane's, or for a section in space the plain loft's direction of travel there (the
 //! central difference of its rows' middles); each is faced as [`section_normals`](super::rails::section_normals) faces them.
+//! A straight section lies in many planes and is drawn on one of them: it is taken on the one that faces along
+//! the one rail where it meets it, or along the loft (`met_planes`).
 //!
 //! A rail meets a planar section where it crosses the plane, the nearest point of the curve
 //! within the larger of the resolution and the loft's tolerance (`PF2320`; the pin holds it
@@ -775,6 +777,9 @@ fn held(
 /// no plane.
 const SQUARE_TO_LINE: f64 = 1e-6;
 
+/// A point and the normal of each section's plane, `None` for one in space.
+type MetPlanes = Vec<Option<(Point3, Vec3)>>;
+
 /// The planes the rails meet `sections` in (SolidCraft's `section_planes`, #4056), as a
 /// point and a normal, `None` for a section in space. A section whose curve lies along one
 /// line (within `tol`, [`Curve::line_within`]) lies in every plane through that line, so the
@@ -815,7 +820,7 @@ fn met_planes(
     res: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<Option<(Point3, Vec3)>>, Vec<bool>), LoftError> {
+) -> Result<(MetPlanes, Vec<bool>), LoftError> {
     let lines: Vec<Option<(Point3, Vec3)>> = on
         .iter()
         .zip(curves)
