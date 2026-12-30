@@ -18,6 +18,7 @@
 //! edges, and a face that lies on none of the part's keeps what the steps said of it. An edge or a
 //! vertex made on a face names the face of the part that one comes from.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::face_contains;
@@ -320,8 +321,9 @@ fn come_from<I: Tracked>(changes: &mut EntityChanges<I>, from: &From<I>) -> bool
     any
 }
 
-/// The faces of `body` that faces of the result lie on, each that kept the name of one it does not lie
-/// on named anew. `None` where the part does not finish with them.
+/// The faces of `body` that faces of the result lie on which the changes tell of more than one or of none,
+/// but for the blend's own, `made`; each that kept the name of one it does not lie on is named anew. `None`
+/// where the part does not finish with them.
 fn faces_named(
     done: &mut Done<NoItems>,
     body: &Brep,
@@ -329,8 +331,22 @@ fn faces_named(
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Result<Option<From<FaceId>>, InsertError> {
+    let changes = &done.changes.faces;
+    let (mut was, mut now) = told_of(changes, m, cx)?;
+    // the part's own wall may be left as it was, and what is cut again beside it lies on it too
+    m.charge(count(changes.replaced.len()), cx)?;
+    was.extend(changes.replaced.iter().map(|(f, _)| *f));
+    now.retain(|f| {
+        changes.origins(*f).is_none_or(|from| {
+            let faces = from.iter().filter(|o| matches!(o, Origin::Face(_)));
+            faces.count() != 1 && !from.iter().any(|o| matches!(o, Origin::Edge(_)))
+        })
+    });
+    for f in made {
+        now.remove(&f.face);
+    }
     let mut from = paid(m, cx, |m, cx| {
-        faces_from(done, body, made, &mut m.budget, cx)
+        faces_under((&done.body, &now), (body, &was), &mut m.budget, cx)
     })?;
     let misnamed: Vec<FaceId> = from
         .iter()
@@ -355,76 +371,48 @@ fn faces_named(
     Ok(Some(from))
 }
 
-/// The faces of `body` that each face of the result lies on which the changes tell of more than one, or
-/// of none, but for those the blend `made`. One with a face it may lie on that is not read is left out.
-fn faces_from(
-    done: &Done<NoItems>,
-    body: &Brep,
-    made: &[MadeFace],
+/// Which of `was`, faces of `body`, each of `now` lies on, where it is one. One is left out that may lie on a
+/// face which is not read.
+fn faces_under(
+    (out, now): (&Brep, &BTreeSet<FaceId>),
+    (body, was): (&Brep, &BTreeSet<FaceId>),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<From<FaceId>, InsertError> {
-    let (out, changes) = (&done.body, &done.changes.faces);
-    let entries = changes.created.len() + changes.merged.len() + changes.replaced.len();
-    pay(count(entries), budget, cx)?;
-    let mut was: BTreeSet<FaceId> = changes.removed.iter().copied().collect();
-    was.extend(changes.replaced.iter().map(|(f, _)| *f));
-    was.extend(changes.split.iter().map(|s| s.from));
-    let mut now = Vec::new();
-    for g in &changes.merged {
-        was.insert(g.survivor);
-        was.extend(&g.absorbed);
-        now.push(g.survivor);
-    }
-    for (id, origins) in &changes.created {
-        let origins = origins.as_slice();
-        pay(count(origins.len()), budget, cx)?;
-        let faces = origins.iter().filter(|o| matches!(o, Origin::Face(_)));
-        if faces.count() != 1 && !origins.iter().any(|o| matches!(o, Origin::Edge(_))) {
-            now.push(*id);
-        }
-    }
-    let was: Vec<Face<'_>> = was.into_iter().filter_map(|f| body.face(f)).collect();
     let Some(over) = body.bounding_box() else {
         return Ok(From::new());
     };
     let res = body.resolution();
+    let was: Vec<Face<'_>> = was.iter().filter_map(|f| body.face(*f)).collect();
     let mut inside: BTreeMap<FaceId, Vec<Point3>> = BTreeMap::new();
     let mut from = From::new();
-    'faces: for id in now {
-        if made.iter().any(|f| f.face == id) {
+    'now: for face in now.iter().filter_map(|f| out.face(*f)) {
+        pay(count(was.len()), budget, cx)?;
+        let same = |f: &&Face<'_>| same_surface(face.surface(), f.surface(), &over, res);
+        let mut old = was.iter().filter(same).peekable();
+        if old.peek().is_none() {
             continue;
         }
-        let Some(face) = out.face(id) else { continue };
-        pay(count(was.len()), budget, cx)?;
-        let mut own = None;
+        let points = points_in(face, budget, cx)?;
         let mut on = Vec::new();
-        for old in &was {
-            if !same_surface(face.surface(), old.surface(), &over, res) {
-                continue;
+        for f in old {
+            let mut held = any_held((body, f.id()), &points, budget, cx)?;
+            if held == Some(false) {
+                // it may be a small part of the face, which none of the points is on
+                let theirs = match inside.entry(f.id()) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(points_in(*f, budget, cx)?),
+                };
+                held = any_held((out, face.id()), theirs, budget, cx)?;
             }
-            let own = match &own {
-                Some(own) => own,
-                None => own.insert(points_in(face, budget, cx)?),
-            };
-            let theirs = match inside.entry(old.id()) {
-                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::btree_map::Entry::Vacant(e) => {
-                    e.insert(points_in(*old, budget, cx)?)
-                }
-            };
-            match any_held((body, old.id()), own, budget, cx)? {
-                Some(false) => match any_held((out, id), theirs, budget, cx)? {
-                    Some(false) => {}
-                    Some(true) => on.push(old.id()),
-                    None => continue 'faces,
-                },
-                Some(true) => on.push(old.id()),
-                None => continue 'faces,
+            match held {
+                Some(true) => on.push(f.id()),
+                Some(false) => {}
+                None => continue 'now,
             }
         }
         if !on.is_empty() {
-            from.insert(id, on);
+            from.insert(face.id(), on);
         }
     }
     Ok(from)
@@ -598,17 +586,21 @@ fn count(n: usize) -> u64 {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use core::f64::consts::{FRAC_PI_2, TAU};
     use std::sync::Arc;
 
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_brep::{Document, Merge};
     use scx_curve::{Circle, Ellipse, Line};
+    use scx_num::budget::Stop;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_testkit::bodies::made;
 
     use super::*;
 
@@ -696,5 +688,73 @@ mod tests {
                 [0.0, 0.9]
             ));
         }
+    }
+
+    /// A face of the result that is two of the part's comes from both, also where the points inside it all
+    /// lie on the larger one, and its changes stay as they are.
+    #[test]
+    fn a_face_that_is_two_of_the_parts_comes_from_both() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let block = |x: f64, wide: f64| {
+            let at = Point3::new(x, 0.0, 0.0);
+            let at = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let size = [wide, 25.0, 15.0].map(Length::from_mm);
+            made::block(&at, size, &doc).unwrap().body
+        };
+        // the top in two, the last 2 of its 70 apart
+        let beyond = block(68.0, 10.0);
+        let edges = scx_boolean::Imprint::Edges;
+        let body = scx_boolean::imprint(&block(0.0, 70.0), &beyond, edges, &mut cx);
+        let body = body.unwrap().body;
+        let across = body.edges().find(|e| {
+            let ends = e.ends().map(|v| body.vertex(v).unwrap().point());
+            ends.iter().all(|p| p.x == 68.0 && p.z == 15.0)
+        });
+        let across = across.unwrap();
+        let mut both: Vec<FaceId> = across.fins().map(|f| f.face).collect();
+        both.sort_unstable();
+        let mut draft = body.edit();
+        draft
+            .merge_faces_across(across.id(), &BTreeSet::new(), &doc)
+            .unwrap();
+        let (out, mut changes) = draft.finish(&doc).unwrap();
+        let [merge] = changes.faces.merged.as_slice() else {
+            panic!("{:?}", changes.faces.merged);
+        };
+        let one = merge.survivor;
+        let before = changes.faces.clone();
+        let mut budget = Budget::new(1 << 20);
+        let now = BTreeSet::from([one]);
+        let was: BTreeSet<FaceId> = body.faces().map(|f| f.id()).collect();
+        let from = faces_under((&out, &now), (&body, &was), &mut budget, &cx).unwrap();
+        assert_eq!(from, From::from([(one, both)]));
+        assert!(!come_from(&mut changes.faces, &from));
+        assert_eq!(changes.faces, before);
+    }
+
+    /// Of what a merge took in stays what the one it made lies on, and what it did not name is added.
+    #[test]
+    fn a_merge_keeps_what_the_one_it_made_lies_on() {
+        let f = FaceId::from_raw;
+        let merge = |survivor, absorbed: &[u32], taken: &[u32]| Merge {
+            survivor: f(survivor),
+            absorbed: absorbed.iter().map(|x| f(*x)).collect(),
+            taken: taken.iter().map(|x| Origin::Face(f(*x))).collect(),
+        };
+        let mut changes = EntityChanges::default();
+        changes.created = vec![(f(9), Origins::new(vec![Origin::Face(f(1))]))];
+        changes.merged = vec![merge(1, &[2, 3], &[]), merge(4, &[5], &[6])];
+        changes.removed = vec![f(6), f(7)];
+        let on = [(1, vec![1, 2, 7]), (4, vec![4]), (9, vec![3, 5])];
+        let on = on.map(|(now, was)| (f(now), was.into_iter().map(f).collect()));
+        let from = From::from(on);
+        assert!(come_from(&mut changes, &from));
+        assert_eq!(changes.merged, [merge(1, &[2], &[7])]);
+        assert_eq!(changes.removed, [3, 5, 6, 7].map(f));
+        let both = Origins::new(vec![Origin::Face(f(3)), Origin::Face(f(5))]);
+        assert_eq!(changes.created, [(f(9), both)]);
+        assert!(!come_from(&mut changes, &from));
     }
 }
