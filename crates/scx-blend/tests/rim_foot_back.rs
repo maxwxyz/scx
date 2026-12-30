@@ -26,8 +26,21 @@ const HOLE: Rim = Rim {
     h: 2.4,
 };
 
+/// A hole of ten beside the same round.
+const LARGE: Rim = Rim {
+    of: Of::Hole,
+    big: 10.0,
+    r: 10.0,
+    a: 10.3,
+    h: 9.0,
+};
+
+/// How far a face of the blend may be fitted from what it stands for: half the zone.
+const FITTED: f64 = 5e-6;
+
 /// Asserts that `rim`, its seam turned `seam` degrees, takes `truths` (the chamfer's, the round's)
-/// at `size`.
+/// at `size`, within what faces fitted that close may be off: the blend goes round more than half
+/// of the rim, so its area is more than `size * r`.
 fn takes(rim: Rim, seam: f64, size: f64, truths: [f64; 2]) {
     let (body, ring) = part(rim, seam);
     for (section, truth) in SECTIONS.into_iter().zip(truths) {
@@ -35,7 +48,7 @@ fn takes(rim: Rim, seam: f64, size: f64, truths: [f64; 2]) {
             .unwrap_or_else(|e| panic!("{rim:?} {section:?} {size}, seam at {seam}: {e:?}"));
         let got = moved(rim.of, &body, &out);
         assert!(
-            (got - truth).abs() < 1e-7 * truth.max(300.0),
+            (got - truth).abs() < FITTED * size * rim.r,
             "{rim:?} {section:?} {size}, seam at {seam}: {got}, not {truth}"
         );
     }
@@ -76,6 +89,63 @@ fn a_rims_foot_is_back_on_the_top_before_the_side() {
             (Of::Boss, [boss, boss_round]),
         ] {
             takes(Rim { of, big, r, a, h }, 90.0, size, truths);
+        }
+    }
+}
+
+/// The round's edge comes near a large hole or boss far from the side, and the foot is back on the top
+/// after a short way over the round. The ball run on over the round's surface from there would leave the
+/// wall over the rim itself, or have no section at all.
+#[test]
+fn a_large_rims_foot_is_back_far_from_the_side() {
+    type Case = ((f64, f64), f64, [f64; 4]);
+    // by the corner, and size: the hole's chamfer and round, the boss's chamfer and round
+    let cases: [Case; 6] = [
+        (
+            (10.3, 9.0),
+            0.31,
+            [2.592_464, 1.111_689, 2.592_463, 1.111_687],
+        ),
+        (
+            (10.3, 9.0),
+            0.38,
+            [3.898_057, 1.671_289, 3.897_912, 1.670_981],
+        ),
+        (
+            (10.3, 9.0),
+            0.4,
+            [4.320_048, 1.852_186, 4.319_788, 1.851_625],
+        ),
+        (
+            (10.3, 9.0),
+            0.6,
+            [9.741_570, 4.178_526, 9.736_507, 4.166_407],
+        ),
+        (
+            (10.3, 9.0),
+            1.3,
+            [46.160_912, 19.970_137, 45.986_823, 19.476_742],
+        ),
+        (
+            (10.2, 7.0),
+            0.25,
+            [1.473_530, 0.631_457, 1.473_501, 0.631_394],
+        ),
+    ];
+    for ((a, h), size, [hole, hole_round, boss, boss_round]) in cases {
+        // the seam within the stretch over the round, and either side of it, at one size
+        let seams: &[f64] = if size == 0.6 {
+            &[0.0, 90.0, 165.0, 180.0, 195.0]
+        } else {
+            &[90.0]
+        };
+        for (of, truths) in [
+            (Of::Hole, [hole, hole_round]),
+            (Of::Boss, [boss, boss_round]),
+        ] {
+            for &seam in seams {
+                takes(Rim { of, a, h, ..LARGE }, seam, size, truths);
+            }
         }
     }
 }
@@ -142,26 +212,27 @@ fn a_rims_foot_is_back_wherever_the_seam_is() {
 /// alone.
 #[test]
 fn a_rims_foot_is_back_with_another_edge_asked() {
-    let (body, ring) = part(HOLE, 90.0);
-    let far = edges(&body, |q| {
-        (q.x - 60.0).abs() < 1e-9 && (q.z - TOP).abs() < 1e-9
-    });
-    assert_eq!(far.len(), 1);
-    let size = 2.3;
     let corner = 1.0 - core::f64::consts::FRAC_PI_4;
-    for (section, alone, along) in [
-        (Section::Chord, 41.767_944, 0.5),
-        (Section::Circle, 17.230_145, corner),
+    for (rim, size, truths) in [
+        (HOLE, 2.3, [41.767_944, 17.230_145]),
+        (LARGE, 0.6, [9.741_570, 4.178_526]),
     ] {
-        for asked in [[ring.clone(), far.clone()], [far.clone(), ring.clone()]] {
-            let out = blended(&body, asked.concat(), (size, section), Proofs::Prove)
-                .unwrap_or_else(|e| panic!("{section:?}: {e:?}"));
-            let got = moved(HOLE.of, &body, &out);
-            let truth = alone + 50.0 * along * size * size;
-            assert!(
-                (got - truth).abs() < 3e-4,
-                "{section:?}: {got}, not {truth}"
-            );
+        let (body, ring) = part(rim, 90.0);
+        let far = edges(&body, |q| {
+            (q.x - 60.0).abs() < 1e-9 && (q.z - TOP).abs() < 1e-9
+        });
+        assert_eq!(far.len(), 1);
+        for ((section, alone), along) in SECTIONS.into_iter().zip(truths).zip([0.5, corner]) {
+            for asked in [[ring.clone(), far.clone()], [far.clone(), ring.clone()]] {
+                let out = blended(&body, asked.concat(), (size, section), Proofs::Prove)
+                    .unwrap_or_else(|e| panic!("{rim:?} {section:?}: {e:?}"));
+                let got = moved(rim.of, &body, &out);
+                let truth = alone + 50.0 * along * size * size;
+                assert!(
+                    (got - truth).abs() < FITTED * size * rim.r,
+                    "{rim:?} {section:?}: {got}, not {truth}"
+                );
+            }
         }
     }
 }

@@ -23069,6 +23069,14 @@ fn once_routed(
         balls: &balls,
         small_turns: opts.small_turns,
     };
+    // a piece whose foot came back to the face it had left leaves no piece to the end (#3416)
+    if let Some(vertex) = plan.back_before_end() {
+        return Err(InsertError::ViaSetback {
+            vertex,
+            event: CornerEvent::End(EndKind::OnEndFace),
+            why: SetbackWhy::CapNeedsFill,
+        });
+    }
     let mut all = Vec::with_capacity(plan.chains().len());
     let mut blends_of = Vec::with_capacity(plan.chains().len());
     let mut lunes = None;

@@ -1775,6 +1775,21 @@ fn end_cut(body: &Brep, run: &Run, v: VertexId, rims: &crate::closed::Rims<'_>) 
     crate::runout::runs_out_onto(body, v, run.at_vertex(body, v), &run.faces())
 }
 
+/// Whether `piece`, rolled on from `run` over seam `s` toward a free end, with leaves `read`, ended
+/// where its rail came back over a smooth edge to the face it had rolled off (#3416), the other rail
+/// still on its face: the march ends it there ([`crate::trace`]'s `back_on`), and the blend from there
+/// to the end is on the run's own faces again.
+fn comes_back(run: &Run, piece: &Run, read: &[Leave], s: &Seam) -> bool {
+    let (rail, end) = (s.at.rail, s.at.end);
+    let kept = |r: &Run| r.ends().get(1 - rail).and_then(|e| e.get(end)).copied();
+    matches!(kept(run), Some(TraceEnd::Boundary { .. }))
+        && matches!(kept(piece), Some(TraceEnd::RunsOut { .. }))
+        && read.iter().any(|l| {
+            let onto = run.faces().get(rail) == Some(&l.onto());
+            l.rail() == rail && l.end() == end && l.smooth() && onto
+        })
+}
+
 /// Row `PF4949`: whether `piece`, rolled on over seam `s` toward an end that end face `f` cuts
 /// ([`end_cut`]) and ended where its rolled-on rail left its face, with leaves `read`, is the
 /// whole piece to that end. The march counts it whole on that exit alone, wherever it is and
@@ -3385,6 +3400,19 @@ impl Plan {
     /// ([`Owed::EndReads`]), where they were sampled.
     pub(crate) const fn ends_owed(&self) -> Option<Owed> {
         self.ends_owed
+    }
+
+    /// The vertex at a chain's end that a roll-on's piece was to run to and did not, its rail back
+    /// on the face it had rolled off before it ([`comes_back`], #3416); `None` where there is none.
+    pub(crate) fn back_before_end(&self) -> Option<VertexId> {
+        self.chains.iter().find_map(|c| {
+            let runs = c.trace()?.runs();
+            c.seams().iter().find_map(|s| {
+                let i = s.traced.filter(|_| s.next.is_none())?;
+                let (run, piece) = (runs.get(s.run)?, c.rolled().get(i)?);
+                comes_back(run, piece, c.rolled_leaves(i), s).then_some(s.at.vertex)
+            })
+        })
     }
 
     /// Whether a round's piece touches a net at a smooth End unproved (the field's words).
@@ -5680,8 +5708,11 @@ fn plan_body(
             let at_end = seams
                 .iter()
                 .find(|s| s.next.is_none() && s.traced == Some(i));
+            // one whose rail came back before the end is no whole piece to it, which the blend's own
+            // route refuses ([`Plan::back_before_end`])
             if let Some(s) = at_end
                 && let Some(run) = traced.as_ref().and_then(|t| t.runs().get(s.run))
+                && !comes_back(run, piece, &got.read, s)
                 && let Some(f) = end_cut(body, run, s.at.vertex, &rims)
             {
                 cut_short(body, piece, &got.read, s, f, tolerance.mm(), budget, stop)
