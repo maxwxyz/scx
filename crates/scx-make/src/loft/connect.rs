@@ -91,7 +91,6 @@ pub fn loft_connectors(
         apex: None,
         connectors: &how.connectors,
         corners: &[],
-        motions: &[],
         rails: &crossed(rails),
         way: Way::Step,
         within: 0.0,

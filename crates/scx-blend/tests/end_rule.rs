@@ -339,10 +339,7 @@ fn the_order_of_blends_is_said_where_a_blend_stops() {
 #[test]
 fn a_blend_in_a_notch_stops_on_the_plane_of_the_chamfer_before_it() {
     let (mut wrong, mut refused) = (Vec::new(), 0);
-    for (lean, proofs) in notch::LEANS
-        .into_iter()
-        .flat_map(|l| [Proofs::Sample, Proofs::Prove].map(|p| (l, p)))
-    {
+    for lean in notch::LEANS {
         let e = notch::axes(lean);
         let b = notch::block(e);
         for cuts in [
@@ -355,7 +352,7 @@ fn a_blend_in_a_notch_stops_on_the_plane_of_the_chamfer_before_it() {
             [(1.0, true), (1.1, false)],
             [(2.0, true), (4.0, true)],
         ] {
-            let square = |foot| (proofs, EndStyle::Square, foot);
+            let square = |foot| (Proofs::Sample, EndStyle::Square, foot);
             let style = square(WallFoot::Stop);
             let first = notch::blended_as(&b, notch::top_edge(&b, e[0]), cuts[0], style);
             let (first, _) = first.unwrap();
@@ -386,7 +383,7 @@ fn a_blend_in_a_notch_stops_on_the_plane_of_the_chamfer_before_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!(refused, 2);
+    assert_eq!(refused, 1);
 }
 
 /// The five notches of rows PF11166 and PF11376, each a chamfer and a second blend that reaches past it. The

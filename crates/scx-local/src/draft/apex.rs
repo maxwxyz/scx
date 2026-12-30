@@ -37,7 +37,7 @@ use scx_num::predicates::cross_is_zero;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{DraftAngle, Drafted, Move, Pull, made_each, stated_each};
+use super::{Drafted, Move, Pull, made_each, stated_each};
 use crate::error::{LocalDefect, LocalError};
 
 /// The part of a zone a rim or a gap at the cap is under where it is rounding alone.
@@ -100,11 +100,8 @@ pub(super) fn closing(
     let Some(rims) = rims(body, &walls, d, read)? else {
         return Ok(None);
     };
-    // The walls it closes hold the pull before (`walls`), so the asked angle is their lean,
-    // whatever it is measured from.
-    let asked = d.angle.radians();
-    let slope = fmath::tan(asked.abs());
-    let ends = rims.ends(slope, asked.abs());
+    let slope = fmath::tan(d.angle.abs());
+    let ends = rims.ends(slope, d.angle.abs());
     // A top as wide as the resolution at any arc, or not told from one that is, is the ordinary
     // replacement's, whatever that makes of it: a residual that rounds to nothing is told too.
     // So is a pole further short of the cap, which leaves no top at all.
@@ -116,13 +113,13 @@ pub(super) fn closing(
     // One angle for all the walls, by the middle of the arcs' radii and heights.
     let [radius, height] = [rims.radius, rims.height].map(|[lo, hi]| lo + (hi - lo) / 2.0);
     let angle = if exact {
-        asked
+        d.angle
     } else {
-        fmath::atan2(radius, height).copysign(asked)
+        fmath::atan2(radius, height).copysign(d.angle)
     };
     // About the fixed rim itself, so nothing of the neutral plane's origin is in the walls.
     let near = Pull {
-        angle: DraftAngle::FromPull(angle),
+        angle,
         origin: rims.foot,
         ..*d
     };
@@ -717,16 +714,14 @@ impl Closing {
                 })
                 .collect()
         });
-        let mut budget = cx.budget();
-        self.shape
-            .write(body, &self.with, &mut draft, &mut budget, cx)?;
+        self.shape.write(body, &self.with, &mut draft, cx)?;
         let (made, changes) = draft
             .finish(cx.doc)
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         Ok(Done::new(
             made,
             changes,
-            Report::new(warnings, Vec::new(), Vec::new(), budget.used()),
+            Report::new(warnings, Vec::new(), Vec::new(), 0),
         ))
     }
 }
@@ -737,7 +732,6 @@ impl Shape {
         body: &Brep,
         with: &[(FaceId, Surface)],
         draft: &mut Draft,
-        budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<(), LocalError> {
         let unit = Extent1d::new(0.0, 1.0).ok_or_else(defect)?;
@@ -842,9 +836,12 @@ impl Shape {
         if let Some((one, two, _)) = self.ridge {
             draft.merge_edge(two, one).ok_or_else(defect)?;
         }
-        let tips = self.tips.iter().map(|(&v, &(keep, _))| (v, keep));
-        let merges: Vec<_> = tips.filter(|(v, keep)| v != keep).collect();
-        crate::merge::pairs(draft, &merges, budget, cx.stop)
+        for (&v, &(keep, _)) in &self.tips {
+            if v != keep {
+                draft.merge_vertex(v, keep).ok_or_else(defect)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -905,7 +902,7 @@ mod tests {
             normal: Vec3::Z,
             origin: foot,
             dir: Vec3::Z,
-            angle: DraftAngle::FromPull(fmath::atan(slope)),
+            angle: fmath::atan(slope),
             tol: body.resolution().xsect().mm(),
         };
         let wall = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
@@ -1063,7 +1060,7 @@ mod tests {
                 normal: Vec3::Z,
                 origin: Point3::ORIGIN,
                 dir: Vec3::Z,
-                angle: DraftAngle::FromPull(fmath::atan(0.5)),
+                angle: fmath::atan(0.5),
                 tol: doc.resolution().xsect().mm(),
             };
             let (mut budget, stop) = (Budget::new(limit), Stop::new());
@@ -1098,7 +1095,7 @@ mod tests {
             &picked,
             &scx_surface::Plane::new(Frame::WORLD),
             scx_num::vector3d::UnitVec3::Z,
-            DraftAngle::FromPull(fmath::atan(0.5)),
+            fmath::atan(0.5),
             &mut PlainCx::new().cx(&doc),
         )
         .unwrap()

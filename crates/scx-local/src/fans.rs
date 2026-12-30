@@ -58,14 +58,6 @@ pub enum FanRefusal {
     Apart,
     /// The two vertices are the two ends of one edge.
     ShareEdge,
-    /// The edges to be joined along a touch ([`crate::join_touching_edges`]) are not on one curve.
-    Curves,
-    /// An order a join along a touch rests on is not proved: of the faces about the joined edge, or
-    /// along the curve, of ends that stand within the resolution of one another.
-    Order,
-    /// An operation took one side's edge of a touch whole, and the two sides still run within the
-    /// resolution of one another along the line.
-    Grazes,
 }
 
 impl fmt::Display for FanRefusal {
@@ -75,9 +67,6 @@ impl fmt::Display for FanRefusal {
             Self::SameVertex => "the same vertex was named twice",
             Self::Apart => "the two vertices are not at one point",
             Self::ShareEdge => "the two vertices bound one edge",
-            Self::Curves => "the edges of the touch are not on one curve",
-            Self::Grazes => "the parts still touch along a line where one has no edge left",
-            Self::Order => "the order of the faces about the edge of the touch, or of the edges' ends along it, is not proved",
         })
     }
 }
@@ -167,7 +156,7 @@ pub fn split_vertex_fans(
             }
         }
     }
-    let fans = fans(body, vertex, &ends, &mut rings, true).ok_or(FanUnsupported::Unpaired)?;
+    let fans = fans(body, vertex, &ends, &mut rings).ok_or(FanUnsupported::Unpaired)?;
     if fans.len() < 2 {
         return Ok(left());
     }
@@ -244,7 +233,7 @@ fn joined(
         return Err(FanRefusal::Apart.into());
     }
     // perf: a unit an edge at `other` here, one for it and each of its uses as they are measured, and one as
-    // its end is moved; then what the merge of the vertices reads
+    // its end is moved
     let pay = |budget: &mut Budget| {
         budget.charge(1).map_err(|e| LocalError::Stitch(e.into()))?;
         cx.stop.check().map_err(|_| LocalError::Stopped)
@@ -290,7 +279,7 @@ fn joined(
         }
     }
     draft
-        .merge_vertex_pairs(&[(other, survivor)], &mut || pay(budget))?
+        .merge_vertex(other, survivor)
         .ok_or_else(|| absent(other.into()))?;
     let (out, changes) = draft
         .finish(cx.doc)

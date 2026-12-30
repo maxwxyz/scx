@@ -1392,14 +1392,7 @@ impl Work<'_, '_> {
 /// Writes the seams' new ends into `draft`, whose edges have their new curves and whose gone
 /// arcs are already out: the arc that stays ends at the corner, the edge the seam meets is cut
 /// there, and the seam's run is put into the outline at its end.
-///
-/// The merges are paid for, a unit for each vertex and for each run of a crossing read there.
-pub(super) fn build(
-    draft: &mut Draft,
-    ends: &[SeamEnd],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), LocalError> {
+pub(super) fn build(draft: &mut Draft, ends: &[SeamEnd]) -> Result<(), LocalError> {
     for s in ends {
         if let Some(rim) = s.rim {
             flip::rewire(draft, s.end, rim.corner, Some(rim.stays))?;
@@ -1408,7 +1401,9 @@ pub(super) fn build(
             Onto::Corner(v) => {
                 flip::rewire(draft, s.end, v, Some(s.seam))?;
                 if s.rim.is_some() {
-                    crate::merge::pairs(draft, &[(s.end, v)], budget, stop)?;
+                    draft
+                        .merge_vertex(s.end, v)
+                        .ok_or_else(|| absent(s.end.into()))?;
                 }
                 v
             }
@@ -1421,7 +1416,9 @@ pub(super) fn build(
                     for x in [e, piece] {
                         flip::rewire(draft, cut, s.end, Some(x))?;
                     }
-                    crate::merge::pairs(draft, &[(cut, s.end)], budget, stop)?;
+                    draft
+                        .merge_vertex(cut, s.end)
+                        .ok_or_else(|| absent(cut.into()))?;
                     s.end
                 } else {
                     flip::rewire(draft, s.end, cut, Some(s.seam))?;

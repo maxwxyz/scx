@@ -891,8 +891,7 @@ fn direct(
         match cut.side(a) {
             Ordering::Greater => continue,
             Ordering::Equal => {
-                (d.merge_vertices(&[b.id()], a.id(), &mut || tick().ok_or(()))
-                    .ok())??;
+                d.merge_vertex(b.id(), a.id())?;
                 pillars.insert(a.id(), (a.id(), None));
                 continue;
             }
@@ -1341,7 +1340,7 @@ pub(super) fn clipped(
         .map(|&f| (f, crate::replace::Verdict::Holds))
         .collect();
 
-    crate::replace::loops_hold_read(body, &made, &ids, &read, cx)?;
+    crate::replace::loops_hold_read(body, &made, &ids, &read, cx.stop)?;
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut done = Done::new(made, changes, Report::empty(0));
     let base = body.face(pl.fixed).ok_or(LocalRefusal::NoFace(pl.fixed))?;

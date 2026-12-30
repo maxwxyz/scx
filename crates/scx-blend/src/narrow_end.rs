@@ -163,9 +163,6 @@ pub(crate) fn run_out(
                     beyond.push(f.face);
                 }
             }
-            if beyond.len() > 1 {
-                return Ok(None);
-            }
         }
         // the one face beyond, standing square to `G` or leaning back over it: one
         // that bevels `G`'s edge there (another blend ending on `E`, built before) meets this

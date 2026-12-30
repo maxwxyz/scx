@@ -23,10 +23,6 @@
 //! A total is compared only where all of a shape is there: not where a mesh of it did not read, a
 //! mapped item was left out of it ([`ProductTree::lacking`]) or a limit ended the walk
 //! ([`ProductTree::meshes_cut`]), as the rest could agree with the file by chance.
-//!
-//! A mapped item, or the placement of a tessellated item, turns what is far out by the digits its
-//! directions are written with. A centre or a box over its limit is then judged by these, as that of
-//! a body is ([`Why::FewDigits`]). They change no area and no length.
 
 use std::collections::BTreeMap;
 
@@ -37,15 +33,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use super::assembly::{Placed, rounding};
 use super::outcome::{Kind, Value, Why};
 use super::sums::{Long, norm};
-use super::{
-    Figure, Judged, Limits, box_by_digits, by_digits, corners, counted, diagonal, judged_box, near,
-    scalar,
-};
+use super::{Figure, Judged, Limits, corners, counted, diagonal, judged_box, near, scalar};
 use crate::products::{LackingShape, ProductTree, World};
 use crate::tessellated::{
     ImportedMesh, MAX_CORNERS, MAX_TRIANGLES, PlacedMesh, TessellatedMesh, read_error,
 };
-use crate::turned::{Digits, scale};
+use crate::turned::scale;
 
 /// The name every tessellated validation property carries.
 pub(crate) const NAME: &str = "tessellated validation property";
@@ -104,8 +97,6 @@ pub(crate) struct Sizes {
     /// Whether some of them are stretched one way more than another, and which way is not known:
     /// nothing is of their sizes.
     distorted: bool,
-    /// How far the digits of their placements leave open where they are.
-    digits: Digits,
 }
 
 /// A number and how far it may be off.
@@ -160,7 +151,6 @@ impl Sizes {
         ends: 0.0,
         turn: 0.0,
         distorted: false,
-        digits: Digits::NONE,
     };
 
     /// Those of the triangles and edge strips on `positions` as written.
@@ -287,17 +277,7 @@ impl Sizes {
             ends: self.ends.max(more.ends),
             turn: self.turn.max(more.turn),
             distorted: self.distorted || more.distorted,
-            digits: match (self.empty(), more.empty()) {
-                (true, _) => more.digits,
-                (_, true) => self.digits,
-                _ => self.digits.beside(&more.digits),
-            },
         }
-    }
-
-    /// Whether there is nothing.
-    const fn empty(&self) -> bool {
-        self.facets == 0 && self.segments == 0 && self.points == 0
     }
 
     /// How far a side may be off by the turn and scale of all, as a part of the length found: none
@@ -433,14 +413,9 @@ impl Sizes {
             };
             let size = self.hull.finish().map_or(0.0, diagonal);
             let limit = limits.mesh_point.of(size);
-            let error = of_size(error, read_error(norm(stated)));
-            let judged = near(Value::Point(stated), Value::Point(found), limit);
-            by_digits(
-                certain(judged, error),
-                [found, stated],
-                &self.digits,
-                size,
-                error,
+            certain(
+                near(Value::Point(stated), Value::Point(found), limit),
+                of_size(error, read_error(norm(stated))),
             )
         };
         match (kind, stated) {
@@ -460,8 +435,7 @@ impl Sizes {
                     let judged = judged_box(stated, found, limits.mesh_point);
                     let [low, high] = stated.map(norm);
                     let error = self.moved + self.each;
-                    let error = of_size(error, read_error(low.max(high)));
-                    box_by_digits(certain(judged, error), self.digits.open, error)
+                    certain(judged, of_size(error, read_error(low.max(high))))
                 }
                 None => Judged::Skipped(Why::NoSize),
             },
@@ -561,7 +535,6 @@ impl<'a> Meshes<'a> {
             Ok(Sizes {
                 each,
                 ends,
-                digits: mesh.digits,
                 ..Sizes::of_mesh(mesh, m.invisible, None)
             })
         })
@@ -601,17 +574,6 @@ impl<'a> Meshes<'a> {
         let (within, uncertain) = mesh.turned;
         let distorted = p.turned.distorts(uncertain);
         let sheared = uneven * p.turned.sheared();
-        // Those of the mesh's own places, in the part's frame.
-        let own = |local: &Affine| as_read.digits.moved(local, &p.through);
-        // Those of the mapped items for what is in the box about all, in the part's frame.
-        let digits = |hull: Hull3d, own: Digits| match hull.finish() {
-            Some(all) => {
-                let [[ax, ay, az], [bx, by, bz]] = corners(all);
-                let middle = [0.5 * (ax + bx), 0.5 * (ay + by), 0.5 * (az + bz)];
-                own.within(&Digits::of(&p.through, middle, 0.5 * diagonal(all)))
-            }
-            None => own,
-        };
         // One place for the part and the mesh does not say that the map between them does nothing:
         // far out, a small one is lost in the rounding of the two. It is no more than that.
         if world == parent {
@@ -619,7 +581,6 @@ impl<'a> Meshes<'a> {
                 moved: origin + axes * read + placed,
                 turn: (axes + sheared + within) * scale(&Affine::IDENTITY),
                 distorted,
-                digits: digits(as_read.hull, own(&Affine::IDENTITY)),
                 ..as_read
             });
         }
@@ -635,7 +596,6 @@ impl<'a> Meshes<'a> {
         sizes.turn = (axes + sheared + applied + scale(&local) * within)
             * scale(&local.inverse().ok_or(unread)?);
         sizes.distorted = distorted;
-        sizes.digits = digits(sizes.hull, own(&local));
         let [each, ends] = mesh.off.map(|off| scale(&local) * off + LOST);
         sizes.ends = ends;
         sizes.each = applied * read + 8.0 * f64::EPSILON * moved + each;

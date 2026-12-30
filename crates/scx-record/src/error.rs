@@ -221,11 +221,6 @@ pub enum ReadCause {
     ///
     /// [`Removed`]: scx_brep::op::Removed
     BadRemoved,
-    /// The run of a crossing noted at a vertex ([`CrossingRun`]) is of no vertex of the body, of
-    /// a wall that is no cylinder, or has a length that is not over 0. [`ErrorKind::Refused`].
-    ///
-    /// [`CrossingRun`]: scx_brep::CrossingRun
-    BadCrossingRun,
     /// A certificate names more inputs than [`MAX_READS`]. [`ErrorKind::Refused`].
     ///
     /// [`MAX_READS`]: scx_num::cert::MAX_READS
@@ -265,7 +260,6 @@ impl ReadCause {
             | Self::UnsidedLead
             | Self::BadAccuracy
             | Self::BadRemoved
-            | Self::BadCrossingRun
             | Self::BadReads { .. }
             | Self::LawMap(_)
             | Self::Path(_) => ErrorKind::Refused,
@@ -322,7 +316,6 @@ impl ReadCause {
             Self::StandIn(_) => "bad_stand_in",
             Self::BadAccuracy => "bad_accuracy",
             Self::BadRemoved => "bad_removed",
-            Self::BadCrossingRun => "bad_crossing_run",
             Self::BadReads { .. } => "bad_reads",
             Self::Invalid(_) => "invalid",
         }
@@ -380,9 +373,6 @@ impl fmt::Display for ReadCause {
             Self::BadAccuracy => f.write_str("a recorded accuracy is negative"),
             Self::BadRemoved => f.write_str(
                 "a removed feature's area or bound is negative, or an edge it names is not the body's",
-            ),
-            Self::BadCrossingRun => f.write_str(
-                "a crossing's run is at no vertex of the body, on a wall that is no cylinder, or not over 0 long",
             ),
             Self::BadReads { count } => write!(
                 f,
@@ -580,7 +570,6 @@ impl scx_brep::Located for ReadCause {
             | Self::StandIn(..)
             | Self::BadAccuracy
             | Self::BadRemoved
-            | Self::BadCrossingRun
             | Self::BadReads { .. }
             | Self::Path(..) => Vec::new(),
         }

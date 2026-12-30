@@ -93,7 +93,6 @@ pub fn loft_end_frames(
         apex: None,
         connectors: &how.connectors,
         corners: &[],
-        motions: &[],
         rails: &[],
         way: Way::Step,
         within: 0.0,

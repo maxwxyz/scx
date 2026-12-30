@@ -1120,7 +1120,6 @@ mod tests {
             reach: 1e-6,
             gap: 0.0,
             recorded: None,
-            run: None,
         }];
         let bd = Bound {
             edge: body.edges().next().unwrap().id(),

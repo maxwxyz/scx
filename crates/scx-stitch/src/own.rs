@@ -142,7 +142,7 @@ pub(crate) fn own(
         marks: Vec::new(),
     };
     let run = |b: &mut Build<'_>, budget: &mut Budget| {
-        b.vertices(budget, stop)?;
+        b.vertices()?;
         let (mut warnings, mut raised, mut identified) = b.accuracy(zone, budget, stop)?;
         squeeze(b, s, &squeezed, zone, budget, &mut warnings, &mut raised)?;
         let mut edges = b.edges(zone, doc, budget, stop, &mut warnings, &mut raised)?;
