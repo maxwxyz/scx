@@ -50,9 +50,9 @@
 //!
 //! **Refused** by name, [`LoftRefusal::TurnsWithin`]: a turn so tight that a section laid in would cross
 //! the next, as where the rail rounds the outside of a bar at a smaller radius than the bar is wide, and two
-//! sections given that cross each other on a straight stretch. If a bend begins at once behind a mitre, the
-//! section at its beginning would cross the mitre by a hair: it is put a little on along the bend, as long
-//! as the loft hardly shows it ([`Along::put_on`]).
+//! sections given that cross each other, on a straight stretch or round such a bend. If a bend begins at
+//! once behind a mitre, the section at its beginning would cross the mitre by a hair: it is put a little on
+//! along the bend, as long as the loft hardly shows it ([`Along::put_on`]).
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -1165,6 +1165,31 @@ impl Found<'_> {
 }
 
 impl Along<'_> {
+    /// Whether the rail's point at `t`, a section's, is on the step of `corner` and still not at the corner:
+    /// more than two tolerances from either of the lines the rail comes in and goes on by. A step that the
+    /// tolerance hides is that near to both all along where it turns by as much at either end. One that turns
+    /// nearly all at the one end is a leg that the next bend begins after, as long as may be, and the section
+    /// stands on that leg.
+    fn beside_corner(
+        &self,
+        t: f64,
+        corner: Drawn,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, LoftError> {
+        let at = Point3::from_array(self.rail.point(t, Approach::Above)?);
+        for (end, up) in [(corner.from, false), (corner.to, true)] {
+            let Some(way) = heading(self.rail, end, up, budget, stop)? else {
+                continue;
+            };
+            let on = Point3::from_array(self.rail.point(end, Approach::Above)?);
+            if (at - on).cross(way).length() > 2.0 * self.tol {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// How section `k` stands to the rail where that turns `corner` at it, if any.
     fn stood(
         &self,
@@ -1257,6 +1282,10 @@ impl Along<'_> {
                 [Some(a), Some(b)] => drawn_corner(self.rail, t, [a, b], self.tol, budget, stop)?,
                 _ => None,
             };
+            let corner = match corner {
+                Some(d) if self.beside_corner(t, d, budget, stop)? => None,
+                corner => corner,
+            };
             given.push(self.stood(k, corner, budget, stop)?);
         }
         let mut found = Vec::with_capacity(given.len());
@@ -1282,6 +1311,14 @@ impl Along<'_> {
             let beside = span.checked_sub(1).is_some_and(on) || on(span + 1);
             let ends = core::mem::take(&mut f.stands);
             f.stands = f.span.stands(ends, span, beside, budget, stop)?;
+        }
+        for (span, (f, w)) in found.iter().zip(given.windows(2)).enumerate() {
+            let laid = f.as_ref().is_some_and(|f| f.stands.len() > 2);
+            if let [Some(a), Some(b)] = w
+                && !laid
+            {
+                self.goes_on(span, [a.normal, b.normal], budget, stop)?;
+            }
         }
         round |= crowded(&found, &given, &along);
         if !round && !self.slight(&found) {
@@ -1373,6 +1410,47 @@ impl Along<'_> {
             };
             bows(turn(a.leaves(), b.leaves()).length(), [a.long, b.long]) > COARSE * self.tol
         })
+    }
+
+    /// Refuses two sections given with nothing laid in between, `normals` on along the loft, if they cut each
+    /// other: the rail goes on from the plane of the one and to that of the other, and a point of the second is
+    /// back behind the first, and its own of the first past the second. The loft would fold over itself, as
+    /// round a bend whose axis is within the sections. Points are looked at, so a cut may be missed that is
+    /// smaller than the way between them; one that is found is there.
+    fn goes_on(
+        &self,
+        span: usize,
+        normals: [Vec3; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), LoftError> {
+        let bad = LoftError::Defect(LoftDefect::Matching);
+        let mut on = [Point3::ORIGIN; 2];
+        for (on, k) in on.iter_mut().zip([span, span + 1]) {
+            read(budget, stop)?;
+            let t = *self.met.get(k).ok_or(bad)?;
+            *on = Point3::from_array(self.rail.point(t, Approach::Above)?);
+        }
+        let far = |step: Vec3| normals.map(|n| step.dot(n));
+        if lean(normals[0], normals[1]) <= CORNER || far(on[1] - on[0]).iter().any(|d| *d <= 0.0) {
+            return Ok(());
+        }
+        let [a, b] = [span, span + 1].map(|k| self.curves.curve(k));
+        let (a, b) = (a.ok_or(bad)?, b.ok_or(bad)?);
+        let mut before = None;
+        for (u, _) in a.knot_vector().breakpoints() {
+            let first = before.replace(u).unwrap_or(u);
+            for i in 1..=PARTS {
+                pay(2, budget, stop)?;
+                let u = first + (u - first) * f64::from(i) / f64::from(PARTS);
+                let [p, q] = [&a, &b].map(|c| c.point(u, Approach::Above));
+                let step = Point3::from_array(q?) - Point3::from_array(p?);
+                if far(step).iter().all(|d| *d < -self.res) {
+                    return Err(LoftError::Refused(LoftRefusal::TurnsWithin { span }));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Of each span between two sections given, if the rail runs straight along it and the loft too, each

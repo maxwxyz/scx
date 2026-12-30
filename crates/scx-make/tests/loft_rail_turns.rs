@@ -501,7 +501,8 @@ fn a_bar_that_narrows_round_a_bend_stays_straight_beside_it() {
 }
 
 /// Round a turn tighter than the bar is wide a section put there would cut the next, and the bar would fold
-/// over itself: refused by that name, with the section before the turn.
+/// over itself: refused by that name, with the section before the turn. So it is with the sections where the
+/// turn begins and ends given, which cut each other: the bar was built folded.
 #[test]
 fn a_turn_tighter_than_the_bar_is_wide_is_refused() {
     for degrees in [30.0, 60.0, 90.0] {
@@ -524,6 +525,19 @@ fn a_turn_tighter_than_the_bar_is_wide_is_refused() {
                 let got = tried(&sections, &bend.rail(by), RailFit::Scale).map(|_| ());
                 let named = LoftError::Refused(LoftRefusal::TurnsWithin { span });
                 assert_eq!(got, Err(named), "{what}");
+            }
+            if let By::Chords(r, _) | By::Arc(r) = by {
+                let [first, last] = bend.ends(&block(-5.0, 5.0, 0));
+                // (the middle's bend begins past where it ends)
+                let far = (r - 5.0) * fmath::tan(0.5 * bend.turn);
+                let on = |a: f64, back: f64| {
+                    let (s, c) = (fmath::sin(a), fmath::cos(a));
+                    standing(back * s, -back * c, a, block(-5.0, 5.0, 0))
+                };
+                let sections = [first, on(0.0, far), on(bend.turn, -far), last];
+                let got = tried(&sections, &bend.rail(by), RailFit::Scale).map(|_| ());
+                let named = LoftError::Refused(LoftRefusal::TurnsWithin { span: 1 });
+                assert_eq!(got, Err(named), "{what}, given");
             }
         }
     }
@@ -861,6 +875,38 @@ fn a_section_may_come_up_to_the_mitre_and_not_cross_it() {
                     other => panic!("{what}: {:?}", other.map(|_| ())),
                 }
             }
+        }
+    }
+}
+
+/// A section square to a short leg between a corner and a turn so slight that the tolerance hides it: it stands
+/// on the leg and is no section across the corner. The bar is mitred at the corner before it; where the
+/// mitre reaches past the section the two cut each other, and the loft is refused.
+#[test]
+fn a_section_close_behind_a_corner_is_not_on_it() {
+    for (degrees, slight) in [
+        (5.0, 0.1),
+        (10.0, 0.15),
+        (10.0, -0.15),
+        (30.0, 0.2),
+        (60.0, 0.2),
+    ] {
+        let what = format!("{degrees} degrees, then {slight}");
+        // The middle, the rail 5 up from it, square to the plane they turn in.
+        let [a, b] = [degrees, degrees + slight].map(|d: f64| d * PI / 180.0);
+        let on =
+            |[x, y]: [f64; 2], a: f64, far: f64| [x - far * fmath::sin(a), y + far * fmath::cos(a)];
+        let (half, next) = (on([0.0, 0.0], a, 0.55), on([0.0, 0.0], a, 1.1));
+        let end = on(next, b, 30.0);
+        let rail = chords(&[[0.0, -30.0], [0.0, 0.0], next, end].map(|[x, y]| [x, y, 5.0]));
+        let sections = [([0.0, -30.0], 0.0), (half, a), (end, b)]
+            .map(|([x, y], a)| standing(x, y, a, block(-5.0, 5.0, 0)));
+        let got = tried(&sections, &rail, RailFit::Scale);
+        if 5.0 * fmath::tan(0.5 * a) < 0.55 {
+            near(volume(&got.expect(&what).body), 6110.0, 1e-4, &what);
+        } else {
+            let named = LoftError::Refused(LoftRefusal::TurnsWithin { span: 0 });
+            assert_eq!(got.map(|_| ()), Err(named), "{what}");
         }
     }
 }
