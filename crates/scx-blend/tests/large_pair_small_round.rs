@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Two large rounds and a small one at a corner of a cube (issue 704): 20, 20 and 2 on the three edges of one
 //! corner of a cube of side 100, the small one on each of the three edges and the three picks in every order.
+//! One test for each edge and each mode: the full check takes most of the time.
 //!
 //! The rounds of 20 meet in a mitre, and the small ball rolls down its own edge and on along the crease of the
 //! two until that ends in the third face. What is left, worked out without the kernel:
@@ -65,29 +66,55 @@ fn left(b: &Brep) -> f64 {
     v.unwrap().value
 }
 
-#[test]
-fn a_small_round_beside_two_large_ones_runs_on_down_their_crease_in_every_order() {
+/// The round of 2 on the edge along the axis `small`, the three picked in every order.
+fn in_every_order(small: usize, proofs: Proofs) {
     let size = [Length::from_mm(100.0); 3];
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let cube = with(proofs, |cx| scx_make::block(&Frame::WORLD, size, cx));
-        let cube = cube.unwrap().body;
-        for small in 0..3 {
-            let asks = [0, 1, 2].map(|axis| BlendAsk {
-                edges: vec![along(&cube, axis)],
-                size: Size::Radius(Length::from_mm(if axis == small { 2.0 } else { 20.0 })),
-                section: Section::Circle,
-            });
-            for order in ORDERS {
-                let what = format!("2 on the axis {small}, picked {order:?}, {proofs:?}");
-                let picked = order.map(|i| asks[i].clone());
-                let made = with(proofs, |cx| blend(&cube, &picked, cx));
-                let body = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).done.body;
-                let v = left(&body);
-                assert!((v - LEFT).abs() <= 1e-5, "{what}: {v}");
-                let found = with(proofs, |cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
-                assert!(found.is_clean(), "{what}: {found:?}");
-                assert_eq!(found.class, Class::Solid, "{what}");
-            }
-        }
+    let cube = with(proofs, |cx| scx_make::block(&Frame::WORLD, size, cx));
+    let cube = cube.unwrap().body;
+    let asks = [0, 1, 2].map(|axis| BlendAsk {
+        edges: vec![along(&cube, axis)],
+        size: Size::Radius(Length::from_mm(if axis == small { 2.0 } else { 20.0 })),
+        section: Section::Circle,
+    });
+    for order in ORDERS {
+        let what = format!("2 on the axis {small}, picked {order:?}, {proofs:?}");
+        let picked = order.map(|i| asks[i].clone());
+        let made = with(proofs, |cx| blend(&cube, &picked, cx));
+        let body = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).done.body;
+        let v = left(&body);
+        assert!((v - LEFT).abs() <= 1e-5, "{what}: {v}");
+        let found = with(proofs, |cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
+        assert!(found.is_clean(), "{what}: {found:?}");
+        assert_eq!(found.class, Class::Solid, "{what}");
     }
+}
+
+#[test]
+fn a_small_round_along_x_runs_on_down_the_crease_of_two_large_ones_sampled() {
+    in_every_order(0, Proofs::Sample);
+}
+
+#[test]
+fn a_small_round_along_y_runs_on_down_the_crease_of_two_large_ones_sampled() {
+    in_every_order(1, Proofs::Sample);
+}
+
+#[test]
+fn a_small_round_along_z_runs_on_down_the_crease_of_two_large_ones_sampled() {
+    in_every_order(2, Proofs::Sample);
+}
+
+#[test]
+fn a_small_round_along_x_runs_on_down_the_crease_of_two_large_ones_proved() {
+    in_every_order(0, Proofs::Prove);
+}
+
+#[test]
+fn a_small_round_along_y_runs_on_down_the_crease_of_two_large_ones_proved() {
+    in_every_order(1, Proofs::Prove);
+}
+
+#[test]
+fn a_small_round_along_z_runs_on_down_the_crease_of_two_large_ones_proved() {
+    in_every_order(2, Proofs::Prove);
 }
