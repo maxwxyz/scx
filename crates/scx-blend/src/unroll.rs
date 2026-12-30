@@ -628,6 +628,19 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
     n.laid(axis, knots, 3)
 }
 
+/// Whether `support` is the wall `wall` unrolled across its own seam, as a round whose rail runs
+/// over that seam stores its support (module docs): the same net, however often it goes round.
+#[must_use]
+pub fn is_unrolled(support: &NurbsSurface<3>, wall: &NurbsSurface<3>) -> bool {
+    let longer = |axis| support.knots(axis).len() > wall.knots(axis).len();
+    [ParamAxis::U, ParamAxis::V].into_iter().any(|axis| {
+        longer(axis)
+            && closed_exactly(wall, axis)
+                .and_then(|l| unrolled(wall, axis, l))
+                .is_some_and(|u| u == *support)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
