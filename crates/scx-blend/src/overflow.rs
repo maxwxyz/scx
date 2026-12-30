@@ -555,9 +555,8 @@ pub enum RollWhy {
         edge: EdgeId,
     },
     /// The rounds of two circles that touch at `vertex` meet in a sharp line there, and the
-    /// Boolean does not cross them (row `PF6453`; the line is owed, row `PF6404`), or a corner
-    /// other than that line is asked for there. Never the ball rolled over the touch in its place
-    /// (decision D97).
+    /// Boolean does not cross them (row `PF6453`; the line is owed, row `PF6404`). Never the
+    /// ball rolled over the touch in its place (decision D97).
     TouchUncut {
         /// Where the circles touch.
         vertex: VertexId,
@@ -770,7 +769,7 @@ impl fmt::Display for RollWhy {
             Self::TouchUncut { .. } => write!(
                 f,
                 "the rounds of two circles that touch at a point are to meet in a sharp line \
-                 there, and their crossing is not made at this size or with the corner asked for"
+                 there, and their crossing is not made at this size"
             ),
             Self::LensUnresolved { .. } => write!(
                 f,
