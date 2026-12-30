@@ -54,8 +54,10 @@ them.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Part 21 references. Give `external::points::Delivery::new` the root key and a map of
-  parsed exchanges. Use `bind_points` for Cartesian points alone or `bind_points_and_directions`
-  when the delivery can also supply directions. Both take a budget and a stop. Keep the
+  parsed exchanges. Use `bind_points` for Cartesian points alone, `bind_points_and_directions`
+  when the delivery can also supply directions, or `bind_placements` when it can also supply an
+  `AXIS2_PLACEMENT_3D` or an `AXIS1_PLACEMENT`, which come with the point and the directions they
+  name in their own file. Each takes a budget and a stop. Keep the
   findings and pass the working exchange to `read` or `import`, which checks each use.
   Points take their units from the representation using them. Direction ratios have no units.
   The application chooses and limits the files. `write::Written::into_point_files` splits
@@ -122,15 +124,13 @@ positive `uncertainty` are in millimetres. Only the part placement moves the poi
 `Written::scans` gives the id of the `SCAN_3D_MODEL` that links the device to its
 dataset. Without a device it gives the dataset id directly.
 
-For a scan that several devices took, put the others in `more_scanners`. For one of
-several clouds, put the others in `more_clouds`, each a `write::Cloud` with its own
-name, points and channels. Both lists are written in their order into one
-`SCAN_3D_MODEL`. Several clouds need at least one device, since the schema wants one,
-and are refused without. A fault in one of the other clouds names it by its index.
+A `Scan` has one optional scanner. A scan that was read with several
+(`ImportedMesh::scanners`) cannot be written back through this interface without loss.
+The writer never picks one from a list: the caller says which, or sets none.
 
 `WriteOptions::with_scans` takes the scans and a total limit. Three points with all
-three channels cost twelve entries, even if the part occurs twice. All clouds of a
-scan and all files of a split export share the limit. The reader's separate ceiling on points still applies.
+three channels cost twelve entries, even if the part occurs twice. All files of a
+split export share the limit. The reader's separate ceiling on points still applies.
 AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edition
 1 leaves out the entire scan and reports it, or refuses the write in strict mode or
 if no geometry would remain.
