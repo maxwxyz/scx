@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, UseGeom};
+use scx_brep::{Edge, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, UseGeom};
 use scx_curve::nurbs_form::FormMap;
 use scx_curve::{AngleAxis, AngleLine2, Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
@@ -195,80 +195,6 @@ impl Place {
     pub(crate) const fn is_iso(&self) -> bool {
         matches!(self, Self::Iso(_))
     }
-}
-
-/// An edge carried with its faces: its new shape, and its record: that of the image made anew
-/// ([`kept_image`]), its own where the image is in closed form.
-pub(crate) struct CarriedEdge {
-    pub(crate) shape: EdgeShape,
-    pub(crate) held: Option<Arc<Recorded>>,
-}
-
-impl CarriedEdge {
-    /// Writes the edge into its record.
-    pub(crate) fn put(self, rec: &mut EdgeGeom) {
-        rec.shape = self.shape;
-        rec.accuracy = self.held;
-    }
-}
-
-/// How near its extremes a pcurve's box is searched for the net it runs on ([`kept_image`]), in `uv`.
-const REACH: f64 = 1e-9;
-
-/// One use of an edge that keeps its place on its face's new surface ([`kept_image`]): that surface, and
-/// the edge's pcurve on it.
-pub(crate) type Kept<'a> = (&'a Surface, Curve2);
-
-/// The image over `over` of an edge between faces that keep their parameters: that of its first use on that
-/// face's net, or its exact net ([`Place::image`]) within `aim`, proved within `zone` on the surface of every
-/// other use ([`also_holds`]): two nets are each only within their own fits of one surface. `None` where it has
-/// none, or where two uses part by more.
-///
-/// # Errors
-///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
-pub(crate) fn kept_image(
-    uses: &[Kept<'_>],
-    over: Extent1d,
-    (aim, zone): (f64, f64),
-    (budget, stop): (&mut Budget, &Stop),
-) -> Result<Option<Fitted>, OffsetError> {
-    let made = fitted_to_all(uses, over, (aim, zone), (&mut *budget, stop));
-    if made.is_none() {
-        stop.check().map_err(|_| OffsetError::Stopped)?;
-        budget.charge(0).map_err(|_| OffsetError::Exhausted)?;
-    }
-    Ok(made)
-}
-
-/// [`kept_image`], with a stop and a spent budget among its `None`s.
-fn fitted_to_all(
-    uses: &[Kept<'_>],
-    over: Extent1d,
-    (aim, zone): (f64, f64),
-    (budget, stop): (&mut Budget, &Stop),
-) -> Option<Fitted> {
-    let (&(surface, ref pcurve), others) = uses.split_first()?;
-    let net = match surface {
-        Surface::Nurbs(net) => Arc::clone(net),
-        s if s.is_analytic() => {
-            // The net runs on past its ends on the surface, so that much short of the extremes is no matter.
-            let on = pcurve.extent_over_within(over.min(), over.max(), REACH, budget, stop);
-            Arc::new(s.to_nurbs(&on.ok()??).ok()?)
-        }
-        _ => return None,
-    };
-    let geom = UseGeom::Pcurve {
-        curve: pcurve.clone(),
-        interval: over,
-    };
-    let mut made = Place::of(&geom)?.image(&net, over, aim, budget, stop)?;
-    for (surface, pcurve) in others {
-        let on = (*surface, pcurve, &made.curve);
-        let held = also_holds(made.bound.as_ref(), on, over, zone, budget, stop)?;
-        made.bound = Some(held);
-    }
-    Some(made)
 }
 
 /// How the image of an edge of a sheet is made.
