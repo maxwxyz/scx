@@ -20,7 +20,9 @@ By hand the volumes are 2.17559, 7.74972, 15.72698, 25.45644, 48.66665 and 76.08
 
 **Where to look.** The size named is where the arc carried on comes to the line. By hand that is at 2.35933, 1.42661, 1.30958 and 0.62599 from the edge for the four lines. From there on the first part's rail on the bottom starts past the line, on the other bottom face. It looks as if its end is only looked for on the first part's own bottom face. This was not checked in the code.
 
-**Seen on** the change for #3336 on top of #3248 (0.5.0), and on the change for #3242 on top of #3189 (0.4.0), with the same refusals and sizes. `main` itself was not run. On the second one, sizes that are built on a split floor take too much, which is #3241 and is fixed by #3248.
+**Seen on** `main` at 54e2907924 (release 0.5.0): the refusals and the sizes named in the table are from there. The change for #3336 on top of #3248 gives the same ones.
+
+On `main` some of the sizes marked "built" take too much, for example 2 with the line to (5, 8): 7.80287 for 7.74972. That is #3241, and with #3248 they are right. The refusals are not changed by it.
 
 **Way round.** Merge the two bottom faces first, or chamfer before the split.
 
