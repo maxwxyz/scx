@@ -960,7 +960,7 @@ impl Blend {
     #[must_use]
     pub fn turns_at_joint(&self, j: &NetJoint, tol: f64) -> bool {
         let i = j.line.index();
-        let other = at(j.x.map(|x| x.mid()), i ^ 1);
+        let other = at(j.x.map(scx_num::interval::Ivl::mid), i ^ 1);
         let over = j.x.get(i ^ 1).map_or([other; 2], |x| [x.lo, x.hi]);
         let reach = self.reach([j.ts.lo, j.ts.hi]);
         turns_at(self, i, j.line.knot, (other, over), reach, tol)
