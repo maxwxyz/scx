@@ -725,7 +725,9 @@ fn a_foot_with_no_room_is_refused_by_name() {
             match hollowed(k, &body, &[], wall) {
                 Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
                     faces, ..
-                })) if !faces.is_empty() && faces.iter().all(foot) => {}
+                })) if !faces.is_empty() && faces.iter().all(foot) => {
+                    assert!(faces.is_sorted_by(|a, b| a < b), "{what}: {faces:?}");
+                }
                 Err(e) => wrong.say(what, k, short(&e)),
                 Ok(d) => wrong.say(what, k, format!("made, volume {}", volume(&d.body))),
             }

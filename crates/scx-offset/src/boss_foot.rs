@@ -394,8 +394,9 @@ impl Reading<'_> {
     }
 }
 
-/// The refusal of a foot whose `rounds` have no place in the cavity.
+/// The refusal of a foot whose `rounds` have no place in the cavity, each told once, in id order.
 fn no_place(rounds: impl IntoIterator<Item = FaceId>) -> OffsetError {
+    let rounds: BTreeSet<FaceId> = rounds.into_iter().collect();
     OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
         faces: rounds.into_iter().collect(),
         cause: None,
@@ -419,7 +420,9 @@ pub(crate) fn put_back(
         made = rounded(made, foot, foot.radius + wall, cx)?;
     }
     if !feet.is_empty() {
-        gate(&mut made.body, cx)?;
+        let mut budget = cx.budget();
+        cx.metered(&mut budget, |cx| gate(&mut made.body, cx))?;
+        made.report = made.report.plus_work(budget.used());
     }
     Ok(made)
 }
@@ -630,6 +633,27 @@ fn named(made: &mut Done<Offset>, came: &BTreeMap<FaceId, FaceId>) {
     for (f, origins) in &mut made.changes.faces.created {
         if let Some(&round) = came.get(f) {
             *origins = Origins::new(vec![Origin::Offset(Entity::Face(round))]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_brep::FaceId;
+
+    use crate::error::{OffsetError, OffsetUnsupported};
+
+    /// A foot's rounds come before its corners, and one round can be told twice: the refusal has
+    /// each once, in id order.
+    #[test]
+    fn a_foot_with_no_place_is_told_in_id_order() {
+        let faces = [7, 2, 9, 2, 1].map(FaceId::from_raw);
+        let want: Vec<FaceId> = [1, 2, 7, 9].map(FaceId::from_raw).to_vec();
+        match super::no_place(faces) {
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, cause: None }) => {
+                assert_eq!(faces, want);
+            }
+            e => assert_eq!(e.to_string(), "the rounds of the foot"),
         }
     }
 }
