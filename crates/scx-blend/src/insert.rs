@@ -8359,8 +8359,8 @@ fn blend_ends_read(
         Err(refused) => {
             // what the refused blend noted is not said of a body another route makes
             drop(cx.scratch.take_owed(mark));
-            // a chain whose end face cuts the section its foot changes support at, asked with
-            // others (#2724): in turns
+            // a chain whose end face cuts the section its foot changes support at, or whose foot
+            // is back on its face before it, asked with others (#2724, #3416): in turns
             if let Some(made) = parted_in_turns(body, asks, opts, &refused, earlier, cx)? {
                 return Ok(made);
             }
@@ -9971,10 +9971,11 @@ fn crossing_in_turns(
 }
 
 /// The chain `refused` names, whose end face cuts the section its foot changes support at
-/// ([`crate::crease_sheet::cut_seam`], #2724), built alone, then the other asked edges on what it
-/// leaves: the sheet it is built as takes one chain.
+/// ([`crate::crease_sheet::cut_seam`], #2724), or the one refused at an end its foot comes back to
+/// its face before ([`crate::crease_sheet::back_at_end`], #3416), built alone, then the other
+/// asked edges on what it leaves: the sheet it is built as takes one chain.
 ///
-/// `None` where `refused` is not that route's, no other edge is asked, one of the others meets the
+/// `None` where `refused` is not of such a chain, no other edge is asked, one of the others meets the
 /// chain at a vertex (the corner there is one blend's), a setback is asked, or a turn refuses: the
 /// first refusal then stands.
 ///
@@ -9989,12 +9990,31 @@ fn parted_in_turns(
     earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    let Some(parted) = crate::crease_sheet::cut_seam_refused(refused) else {
-        return Ok(None);
-    };
     if !opts.setbacks.is_empty() {
         return Ok(None);
     }
+    let parted = match (crate::crease_sheet::cut_seam_refused(refused), refused) {
+        (Some(edge), _) => Some(edge),
+        // perf: #3416: on this refusal of several edges only, their plan and its ends' reading
+        (
+            None,
+            InsertError::ViaSetback {
+                event: CornerEvent::End(EndKind::OnEndFace),
+                why: SetbackWhy::CapNeedsFill,
+                ..
+            },
+        ) if asks.iter().map(|a| a.edges.len()).sum::<usize>() > 1 => {
+            let reads = opts.reads(cx.settings.proofs);
+            let mut budget = cx.budget();
+            let back = crate::crease_sheet::back_at_end(body, asks, reads, &mut budget, cx);
+            cx.scratch.note_charged(budget.used());
+            back?
+        }
+        _ => None,
+    };
+    let Some(parted) = parted else {
+        return Ok(None);
+    };
     let asked: Vec<(EdgeId, Option<Length>)> = asks
         .iter()
         .flat_map(|a| {
@@ -19185,7 +19205,8 @@ fn passes(
                 }
                 // a chain whose end face cuts the section its foot changes support at so close to
                 // the change that the supports are not told apart (#2724), which one of them
-                // alone did not build: the sheet of both, else the refusal
+                // alone did not build, or whose foot leaves its face and comes back to it before
+                // the end face (#3416): the sheet of all its pieces, else the refusal
                 // perf: #2724: on a refusal only, the end's reading, and where it is one the sheet
                 if crate::crease_sheet::cut_seam_refused(&e).is_none()
                     && let Some(at) =

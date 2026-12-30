@@ -84,7 +84,7 @@ pub(crate) use seam_ball::SeamCross;
 pub(crate) use sections::SETTLED;
 pub(crate) use sections::{
     Chord, Piece, SeamSection, chords_and_seams, chords_at, pieces, reach as station_reach,
-    span as station_span,
+    span as station_span, stations,
 };
 use shared_section::{CutAt, Owned, Shared, Shares, piece_past};
 

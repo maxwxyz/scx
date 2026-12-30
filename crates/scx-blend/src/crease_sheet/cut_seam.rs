@@ -17,6 +17,11 @@
 //! piece between the sheet's cut and the edges it had there ([`grown`]). Where the sheet is refused the
 //! blend is, by name: it is never built on one piece, but where the two supports are not told apart
 //! ([`Parting::Close`]).
+//!
+//! A foot that crosses the edge just beside the end may also come back over it before the end face
+//! (#3416): the end face cuts neither section, and the chain ends on the piece it started on, but
+//! not in one stretch of it. Where the general route refuses such an end ([`Parting::Back`]) the
+//! same sheet, of all three pieces, is the blend.
 
 use std::sync::Arc;
 
@@ -32,7 +37,7 @@ use crate::chain::Link;
 use crate::crease_trim::{Creased, Cut, end_face_plane};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_face};
 use crate::trace::{Chord, Run, SeamSection};
-use crate::{BlendAsk, InsertError, Plan, Trace, TraceError};
+use crate::{BlendAsk, InsertError, Plan, PlanError, Trace, TraceError};
 
 /// How many times an end run is marched farther before its sections are taken not to pass the end
 /// face.
@@ -167,6 +172,9 @@ struct Past {
 enum Parting {
     /// It cuts none of them.
     Clear,
+    /// It cuts none, and the foot changes support more than once before it (#3416): it leaves its
+    /// face over a smooth edge and is back on it at the end face.
+    Back,
     /// It cuts one, and the two supports are not told apart within it.
     Close,
     /// It passes one within a few zones of the foot that changes, inside the body.
@@ -203,14 +211,19 @@ fn parting(
         let [a, b] = c.feet.map(depth);
         a.min(b) <= AT_END * zone && a.max(b) > zone
     };
+    let [a, b] = end.run.rails();
+    let middle = 0.5 * (a[0].max(b[0]) + a[1].min(b[1]));
+    let changes = out.seams.iter().filter(|(t, _)| (*t > middle) == end.top);
+    let clear = if changes.count() > 1 {
+        Parting::Back
+    } else {
+        Parting::Clear
+    };
     if !out.seams.iter().any(|(_, c)| cut(c)) {
-        return Ok(Parting::Clear);
+        return Ok(clear);
     }
     let tol = cx.doc.resolution().approx().mm();
-    let [lo, hi] = out.over;
-    let ts: Vec<f64> = (0..=FINE)
-        .map(|i| lo + (hi - lo) * (i as f64) / (FINE as f64))
-        .collect();
+    let ts = crate::trace::stations(end.run, out.over, FINE);
     let mut pieces = match crate::trace::pieces(body, end.run, out.over, &ts, tol, budget, cx.stop)
     {
         Ok(Some(p)) => p,
@@ -230,7 +243,7 @@ fn parting(
             p.met.reverse();
         }
     }
-    let mut most = Parting::Clear;
+    let mut most = clear;
     for ((_, at), (left, next)) in (seams.iter()).zip(pieces.iter().zip(pieces.iter().skip(1))) {
         if !cut(at) {
             continue;
@@ -323,20 +336,23 @@ fn past(
     for _ in 0..FARTHER {
         cx.stop.check()?;
         let [lo, hi] = over;
-        let ts: Vec<f64> = (0..=START)
-            .map(|i| lo + (hi - lo) * (i as f64) / (START as f64))
-            .collect();
+        let ts = crate::trace::stations(end.run, over, START);
         let (at, seams) =
             match crate::trace::chords_and_seams(body, end.run, &ts, tol, budget, cx.stop) {
                 Ok(x) => x,
                 Err(e) => return told(e),
             };
-        let (last, before) = if end.top {
-            (at.last(), at.len().checked_sub(2).and_then(|i| at.get(i)))
+        // the last section, and the one a whole step before it
+        let even = (hi - lo) / START as f64;
+        let edge = if end.top { hi } else { lo };
+        let last = if end.top { at.last() } else { at.first() };
+        let stepped = |t: &f64| (edge - t).abs() >= 0.99 * even;
+        let before = if end.top {
+            ts.iter().rposition(stepped)
         } else {
-            (at.first(), at.get(1))
+            ts.iter().position(stepped)
         };
-        let (Some(last), Some(before)) = (last, before) else {
+        let (Some(last), Some(before)) = (last, before.and_then(|i| at.get(i))) else {
             return Ok(None);
         };
         let by = most(last);
@@ -348,14 +364,14 @@ fn past(
         }
         let left = by + beyond;
         if by < 0.0 {
-            let to = if end.top { hi } else { lo };
+            let to = edge;
             let out = Past { to, over, seams };
             if left <= 0.0 {
                 return Ok(Some(out));
             }
             held = Some((by, out));
         }
-        let rate = (most(before) - most(last)) / ((hi - lo) / START as f64);
+        let rate = (most(before) - most(last)) / even;
         let on = if rate > 0.0 {
             (1.2 * left / rate).clamp(0.05 * step, 2.0 * step)
         } else {
@@ -487,11 +503,16 @@ pub(crate) struct Parted {
     face: FaceId,
     /// Whether the change is within the body, a few zones from the end face ([`Parting::Hair`]).
     hair: bool,
+    /// Whether the foot is back on its face before the end face, which cuts no change
+    /// ([`Parting::Back`]).
+    back: bool,
 }
 
 /// The last end face that cuts the section a chain of `plan` changes support at; `None` where none
 /// does. Where the two supports are not told apart there ([`Parting::Close`]) the blend on one of
-/// them is right as well: that end is named only where `close` asks for it.
+/// them is right as well, and where the foot is back on its face before the end face
+/// ([`Parting::Back`]) the general route is asked first: such an end is named only where
+/// `refused` says that it refused the blend.
 ///
 /// # Errors
 ///
@@ -500,7 +521,7 @@ pub(crate) fn parted_end(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    close: bool,
+    refused: bool,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Parted>, InsertError> {
@@ -517,7 +538,7 @@ pub(crate) fn parted_end(
                 continue;
             };
             let cuts = parting(body, end, &out, budget, cx)?;
-            if cuts > Parting::Close || close && cuts == Parting::Close {
+            if cuts > Parting::Close || refused && cuts > Parting::Clear {
                 let asked =
                     |e: &EdgeId| (asks.get(planned.ask())).is_some_and(|a| a.edges.contains(e));
                 let lead = end.run.lead();
@@ -530,11 +551,38 @@ pub(crate) fn parted_end(
                         .unwrap_or(lead),
                     face: end.face,
                     hair: cuts == Parting::Hair,
+                    back: cuts == Parting::Back,
                 });
             }
         }
     }
     Ok(parted)
+}
+
+/// The edge of a chain of `asks` whose foot leaves its face and is back on it before its end face
+/// ([`Parting::Back`]), read on their own plan; `None` where there is none, or no plan.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn back_at_end(
+    body: &Brep,
+    asks: &[BlendAsk],
+    reads: crate::Reads<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<EdgeId>, InsertError> {
+    let tolerance = cx.doc.resolution().approx();
+    let plan = crate::plan::plan_as(body, asks, tolerance, budget, cx.stop, reads, cx.promotes());
+    let plan = match plan {
+        Ok(p) => p,
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+            return Err(InsertError::Plan(e));
+        }
+        Err(_) => return Ok(None),
+    };
+    let parted = parted_end(body, &plan, asks, true, budget, cx)?;
+    Ok(parted.filter(|p| p.back).map(|p| p.edge))
 }
 
 /// `body` with `plan`'s one chain, which has the end `parted`, built as the sheet of its pieces.
@@ -557,6 +605,7 @@ pub(crate) fn cut_seam(
         edge,
         face,
         hair,
+        ..
     } = parted;
     let refused = InsertError::Unrolled {
         overflow: Box::new(crate::Overflow::Off { chain, edge, face }),

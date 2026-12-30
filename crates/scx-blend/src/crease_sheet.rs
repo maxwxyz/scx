@@ -121,7 +121,7 @@ const START: usize = 16;
 
 mod ring;
 
-pub(crate) use cut_seam::{cut_seam, cut_seam_refused, parted_end};
+pub(crate) use cut_seam::{back_at_end, cut_seam, cut_seam_refused, parted_end};
 pub(crate) use ring::{net_ring, ring_trim};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -2593,9 +2593,13 @@ pub(crate) fn sheet_of(
         lo = below.unwrap_or(lo);
         hi = above.unwrap_or(hi);
         #[allow(clippy::cast_precision_loss)]
-        let ts: Vec<f64> = (0..=START)
-            .map(|i| lo + (hi - lo) * (i as f64) / (START as f64))
-            .collect();
+        let ts: Vec<f64> = if past == [None; 2] {
+            (0..=START)
+                .map(|i| lo + (hi - lo) * (i as f64) / (START as f64))
+                .collect()
+        } else {
+            crate::trace::stations(run, [lo, hi], START)
+        };
         let mut pieces = match crate::trace::pieces(body, run, [lo, hi], &ts, tol, budget, cx.stop)
         {
             Ok(Some(p)) => p,

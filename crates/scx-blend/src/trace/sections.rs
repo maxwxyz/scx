@@ -32,6 +32,7 @@ use scx_brep::{Brep, EdgeId, FaceId, UvSide};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -207,6 +208,36 @@ pub(crate) fn reach(body: &Brep, run: &Run) -> Result<[f64; 2], TraceError> {
         }
     }
     Ok(out)
+}
+
+/// How many times the step past a rail's exit is halved ([`stations`]).
+const HALVED: i32 = 12;
+
+/// `steps` even steps over `[lo, hi]`, a stretch of `run`, and stations closing in on each place
+/// where a rail leaves its face there.
+///
+/// A foot that leaves a face over a smooth edge may come back over it within a step: the march
+/// ([`marched`]) sees a change of support at its stations alone, and would pass over both. The
+/// first of these past the exit that has its foot off the face tells the one, and the next that is
+/// back on it the other.
+pub(crate) fn stations(run: &Run, [lo, hi]: [f64; 2], steps: usize) -> Vec<f64> {
+    let step = (hi - lo) / steps as f64;
+    let mut out: Vec<f64> = (0..=steps).map(|i| lo + step * i as f64).collect();
+    for ends in run.ends() {
+        for (end, on) in ends.into_iter().zip([-step, step]) {
+            let TraceEnd::Boundary {
+                bracket: [_, outside],
+            } = end
+            else {
+                continue;
+            };
+            let near = (0..=HALVED).map(|k| outside + on * fmath::powi(0.5, k));
+            out.extend(near.filter(|t| lo < *t && *t < hi));
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
 }
 
 /// Whether at `end` of `run` a rail leaves a face that is not its edge's own: the smooth
@@ -526,7 +557,9 @@ impl Rolling<'_> {
             return Ok(last);
         }
         let mut out = last;
-        let supports = self.blend.supports();
+        // the run's own: a blend swapped back onto these faces has a place for each rail, not
+        // the rail (#3416)
+        let supports = self.run.blend().supports();
         for ((s, over), at) in supports.iter().zip(self.run.rails()).zip(&mut out) {
             if over[0] <= t && t <= over[1] {
                 *at = s.rail().point(t);
