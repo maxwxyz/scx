@@ -90,6 +90,8 @@
 //! off an edge that ends there, which no curve could reach. Such a corner is split as one with no
 //! place is ([`Work::came_apart`]). How high its two corners stand over a face tells nothing there, so
 //! a plane face is asked for its tangent edges as a curved one is: the end may lean either way.
+//! Only an edge along which the new faces still touch says so: two that were tangent and now cross
+//! by a hair leave their old edge as far, and that is no such corner.
 //!
 //! A given edge whose curve misses its vertex's new place (row `PF2667`, a chord a Boolean's
 //! lens collapse left within its stated accuracy of one face but not on it, moved by the
@@ -510,9 +512,9 @@ impl Work<'_, '_> {
         Ok(Some(split))
     }
 
-    /// The split of the corner `v` of four faces placed at `p`, where `p` misses the new section of
-    /// one of its edges (module docs, "On every face and off an edge"); `None` where it lies on each,
-    /// or the split is none.
+    /// The split of the corner `v` of four faces placed at `p`, where `p` misses one of its edges along
+    /// which the new faces touch (module docs, "On every face and off an edge"); `None` where it lies
+    /// on each, or the split is none.
     pub(super) fn came_apart(
         &mut self,
         v: VertexId,
@@ -525,15 +527,16 @@ impl Work<'_, '_> {
         if edges.len() != 4 {
             return Ok(None);
         }
-        let sections: Vec<CornerEdge> = (edges.into_iter())
+        let smooth: Vec<CornerEdge> = (edges.into_iter())
             .filter(|e| {
                 let picks = curves.get(e).and_then(NewCurve::picks);
-                picks.is_some_and(|ps| !ps.certified().is_empty())
+                let touch = |pc: &IntersectionCurve| pc.contact == Contact::Tangent;
+                picks.is_some_and(|ps| ps.certified().iter().any(touch))
             })
             .map(CornerEdge::Section)
             .collect();
         let at = (p, self.tol);
-        let edges = (sections.as_slice(), curves);
+        let edges = (smooth.as_slice(), curves);
         if shared_corner::on_edges(edges, at, &mut self.feet, self.budget, self.stop)? {
             return Ok(None);
         }
