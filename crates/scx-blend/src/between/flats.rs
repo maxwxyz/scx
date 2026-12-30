@@ -36,7 +36,7 @@ use scx_bodyq::{PointClass, classify_point_under, face_range_along, faces_contac
 use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{Cx, Warning};
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, Origin, Origins};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -342,8 +342,6 @@ pub(super) fn fill(
         Err(None) => return Err(flats.too_small(size, budget, cx)?),
         Err(Some(e)) => return Err(e),
     };
-    let ends_it =
-        |e: &BetweenError| matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted);
     // the walls run on to their line; where they cannot, the filling is made on its own
     let refusal = match flats.run_on(size, &pieces, budget, cx) {
         Err(e) if !ends_it(&e) => e,
@@ -356,6 +354,11 @@ pub(super) fn fill(
         }),
         done => done,
     }
+}
+
+/// Whether `e` is the stop or the end of the budget: it says nothing of the walls.
+const fn ends_it(e: &BetweenError) -> bool {
+    matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted)
 }
 
 impl<'a> Flats<'a> {
@@ -841,13 +844,41 @@ impl<'a> Flats<'a> {
     }
 
     /// The refusal of a ball of radius `r` that reaches a face between the walls, with the least
-    /// radius that reaches none, up to the largest the walls take.
+    /// radius that reaches none, up to the largest the walls take. The search only words the
+    /// refusal: where the budget runs out in it, no radius is named.
     fn too_small(
         &self,
         r: f64,
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<BetweenError, BetweenError> {
+        let [a, b] = self.sides;
+        let first = a.first().copied().ok_or(BetweenError::NoFaces)?;
+        let aim = Aim::Width(self.zone());
+        let before = budget.used();
+        let near = faces_contact(self.body, a, self.body, b, aim, budget, cx.stop);
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
+        let near = near.map_err(|e| BetweenError::clearance(e, first))?;
+        let fits = match self.least_clear(r, budget, cx) {
+            Err(e) if e.kind() == ErrorKind::Exhausted => None,
+            found => found?.map(Length::from_mm),
+        };
+        Ok(BetweenError::TooSmall {
+            ask: self.ask,
+            gap: Length::from_mm(near.gap.upper()),
+            fits,
+        })
+    }
+
+    /// The least radius over `r` whose ball reaches no face between the walls, `None` where the
+    /// largest the walls take does.
+    fn least_clear(
+        &self,
+        r: f64,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<f64>, BetweenError> {
         let far = |rims: &BTreeMap<FaceId, Vec<Rim>>| {
             let all = rims.values().flatten().map(|r| r.over[1]);
             all.fold(f64::NEG_INFINITY, f64::max)
@@ -857,38 +888,25 @@ impl<'a> Flats<'a> {
         let most = (far(a).min(far(b)) - tol) / self.wedge.reach;
         let mut fits = |r: f64| match self.pieces(r, budget, cx) {
             Ok(_) => Ok(true),
-            Err(Some(e)) if matches!(e.kind(), ErrorKind::Cancelled) => Err(e),
+            Err(Some(e)) if ends_it(&e) => Err(e),
             Err(_) => Ok(false),
         };
-        let mut found = None;
-        if most > r && fits(most)? {
-            let (mut lo, mut hi) = (r, most);
-            for _ in 0..HALVINGS {
-                let mid = 0.5 * (lo + hi);
-                if hi - lo <= tol {
-                    break;
-                }
-                if fits(mid)? {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                }
-            }
-            found = Some(Length::from_mm(hi));
+        if most <= r || !fits(most)? {
+            return Ok(None);
         }
-        let [a, b] = self.sides;
-        let first = a.first().copied().ok_or(BetweenError::NoFaces)?;
-        let aim = Aim::Width(self.zone());
-        let before = budget.used();
-        let near = faces_contact(self.body, a, self.body, b, aim, budget, cx.stop);
-        cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
-        let near = near.map_err(|e| BetweenError::clearance(e, first))?;
-        Ok(BetweenError::TooSmall {
-            ask: self.ask,
-            gap: Length::from_mm(near.gap.upper()),
-            fits: found,
-        })
+        let (mut lo, mut hi) = (r, most);
+        for _ in 0..HALVINGS {
+            let mid = 0.5 * (lo + hi);
+            if hi - lo <= tol {
+                break;
+            }
+            if fits(mid)? {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Ok(Some(hi))
     }
 
     /// The round on the edge the two walls meet in once the faces between them are deleted.
@@ -1086,10 +1104,14 @@ impl<'a> Flats<'a> {
             )?;
             let whole = &sides.done.body;
             let proofs = cx.settings.proofs;
-            let Ok(PointClass::In(lump)) =
-                classify_point_under(whole, inside, proofs, budget, cx.stop)
-            else {
-                return Err(refused(at));
+            let lump = match classify_point_under(whole, inside, proofs, budget, cx.stop) {
+                Ok(PointClass::In(lump)) => lump,
+                Err(e) if e.kind() == ErrorKind::Cancelled => return Err(BetweenError::Stopped),
+                Err(e) if e.kind() == ErrorKind::Exhausted => {
+                    let limit = budget.limit();
+                    return Err(BetweenError::Exhausted(Exhausted { limit }));
+                }
+                _ => return Err(refused(at)),
             };
             let part = whole.part(&[lump], cx.doc);
             body = part.map_err(|_| refused(at))?.0;
