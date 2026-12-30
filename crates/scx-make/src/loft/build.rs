@@ -570,14 +570,14 @@ fn uncapped_within(
     }
     let zone = cx.doc.resolution().zone().mm();
     let cuts = plan.cuts(&plan.plain.surface)?;
-    let us = &cuts.us;
-    let found = crossing_alone(&plan.asked(us), true, zone, budget, cx.stop)?;
+    let us = plan.rails()?;
+    let found = crossing_alone(&plan.asked(&us), true, zone, budget, cx.stop)?;
     plan.neck(found, cx);
     let skin = &plan.plain.surface;
     if cx.promotes()
         && how == &Loft::default()
         && plan.necks.is_empty()
-        && us.len() == 2
+        && cuts.us.len() == 2
         && let Some(made) = frustum(&plan, sections, zone, cx)
     {
         let (side, moved) = made?;
@@ -593,7 +593,7 @@ fn uncapped_within(
         };
         return Ok(recorded(&plan, side.body, written, cx));
     }
-    made(&plan, cx).map_err(|e| named(e, skin, us, zone))
+    made(&plan, cx).map_err(|e| named(e, skin, &us, zone))
 }
 
 /// [`loft`] under the caller's `budget`, or [`loft_piecewise`] where `piecewise`.
@@ -811,12 +811,19 @@ impl Plan {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Necks, LoftError> {
-        let us = self.cuts(&self.plain.surface)?.us;
+        let us = self.rails()?;
         let level = self.placed.first().map(|on| on.n);
         let last = self.placed.last().filter(|_| self.apex.is_none());
         let caps = [level, last.map(|on| on.n)];
         let walls = self.asked(&us);
         super::crossing::crossing(&walls, &self.curves, caps, level, zone, budget, stop)
+    }
+
+    /// Where its skin's walls end, those along whole curves: where a side was drawn in parts the
+    /// skin has no rail for walls to cross along.
+    fn rails(&self) -> Result<Vec<f64>, LoftError> {
+        let (creases, _) = creases(&self.plain.surface, (0.0, self.walls() as f64));
+        Ok(self.parts(&creases, None)?.0)
     }
 
     /// Takes what [`crossing`](Self::crossing) read of the necks: the places to end a lobe at, and
@@ -1271,6 +1278,11 @@ impl Cuts {
         us.extend(self.us.last());
         (self.us, self.of) = (us, of);
         Ok(at)
+    }
+
+    /// The wall that face `i` is part of.
+    pub(super) fn wall(&self, i: usize) -> usize {
+        self.of.get(i).map_or(i, |p| p.wall)
     }
 
     /// `sources` ([`LoftFaces::sources`], one entry per wall for each section) with one entry
@@ -1781,6 +1793,17 @@ impl Plan {
     /// drawn in parts ([`Joints`]).
     pub(super) fn cuts(&self, skin: &NurbsSurface<3>) -> Result<Cuts, LoftError> {
         let (creases, owed) = creases(skin, (0.0, self.walls() as f64));
+        let (us, of) = self.parts(&creases, self.joints.as_ref())?;
+        Ok(Cuts { us, of, owed })
+    }
+
+    /// The walls cut at the `creases` in them and at the `joints`, as [`Cuts::us`] and
+    /// [`Cuts::of`].
+    fn parts(
+        &self,
+        creases: &[f64],
+        joints: Option<&Joints>,
+    ) -> Result<(Vec<f64>, Vec<Part>), LoftError> {
         let mut us = vec![0.0];
         let mut of = Vec::new();
         for wall in 0..self.walls() {
@@ -1790,7 +1813,7 @@ impl Plan {
                 if !(from < t && t <= hi) {
                     continue;
                 }
-                let Some(joints) = &self.joints else {
+                let Some(joints) = joints else {
                     us.push(t);
                     of.push(Part {
                         wall,
@@ -1814,7 +1837,13 @@ impl Plan {
                 }
             }
         }
-        Ok(Cuts { us, of, owed })
+        Ok((us, of))
+    }
+
+    /// Where the walls of a loft that creases in none of them are cut into faces.
+    pub(super) fn drawn_walls(&self) -> Result<Cuts, LoftError> {
+        let (us, of) = self.parts(&[], self.joints.as_ref())?;
+        Ok(Cuts { us, of, owed: None })
     }
 }
 

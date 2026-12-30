@@ -45,6 +45,7 @@ mod runs;
 mod scale;
 mod section;
 mod sheet;
+mod sides;
 mod slab;
 mod slices;
 mod space;

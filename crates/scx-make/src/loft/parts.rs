@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 
-//! Sections drawn in parts (issue 1497): a loft goes through the curves of its sections, and an arc
-//! drawn as two, or a circle as four, is the one curve all the same.
+//! Sections drawn in parts (issue 1497): a loft goes through the curves of its sections, and a line
+//! or an arc drawn as two, or a circle as four, is the one curve all the same.
 //!
 //! [`Kept::read_by`] puts the parts together before the sections are matched, so that the skin is
 //! the one of the curves drawn whole. The parts keep the faces they had: [`Joints`] cuts the skin
@@ -16,13 +16,14 @@ use core::f64::consts::TAU;
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::fmath;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
 use scx_planar::Segment;
 
 use super::connect::SectionPoint;
 use super::error::{LoftDefect, LoftError};
+use super::guide::CORNER;
 use super::points::side;
 use super::section::{
     END_SLACK, Kept, MIN_SWEEP, Piece, Placed, Section, SectionRule, nearest, pieces_in, stations,
@@ -30,7 +31,7 @@ use super::section::{
 
 /// Arcs of one circle that turn this near once round it (radians) close it: far more than the
 /// roundings of their angles, far less than any arc.
-const FULL_TURN: f64 = 1e-9;
+pub(super) const FULL_TURN: f64 = 1e-9;
 
 /// A section as a loft reads it by [`SectionRule::Curves`], each run of its segments along one
 /// curve a single segment ([`Kept::on_whole_curves`]).
@@ -96,9 +97,10 @@ impl Whole<'_> {
     }
 }
 
-/// The curve an arc runs along, for its neighbour to be told on it or not.
+/// The curve a segment runs along, for its neighbour to be told on it or not.
 #[derive(Clone, Copy)]
 enum Carrier {
+    Line(Straight),
     Circle {
         centre: Point2,
         radius: f64,
@@ -110,11 +112,53 @@ enum Carrier {
     },
 }
 
+/// Lines end to end that are one: from where, along the first of them, and the slopes against it
+/// that a line from there to the end of the last may have.
+#[derive(Clone, Copy)]
+struct Straight {
+    from: Point2,
+    way: UnitVec2,
+    slopes: [f64; 2],
+}
+
+impl Straight {
+    /// These lines and then the one from `start` to `end`, if they are one line: every vertex
+    /// between them within `res` of it, and none a corner ([`CORNER`]). A side of a polygon of
+    /// many turns by more, though its vertices may be as near the line past them.
+    fn and(&self, start: Point2, end: Point2, res: f64) -> Option<Self> {
+        let slope = |of: Vec2| {
+            let along = self.way.dot(of);
+            (along > 0.0).then(|| (along, self.way.cross(of) / along))
+        };
+        let (along, vertex) = slope(start - self.from)?;
+        let (_, own) = slope(end - start)?;
+        let [lo, hi] = self.slopes;
+        let (near, turned) = (res / along, CORNER);
+        let slopes = [
+            lo.max(vertex - near).max(own - turned),
+            hi.min(vertex + near).min(own + turned),
+        ];
+        let (_, whole) = slope(end - self.from)?;
+        let [lo, hi] = slopes;
+        (lo <= whole && whole <= hi).then_some(Self { slopes, ..*self })
+    }
+}
+
 impl Carrier {
-    /// The curve of the arc `s` and how far round it goes, signed; `None` for any other segment
-    /// and for an arc of no turn, for the match to read.
+    /// The curve of the line or arc `s` and how far along it goes: a line's length, an arc's turn
+    /// round it, signed. `None` for any other segment and for one that goes nowhere, for the match
+    /// to read.
     fn of(s: &Segment) -> Option<(Self, f64)> {
         let (on, turn) = match *s {
+            Segment::Line { start, end } => {
+                let along = end - start;
+                let straight = Straight {
+                    from: start,
+                    way: along.normalized()?,
+                    slopes: [-CORNER, CORNER],
+                };
+                return Some((Self::Line(straight), along.length()));
+            }
             Segment::Arc {
                 centre,
                 start,
@@ -148,7 +192,8 @@ impl Carrier {
         (s.start() != s.end() && turn.abs() > MIN_SWEEP).then_some((on, turn))
     }
 
-    /// Whether no point of one is farther than `res` from the other's at its angle.
+    /// Whether no point of one is farther than `res` from the other's at its angle; never for
+    /// lines, which end.
     fn same(&self, other: &Self, res: f64) -> bool {
         match (*self, *other) {
             (
@@ -180,30 +225,36 @@ impl Carrier {
     }
 }
 
-/// A run of a section's segments along one curve: them, how far round each goes, and that curve.
+/// A run of a section's segments along one curve: them, how far along it each goes, and that curve.
 struct Run {
     of: Vec<(usize, f64)>,
     on: Option<Carrier>,
 }
 
 impl Run {
-    /// How far round it goes, signed.
+    /// How far along its curve it goes ([`Carrier::of`]).
     fn turn(&self) -> f64 {
         self.of.iter().map(|&(_, turn)| turn).sum()
     }
 
-    /// Whether it goes on along the segments of `next`, one of its ends `res` from the other's
-    /// start at most.
-    fn goes_on(&self, next: &Self, segments: &[Segment], res: f64) -> bool {
+    /// The curve it and `next` after it run along, where they are one run: the segments of `next`
+    /// go on along its curve, one of their ends `res` from the other's start at most.
+    fn goes_on(&self, next: &Self, segments: &[Segment], res: f64) -> Option<Carrier> {
         let at = |of: Option<&(usize, f64)>| segments.get(of?.0);
-        let (Some(a), Some(b)) = (at(self.of.last()), at(next.of.first())) else {
-            return false;
-        };
+        let (a, b) = (at(self.of.last())?, at(next.of.first())?);
+        if a.end().distance(b.start()) > res {
+            return None;
+        }
+        let (on, other) = (self.on?, next.on?);
+        if let (Carrier::Line(on), Carrier::Line(_)) = (on, other) {
+            let mut lines = next.of.iter().map(|&(i, _)| segments.get(i));
+            let all = lines.try_fold(on, |on, s| on.and(s?.start(), s?.end(), res));
+            return all.map(Carrier::Line);
+        }
         let (so_far, turn) = (self.turn(), next.turn());
-        a.end().distance(b.start()) <= res
-            && matches!((&self.on, &next.on), (Some(a), Some(b)) if a.same(b, res))
-            && so_far * turn > 0.0
-            && (so_far + turn).abs() < TAU - FULL_TURN
+        let one =
+            on.same(&other, res) && so_far * turn > 0.0 && (so_far + turn).abs() < TAU - FULL_TURN;
+        one.then_some(on)
     }
 
     /// Its one segment, of the kept section's `segments`.
@@ -211,6 +262,7 @@ impl Run {
         let at = |of: Option<&(usize, f64)>| segments.get(of?.0);
         let (first, last) = (at(self.of.first())?, at(self.of.last())?);
         Some(match *first {
+            Segment::Line { start, .. } => Segment::line(start, last.end()),
             Segment::Arc {
                 centre,
                 start,
@@ -233,11 +285,12 @@ impl Run {
 }
 
 impl Kept<'_> {
-    /// The section with each run of arcs along one circle, or along one ellipse, one arc, and all
-    /// round a circle that circle, started where the section was. The vertices between are where
-    /// it was drawn in parts and nothing of the curve, so the loft is the one through the arc
-    /// drawn whole (issue 1497). They lie within `res` of the first arc's curve, as every
-    /// arc's do; an arc is taken along where its curve is within that of the first one's all round.
+    /// The section with each run of lines along one line, of arcs along one circle, or along one
+    /// ellipse, one segment, and all round a circle that circle, started where the section was. The
+    /// vertices between are where it was drawn in parts and nothing of the curve, so the loft is
+    /// the one through the side drawn whole (issue 1497). They lie within `res` of the first arc's
+    /// curve, as every arc's do; an arc is taken along where its curve is within that of the first
+    /// one's all round. A line is where no vertex is a corner ([`Straight::and`]).
     ///
     /// A run through the section's start is its first segment. All round an ellipse there is no
     /// one segment to take: its arcs stay as they are drawn.
@@ -255,9 +308,13 @@ impl Kept<'_> {
                 of: vec![(i, on.map_or(1.0, |o| o.1))],
                 on: on.map(|o| o.0),
             };
-            match runs.last_mut() {
-                Some(run) if run.goes_on(&one, segments, res) => run.of.append(&mut one.of),
-                _ => runs.push(one),
+            let last = runs.last_mut();
+            match last.and_then(|run| Some((run.goes_on(&one, segments, res)?, run))) {
+                Some((on, run)) => {
+                    run.on = Some(on);
+                    run.of.append(&mut one.of);
+                }
+                None => runs.push(one),
             }
         }
         match all_round(&runs, segments, res) {
@@ -270,7 +327,7 @@ impl Kept<'_> {
         }
         // Round the loop, the last run may go on along the first.
         let ends = matches!(runs.as_slice(),
-            [first, .., last] if last.goes_on(first, segments, res));
+            [first, .., last] if last.goes_on(first, segments, res).is_some());
         if ends
             && let Some(mut last) = runs.pop()
             && let Some(first) = runs.first_mut()

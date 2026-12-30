@@ -106,7 +106,9 @@ const END_SHARE: f64 = 1e-12;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SectionRule {
     /// The curves they are, however they are drawn: neither where a circle starts counts, nor a
-    /// vertex between two arcs of one circle or of one ellipse. Such a vertex still ends a face.
+    /// vertex between two parts of one line, one circle or one ellipse. Such a vertex still ends a
+    /// face. What should run to a point inside a side is held there by a connector
+    /// ([`loft_connectors`](super::loft_connectors)).
     #[default]
     Curves,
     /// How they are drawn too: this kernel's lofts before 2026-12-30, and the pin's, kept so that a
