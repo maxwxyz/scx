@@ -568,7 +568,7 @@ fn made_on(
     let mut at: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
     for f in comes.keys().filter_map(|f| out.face(*f)) {
         pay(count(f.uses().count()), budget, cx)?;
-        for e in f.uses().map(|u| u.edge()) {
+        for e in f.uses().map(scx_brep::Use::edge) {
             on.entry(e.id()).or_default().insert(f.id());
             for v in e.ends() {
                 at.entry(v).or_default().insert(f.id());
@@ -756,7 +756,7 @@ mod tests {
         let before = changes.faces.clone();
         let mut budget = Budget::new(1 << 20);
         let now = BTreeSet::from([one]);
-        let was: BTreeSet<FaceId> = body.faces().map(|f| f.id()).collect();
+        let was: BTreeSet<FaceId> = body.faces().map(Face::id).collect();
         let from = faces_under((&out, &now), (&body, &was), &mut budget, &cx).unwrap();
         assert_eq!(from, From::from([(one, both)]));
         assert!(!come_from(&mut changes.faces, &from, &mut budget, &cx).unwrap());
@@ -851,7 +851,7 @@ mod tests {
         assert_eq!(body.faces().count(), 10);
         assert!(k.faces.merged.is_empty() && k.faces.split.is_empty());
         let now: BTreeSet<FaceId> = body.faces().flat_map(|f| k.faces.kept(f.id())).collect();
-        let all: BTreeSet<FaceId> = done.body.faces().map(|f| f.id()).collect();
+        let all: BTreeSet<FaceId> = done.body.faces().map(Face::id).collect();
         assert_eq!(now, all);
         assert!(body.faces().all(|f| k.faces.kept(f.id()).len() == 1));
         assert!(body.edges().all(|e| k.edges.kept(e.id()).len() == 1));
