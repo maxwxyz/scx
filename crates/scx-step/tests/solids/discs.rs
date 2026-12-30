@@ -2059,10 +2059,10 @@ fn a_quadratic_moved_to_its_end() {
     }
 }
 
-/// Curves of degree two and three that are no single parabola, and a ring along one, are refused by
-/// name.
+/// Splines of a higher degree, and those with weights that matter, are refused by name; one that stops
+/// and goes back is told as a corner.
 #[test]
-fn quadratics_no_disc_is_swept_along() {
+fn splines_no_disc_is_swept_along() {
     let spline = |degree: u32, points: &[[f64; 3]], knots: &str| {
         let mut d = Drawing::new(PLAIN);
         let points = d.list(points);
@@ -2073,34 +2073,31 @@ fn quadratics_no_disc_is_swept_along() {
         (d, path)
     };
     let [a, b, c] = [[0.0; 3], [5.0, 0.0, 0.0], [10.0, 5.0, 0.0]];
-    let halves = [a, [2.5, 0.0, 0.0], [5.0, 1.25, 0.0], [7.5, 2.5, 0.0], c];
-    let whole = "(3,3),(0.,1.)";
-    for (what, (d, path), inner) in [
-        (
-            "in two spans",
-            spline(2, &halves, "(3,2,3),(0.,0.5,1.)"),
-            None,
-        ),
-        (
-            "a cubic in two spans",
-            spline(
-                3,
-                &[a, b, c, [0.0, 9.0, 0.0], [0.0, 12.0, 0.0]],
-                "(4,1,4),(0.,0.5,1.)",
-            ),
-            None,
-        ),
+    let mut rational = Drawing::new(PLAIN);
+    let points = rational.list(&[a, b, c]);
+    let weighted = rational.add(&format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({points}),.UNSPECIFIED.,.F.,.F.)\
+         B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.)CURVE()\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,0.5,2.))\
+         REPRESENTATION_ITEM(''))"
+    ));
+    let quartic = [a, b, c, [10.0, 12.0, 0.0], [4.0, 15.0, 0.0]];
+    for (what, (d, path)) in [
+        ("of degree four", spline(4, &quartic, "(5,5),(0.,1.)")),
+        ("with uneven weights", (rational, weighted)),
     ] {
-        let disc = d.disc(40, path, (1.0, inner), [0.0, 1.0]);
-        let why = why_not(&part(Unit::Mm, "#40", &disc));
-        let BuildError::Directrix { cause, .. } = &why else {
-            panic!("{what}: {why:?}")
-        };
-        assert_eq!(*cause, DirectrixFault::Kind, "{what}");
-        assert_eq!(why.kind(), ErrorKind::Unsupported, "{what}");
+        for inner in [None, Some(0.5)] {
+            let disc = d.disc(40, path, (1.0, inner), [0.0, 1.0]);
+            let why = why_not(&part(Unit::Mm, "#40", &disc));
+            let BuildError::Directrix { cause, .. } = &why else {
+                panic!("{what}: {why:?}")
+            };
+            assert_eq!(*cause, DirectrixFault::Kind, "{what}");
+            assert_eq!(why.kind(), ErrorKind::Unsupported, "{what}");
+        }
     }
     // It stops halfway and goes back the way it came.
-    let (d, path) = spline(2, &[a, b, a], whole);
+    let (d, path) = spline(2, &[a, b, a], "(3,3),(0.,1.)");
     let disc = d.disc(40, path, (1.0, None), [0.0, 1.0]);
     let why = why_not(&part(Unit::Mm, "#40", &disc));
     let BuildError::Directrix { cause, .. } = &why else {
