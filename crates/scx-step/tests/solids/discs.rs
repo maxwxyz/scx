@@ -16,6 +16,8 @@ use super::*;
 
 #[path = "discs/cubic.rs"]
 mod cubic;
+#[path = "discs/free.rs"]
+mod free;
 
 /// The curves a disc is swept along, drawn in the frame of a [`Place`], from #400 on.
 struct Drawing {
@@ -875,7 +877,13 @@ fn curves_no_disc_is_swept_along() {
         ("a corner", corner, 2.0, [0.0, 2.0], square),
         ("back", back, 2.0, [0.0, 2.0], DirectrixFault::Corner(PI)),
         ("a closed corner", drop, 2.0, [0.0, 2.0 + 1.5 * PI], square),
-        ("an ellipse", ellipse, 2.0, [0.0, 1.0], DirectrixFault::Kind),
+        (
+            "an ellipse to its bend",
+            ellipse,
+            2.5,
+            [0.0, 1.0],
+            DirectrixFault::Tight(2.5),
+        ),
         ("a spline", spline, 2.0, [0.0, 1.0], DirectrixFault::Kind),
         (
             "half of a short parameter",
@@ -2082,13 +2090,6 @@ fn quadratics_no_disc_is_swept_along() {
             ),
             None,
         ),
-        (
-            "straight",
-            spline(2, &[a, b, [10.0, 0.0, 0.0]], whole),
-            None,
-        ),
-        ("back", spline(2, &[a, b, a], whole), None),
-        ("a ring", spline(2, &[a, b, c], whole), Some(0.5)),
     ] {
         let disc = d.disc(40, path, (1.0, inner), [0.0, 1.0]);
         let why = why_not(&part(Unit::Mm, "#40", &disc));
@@ -2098,6 +2099,14 @@ fn quadratics_no_disc_is_swept_along() {
         assert_eq!(*cause, DirectrixFault::Kind, "{what}");
         assert_eq!(why.kind(), ErrorKind::Unsupported, "{what}");
     }
+    // It stops halfway and goes back the way it came.
+    let (d, path) = spline(2, &[a, b, a], whole);
+    let disc = d.disc(40, path, (1.0, None), [0.0, 1.0]);
+    let why = why_not(&part(Unit::Mm, "#40", &disc));
+    let BuildError::Directrix { cause, .. } = &why else {
+        panic!("{why:?}")
+    };
+    assert_eq!(*cause, DirectrixFault::Corner(PI));
 }
 
 /// Of budgets each twice the one before, all up to the first that is enough are told as spent, on a wall
@@ -2194,16 +2203,11 @@ fn a_parabola_as_such() {
     ] {
         check_parabola_file(&file(place, one, trim, span), place, 1.0, on, reverse);
     }
-    for (radii, want) in [
-        ((10.0, None), DirectrixFault::Tight(10.0)),
-        ((1.0, Some(0.5)), DirectrixFault::Kind),
-    ] {
-        let why = why_not(&file(PLAIN, radii, None, [0.0, 1.0]));
-        let BuildError::Directrix { cause, .. } = &why else {
-            panic!("{why:?}")
-        };
-        assert_eq!(cause.name(), want.name(), "{radii:?}");
-    }
+    let why = why_not(&file(PLAIN, (10.0, None), None, [0.0, 1.0]));
+    let BuildError::Directrix { cause, .. } = &why else {
+        panic!("{why:?}")
+    };
+    assert_eq!(cause.name(), DirectrixFault::Tight(10.0).name());
 }
 
 /// The disc of radius 1 along a trim, from 1/64 to 49/64, of the whole of the curve that `basis` draws
