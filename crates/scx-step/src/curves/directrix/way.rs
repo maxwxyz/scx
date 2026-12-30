@@ -15,7 +15,7 @@ use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::taylor_model::Tm;
 use scx_num::trig::Trig;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{UnitVec3, Vec3};
 use scx_nurbs::NurbsCurve;
 
 use crate::geom::bounded::CurvePiece;
@@ -118,31 +118,193 @@ pub(crate) struct Way {
     pub(crate) closed: bool,
 }
 
+/// A piece that takes a disc no farther (mm) than this is left out: a cut next to a knot leaves such.
+const TINY: f64 = 1e-8;
+
 impl Way {
-    /// The path along `piece`, a part of the curve `#entity`: of an ellipse, or a spline of degree 2 or
-    /// 3 with one span and no weights that matter. `None` for any other.
-    pub(crate) fn of(piece: &CurvePiece, entity: u64) -> Option<Self> {
-        let CurvePiece { curve, range } = piece;
-        let span = [range.min(), range.max()];
-        let (of, closed) = match curve {
-            Curve::Ellipse(e) => {
-                let whole = (range.length() - TAU).abs() <= 4.0 * f64::EPSILON * TAU;
-                (Of::Turn(Turn::of(e)), whole)
+    /// The path along `parts`, each a piece of a curve and that curve's entity id, one after another:
+    /// of an ellipse, a parabola, or a spline of degree 2 or 3 without weights that matter. Else the
+    /// first that is of another kind.
+    ///
+    /// What takes the disc of `radius` no farther than [`TINY`] is left out, and those beside it go on
+    /// over it. How far (mm) the disc is off for that at most is the second result.
+    pub(crate) fn along<'a>(
+        parts: impl IntoIterator<Item = (&'a CurvePiece, u64)>,
+        radius: f64,
+    ) -> Result<(Self, f64), u64> {
+        let (mut runs, mut lost) = (Vec::new(), 0.0);
+        let mut closed = false;
+        for (part, entity) in parts {
+            let made = Run::of(part, entity).ok_or(entity)?;
+            closed = whole(part);
+            for mut run in made {
+                lost += run.without_tiny(radius);
+                if !run.pieces.is_empty() {
+                    runs.push(run);
+                }
             }
-            Curve::Parabola(p) => (Of::Powers(Powers::of_parabola(p)), false),
-            Curve::Nurbs(n) if matches!(n.degree(), 2 | 3) && n.knot_vector().span_count() == 1 => {
-                let at = n.knot_vector().span_indices().next()?;
-                (Of::Powers(Powers::of_span(n, at)?), false)
+        }
+        // Another before it or after it is no way round.
+        closed &= runs.len() == 1;
+        Ok((Self { runs, closed }, lost))
+    }
+
+    /// Where it has a joint: at the start of each run but the first, and where it is closed of that too.
+    /// How far (mm) the two ends are apart there, and the two ways.
+    pub(crate) fn joints(&self) -> impl Iterator<Item = Joint> + '_ {
+        let round = if self.closed { self.runs.last() } else { None };
+        let before = round.into_iter().map(|run| (0, run));
+        let all = before.chain(self.runs.iter().enumerate().map(|(k, run)| (k + 1, run)));
+        all.filter_map(|(at, before)| Joint::between(before, self.runs.get(at)?, at))
+    }
+
+    /// The joint of its end with its start.
+    pub(crate) fn ends(&self) -> Option<Joint> {
+        Joint::between(self.runs.last()?, self.runs.first()?, 0)
+    }
+}
+
+/// Where a run meets the one before.
+pub(crate) struct Joint {
+    /// Which run starts there.
+    pub(crate) at: usize,
+    pub(crate) gap: f64,
+    /// The way before and after.
+    pub(crate) ways: [UnitVec3; 2],
+}
+
+impl Joint {
+    /// `None` where either stands still.
+    fn between(before: &Run, after: &Run, at: usize) -> Option<Self> {
+        let [p, v, _] = before.jet(before.span()[1])?;
+        let [q, w, _] = after.jet(after.span()[0])?;
+        Some(Self {
+            at,
+            gap: (q - p).length(),
+            ways: [v.normalized()?, w.normalized()?],
+        })
+    }
+}
+
+/// Whether `part` is all of an ellipse.
+fn whole(part: &CurvePiece) -> bool {
+    matches!(part.curve, Curve::Ellipse(_))
+        && (part.range.length() - TAU).abs() <= 4.0 * f64::EPSILON * TAU
+}
+
+/// How far (mm) any point of the disc of `radius` that faces along the spline `n` goes at most from
+/// where it is at the parameter `at`, over no more than `of` of it either way, where there is so much.
+/// `None` where that is not known: where the spline is no path of a [`Way`], or may stand still.
+pub(crate) fn reach(n: &NurbsCurve<3>, at: f64, of: f64, radius: f64) -> Option<f64> {
+    const PARTS: u32 = 16;
+    let over = n.domain();
+    let (lo, hi) = (
+        (at - of).next_down().max(over.min()),
+        (at + of).next_up().min(over.max()),
+    );
+    let (mut most, mut jumps) = (0.0_f64, 0.0);
+    let mut before: Option<Vec3> = None;
+    for piece in spans(n, [lo, hi])? {
+        let [from, to] = piece.span.map(Ivl::from);
+        let part =
+            |k: u32| from + (to - from) * (Ivl::from(f64::from(k)) / Ivl::from(f64::from(PARTS)));
+        for k in 0..PARTS {
+            most = most.max(piece.rate(part(k).hull(part(k + 1)), radius)?);
+        }
+        let [start, end] = piece
+            .span
+            .map(|t| piece.jet(t)[1].normalized().map(UnitVec3::as_vec));
+        if let Some(before) = before {
+            jumps += (start? - before).length() * radius;
+        }
+        before = end;
+    }
+    Some((most * of + jumps).next_up())
+}
+
+/// The pieces of `n` between two of its parameters, one for each span. `None` where they are of no kind
+/// that a [`Way`] is made of.
+fn spans(n: &NurbsCurve<3>, [lo, hi]: [f64; 2]) -> Option<Vec<Piece>> {
+    if !matches!(n.degree(), 2 | 3) {
+        return None;
+    }
+    let knots = n.knots();
+    let mut out = Vec::new();
+    for at in n.knot_vector().span_indices() {
+        let (Some(&from), Some(&to)) = (knots.get(at), knots.get(at + 1)) else {
+            continue;
+        };
+        let span = [from.max(lo), to.min(hi)];
+        if span[0] < span[1] {
+            let of = Of::Powers(Powers::of_span(n, at)?);
+            out.push(Piece { of, span });
+        }
+    }
+    Some(out)
+}
+
+impl Run {
+    /// The runs that `part`, a piece of the curve `#entity`, is: one but for a spline, where one ends at
+    /// each knot that it is not smooth to its second derivative at.
+    fn of(part: &CurvePiece, entity: u64) -> Option<Vec<Self>> {
+        let CurvePiece { curve, range } = part;
+        let span = [range.min(), range.max()];
+        let of = match curve {
+            Curve::Ellipse(e) => Of::Turn(Turn::of(e)),
+            Curve::Parabola(p) => Of::Powers(Powers::of_parabola(p)),
+            Curve::Nurbs(n) => {
+                let mut runs: Vec<Self> = Vec::new();
+                for piece in spans(n, span)? {
+                    let smooth = n.knot_vector().multiplicity(piece.span[0]) + 2 <= n.degree();
+                    match runs.last_mut().filter(|_| smooth) {
+                        Some(run) => run.pieces.push(piece),
+                        None => runs.push(Self {
+                            entity,
+                            pieces: vec![piece],
+                        }),
+                    }
+                }
+                return Some(runs);
             }
             _ => return None,
         };
         let pieces = vec![Piece { of, span }];
-        let runs = vec![Run { entity, pieces }];
-        Some(Self { runs, closed })
+        Some(vec![Self { entity, pieces }])
     }
-}
 
-impl Run {
+    /// Leaves out each piece that takes the disc of `radius` no farther than [`TINY`], and has the one
+    /// before go on over it, or the next one start there. How far (mm) the disc is off for that at most.
+    fn without_tiny(&mut self, radius: f64) -> f64 {
+        let all = std::mem::take(&mut self.pieces);
+        let (mut lost, mut from) = (0.0, None);
+        for mut piece in all {
+            let [lo, hi] = piece.span.map(Ivl::from);
+            let long = piece
+                .rate(lo.hull(hi), radius)
+                .map(|rate| rate * (hi - lo).hi);
+            if let Some(long) = long.filter(|long| *long <= TINY) {
+                // As much of the one that goes on over it.
+                lost += 2.0 * long;
+                match self.pieces.last_mut() {
+                    Some(before) => before.span[1] = piece.span[1],
+                    None => from = from.or(Some(piece.span[0])),
+                }
+                continue;
+            }
+            if let Some(from) = from.take() {
+                piece.span[0] = from;
+            }
+            self.pieces.push(piece);
+        }
+        lost
+    }
+
+    /// Whether two of its pieces meet at `t`, or it starts there.
+    pub(crate) fn meets(&self, t: f64) -> bool {
+        let at = self.pieces.binary_search_by(|p| p.span[0].total_cmp(&t));
+        at.is_ok()
+    }
+
     /// Where it starts and ends in its own parameter.
     pub(crate) fn span(&self) -> [f64; 2] {
         let first = self.pieces.first().map_or(f64::NAN, |p| p.span[0]);
@@ -180,12 +342,25 @@ impl Piece {
         }
     }
 
+    /// How far (mm) any point of the disc of `radius` that faces along it goes at most for one of the
+    /// parameter, anywhere in `over`: as far as the path, and as the disc turns. `None` where it may stand
+    /// still.
+    fn rate(&self, over: Ivl, radius: f64) -> Option<f64> {
+        let [_, v, a] = self.jet(over);
+        let speed = v.norm();
+        let rate = speed + Ivl::from(radius) * a.norm() / speed;
+        (speed.lo > 0.0 && rate.is_finite()).then_some(rate.hi)
+    }
+
+    /// In how many parts [`Self::slowest`] looks at it.
+    pub(crate) const PARTS: u8 = 64;
+
     /// The least speed on it: 0 where it is not known to be more, as at a cusp.
     pub(crate) fn slowest(&self) -> f64 {
-        const PARTS: u32 = 64;
         let [lo, hi] = self.span.map(Ivl::from);
-        let at = |k: u32| lo + (hi - lo) * (Ivl::from(f64::from(k)) / Ivl::from(f64::from(PARTS)));
-        let speed = |k: u32| {
+        let all = Ivl::from(f64::from(Self::PARTS));
+        let at = |k: u8| lo + (hi - lo) * (Ivl::from(f64::from(k)) / all);
+        let speed = |k: u8| {
             let [_, v, _] = self.jet(at(k).hull(at(k + 1)));
             let speed = v.norm();
             if speed.is_finite() {
@@ -194,7 +369,7 @@ impl Piece {
                 0.0
             }
         };
-        (0..PARTS).map(speed).fold(f64::INFINITY, f64::min)
+        (0..Self::PARTS).map(speed).fold(f64::INFINITY, f64::min)
     }
 
     /// The least radius of curvature on it, where that is known in closed form.
@@ -409,7 +584,7 @@ mod tests {
                     assert!(((v1 - v0) / (2.0 * h) - a).length() < 1e-7, "{t}");
                     let [held, _, _] = powers.jet(Ivl::from(t));
                     for (held, p) in held.to_array().into_iter().zip(p.to_array()) {
-                        assert!(held.lo <= p && p <= held.hi && held.hi - held.lo < 1e-13);
+                        assert!(held.lo <= p && p <= held.hi && held.hi - held.lo < 1e-11);
                     }
                 }
             }

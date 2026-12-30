@@ -3,9 +3,10 @@
 //!
 //! **Made** of the exact circles at some parameters of the path, the stations: their centres and two
 //! radii that are carried along the path without a twist are each a cubic spline through the stations,
-//! smooth to the second derivative, with the exact speed at the ends. All rows of the net are sums of
-//! these three. So the wall runs in the path's own parameter, and its sections are the images of one
-//! circle. Each run of the path has one wall. On a closed path the radii come back turned by some angle,
+//! smooth to the second derivative, with the exact speed at the ends and where two pieces of the path
+//! meet, where only the first is. All rows of the net are sums of these three. So the wall runs in the
+//! path's own parameter, and its sections are the images of one circle. Each run of the path has one
+//! wall. On a closed path the radii come back turned by some angle,
 //! unless it is flat: they are turned back by it evenly on the way.
 //!
 //! **Held against the tube** ([`off`]) on the whole of each piece between two stations, at the same
@@ -36,8 +37,9 @@ use scx_surface::nurbs_health;
 use super::clear::Cell;
 use crate::curves::directrix::way::{Piece, Run, Way, is_positive, over, unit};
 
-/// The most stations of a wall.
-const MOST: usize = 1024;
+/// The most stations of a wall, and the most for each that it begins with where that is more: a long path
+/// has as many more. What they cost in all is up to the budget.
+const MOST: [usize; 2] = [1024, 64];
 
 /// How often a wall is made again with more of them.
 const ROUNDS: usize = 12;
@@ -92,12 +94,14 @@ pub(super) fn fit<E>(
     spend: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Result<Vec<Wall>, usize>, E> {
     let aim = aim.min(most);
-    let begin = |(at, run): (usize, &Run)| {
-        let of = cells.iter().filter(|c| c.run == at);
-        let cells: Vec<_> = of.map(|c| (c.span, c.turn)).collect();
+    let begin = |(run, cells): (&Run, &[Cell<'_>])| {
+        let cells: Vec<_> = cells.iter().map(|c| (c.span, c.turn)).collect();
         with_tightest(first(run, &cells), run, &cells, radius)
     };
-    let mut stations: Vec<Vec<f64>> = way.runs.iter().enumerate().map(begin).collect();
+    let of_runs = way.runs.iter().zip(cells.chunk_by(|a, b| a.run == b.run));
+    let mut stations: Vec<Vec<f64>> = of_runs.map(begin).collect();
+    let begins = stations.iter().map(Vec::len).sum::<usize>();
+    let most_stations = MOST[0].max(MOST[1] * begins);
     let mut kept = Err(0);
     for _ in 0..ROUNDS {
         let count = ROUND.len() * stations.iter().map(Vec::len).sum::<usize>();
@@ -141,7 +145,7 @@ pub(super) fn fit<E>(
             };
             *old = more;
         }
-        if stations.iter().map(Vec::len).sum::<usize>() > MOST {
+        if stations.iter().map(Vec::len).sum::<usize>() > most_stations {
             break;
         }
     }
@@ -155,8 +159,7 @@ fn first(run: &Run, cells: &[([f64; 2], f64)]) -> Vec<f64> {
     let mut out = vec![from];
     let mut turned = 0.0;
     for ([at, _], turn) in cells {
-        let meet = run.pieces.iter().any(|p| p.span[0].total_cmp(at).is_eq());
-        if *at > from && (meet || turned + turn > PI / 8.0) {
+        if *at > from && (run.meets(*at) || turned + turn > PI / 8.0) {
             out.push(*at);
             turned = 0.0;
         }
@@ -180,7 +183,6 @@ fn with_tightest(
     radius: f64,
 ) -> Vec<f64> {
     let bend = |t: f64| run.bend(t);
-    let meet = |t: f64| run.pieces.iter().any(|p| p.span[0].total_cmp(&t).is_eq());
     let of = |([lo, hi], _): &([f64; 2], f64)| [*lo, f64::midpoint(*lo, *hi)];
     let mut places: Vec<(f64, f64)> = cells.iter().flat_map(of).map(|t| (t, bend(t))).collect();
     let end = run.span()[1];
@@ -207,9 +209,9 @@ fn with_tightest(
             continue;
         };
         let part = (t - a) / (b - a);
-        if part < 0.25 && next > 1 && !meet(a) {
+        if part < 0.25 && next > 1 && !run.meets(a) {
             stations.splice(next - 1..next, [t]);
-        } else if part > 0.75 && next < last && !meet(b) {
+        } else if part > 0.75 && next < last && !run.meets(b) {
             stations.splice(next..=next, [t]);
         } else if a < t && t < b {
             stations.insert(next, t);
@@ -255,12 +257,12 @@ fn refined(stations: &[f64], offs: &[Off], aim: f64) -> Option<Vec<f64>> {
         }
     }
     out.push(*stations.last()?);
-    (out.len() <= MOST).then_some(out)
+    Some(out)
 }
 
 /// The sections of one run, and how the centre and the two radii go on for one of the parameter at the
-/// first and at the last of them.
-type Sections = (Vec<Section>, [[Vec3; 3]; 2]);
+/// start of each of its pieces and at its end; with the place of that section among them.
+type Sections = (Vec<Section>, Vec<(usize, [Vec3; 3])>);
 
 /// The sections of the tube along `way` at the `stations` of each run. Where one run ends and the next
 /// starts there is one section.
@@ -286,7 +288,7 @@ fn sections(way: &Way, stations: &[Vec<f64>]) -> Option<Vec<Sections>> {
             let [centre, v, _] = run.jet(t)?;
             let faces = v.normalized()?.as_vec();
             let seam = match last {
-                None => pole(way, faces),
+                None => faces.any_perp().as_vec(),
                 Some(before) => {
                     let across = centre - before.centre;
                     let [seam, faced] = [before.seam, before.faces].map(|v| mirrored(v, across));
@@ -309,6 +311,7 @@ fn sections(way: &Way, stations: &[Vec<f64>]) -> Option<Vec<Sections>> {
     } else {
         0.0
     };
+    squared(&mut all, way, stations)?;
     let goes = |run: &Run, at: &Section, t: f64, spin: f64| -> Option<[Vec3; 3]> {
         let [_, v, a] = run.jet(t)?;
         let speed = v.length();
@@ -325,11 +328,13 @@ fn sections(way: &Way, stations: &[Vec<f64>]) -> Option<Vec<Sections>> {
     runs.map(|((run, stations), sections)| {
         let [lo, hi] = run.span();
         let spin = turn / (hi - lo);
-        let ends = [
-            goes(run, sections.first()?, *stations.first()?, spin)?,
-            goes(run, sections.last()?, *stations.last()?, spin)?,
-        ];
-        Some((sections, ends))
+        let starts = run.pieces.iter().map(|piece| piece.span[0]).chain([hi]);
+        let held = starts.map(|t| {
+            let at = stations.binary_search_by(|s| s.total_cmp(&t)).ok()?;
+            Some((at, goes(run, sections.get(at)?, t, spin)?))
+        });
+        let held = held.collect::<Option<_>>()?;
+        Some((sections, held))
     })
     .collect()
 }
@@ -355,49 +360,87 @@ fn closed(all: &mut [Vec<Section>], stations: &[Vec<f64>]) -> Option<f64> {
     Some(turn)
 }
 
-/// Where the seam of the first section is, seen from its centre: square to the plane that the path
-/// bends in the most.
-fn pole(way: &Way, faces: Vec3) -> Vec3 {
-    let at = |run: &Run, k: u8| {
-        let [lo, hi] = run.span();
-        let [_, v, a] = run.jet(lo + (hi - lo) * f64::from(k) / 8.0)?;
-        let speed = v.length();
-        Some(v.cross(a) / (speed * speed * speed))
+/// Turns the seams of `all` by one angle, so that at the station where the path bends the most the
+/// bend's centre is a whole number of quarters round the circle from the seam.
+///
+/// The controls between two quarters lie farther out than the wall, by √2. A row of them that runs
+/// towards the centre of a bend goes past it and turns back there before the wall does; at a quarter's
+/// end the row is on the wall, and the two beside it are no nearer to the centre.
+fn squared(all: &mut [Vec<Section>], way: &Way, stations: &[Vec<f64>]) -> Option<()> {
+    let runs = way.runs.iter().zip(stations).zip(&*all);
+    let all_stations = runs.flat_map(|((run, stations), sections)| {
+        stations
+            .iter()
+            .zip(sections)
+            .map(move |(t, section)| (run, *t, section))
+    });
+    let bends = all_stations.map(|(run, t, section)| (run.bend(t), run, t, section));
+    let (_, run, t, section) = bends.max_by(|a, b| a.0.total_cmp(&b.0))?;
+    let [_, v, a] = run.jet(t)?;
+    let Some(up) = v.cross(a).normalized() else {
+        // It is straight.
+        return Some(());
     };
-    let all = way
-        .runs
-        .iter()
-        .flat_map(|run| (0..=8).filter_map(move |k| at(run, k)));
-    let most = all.max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
-    let square = |v: Vec3| (v - faces * v.dot(faces)).normalized();
-    most.and_then(square)
-        .unwrap_or_else(|| faces.any_perp())
-        .as_vec()
+    let other = section.faces.cross(section.seam);
+    let turn = fmath::atan2(up.as_vec().dot(other), up.as_vec().dot(section.seam));
+    let (s, c) = fmath::sin_cos(turn);
+    for section in all.iter_mut().flatten() {
+        section.seam = section.seam * c + section.faces.cross(section.seam) * s;
+    }
+    Some(())
 }
 
 /// The wall of `radius` through the `sections` at the `stations`.
-fn through(stations: &[f64], (sections, [start, end]): &Sections, radius: f64) -> Option<Wall> {
+///
+/// Where two pieces of the path meet it goes on by the same first derivative, and has its knot there
+/// twice: the path is smooth to the second derivative, but the radii go with its way, whose second
+/// derivative steps.
+fn through(stations: &[f64], (sections, held): &Sections, radius: f64) -> Option<Wall> {
     let ([lo, .., hi], [first, .., last]) = (stations, sections.as_slice()) else {
         return None;
     };
     let mut knots = vec![*lo; 3];
-    knots.extend(stations);
+    for (at, t) in stations.iter().enumerate() {
+        let meet = held.binary_search_by_key(&at, |(k, _)| *k).is_ok();
+        let twice = meet && at > 0 && at < stations.len() - 1;
+        knots.extend(std::iter::repeat_n(*t, if twice { 2 } else { 1 }));
+    }
     knots.extend([*hi; 3]);
     let along = KnotVector::new(3, knots).ok()?;
-    let spline = |of: fn(&Section) -> Vec3, k: usize| {
-        let data: Vec<_> = sections.iter().map(|s| of(s).to_array()).collect();
-        let held = |by: &[Vec3; 3]| {
-            let d1 = by.get(k)?.to_array();
-            Some(End::Tangent { d1 })
+    // Each part between two of those has its first derivative at both ends.
+    let part = |of: fn(&Section) -> Vec3, k: usize, held: &[(usize, [Vec3; 3])]| {
+        let &[(from, start), (to, end)] = held else {
+            return None;
         };
-        let made = fit::interpolate_on(&along, &data, stations, &held(start)?, &held(end)?);
-        let made = made.ok()?;
+        let stations = stations.get(from..=to)?;
+        let data: Vec<_> = sections
+            .get(from..=to)?
+            .iter()
+            .map(|s| of(s).to_array())
+            .collect();
+        let mut knots = vec![*stations.first()?; 3];
+        knots.extend(stations);
+        knots.extend([*stations.last()?; 3]);
+        let knots = KnotVector::new(3, knots).ok()?;
+        let [start, end] =
+            [start, end].map(|by| by.get(k).map(|d| End::Tangent { d1: d.to_array() }));
+        let made = fit::interpolate_on(&knots, &data, stations, &start?, &end?).ok()?;
         Some(
             made.points()
                 .iter()
                 .map(|p| Vec3::from_array(*p))
                 .collect::<Vec<_>>(),
         )
+    };
+    let spline = |of: fn(&Section) -> Vec3, k: usize| {
+        let mut points: Vec<Vec3> = Vec::with_capacity(stations.len() + 2 * held.len());
+        for held in held.windows(2) {
+            let more = part(of, k, held)?;
+            // The point at the knot itself is between the two beside it.
+            let joins = points.pop().is_some();
+            points.extend(more.into_iter().skip(usize::from(joins)));
+        }
+        Some(points)
     };
     let centres = spline(|s| s.centre, 0)?;
     let ones = spline(|s| s.seam, 1)?;
