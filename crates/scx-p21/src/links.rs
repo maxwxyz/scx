@@ -31,7 +31,8 @@
 //! - [`Resolver::new`] also sorts the ids of the instances of an exchange that was put together or
 //!   changed by hand, with two DATA sections or more. One that was read has them sorted. So no
 //!   lookup does.
-//! - [`Resolver::into_root`] finds the caller's key once for all lookups from that document.
+//! - [`Resolver::into_root`] finds the caller's key once for all lookups from that document, and
+//!   [`Root::find`] gives the [`Site`] for lookups of what the instance found there names.
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -79,6 +80,10 @@ pub struct Target<'a> {
     /// The instance in that exchange, without copying or renumbering it.
     pub instance: &'a Instance,
 }
+
+/// The document that a lookup ended in ([`Root::find`]), for the numbers its instance names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Site(usize);
 
 /// Why one reference could not be bound. Other references can still be resolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,7 +309,7 @@ impl<'a> Resolver<'a> {
             problem: Problem::MissingDocument(document),
         };
         let (at, _) = find(&self.documents, |d| d.key, document, compared).ok_or(unknown)?;
-        self.follow_from(at, unknown)
+        self.follow_from(at, unknown).map(|(target, _)| target)
     }
 
     /// Follows the reference `unknown` names as its source, from the document at `at` of
@@ -313,7 +318,7 @@ impl<'a> Resolver<'a> {
         &'s self,
         mut at: usize,
         unknown: Finding<'s>,
-    ) -> Result<Target<'a>, Finding<'s>> {
+    ) -> Result<(Target<'a>, Site), Finding<'s>> {
         let source = unknown.source;
         let mut seen = BTreeSet::new();
         let mut id = source;
@@ -338,12 +343,13 @@ impl<'a> Resolver<'a> {
                 .ok()
                 .and_then(|k| file.references.get(k));
             let Some((_, bound)) = bound else {
-                return instance
-                    .map(|instance| Target {
-                        document: key,
-                        id,
-                        instance,
-                    })
+                let target = instance.map(|instance| Target {
+                    document: key,
+                    id,
+                    instance,
+                });
+                return target
+                    .map(|target| (target, Site(at)))
                     .ok_or_else(|| finding(Problem::MissingInstance));
             };
             if instance.is_some() || matches!(bound, Bound::Not(Problem::RepeatedId)) {
@@ -397,14 +403,29 @@ impl<'a> Root<'a> {
 
     /// [`Resolver::resolve`] from this document.
     pub fn resolve(&self, source: u64) -> Result<Target<'a>, Finding<'_>> {
-        let document = self.resolver.documents.get(self.at).map_or("", |d| d.key);
+        self.resolve_at(Site(self.at), source)
+    }
+
+    /// [`Self::resolve`], and the document the instance is in.
+    pub fn find(&self, source: u64) -> Result<(Target<'a>, Site), Finding<'_>> {
+        self.follow(Site(self.at), source)
+    }
+
+    /// [`Resolver::resolve`] from the document `site`, for a number that an instance found there
+    /// names. The source of a [`Finding`] is that number.
+    pub fn resolve_at(&self, site: Site, source: u64) -> Result<Target<'a>, Finding<'_>> {
+        self.follow(site, source).map(|(target, _)| target)
+    }
+
+    fn follow(&self, Site(at): Site, source: u64) -> Result<(Target<'a>, Site), Finding<'_>> {
+        let document = self.resolver.documents.get(at).map_or("", |d| d.key);
         let unknown = Finding {
             source,
             document,
             id: source,
             problem: Problem::MissingDocument(document),
         };
-        self.resolver.follow_from(self.at, unknown)
+        self.resolver.follow_from(at, unknown)
     }
 }
 

@@ -1,9 +1,12 @@
 // Written for solidcorex. Apache-2.0.
-//! Part 21 deliveries whose REFERENCE entries supply Cartesian points or directions (issue 931).
+//! Part 21 deliveries whose REFERENCE entries supply Cartesian points, directions or placements
+//! (issue 931).
 //!
 //! Neither a point nor a direction has references of its own. Point coordinates take their
-//! units from the representation using them. Direction ratios are dimensionless. Copying an
-//! arbitrary entity this way could bind its references to unrelated local records.
+//! units from the representation using them. Direction ratios are dimensionless. An
+//! `AXIS2_PLACEMENT_3D` or `AXIS1_PLACEMENT` names a point and directions by the numbers of its
+//! own file. They are looked up there and copied with it, under numbers the root has nowhere.
+//! Copying an arbitrary entity could bind its references to unrelated local records.
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -31,8 +34,9 @@
 //! - **Indexing**, once: [`Delivery::new`] goes through the two link sections of each file, sorts
 //!   the ids of a file put together from several DATA sections, and finds the root's key, as
 //!   [`links::Resolver`] says. It has no budget and no stop.
-//! - **Binding**: both calls pay before they read. A unit is for a local name (at
-//!   most [`links::MAX_HOPS`] links, which compare numbers alone), a section or a record looked at,
+//! - **Binding**: each call pays before it reads. A unit is for a local name or one that a
+//!   placement gives (at most [`links::MAX_HOPS`] links, which compare numbers alone), a section or
+//!   a record looked at,
 //!   or 32 parts of what is copied: a parameter at any depth, or up to 64 bytes of a text or a
 //!   keyword, the header, the anchors and the names of the targets included. The stop is asked for
 //!   at each payment. Memory is taken only for what is paid.
@@ -69,10 +73,32 @@ pub struct Finding<'a> {
     pub source: u64,
     /// Document at the failed step.
     pub document: &'a str,
-    /// Id there.
+    /// Id there: of a placement's point or direction, where that is what failed.
     pub id: u64,
     /// Why the target was left out.
     pub problem: Problem<'a>,
+}
+
+impl<'a> Finding<'a> {
+    /// What is wrong with `target`.
+    const fn of(source: u64, target: &links::Target<'a>, problem: Problem<'a>) -> Self {
+        Self {
+            source,
+            document: target.document,
+            id: target.id,
+            problem,
+        }
+    }
+
+    /// The lookup `f` failed.
+    const fn unlinked(source: u64, f: links::Finding<'a>) -> Self {
+        Self {
+            source,
+            document: f.document,
+            id: f.id,
+            problem: Problem::Link(f.problem),
+        }
+    }
 }
 
 /// Why a target could not be supplied.
@@ -87,8 +113,13 @@ pub enum Problem<'a> {
     InvalidPoint,
     /// The direction lacks a name or one to three finite ratios, or every ratio is zero.
     InvalidDirection,
+    /// The placement has something other than a name, the number of its point and, each may be
+    /// left out, those of its directions.
+    InvalidPlacement,
     /// Copying the name would pass [`super::MAX_EXTERNAL_TEXT`] bytes of target names.
     NameLimit,
+    /// The root's numbers go so high that none is left for what a placement names.
+    NumberLimit,
 }
 
 /// Why binding ended without a copy.
@@ -166,6 +197,8 @@ struct Meter<'b, F> {
     stop: &'b Stop,
     /// Parts paid for and not yet read.
     paid: u64,
+    /// The highest number that a parameter read so far names.
+    named: u64,
     seen: F,
 }
 
@@ -202,6 +235,7 @@ impl<F: FnMut(Seen)> Meter<'_, F> {
                     self.params(core::slice::from_ref(value))?;
                 }
                 Param::Str(text) | Param::Enum(text) | Param::Binary(text) => self.text(text)?,
+                Param::Ref(id) => self.named = self.named.max(*id),
                 _ => {}
             }
         }
@@ -227,7 +261,11 @@ pub(crate) fn point_name(instance: &Instance) -> Option<&str> {
 #[derive(Clone, Copy)]
 enum Targets {
     Points,
+    /// What a placement names as an axis.
+    Directions,
     PointsAndDirections,
+    /// Points, directions, and placements with those they name.
+    Placements,
 }
 
 impl Targets {
@@ -235,8 +273,8 @@ impl Targets {
     // arbitrary extra parameters or typed wrappers once per use of the same anchor.
     fn name(self, instance: &Instance) -> Result<&str, Problem<'_>> {
         let invalid = match instance.name() {
-            "CARTESIAN_POINT" => Problem::InvalidPoint,
-            "DIRECTION" if matches!(self, Self::PointsAndDirections) => Problem::InvalidDirection,
+            "CARTESIAN_POINT" if !matches!(self, Self::Directions) => Problem::InvalidPoint,
+            "DIRECTION" if !matches!(self, Self::Points) => Problem::InvalidDirection,
             other => return Err(Problem::WrongType(other)),
         };
         let [Param::Str(name), Param::List(values)] = instance.params() else {
@@ -257,6 +295,64 @@ impl Targets {
         }
         Ok(name)
     }
+}
+
+/// A placement and what it names, checked and paid for, still under the numbers of its file.
+struct Placed<'a> {
+    /// The local name it goes under.
+    source: u64,
+    target: links::Target<'a>,
+    /// Its point and the directions it gives, in the order of its parameters.
+    parts: Vec<&'a Instance>,
+}
+
+impl Placed<'_> {
+    /// Its copy and those of its parts, which take the numbers after `last`; none if there are
+    /// not enough.
+    fn copies(&self, last: &mut u64) -> Option<Vec<(u64, Instance)>> {
+        let mut next = *last;
+        let mut copies = Vec::with_capacity(self.parts.len() + 1);
+        let mut params = self.target.instance.params().to_vec();
+        let refs = params.iter_mut().filter(|p| matches!(p, Param::Ref(_)));
+        for (p, part) in refs.zip(&self.parts) {
+            next = next.checked_add(1)?;
+            *p = Param::Ref(next);
+            copies.push((next, (*part).clone()));
+        }
+        let own = Instance::simple(self.target.instance.name(), params);
+        copies.push((self.source, own));
+        *last = next;
+        Some(copies)
+    }
+}
+
+/// Whether `instance` is one of the placements that are copied with what they name.
+fn is_placement(instance: &Instance) -> bool {
+    matches!(instance.name(), "AXIS2_PLACEMENT_3D" | "AXIS1_PLACEMENT")
+}
+
+/// The name of a placement and the numbers of its point and of the directions it gives.
+fn placement(instance: &Instance) -> Result<(&str, Vec<u64>), Problem<'_>> {
+    let axes = if instance.name() == "AXIS1_PLACEMENT" {
+        1
+    } else {
+        2
+    };
+    let [Param::Str(name), Param::Ref(point), directions @ ..] = instance.params() else {
+        return Err(Problem::InvalidPlacement);
+    };
+    if instance.is_complex() || directions.len() != axes {
+        return Err(Problem::InvalidPlacement);
+    }
+    let mut ids = vec![*point];
+    for direction in directions {
+        match direction {
+            Param::Ref(id) => ids.push(*id),
+            Param::Unset => {}
+            _ => return Err(Problem::InvalidPlacement),
+        }
+    }
+    Ok((name, ids))
 }
 
 impl<'a> Delivery<'a> {
@@ -301,6 +397,69 @@ impl<'a> Delivery<'a> {
         self.bind(Targets::PointsAndDirections, budget, stop, |_| ())
     }
 
+    /// Like [`Self::bind_points_and_directions`], also accepting simple `AXIS2_PLACEMENT_3D` and
+    /// `AXIS1_PLACEMENT` records with the point and the directions they name.
+    ///
+    /// Those are looked up in the file that holds the placement, on through its own REFERENCE
+    /// section where that gives them, and copied under numbers above all that the root has or
+    /// names. A number of the other file is never looked up in the root. Each reference has its own
+    /// copy, which the budget pays for. If one of them is missing or wrong, the placement is left
+    /// out whole, with one [`Finding`] for the first that is.
+    ///
+    /// # Errors
+    ///
+    /// [`Unbound`] if the budget runs out or the caller asks to stop.
+    pub fn bind_placements(&self, budget: &mut Budget, stop: &Stop) -> Result<Bound<'_>, Unbound> {
+        self.bind(Targets::Placements, budget, stop, |_| ())
+    }
+
+    /// The placement `target`, given under `source`, with the point and the directions it names:
+    /// looked up from its own file at `site`, checked and paid for, all their names within `left`.
+    /// What fails first otherwise.
+    fn placed<F: FnMut(Seen)>(
+        &self,
+        source: u64,
+        (target, site): (links::Target<'a>, links::Site),
+        left: &mut usize,
+        meter: &mut Meter<'_, F>,
+    ) -> Result<Result<Placed<'a>, Finding<'_>>, Unbound> {
+        let instance = target.instance;
+        let mut after = *left;
+        let mut take = |name: &str| {
+            after = after.checked_sub(name.len()).ok_or(Problem::NameLimit)?;
+            Ok(())
+        };
+        let ids = match placement(instance).and_then(|(name, ids)| take(name).map(|()| ids)) {
+            Ok(ids) => ids,
+            Err(problem) => return Ok(Err(Finding::of(source, &target, problem))),
+        };
+        let mut parts = Vec::with_capacity(ids.len());
+        for (k, id) in ids.into_iter().enumerate() {
+            meter.pay(1)?;
+            (meter.seen)(Seen::Source);
+            let part = match self.root.resolve_at(site, id) {
+                Ok(part) => part,
+                Err(f) => return Ok(Err(Finding::unlinked(source, f))),
+            };
+            let kind = match k {
+                0 => Targets::Points,
+                _ => Targets::Directions,
+            };
+            if let Err(problem) = kind.name(part.instance).and_then(&mut take) {
+                return Ok(Err(Finding::of(source, &part, problem)));
+            }
+            meter.records(part.instance.records())?;
+            parts.push(part.instance);
+        }
+        meter.records(instance.records())?;
+        *left = after;
+        Ok(Ok(Placed {
+            source,
+            target,
+            parts,
+        }))
+    }
+
     /// Bind the chosen targets, telling `seen` what is about to be read.
     fn bind(
         &self,
@@ -314,27 +473,31 @@ impl<'a> Delivery<'a> {
             budget,
             stop,
             paid: 0,
+            named: 0,
             seen,
         };
         let mut findings = Vec::new();
         let mut supplied = Vec::new();
+        let mut placed = Vec::new();
         let mut left = super::MAX_EXTERNAL_TEXT;
         for source in self.root.ids() {
             meter.pay(1)?;
             (meter.seen)(Seen::Source);
-            let target = match self.root.resolve(source) {
-                Ok(target) => target,
+            let (target, site) = match self.root.find(source) {
+                Ok(found) => found,
                 Err(f) => {
-                    findings.push(Finding {
-                        source,
-                        document: f.document,
-                        id: f.id,
-                        problem: Problem::Link(f.problem),
-                    });
+                    findings.push(Finding::unlinked(source, f));
                     continue;
                 }
             };
             let instance = target.instance;
+            if matches!(targets, Targets::Placements) && is_placement(instance) {
+                match self.placed(source, (target, site), &mut left, &mut meter)? {
+                    Ok(p) => placed.push(p),
+                    Err(finding) => findings.push(finding),
+                }
+                continue;
+            }
             let problem = match targets.name(instance) {
                 Ok(name) if name.len() <= left => {
                     left -= name.len();
@@ -345,17 +508,13 @@ impl<'a> Delivery<'a> {
                 Ok(_) => Problem::NameLimit,
                 Err(problem) => problem,
             };
-            findings.push(Finding {
-                source,
-                document: target.document,
-                id: target.id,
-                problem,
-            });
+            findings.push(Finding::of(source, &target, problem));
         }
 
         // A name given by both DATA and REFERENCE is ambiguous. Keep neither
         // definition, or the ordinary import would silently use the local one.
         let mut sections = Vec::new();
+        let mut last = self.root.ids().last().unwrap_or(0);
         for section in &self.exchange.sections {
             meter.pay(1)?;
             meter.params(section.params.as_deref().unwrap_or_default())?;
@@ -363,6 +522,7 @@ impl<'a> Delivery<'a> {
             for (id, instance) in section.instances() {
                 // Looking whether it stays.
                 meter.pay(1)?;
+                last = last.max(*id);
                 if !self.root.gives(*id) {
                     meter.records(instance.records())?;
                     local.push((*id, instance.clone()));
@@ -370,11 +530,25 @@ impl<'a> Delivery<'a> {
             }
             sections.push(DataSection::new(section.params.clone(), local).0);
         }
+        meter.records(&self.exchange.header.records)?;
+        meter.text(self.exchange.anchor.as_deref().unwrap_or_default())?;
+        if !placed.is_empty() {
+            // A record or an anchor may name a number that nothing has. It must not come to name
+            // a copy.
+            let anchors = links::anchors(self.exchange).filter_map(|a| a.id);
+            last = anchors.fold(last.max(meter.named), u64::max);
+        }
+        for p in &placed {
+            match p.copies(&mut last) {
+                Some(copies) => supplied.extend(copies),
+                None => findings.push(Finding::of(p.source, &p.target, Problem::NumberLimit)),
+            }
+        }
         if !supplied.is_empty() {
             sections.push(DataSection::new(None, supplied).0);
         }
-        meter.records(&self.exchange.header.records)?;
-        meter.text(self.exchange.anchor.as_deref().unwrap_or_default())?;
+        // Those of the numbers came last.
+        findings.sort_by_key(|f| f.source);
         let exchange = Exchange {
             sections: sections.into(),
             header: self.exchange.header.clone(),
