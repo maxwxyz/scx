@@ -63,9 +63,12 @@ struct End<'a> {
     cut: Cut,
 }
 
-/// The two ends of `planned`'s open chain, each on one flat end face; `None` for one that is not.
+/// The two ends of `planned`'s open chain, each on one flat end face; `None` for one that is not. A
+/// face that another blend of `plan` runs along at the vertex is no end face: that blend takes it
+/// back there, and the corner of the two ends the chain.
 fn ends<'a>(
     body: &Brep,
+    plan: &Plan,
     planned: &'a crate::plan::Planned,
     trace: &'a Trace,
 ) -> [Option<End<'a>>; 2] {
@@ -93,6 +96,13 @@ fn ends<'a>(
         let vertex = if first { a } else { b };
         let keep = curve.point(interval.mid());
         let (face, cut) = end_face_plane(body, vertex, &faces, keep)?;
+        let along = |e: &EdgeId| {
+            let mut fins = (body.edge(*e).into_iter()).flat_map(scx_brep::Edge::fins);
+            fins.any(|f| f.face == face)
+        };
+        if (plan.corner(vertex)).is_some_and(|c| c.blended().iter().any(along)) {
+            return None;
+        }
         Some(End {
             run,
             top: !first,
@@ -509,7 +519,7 @@ pub(crate) fn parted_end(
         let Some(trace) = planned.trace() else {
             continue;
         };
-        for end in ends(body, planned, trace).iter().flatten() {
+        for end in ends(body, plan, planned, trace).iter().flatten() {
             if !beside_a_seam(body, end, planned, budget, cx)? {
                 continue;
             }
@@ -578,7 +588,7 @@ pub(crate) fn cut_seam(
         return Err(refused);
     };
     let mut to = [None; 2];
-    for (slot, end) in to.iter_mut().zip(ends(body, planned, trace)) {
+    for (slot, end) in to.iter_mut().zip(ends(body, &rolled, planned, trace)) {
         let Some(end) = end else { continue };
         *slot = past(body, &end, budget, cx)?.map(|p| p.to);
     }
