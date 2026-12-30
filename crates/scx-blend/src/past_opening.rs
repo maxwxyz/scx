@@ -3477,6 +3477,10 @@ fn built(
             .filter(|(e, _)| *e == mf.edge)
             .map(|x| x.1)
             .collect();
+        if on.len() > 1 {
+            let each = on.len().saturating_mul(on.len());
+            m.charge(u64::try_from(each).unwrap_or(u64::MAX), cx)?;
+        }
         for f in cuts.faces.kept(mf.face) {
             if out.face(f).is_none() {
                 continue;

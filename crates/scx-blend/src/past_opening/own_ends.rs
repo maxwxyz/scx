@@ -11,6 +11,8 @@
 //! - where it is, the plane through the middle between the two ends whose normal is the difference of
 //!   the walls' normals there. For a bore it holds the axis, however the bore leans.
 //!
+//! A piece in two parts, which meet at a vertex that no opening made, ends there too.
+//!
 //! So where the blend stops on both sides of an opening each piece has its own side, and **what runs
 //! across the opening belongs to both pieces**. The new edges on the walls that meet end to end are
 //! read as one, so an edge across a bore belongs to both also where the bore's seam parts it.
@@ -86,6 +88,8 @@ impl Pieces {
 
     /// Those of the picks `among`, pieces of one edge, that what goes through the points `at` belongs
     /// to; all of them where it would be none.
+    ///
+    /// **Cost.** The picks against each other, and each with every point: the caller's to charge.
     pub(super) fn beside(
         &self,
         among: &[EdgeId],
@@ -105,7 +109,8 @@ impl Pieces {
     /// Takes the pieces it does not lie beside out of the origins of each new edge on the faces
     /// `made`.
     ///
-    /// **Cost.** Each new edge once; those that name more than one pick against each other.
+    /// **Cost.** Each new edge once. Those that name more than one pick against each other, and the
+    /// picks of each against each other.
     ///
     /// # Errors
     ///
@@ -126,7 +131,12 @@ impl Pieces {
         let new = changes.edges.created.len() + changes.edges.merged.len();
         m.charge(count(new), cx)?;
         let mut left = self.shared(changes, out, body, made);
-        m.charge(count(left.len().saturating_mul(left.len())), cx)?;
+        let named = left
+            .iter()
+            .map(|s| s.picks.len().saturating_mul(s.picks.len()));
+        let named = named.fold(0, usize::saturating_add);
+        let each = left.len().saturating_mul(left.len());
+        m.charge(count(each.saturating_add(named)), cx)?;
         while let Some(first) = left.pop() {
             let mut run = vec![first];
             let mut i = 0;
@@ -202,16 +212,18 @@ impl Piece {
         let mut until = Vec::new();
         for a in &self.ends {
             let others = named.iter().filter(|p| p.pick != self.pick);
+            // the piece across the opening, or the one it goes on in at a bare vertex
             let facing = others.flat_map(|p| &p.ends).filter(|b| {
                 let gap = b.at - a.at;
-                gap.dot(a.onward) > 0.0 && gap.dot(b.onward) < 0.0
+                b.onward.dot(a.onward) < 0.0
+                    && (a.at == b.at || gap.dot(a.onward) > 0.0 && gap.dot(b.onward) < 0.0)
             });
             let next = facing.min_by(|b, c| b.at.distance(a.at).total_cmp(&c.at.distance(a.at)));
             if let Some(b) = next {
                 let gap = b.at - a.at;
                 let walls = a.wall.zip(b.wall).map(|(m, n)| m - n);
                 let normal = walls.filter(|n| n.dot(gap) > 0.0).unwrap_or(gap);
-                if let Some(normal) = normal.normalized() {
+                if let Some(normal) = normal.normalized().or_else(|| a.onward.normalized()) {
                     let near = allowance(body, a.at, gap.length(), cx);
                     until.push((a.at, (a.at + gap * 0.5, normal.into(), near)));
                 }

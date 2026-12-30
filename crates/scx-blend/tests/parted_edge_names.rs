@@ -400,6 +400,47 @@ fn a_round_and_a_blend_at_a_foot_part_so_too() {
     }
 }
 
+/// The left piece in two parts, which meet at a vertex 8 from the corner, both picked: only the part
+/// that ends at the bore leads to the new edges there.
+#[test]
+fn a_part_that_ends_short_of_the_opening_leads_to_nothing_there() {
+    for (picked, seam) in [[true; 3], [true, false, true]]
+        .into_iter()
+        .flat_map(|p| [0.0, FRAC_PI_2].map(|s| (p, s)))
+    {
+        let body = bored(&[bore(20.0), bore(50.0)], seam);
+        let left = pieces(&body)[0];
+        let EdgeShape::Curve { curve, interval } = body.edge(left).unwrap().shape() else {
+            panic!("a collapsed edge");
+        };
+        let along = curve.point(interval.max()).x - curve.point(interval.min()).x;
+        let t = interval.min() + (8.0 - curve.point(interval.min()).x) * interval.length() / along;
+        let body = with_cx(|cx| scx_local::split_edge(&body, left, t, cx).unwrap().done.body);
+        let [far, near, middle, right] = pieces(&body)[..] else {
+            panic!("not four pieces");
+        };
+        let mut picks = vec![far, near, right];
+        if picked[1] {
+            picks.push(middle);
+        }
+        for proofs in MODES {
+            let case = format!("in two parts, {picked:?} seam {seam} {proofs:?}");
+            let done = blended(&case, &body, &[chamfer_ask(picks.clone(), 8.0)], proofs);
+            let out = &done.done.body;
+            assert_eq!(leads(&done, far), [], "{case}");
+            let half = bore(20.0).half();
+            let to = if picked[1] {
+                [20.0 + half, 0.0, 7.0]
+            } else {
+                [20.0, 8.0, 15.0]
+            };
+            let ends = [[20.0 - half, 0.0, 7.0], to];
+            runs(&case, out, &leads(&done, near), ends, &[[20.0, 7.0, 14.0]]);
+            assert!(!leads(&done, right).is_empty(), "{case}");
+        }
+    }
+}
+
 /// Two slots 3 deep and a bore between them: the chamfer runs on under the first slot and ends at the
 /// bore; past the second only the last piece is picked. Here the new edges along the blend name the
 /// pieces too, and each leads to those it lies along. The first slot's floor and walls meet the blend in
