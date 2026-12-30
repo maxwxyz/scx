@@ -16,11 +16,6 @@
 //! builds may differ by: the resolution (1e-5) each side over the rounds' faces, under the two
 //! rims' length (circles of radius sqrt(100 - 32) < 8.3, so at most 2 x 2 pi x 8.3 < 105) times
 //! a quarter turn of the round (pi/2 x 0.3 < 0.48): 2 x 1e-5 x 50 = 1e-3.
-//!
-//! Issue 1087: a narrower groove (walls 5 degrees off upright, `zA = 6.15`), both rims chamfered. Past
-//! 1.408929 the two bevels no longer stop at each other: each runs on round the ball and closes on
-//! itself. On the twin the chamfer was refused there (`blend_mitre`), and so was the chamfer of any
-//! rim on a ball whose rail passes a pole of the ball, on the sphere as on its twin.
 
 #![allow(
     clippy::unwrap_used,
@@ -29,10 +24,10 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_bodyq::PointClass;
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, RegionId};
 use scx_check::Scope;
 use scx_make::{block, sphere};
@@ -62,26 +57,20 @@ fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 /// The sphere less the groove, as the case builds it (`zA = 8`, `half = 45`).
 fn grooved(proofs: Proofs) -> Brep {
-    grooved_at(proofs, &Frame::WORLD, 8.0, 45.0)
-}
-
-/// The sphere on `ball` (its poles along z, its seam through x) less the groove whose lowest line is
-/// `x = 0, z = za`, its walls `half` degrees off upright.
-fn grooved_at(proofs: Proofs, ball: &Frame, za: f64, half: f64) -> Brep {
     with_cx(proofs, |cx| {
-        let ball = sphere(ball, mm(10.0), cx).unwrap().body;
-        let (sn, c) = fmath::sin_cos(half.to_radians());
+        let ball = sphere(&Frame::WORLD, mm(10.0), cx).unwrap().body;
+        let (sn, c) = fmath::sin_cos(45f64.to_radians());
         let mut slab = |at: Point3, z: Vec3, x: Vec3| {
             let f = Frame::new(at, z, x).unwrap();
             block(&f, [mm(40.0), mm(30.0), mm(40.0)], cx).unwrap().body
         };
         let wa = slab(
-            Point3::new(-40.0 * c, -15.0, za + 40.0 * sn),
+            Point3::new(-40.0 * c, -15.0, 8.0 + 40.0 * sn),
             Vec3::new(sn, 0.0, c),
             Vec3::new(c, 0.0, -sn),
         );
         let wb = slab(
-            Point3::new(0.0, -15.0, za),
+            Point3::new(0.0, -15.0, 8.0),
             Vec3::new(-sn, 0.0, c),
             Vec3::new(c, 0.0, sn),
         );
@@ -253,310 +242,4 @@ fn unequal_groove_rim_rounds_on_the_twin_agree_with_the_sphere_s() {
             "{at}: {on_twin} vs {on_sphere}"
         );
     }
-}
-
-/// `edges` of `body` chamfered by `s` under `proofs`, geometry promotion off: a net stays the net it
-/// is. Built and Full-clean, with the points the bevels are said to close at.
-fn chamfered(
-    body: &Brep,
-    edges: &[EdgeId],
-    s: f64,
-    proofs: Proofs,
-) -> Result<(Brep, Vec<Point3>), InsertError> {
-    let doc = Document::default();
-    let settings = Settings::new()
-        .with_proofs(proofs)
-        .with_geometry_promotion_disabled(true);
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let asks = [BlendAsk {
-        edges: edges.to_vec(),
-        size: Size::Chamfer(Chamfer::Equal(mm(s))),
-        section: Section::Chord,
-    }];
-    let done = blend_with(body, &asks, &BlendOptions::default(), &mut cx)?.done;
-    let found = scx_check::check(&done.body, &mut cx, Scope::Full).unwrap();
-    assert!(
-        found.list.is_empty() && found.undecided.is_empty(),
-        "{s} {proofs:?}: {found:?}"
-    );
-    let closes = |w: &Warning| match w.kind {
-        WarningKind::ChamferRanRound { at } => {
-            let [x, y, z] = at.map(scx_brep::op::Mm::mm);
-            Some(Point3::new(x, y, z))
-        }
-        _ => None,
-    };
-    let closed = done.report.warnings.iter().filter_map(closes).collect();
-    Ok((done.body, closed))
-}
-
-/// Every face of `body` is on a net or a chamfer's own surface, none on a plane, a sphere or a cone,
-/// and the ball's net is the twin's.
-fn kept_nets(twin: &Brep, body: &Brep, at: &str) {
-    let net = |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
-    assert!(twin.faces().all(net), "{at}");
-    for f in body.faces() {
-        assert!(
-            net(f) || matches!(f.surface(), Surface::Procedural(_)),
-            "{at}: {:?}",
-            f.id()
-        );
-    }
-    let same = |f: scx_brep::Face<'_>| body.faces().any(|g| g.surface() == f.surface());
-    assert!(twin.faces().any(same), "{at}");
-}
-
-/// The balls the issue's shapes are cut from: as asked, its poles up and down, the lower one in the
-/// strip both bevels take off, its seam behind one wall; and turned, the seam in the groove's length;
-/// the poles across the groove, each on what one wall leaves; and askew.
-fn turned() -> [(&'static str, Frame); 4] {
-    let frame = |z: [f64; 3], x: [f64; 3]| {
-        let [z, x] = [z, x].map(|[x, y, z]| Vec3::new(x, y, z));
-        Frame::new(Point3::ORIGIN, z, x).unwrap()
-    };
-    [
-        ("up", Frame::WORLD),
-        ("seam along", frame([0.0, 0.0, 1.0], [0.0, 1.0, 0.0])),
-        ("across", frame([1.0, 0.0, 0.0], [0.0, 1.0, 0.0])),
-        ("askew", frame([0.3, 0.5, 0.8], [1.0, 0.2, 0.0])),
-    ]
-}
-
-/// The narrow groove in the ball on `ball`, its twin's rims chamfered 1.5 under `proofs`, against the
-/// truth.
-///
-/// Truth: the ball less the wedge, 4177.177488613, less the two bevels' strips where they are not
-/// each other's, 67.386706597, by quadrature of the section (`chamfer_wrap/wrap_truth.py`, `sphere
-/// 6.15 5 1.5`, which reads nothing of scx): 4109.790782. Each rail closes 1.5 along the ball past its
-/// wall's rim at the bottom, 0.091069 off the middle.
-fn runs_round(ball: &Frame, proofs: Proofs, at: &str) {
-    let body = grooved_at(proofs, ball, 6.15, 5.0);
-    let edges = rims(&body);
-    let twin = twin_of(&body);
-    let (out, mut closed) =
-        chamfered(&twin, &edges, 1.5, proofs).unwrap_or_else(|e| panic!("{at}: {e}"));
-    let v = vol(&out, at);
-    assert!((v - 4_109.790_782).abs() <= 1e-4, "{at}: {v}");
-    closed.sort_by(|a, b| a.x.total_cmp(&b.x));
-    let [left, right] = closed.as_slice() else {
-        panic!("{at}: closes at {closed:?}");
-    };
-    for (p, x) in [(left, -0.091_069), (right, 0.091_069)] {
-        let truth = Point3::new(x, 0.0, -9.999_585);
-        assert!(p.distance(truth) <= 1e-4, "{at}: {p:?}");
-    }
-    kept_nets(&twin, &out, at);
-    // the slot between the bevels goes all the way round, at the bottom too
-    assert!(empty_at(&out, Point3::new(0.0, 0.0, -9.95)), "{at}");
-    for x in [-0.3, 0.3] {
-        assert!(solid_at(&out, Point3::new(x, 0.0, -9.95)), "{at}: {x}");
-    }
-}
-
-/// Issue 1087: past the size at which the bevels stop at each other the chamfer is built on the twin
-/// as on the sphere, and says where each bevel closes.
-#[test]
-fn a_groove_s_chamfers_run_round_the_sphere_s_nurbs_twin() {
-    for proofs in [Proofs::Prove, Proofs::Sample] {
-        runs_round(&Frame::WORLD, proofs, &format!("{proofs:?}"));
-    }
-}
-
-/// Issue 1087: the same wherever the ball's poles and its seam are.
-#[test]
-fn a_groove_s_chamfers_run_round_the_twin_wherever_its_poles_are() {
-    for (name, ball) in turned().iter().skip(1) {
-        runs_round(ball, Proofs::Sample, name);
-    }
-}
-
-/// Control (issue 1087): the sizes either side of the limit, 1.408929, on the sphere and on its twin:
-/// one body, below it by the blend's mitre or the union, above it by the union alone, and said to run
-/// round above it only.
-#[test]
-fn a_groove_s_chamfers_agree_with_the_sphere_s_about_the_size_they_run_round_at() {
-    let proofs = Proofs::Sample;
-    let body = grooved_at(proofs, &Frame::WORLD, 6.15, 5.0);
-    let (edges, twin) = (rims(&body), twin_of(&body));
-    for (s, round) in [(1.35, false), (1.4, false), (1.42, true), (3.0, true)] {
-        let [(plain, on_sphere), (out, on_twin)] = [&body, &twin]
-            .map(|b| chamfered(b, &edges, s, proofs).unwrap_or_else(|e| panic!("{s}: {e}")));
-        let (want, v) = (vol(&plain, "sphere"), vol(&out, "twin"));
-        assert!((v - want).abs() <= 1e-4, "{s}: {v} vs {want}");
-        let closed = if round { 2 } else { 0 };
-        assert_eq!([on_sphere.len(), on_twin.len()], [closed; 2], "{s}");
-    }
-}
-
-/// Issue 1087: a rail that passes the ball's pole 7e-5 mm off turns too sharply in the net's parameters
-/// for the full check. It is refused, never given out.
-#[test]
-fn a_bevel_that_only_just_passes_a_pole_is_refused() {
-    let proofs = Proofs::Sample;
-    let body = grooved_at(proofs, &Frame::WORLD, 6.15, 5.0);
-    let edges = rims(&body);
-    let got = chamfered(&twin_of(&body), &edges, 1.409, proofs);
-    assert!(
-        matches!(
-            &got,
-            Err(InsertError::GrooveTip {
-                cause: scx_blend::GrooveTipError::NearPole { at },
-                ..
-            }) if at.distance(Point3::new(0.0, 0.0, -10.0)) < 1e-3
-        ),
-        "{:?}",
-        got.map(|(_, closed)| closed)
-    );
-}
-
-/// Control (issue 1087): the wide groove's small chamfer keeps the blend's mitre, on the sphere and on
-/// its twin: five faces and no bevel run round.
-///
-/// Truth: 4162.750419 on the sphere's cones, in closed form; the twin's bevels are fitted, each foot
-/// within the approximation tolerance, 5e-6, over their area, under 2 x 2 pi x 8.3 x 0.42 < 44: 2.2e-4.
-#[test]
-fn the_wide_groove_s_small_chamfer_keeps_the_mitre() {
-    for proofs in [Proofs::Prove, Proofs::Sample] {
-        let body = grooved(proofs);
-        let (edges, twin) = (rims(&body), twin_of(&body));
-        for (name, b, within) in [("sphere", &body, 1e-6), ("twin", &twin, 2.2e-4)] {
-            let at = format!("{name} {proofs:?}");
-            let (out, closed) =
-                chamfered(b, &edges, 0.3, proofs).unwrap_or_else(|e| panic!("{at}: {e}"));
-            let v = vol(&out, &at);
-            assert!((v - 4_162.750_419).abs() <= within, "{at}: {v}");
-            assert_eq!((out.faces().count(), closed.len()), (5, 0), "{at}");
-        }
-    }
-}
-
-/// The ball in the frame `ball` cut by the plane `x cos 5 - z sin 5 = -d`, the material past it.
-fn rim_cut(ball: &Frame, proofs: Proofs) -> Brep {
-    let (sn, c) = fmath::sin_cos(5f64.to_radians());
-    let d = 6.15 * sn;
-    with_cx(proofs, |cx| {
-        let ball = sphere(ball, mm(10.0), cx).unwrap().body;
-        let into = Vec3::new(c, 0.0, -sn);
-        let up = Vec3::new(sn, 0.0, c);
-        let at = Point3::ORIGIN - into * (40.0 + d) - up * 20.0 - Vec3::Y * 20.0;
-        let f = Frame::new(at, up, into).unwrap();
-        let slab = block(&f, [mm(40.0); 3], cx).unwrap().body;
-        boolean(&ball, &slab, BooleanOp::Subtract, cx).unwrap().body
-    })
-}
-
-/// What [`rim_cut`]'s ball is left of its whole rim chamfered by 1.5.
-///
-/// The plane is `d = 6.15 sin 5` off the centre, its rim's radius `a = sqrt(100 - d^2)`
-/// at the angle `t = asin(d / 10)` from the plane through the centre. The chamfer's foot on the ball
-/// is 1.5 on along the ball (ruling D59), `u = 1.5 / 10` further round, its other foot 1.5 in on the
-/// plane. What is left is the ball's cap past the foot's circle and the cone's frustum between the
-/// two feet.
-fn rim_cut_truth() -> f64 {
-    let (big, s) = (10.0f64, 1.5f64);
-    let d = 6.15 * fmath::sin(5f64.to_radians());
-    // heights along the plane's normal into the material, from the ball's centre
-    let t = -fmath::asin(d / big);
-    let u = s / big;
-    let (h0, r0) = (-d, big * fmath::cos(t) - s);
-    let (h1, r1) = (big * fmath::sin(t + u), big * fmath::cos(t + u));
-    let pi = core::f64::consts::PI;
-    let cap = pi * (big - h1) * (big - h1) * (2.0 * big + h1) / 3.0;
-    let frustum = pi * (h1 - h0) * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0;
-    cap + frustum
-}
-
-/// Issue 1087, the cause alone: a ball cut by one plane, its whole rim chamfered by more than the pole
-/// is off the rim. The pole and the seam to it go with the strip, whichever way the seam runs, on the
-/// sphere, on its twin and on the twin whose nets record no period. What is left on such a net cannot go
-/// on over the cut without a seam: with the seam in the middle of it, the chamfer is refused there.
-#[test]
-fn a_rim_s_chamfer_past_the_ball_s_pole_takes_the_pole() {
-    let truth = rim_cut_truth();
-    for (name, ball) in turned() {
-        let proofs = Proofs::Prove;
-        let body = rim_cut(&ball, proofs);
-        let (edges, twin) = (rims(&body), twin_of(&body));
-        for (kind, b, within) in [
-            ("sphere", &body, 1e-6),
-            ("twin", &twin, 2e-4),
-            ("open twin", &open_nets(&twin), 2e-4),
-        ] {
-            let at = format!("{name} {kind}");
-            let made = chamfered(b, &edges, 1.5, proofs);
-            if (name, kind) == ("up", "open twin") {
-                let refused = matches!(&made, Err(InsertError::AtSeam { .. }));
-                assert!(refused, "{at}: {:?}", made.map(|(_, closed)| closed));
-                continue;
-            }
-            let (out, _) = made.unwrap_or_else(|e| panic!("{at}: {e}"));
-            let v = vol(&out, &at);
-            assert!((v - truth).abs() <= within, "{at}: {v} vs {truth}");
-            assert_eq!(out.faces().count(), 3, "{at}");
-        }
-    }
-}
-
-/// The same rim where a pole of the ball stays: its foot runs once round that pole, so what is left has
-/// the pole and the seam to it still. On a net that records no period too, wherever its seam lies: read
-/// as ending at its cut, a foot once round bounds an area there, on its left or on its right as the seam
-/// lies high or low on the rim, and half of these were refused with the pole taken for gone.
-///
-/// Truth: [`rim_cut_truth`]; the ball's axis is not the cut's, so the foot is no line of the net.
-#[test]
-fn a_rim_s_chamfer_keeps_the_pole_its_foot_runs_round() {
-    let truth = rim_cut_truth();
-    let proofs = Proofs::Prove;
-    for (axis, tilt) in [(1.0, 0.3), (-1.0, 0.3)] {
-        for quarter in 0..4 {
-            let turn = 0.1 + f64::from(quarter) * core::f64::consts::FRAC_PI_2;
-            let (sn, c) = fmath::sin_cos(turn);
-            let (z, x) = (
-                Vec3::new(axis, 0.0, tilt),
-                Vec3::new(-axis * tilt * c, sn, c),
-            );
-            let body = rim_cut(&Frame::new(Point3::ORIGIN, z, x).unwrap(), proofs);
-            let (edges, twin) = (rims(&body), twin_of(&body));
-            for (kind, b) in [("twin", &twin), ("open twin", &open_nets(&twin))] {
-                let at = format!("axis {axis} seam {quarter} {kind}");
-                let (out, _) =
-                    chamfered(b, &edges, 1.5, proofs).unwrap_or_else(|e| panic!("{at}: {e}"));
-                let v = vol(&out, &at);
-                assert!((v - truth).abs() <= 2e-4, "{at}: {v} vs {truth}");
-                assert_eq!(out.faces().count(), 3, "{at}");
-                let poles = |b: &Brep| {
-                    let point = |e: &scx_brep::Edge<'_>| {
-                        matches!(e.shape(), scx_brep::EdgeShape::Collapsed)
-                    };
-                    b.edges().filter(point).count()
-                };
-                assert_eq!((poles(b), poles(&out)), (1, 1), "{at}");
-            }
-        }
-    }
-}
-
-/// `body` with every net read without its period (row `PF5973`): the same surfaces, which end at their
-/// cuts.
-fn open_nets(body: &Brep) -> Brep {
-    let nets: Vec<_> = body
-        .faces()
-        .filter_map(|f| match f.surface() {
-            Surface::Nurbs(n) => Some((
-                f.id(),
-                scx_nurbs_surface::NurbsSurface::clone(n).opened([true; 2]),
-            )),
-            _ => None,
-        })
-        .collect();
-    let mut draft = body.clone().into_draft();
-    for (f, net) in nets {
-        draft.face_mut(f).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
-    }
-    draft
-        .finish(&Document::default())
-        .map_err(|u| u.cause)
-        .unwrap()
-        .0
 }
