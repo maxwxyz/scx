@@ -811,7 +811,7 @@ pub enum LoftRefusal {
     },
     /// The one rail turns between two sections more tightly than the loft reaches across: a section put
     /// where the turn begins or ends, or across its corner, would cut through the next one, and the loft
-    /// would fold over itself there. Or the two themselves cut each other on a straight stretch of it.
+    /// would fold over itself there. Or the two themselves cut each other.
     TurnsWithin {
         /// The first of the two sections.
         span: usize,
