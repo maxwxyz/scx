@@ -689,7 +689,9 @@ fn points_orders_and_places() {
             let mut named = sides.clone();
             if turned {
                 named.reverse();
-                named.iter_mut().for_each(|s| s.reverse());
+                for side in &mut named {
+                    side.reverse();
+                }
             }
             let near = |y: f64, r: f64| {
                 let p = p3(2.0, y, 6.0);
@@ -851,7 +853,7 @@ fn what_is_in_the_way_is_named() {
     let round: Vec<FaceId> = tapered
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Cone(_)))
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     let slot = two.sides[0].faces(&tapered, |_| true);
     let e = refused(&tapered, &[ask(&[slot.clone(), round], r)]);
@@ -952,7 +954,7 @@ fn sides_at_random() {
         let body = two.body([next(6.0, 14.0), 10.0]);
         let r = gap * next(0.4, 6.0);
         let what = format!("{i}: gap {gap} r {r} {two:?}");
-        let made = filled_or_named(&two, &body, two.faces(&body), r, &what);
+        let made = filled_or_named(&two, &body, &two.faces(&body), r, &what);
         count[usize::from(!made)] += 1;
     }
     assert!(count[0] >= 40 && count[1] >= 1, "{count:?}");
@@ -993,7 +995,7 @@ fn ribs_at_random() {
         ];
         let r = gap * next(0.5, 5.0);
         let what = format!("rib {i}: gap {gap} r {r} {two:?}");
-        let made = filled_or_named(&two, &body, sides, r, &what);
+        let made = filled_or_named(&two, &body, &sides, r, &what);
         count[usize::from(!made)] += 1;
     }
     assert_eq!(count, [40, 0]);
@@ -1025,8 +1027,8 @@ fn pushed(a: Outline, b: &Outline, gap: f64) -> Two {
 
 /// Whether the round of `r` between `sides` is made: then it adds what [`Two::area`] says; or it
 /// is refused for its size, or for where a side ends.
-fn filled_or_named(two: &Two, body: &Brep, sides: [Vec<FaceId>; 2], r: f64, what: &str) -> bool {
-    match run(body, &[ask(&sides, r)]) {
+fn filled_or_named(two: &Two, body: &Brep, sides: &[Vec<FaceId>; 2], r: f64, what: &str) -> bool {
+    match run(body, &[ask(sides, r)]) {
         Ok(out) => {
             full_clean(out.body(), what);
             let round = out.body().face(out.made[0].face()).unwrap();

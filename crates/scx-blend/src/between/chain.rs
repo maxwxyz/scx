@@ -545,8 +545,8 @@ impl<'a> Reading<'a> {
         if hollow {
             return Err(BetweenError::Wall { face: first });
         }
-        let links = same.into_iter().flat_map(|s| s.links(self.zone)).collect();
-        let chain = self.joined(links, stops, work)?;
+        let links: Vec<Link> = same.into_iter().flat_map(|s| s.links(self.zone)).collect();
+        let chain = self.joined(&links, stops, work)?;
         Ok((chain, solid.ok_or(BetweenError::NoFaces)?))
     }
 
@@ -618,7 +618,7 @@ impl<'a> Reading<'a> {
     /// that does not run into the most of them.
     fn joined(
         &self,
-        links: Vec<Link>,
+        links: &[Link],
         stops: Vec<(Point2, EdgeId)>,
         work: &mut Work<'_>,
     ) -> Result<Chain, BetweenError> {
