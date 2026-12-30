@@ -11,6 +11,7 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
 use std::collections::BTreeSet;
 
+use scx_base::error::ErrorKind;
 use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Proofs, Scratch, Settings, WarningKind};
@@ -589,4 +590,35 @@ fn a_turned_block_moves_its_round_the_same() {
         }
     }
     none(&bad);
+}
+
+/// On a grant that is short the offset says so, and on a set stop it stops: never another body.
+#[test]
+fn a_round_beside_a_split_lid_on_a_short_grant_says_so() {
+    let b = split(&whole(), LID, [23.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let doc = Document::default();
+    let on = |grant: u64, stopped: bool| {
+        let settings = Settings::new().with_budget(grant);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks: Vec<_> = asks(&b, &[(LID, 1.0), (ROUND, 1.0)])
+            .into_iter()
+            .map(|(f, d)| (f, mm(d)))
+            .collect();
+        offset_faces(&b, &asks, Join::Extend, &mut cx).map(|d| (vol(&d.body), d.report.work))
+    };
+    let all = Settings::new().budget().limit();
+    let (want, work) = on(all, false).unwrap();
+    assert!(rel(want, left(1.0, 0.0, 2.0)) < 1e-9);
+    assert!(work > 0);
+    for part in 1..16 {
+        match on(work * part / 16, false) {
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{part}: {e:?}"),
+            Ok((v, _)) => assert!(rel(v, want) < 1e-9, "{part}: {v}"),
+        }
+    }
+    assert_eq!(on(all, true), Err(OffsetError::Stopped));
 }
