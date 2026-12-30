@@ -13,13 +13,10 @@
 //! **Which bodies.** Every face is a plane or a net within a thousandth of the zone of one
 //! ([`scx_local::Meter::flat`]), with solid on one side, and every edge a line or a curve as near to
 //! one. A body with a curved face is offset on its nets, a flat one then continued along its end
-//! tangents (`crate::meets`). So is one whose nets go on as themselves as far as their meets ask, as
-//! it was before.
+//! tangents where it has to be (`crate::meets`).
 //!
 //! **What changes.** The moved copies are planes. The faces that stay are the caller's own: a shell
 //! puts its cavity into the body it was given.
-
-use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
@@ -32,7 +29,6 @@ use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface};
 
 use crate::error::OffsetError;
-use crate::meets::continued_ruled;
 
 /// The planes of a body's flat nets, and the lines of its straight edges that are other curves.
 struct Flat {
@@ -40,12 +36,11 @@ struct Flat {
     edges: Vec<(EdgeId, EdgeShape)>,
 }
 
-/// `body` on its planes, every id kept, where it is flat and a net asked to move does not go on as
-/// itself (module docs), and the work of the reading; `None` where the body is offset as it is.
+/// `body` on its planes, every id kept, where it is flat and a face asked to move is on a net
+/// (module docs), and the work of the reading; `None` where the body is offset as it is.
 ///
 /// **Cost.** Nothing where no asked face is on a net. Else the points of the nets and of the
-/// curved edges once, up to the first that is not flat, and the normals of the asked nets past
-/// their faces.
+/// curved edges once, up to the first that is not flat.
 ///
 /// # Errors
 ///
@@ -63,23 +58,8 @@ pub(crate) fn read(
         return Ok((None, 0));
     }
     cx.own_budget(|budget, cx| {
-        let Some(flat) = flat(body, budget, cx)? else {
-            return Ok((None, budget.used()));
-        };
-        let distances: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
-        let zone = body.resolution().zone().mm();
-        let ends = continued_ruled(
-            body,
-            asks,
-            &BTreeMap::new(),
-            &distances,
-            zone,
-            budget,
-            cx.stop,
-        )
-        .map_err(OffsetError::Faces)?;
-        let planes = if ends { flat.of(body, cx) } else { None };
-        Ok((planes, budget.used()))
+        let flat = flat(body, budget, cx)?;
+        Ok((flat.and_then(|flat| flat.of(body, cx)), budget.used()))
     })
 }
 

@@ -281,6 +281,17 @@ fn every_face_may_be_a_net_or_only_some() {
     holds("some nets", &b, &WHOLE, &[-0.8, 0.8, 4.0]);
 }
 
+/// Patches that run at an even speed reach as far as any plane, and yet the bar was refused to the
+/// outside: beside a piece on a plane, and with two of them open at the top.
+#[test]
+fn even_nets_are_shelled_as_planes_too() {
+    let even_net = On::Net(EVEN, EVEN);
+    let b = bar(&even(2), &WHOLE, &[even_net, On::Plane], [On::Plane; 2]);
+    holds("some even nets", &b, &WHOLE, &[-0.8, 0.8]);
+    let b = bar(&[0.35], &WHOLE, &[even_net], [even_net; 2]);
+    holds("all even nets", &b, &WHOLE, &[-0.8, 0.8]);
+}
+
 /// The faces given stay what they were: only the walls made are planes.
 #[test]
 fn the_faces_given_keep_their_nets() {
