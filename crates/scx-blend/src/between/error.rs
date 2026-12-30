@@ -70,7 +70,7 @@ pub enum BetweenError {
         /// The point.
         at: Point3,
     },
-    /// Two asks want one round at different sizes.
+    /// Two asks want one round at different sizes or with different sections.
     AskedTwice {
         /// The two asks, by their place in the call.
         asks: [usize; 2],
@@ -148,7 +148,8 @@ pub enum BetweenError {
         fits: Option<Length>,
     },
     /// The round only just reaches the plane at the filling's upper end, or only just passes it:
-    /// what would stay between them is thinner than eight of the body's zones.
+    /// what would stay between them is thinner than eight of the body's zones. Or two rounds end on
+    /// it right under the place where they would meet, and turn too sharply there to be made.
     Grazes {
         /// The ask.
         ask: usize,
@@ -188,15 +189,18 @@ pub enum BetweenError {
     },
     /// A side that is neither a boss wall nor a flat wall that goes with one: another surface
     /// than a cylinder, a cone or a plane, a cylinder or cone with the material outside (a bore),
-    /// a plane that does not run along the other side's axis, a flat wall beside a tapered one, or
-    /// one beside a flat wall whose plane does not cross its own.
+    /// a plane square to the other side's axis, one beside a flat wall whose plane does not cross
+    /// its own, or a cone in a side of several faces or beside one.
     Wall {
         /// The face.
         face: FaceId,
     },
-    /// The faces of one side do not lie on one cylinder, cone or plane.
+    /// The faces of one side neither lie on one cylinder, cone or plane nor run smoothly into each
+    /// other along one axis, as those of a side with a sharp corner in it or two parts of it that
+    /// do not meet.
     SeveralWalls {
-        /// The first face off the surface of the side's first.
+        /// The first face off the surface of the side's first, or one that does not run into the
+        /// most of them.
         face: FaceId,
     },
     /// The two walls' axes are not parallel.
@@ -216,12 +220,16 @@ pub enum BetweenError {
         /// The face across it.
         face: FaceId,
     },
-    /// A size or combination of sizes these walls do not take.
+    /// A size or combination of sizes these walls do not take: a chamfer's setbacks, which run from
+    /// an edge the walls do not have, or a chord's width as a law or between other walls than two
+    /// straight bosses or one and a flat wall.
     SizeKind {
         /// The ask.
         ask: usize,
     },
-    /// Another section than a circle.
+    /// Another section than a circle for a radius law or between other walls than two straight
+    /// bosses or one and a flat wall; or, between those, a conic or smooth section that is not
+    /// found for this ball or is not told from its chord at the body's resolution.
     Section {
         /// The ask.
         ask: usize,
@@ -420,7 +428,10 @@ impl fmt::Display for BetweenError {
                 write!(f, "the point does not tell which side of the gap to round")
             }
             Self::AskedTwice { asks: [a, b] } => {
-                write!(f, "asks {a} and {b} want one round at two sizes")
+                write!(
+                    f,
+                    "asks {a} and {b} want one round at two sizes or sections"
+                )
             }
             Self::OtherSideOpen { .. } => write!(
                 f,
@@ -503,13 +514,14 @@ impl fmt::Display for BetweenError {
             ),
             Self::Wall { .. } => write!(
                 f,
-                "a side is neither the round wall of a boss nor a flat wall along the axis of a \
-                 straight one"
+                "a side is neither the round wall of a boss nor a flat wall beside one, and a side \
+                 of several faces goes with straight walls only"
             ),
             Self::SeveralWalls { .. } => {
                 write!(
                     f,
-                    "the faces of one side do not lie on one cylinder, cone or plane"
+                    "the faces of one side neither lie on one cylinder, cone or plane nor run \
+                     smoothly into each other"
                 )
             }
             Self::AxesLean { angle } => write!(
@@ -528,11 +540,15 @@ impl fmt::Display for BetweenError {
             Self::SizeKind { .. } => {
                 write!(
                     f,
-                    "these sides need a radius or one rolling radius law for both rounds between cylindrical bosses"
+                    "these sides need a radius, a chord's width beside a straight boss, or one rolling \
+                     radius law for both rounds between cylindrical bosses"
                 )
             }
             Self::Section { .. } => {
-                write!(f, "a round between faces is built with a circular section")
+                write!(
+                    f,
+                    "a round between these faces is not built with this section for this ball"
+                )
             }
             Self::Curve(_) => write!(f, "an edge's extent is not read"),
             Self::Make(_) => write!(f, "the filling is not made"),
