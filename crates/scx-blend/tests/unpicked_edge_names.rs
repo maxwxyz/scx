@@ -88,12 +88,12 @@ fn blended(case: &str, b: &Brep, asks: &[BlendAsk], proofs: Proofs) -> Blended {
 fn beside(round: bool, long: f64) -> f64 {
     let high = |y: f64| {
         if round {
-            8.0 - (64.0 - (8.0 - y).powi(2)).sqrt()
+            8.0 - (64.0 - fmath::powi(8.0 - y, 2)).sqrt()
         } else {
             8.0 - y
         }
     };
-    let across = |u: f64| high(2.0 + 5.0 * fmath::sin(u)) * (5.0 * fmath::cos(u)).powi(2);
+    let across = |u: f64| high(2.0 + 5.0 * fmath::sin(u)) * fmath::powi(5.0 * fmath::cos(u), 2);
     let (low, n) = (-fmath::asin(0.4), 2000);
     let step = (FRAC_PI_2 - low) / f64::from(n);
     let bore: f64 = (0..=n)
