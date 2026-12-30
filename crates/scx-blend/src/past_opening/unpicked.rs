@@ -18,6 +18,7 @@
 //! edges, and a face that lies on none of the part's keeps what the steps said of it. An edge or a
 //! vertex made on a face names the face of the part that one comes from.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::face_contains;
@@ -115,9 +116,11 @@ impl<'a> Place<'a> {
 /// Each face told of more than one of the part's, or of none, against each the changes tell of: the two
 /// surfaces, and on one surface points inside either held against the other's edges.
 ///
+/// The stop is asked for before each entry, edge, vertex and face is read.
+///
 /// # Errors
 ///
-/// A spent budget, a stop, and edge ids that have run out.
+/// A spent budget, a stop, and edge or face ids that have run out.
 pub(super) fn give_back(
     done: &mut Done<NoItems>,
     body: &Brep,
@@ -126,7 +129,21 @@ pub(super) fn give_back(
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let mut edges = edges_from(done, body, picked, made, m, cx)?;
+    let before = m.used();
+    let given = given_back(done, body, (picked, made), &mut m.budget, cx);
+    cx.scratch.note_charged(m.used().saturating_sub(before));
+    given
+}
+
+/// [`give_back`] on `budget`.
+fn given_back(
+    done: &mut Done<NoItems>,
+    body: &Brep,
+    (picked, made): (&[EdgeId], &[MadeFace]),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut edges = edges_from(done, body, picked, made, budget, cx)?;
     let misnamed: Vec<EdgeId> = edges
         .iter()
         .filter(|(now, was)| !was.contains(now) && body.edge(**now).is_some())
@@ -135,13 +152,13 @@ pub(super) fn give_back(
     if !misnamed.is_empty() {
         // perf: PF3373: one more edit of the part and its changes composed again, only where the
         // joined edge's name stayed on another's piece
-        if !paid(m, cx, |m, cx| rename(done, &misnamed, &mut m.budget, cx))? {
+        if !rename(done, &misnamed, budget, cx)? {
             return Ok(false);
         }
-        edges = edges_from(done, body, picked, made, m, cx)?;
+        edges = edges_from(done, body, picked, made, budget, cx)?;
     }
-    let vertices = vertices_from(done, body, m, cx)?;
-    let Some(faces) = faces_named(done, body, made, m, cx)? else {
+    let vertices = vertices_from(done, body, budget, cx)?;
+    let Some(faces) = faces_named(done, body, made, budget, cx)? else {
         return Ok(false);
     };
     let (out, changes) = (&done.body, &mut done.changes);
@@ -149,10 +166,12 @@ pub(super) fn give_back(
     let told: BTreeSet<EdgeId> = edges.values().flatten().copied().collect();
     let mut ends: BTreeSet<(VertexId, EdgeId)> = BTreeSet::new();
     for (now, was) in &edges {
+        pay(1, budget, cx)?;
         let at = out.edge(*now).into_iter().flat_map(scx_brep::Edge::ends);
         ends.extend(at.flat_map(|v| was.iter().map(move |e| (v, *e))));
     }
     for (v, from) in &mut changes.vertices.created {
+        pay(count(from.as_slice().len()), budget, cx)?;
         let ends_there = |o: &Origin| match o {
             Origin::Edge(e) => !told.contains(e) || ends.contains(&(*v, *e)),
             _ => true,
@@ -162,30 +181,16 @@ pub(super) fn give_back(
             *from = Origins::new(left);
         }
     }
-    made_on(out, changes, &faces, m, cx)?;
-    let any = come_from(&mut changes.edges, &edges)
-        | come_from(&mut changes.vertices, &vertices)
-        | come_from(&mut changes.faces, &faces);
+    made_on(out, changes, &faces, budget, cx)?;
+    let mut any = come_from(&mut changes.edges, &edges, budget, cx)?;
+    any |= come_from(&mut changes.vertices, &vertices, budget, cx)?;
+    any |= come_from(&mut changes.faces, &faces, budget, cx)?;
     if any {
-        paid(m, cx, |m, cx| {
-            pay_to_compose((out, changes), (&[], &[]), &mut m.budget, cx)
-        })?;
+        pay_to_compose((out, changes), (&[], &[]), budget, cx)?;
         // an edit of nothing after it: the splits follow from the origins
         *changes = core::mem::take(changes).then(Changes::default(), out, |o| o);
     }
     Ok(true)
-}
-
-/// `f`, which pays from the balance, with what it spent told to the scratch.
-fn paid<T>(
-    m: &mut Meter,
-    cx: &mut Cx<'_>,
-    f: impl FnOnce(&mut Meter, &Cx<'_>) -> Result<T, InsertError>,
-) -> Result<T, InsertError> {
-    let before = m.used();
-    let done = f(m, cx);
-    cx.scratch.note_charged(m.used().saturating_sub(before));
-    done
 }
 
 /// The unpicked edges of `body` that edges of the result off the blend's faces `made` lie on.
@@ -194,25 +199,23 @@ fn edges_from(
     body: &Brep,
     picked: &[EdgeId],
     made: &[MadeFace],
-    m: &mut Meter,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<From<EdgeId>, InsertError> {
     let out = &done.body;
-    let (mut was, mut now) = told_of(&done.changes.edges, m, cx)?;
+    let (mut was, mut now) = told_of(&done.changes.edges, budget, cx)?;
     was.retain(|e| !picked.contains(e));
     let loops = made
         .iter()
         .filter_map(|f| out.face(f.face))
         .flat_map(Face::loops);
     for u in loops.flat_map(Loop::uses) {
-        m.charge(1, cx)?;
+        pay(1, budget, cx)?;
         now.remove(&u.edge().id());
     }
-    let was = was.into_iter();
-    let was = was.filter_map(|e| Some((e, Place::of_edge(body, e)?)));
-    let now = now.into_iter();
-    let now = now.filter_map(|e| Some((e, Place::of_edge(out, e)?)));
-    lies_on(body, was.collect(), now.collect(), m, cx)
+    let was = places(was, |e| Place::of_edge(body, e), budget, cx)?;
+    let now = places(now, |e| Place::of_edge(out, e), budget, cx)?;
+    lies_on(body, was, now, budget, cx)
 }
 
 /// The vertices of `body` that vertices of the result stand at. A vertex gets no new name: one whose
@@ -220,41 +223,53 @@ fn edges_from(
 fn vertices_from(
     done: &Done<NoItems>,
     body: &Brep,
-    m: &mut Meter,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<From<VertexId>, InsertError> {
-    let (was, now) = told_of(&done.changes.vertices, m, cx)?;
-    let was = was.into_iter();
-    let was = was.filter_map(|v| Some((v, Place::of_vertex(body, v)?)));
-    let now = now.into_iter();
-    let now = now.filter_map(|v| Some((v, Place::of_vertex(&done.body, v)?)));
-    let mut from = lies_on(body, was.collect(), now.collect(), m, cx)?;
+    let (was, now) = told_of(&done.changes.vertices, budget, cx)?;
+    let was = places(was, |v| Place::of_vertex(body, v), budget, cx)?;
+    let now = places(now, |v| Place::of_vertex(&done.body, v), budget, cx)?;
+    let mut from = lies_on(body, was, now, budget, cx)?;
     from.retain(|now, was| was.contains(now) || body.vertex(*now).is_none());
     Ok(from)
+}
+
+/// Where each of `ids` lies, `of` it, but for those that lie nowhere.
+fn places<'a, I: Tracked>(
+    ids: BTreeSet<I>,
+    of: impl Fn(I) -> Option<Place<'a>>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<(I, Place<'a>)>, InsertError> {
+    let mut at = Vec::with_capacity(ids.len());
+    for id in ids {
+        pay(1, budget, cx)?;
+        at.extend(of(id).map(|place| (id, place)));
+    }
+    Ok(at)
 }
 
 /// The entities of the part that `changes` tells of, and those of the result.
 fn told_of<I: Tracked>(
     changes: &EntityChanges<I>,
-    m: &mut Meter,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<(BTreeSet<I>, BTreeSet<I>), InsertError> {
-    let held = changes
-        .created
-        .iter()
-        .map(|(_, os)| 1 + os.as_slice().len());
-    let merged = changes.merged.iter();
-    let held = held.chain(merged.map(|g| 1 + g.absorbed.len() + g.taken.len()));
-    let held = held.chain(changes.split.iter().map(|s| 1 + s.pieces.len()));
-    m.charge(count(held.sum::<usize>() + changes.removed.len()), cx)?;
+    pay(count(changes.removed.len()), budget, cx)?;
     let mut was: BTreeSet<I> = changes.removed.iter().copied().collect();
-    let mut now: BTreeSet<I> = changes.created.iter().map(|(id, _)| *id).collect();
+    let mut now = BTreeSet::new();
+    for (id, origins) in &changes.created {
+        pay(1 + count(origins.as_slice().len()), budget, cx)?;
+        now.insert(*id);
+    }
     for g in &changes.merged {
+        pay(1 + count(g.absorbed.len() + g.taken.len()), budget, cx)?;
         was.insert(g.survivor);
         was.extend(&g.absorbed);
         now.insert(g.survivor);
     }
     for s in &changes.split {
+        pay(1 + count(s.pieces.len()), budget, cx)?;
         was.insert(s.from);
         now.extend(&s.pieces);
     }
@@ -266,8 +281,8 @@ fn lies_on<I: Tracked>(
     body: &Brep,
     was: Vec<(I, Place<'_>)>,
     mut now: Vec<(I, Place<'_>)>,
-    m: &mut Meter,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<From<I>, InsertError> {
     now.sort_by(|a, b| a.1.middle().x.total_cmp(&b.1.middle().x));
     let mut from = From::new();
@@ -279,7 +294,7 @@ fn lies_on<I: Tracked>(
         let start = now.partition_point(|n| n.1.middle().x < low - near);
         let end = now.partition_point(|n| n.1.middle().x <= high + near);
         let within = now.get(start..end).unwrap_or_default();
-        m.charge(1 + count(within.len()), cx)?;
+        pay(1 + count(within.len()), budget, cx)?;
         for (n, _) in within.iter().filter(|n| place.holds(&n.1, near)) {
             from.entry(*n).or_default().push(id);
         }
@@ -290,9 +305,15 @@ fn lies_on<I: Tracked>(
 
 /// Has each entity of the result in `from` come from what it lies on alone; whether that is another
 /// history than it had. The splits are left as they were.
-fn come_from<I: Tracked>(changes: &mut EntityChanges<I>, from: &From<I>) -> bool {
+fn come_from<I: Tracked>(
+    changes: &mut EntityChanges<I>,
+    from: &From<I>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
     let mut any = false;
     for (id, origins) in &mut changes.created {
+        pay(count(origins.as_slice().len()), budget, cx)?;
         let Some(was) = from.get(id) else { continue };
         let own = Origins::new(was.iter().map(|w| w.origin()).collect());
         if *origins != own {
@@ -303,9 +324,12 @@ fn come_from<I: Tracked>(changes: &mut EntityChanges<I>, from: &From<I>) -> bool
     // what was merged into one it does not lie on was not: its name is gone, and what lies on it, if
     // anything does, names it as an origin
     let mut gone: BTreeSet<I> = changes.removed.iter().copied().collect();
-    changes.merged.retain_mut(|g| {
+    let mut merged = Vec::with_capacity(changes.merged.len());
+    for mut g in core::mem::take(&mut changes.merged) {
+        pay(1 + count(g.absorbed.len()), budget, cx)?;
         let Some(was) = from.get(&g.survivor) else {
-            return true;
+            merged.push(g);
+            continue;
         };
         let (kept, apart): (Vec<I>, Vec<I>) = g.absorbed.iter().partition(|a| was.contains(a));
         let others = was.iter().filter(|w| **w != g.survivor);
@@ -314,24 +338,40 @@ fn come_from<I: Tracked>(changes: &mut EntityChanges<I>, from: &From<I>) -> bool
         any |= !apart.is_empty() || taken != g.taken;
         gone.extend(apart);
         (g.absorbed, g.taken) = (kept, taken);
-        !(g.absorbed.is_empty() && g.taken.is_empty())
-    });
+        if !(g.absorbed.is_empty() && g.taken.is_empty()) {
+            merged.push(g);
+        }
+    }
+    changes.merged = merged;
     changes.removed = gone.into_iter().collect();
-    any
+    Ok(any)
 }
 
-/// The faces of `body` that faces of the result lie on, each that kept the name of one it does not lie
-/// on named anew. `None` where the part does not finish with them.
+/// The faces of `body` that faces of the result lie on which the changes tell of more than one or of none,
+/// but for the blend's own, `made`; each that kept the name of one it does not lie on is named anew. `None`
+/// where the part does not finish with them.
 fn faces_named(
     done: &mut Done<NoItems>,
     body: &Brep,
     made: &[MadeFace],
-    m: &mut Meter,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<Option<From<FaceId>>, InsertError> {
-    let mut from = paid(m, cx, |m, cx| {
-        faces_from(done, body, made, &mut m.budget, cx)
-    })?;
+    let changes = &done.changes.faces;
+    let (mut was, mut now) = told_of(changes, budget, cx)?;
+    // the part's own wall may be left as it was, and what is cut again beside it lies on it too
+    pay(count(changes.replaced.len()), budget, cx)?;
+    was.extend(changes.replaced.iter().map(|(f, _)| *f));
+    now.retain(|f| {
+        changes.origins(*f).is_none_or(|from| {
+            let faces = from.iter().filter(|o| matches!(o, Origin::Face(_)));
+            faces.count() != 1 && !from.iter().any(|o| matches!(o, Origin::Edge(_)))
+        })
+    });
+    for f in made {
+        now.remove(&f.face);
+    }
+    let mut from = faces_under((&done.body, &now), (body, &was), budget, cx)?;
     let misnamed: Vec<FaceId> = from
         .iter()
         .filter(|(now, was)| !was.contains(now) && body.face(**now).is_some())
@@ -340,10 +380,7 @@ fn faces_named(
     if !misnamed.is_empty() {
         // perf: PF3475: one more edit of the part and its changes composed again, only where the
         // joined face's name stayed on another's piece
-        let named = paid(m, cx, |m, cx| {
-            rename_faces(done, &misnamed, &mut m.budget, cx)
-        })?;
-        let Some(named) = named else {
+        let Some(named) = rename_faces(done, &misnamed, budget, cx)? else {
             return Ok(None);
         };
         for (old, new) in named {
@@ -355,76 +392,48 @@ fn faces_named(
     Ok(Some(from))
 }
 
-/// The faces of `body` that each face of the result lies on which the changes tell of more than one, or
-/// of none, but for those the blend `made`. One with a face it may lie on that is not read is left out.
-fn faces_from(
-    done: &Done<NoItems>,
-    body: &Brep,
-    made: &[MadeFace],
+/// Which of `was`, faces of `body`, each of `now` lies on, where it is one. One is left out that may lie on a
+/// face which is not read.
+fn faces_under(
+    (out, now): (&Brep, &BTreeSet<FaceId>),
+    (body, was): (&Brep, &BTreeSet<FaceId>),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<From<FaceId>, InsertError> {
-    let (out, changes) = (&done.body, &done.changes.faces);
-    let entries = changes.created.len() + changes.merged.len() + changes.replaced.len();
-    pay(count(entries), budget, cx)?;
-    let mut was: BTreeSet<FaceId> = changes.removed.iter().copied().collect();
-    was.extend(changes.replaced.iter().map(|(f, _)| *f));
-    was.extend(changes.split.iter().map(|s| s.from));
-    let mut now = Vec::new();
-    for g in &changes.merged {
-        was.insert(g.survivor);
-        was.extend(&g.absorbed);
-        now.push(g.survivor);
-    }
-    for (id, origins) in &changes.created {
-        let origins = origins.as_slice();
-        pay(count(origins.len()), budget, cx)?;
-        let faces = origins.iter().filter(|o| matches!(o, Origin::Face(_)));
-        if faces.count() != 1 && !origins.iter().any(|o| matches!(o, Origin::Edge(_))) {
-            now.push(*id);
-        }
-    }
-    let was: Vec<Face<'_>> = was.into_iter().filter_map(|f| body.face(f)).collect();
     let Some(over) = body.bounding_box() else {
         return Ok(From::new());
     };
     let res = body.resolution();
+    let was: Vec<Face<'_>> = was.iter().filter_map(|f| body.face(*f)).collect();
     let mut inside: BTreeMap<FaceId, Vec<Point3>> = BTreeMap::new();
     let mut from = From::new();
-    'faces: for id in now {
-        if made.iter().any(|f| f.face == id) {
+    'now: for face in now.iter().filter_map(|f| out.face(*f)) {
+        pay(count(was.len()), budget, cx)?;
+        let same = |f: &&Face<'_>| same_surface(face.surface(), f.surface(), &over, res);
+        let mut old = was.iter().filter(same).peekable();
+        if old.peek().is_none() {
             continue;
         }
-        let Some(face) = out.face(id) else { continue };
-        pay(count(was.len()), budget, cx)?;
-        let mut own = None;
+        let points = points_in(face, budget, cx)?;
         let mut on = Vec::new();
-        for old in &was {
-            if !same_surface(face.surface(), old.surface(), &over, res) {
-                continue;
+        for f in old {
+            let mut held = any_held((body, f.id()), &points, budget, cx)?;
+            if held == Some(false) {
+                // it may be a small part of the face, which none of the points is on
+                let theirs = match inside.entry(f.id()) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(points_in(*f, budget, cx)?),
+                };
+                held = any_held((out, face.id()), theirs, budget, cx)?;
             }
-            let own = match &own {
-                Some(own) => own,
-                None => own.insert(points_in(face, budget, cx)?),
-            };
-            let theirs = match inside.entry(old.id()) {
-                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::btree_map::Entry::Vacant(e) => {
-                    e.insert(points_in(*old, budget, cx)?)
-                }
-            };
-            match any_held((body, old.id()), own, budget, cx)? {
-                Some(false) => match any_held((out, id), theirs, budget, cx)? {
-                    Some(false) => {}
-                    Some(true) => on.push(old.id()),
-                    None => continue 'faces,
-                },
-                Some(true) => on.push(old.id()),
-                None => continue 'faces,
+            match held {
+                Some(true) => on.push(f.id()),
+                Some(false) => {}
+                None => continue 'now,
             }
         }
         if !on.is_empty() {
-            from.insert(id, on);
+            from.insert(face.id(), on);
         }
     }
     Ok(from)
@@ -485,6 +494,8 @@ fn rename_faces(
     let mut draft = body.edit();
     let mut named = Vec::with_capacity(faces.len());
     for &old in faces {
+        // paid for above: the stop alone
+        pay(0, budget, cx)?;
         let Some(face) = body.face(old) else { continue };
         let edges: BTreeSet<EdgeId> = face.uses().map(|u| u.edge().id()).collect();
         // their fins in the order they have, which the face's new name keeps its place in
@@ -523,8 +534,8 @@ fn made_on(
     out: &Brep,
     changes: &mut Changes,
     from: &From<FaceId>,
-    m: &mut Meter,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
     // what each face of the result comes from, and by what one was told to come from and does not lie
     // on those that were
@@ -540,7 +551,7 @@ fn made_on(
         (*id, faces.collect())
     });
     for (now, told) in merged.chain(told) {
-        m.charge(1 + count(told.len()), cx)?;
+        pay(1 + count(told.len()), budget, cx)?;
         let Some(was) = from.get(&now) else {
             comes.insert(now, told);
             continue;
@@ -556,7 +567,7 @@ fn made_on(
     let mut on: BTreeMap<EdgeId, BTreeSet<FaceId>> = BTreeMap::new();
     let mut at: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
     for f in comes.keys().filter_map(|f| out.face(*f)) {
-        m.charge(count(f.uses().count()), cx)?;
+        pay(count(f.uses().count()), budget, cx)?;
         for e in f.uses().map(|u| u.edge()) {
             on.entry(e.id()).or_default().insert(f.id());
             for v in e.ends() {
@@ -585,9 +596,11 @@ fn made_on(
         *origins = Origins::new(now);
     };
     for (e, origins) in &mut changes.edges.created {
+        pay(count(origins.as_slice().len()), budget, cx)?;
         own(on.get(e), origins);
     }
     for (v, origins) in &mut changes.vertices.created {
+        pay(count(origins.as_slice().len()), budget, cx)?;
         own(at.get(v), origins);
     }
     Ok(())
@@ -598,18 +611,25 @@ fn count(n: usize) -> u64 {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use core::f64::consts::{FRAC_PI_2, TAU};
     use std::sync::Arc;
 
+    use scx_boolean::BooleanOp;
+    use scx_brep::op::{NoTrace, Report, Scratch, Settings};
+    use scx_brep::{Document, Merge};
     use scx_curve::{Circle, Ellipse, Line};
+    use scx_num::budget::Stop;
+    use scx_num::error::ErrorKind;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_testkit::bodies::made;
 
+    use super::super::tests::fail_after;
     use super::*;
 
     fn place<'a>(curve: &'a Curve, over: &'a Extent1d) -> Place<'a> {
@@ -695,6 +715,157 @@ mod tests {
                 &bow(at(), back),
                 [0.0, 0.9]
             ));
+        }
+    }
+
+    /// A face of the result that is two of the part's comes from both, also where the points inside it all
+    /// lie on the larger one, and its changes stay as they are.
+    #[test]
+    fn a_face_that_is_two_of_the_parts_comes_from_both() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let block = |[x, y, z]: [f64; 3], size: [f64; 3]| {
+            let (up, right) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            let at = Frame::new(Point3::new(x, y, z), up, right).unwrap();
+            let made = made::block(&at, size.map(Length::from_mm), &doc);
+            made.unwrap().body
+        };
+        // the top in two, the last 2 of its 70 apart
+        let whole = block([0.0; 3], [70.0, 25.0, 15.0]);
+        let beyond = block([68.0, -5.0, -5.0], [10.0, 35.0, 25.0]);
+        let edges = scx_boolean::Imprint::Edges;
+        let body = scx_boolean::imprint(&whole, &beyond, edges, &mut cx);
+        let body = body.unwrap().body;
+        let across = body.edges().find(|e| {
+            let ends = e.ends().map(|v| body.vertex(v).unwrap().point());
+            ends.iter().all(|p| p.x == 68.0 && p.z == 15.0)
+        });
+        let across = across.unwrap();
+        let mut both: Vec<FaceId> = across.fins().map(|f| f.face).collect();
+        both.sort_unstable();
+        let mut draft = body.edit();
+        draft
+            .merge_faces_across(across.id(), &BTreeSet::new(), &doc)
+            .unwrap();
+        let (out, mut changes) = draft.finish(&doc).unwrap();
+        let [merge] = changes.faces.merged.as_slice() else {
+            panic!("{:?}", changes.faces.merged);
+        };
+        let one = merge.survivor;
+        let before = changes.faces.clone();
+        let mut budget = Budget::new(1 << 20);
+        let now = BTreeSet::from([one]);
+        let was: BTreeSet<FaceId> = body.faces().map(|f| f.id()).collect();
+        let from = faces_under((&out, &now), (&body, &was), &mut budget, &cx).unwrap();
+        assert_eq!(from, From::from([(one, both)]));
+        assert!(!come_from(&mut changes.faces, &from, &mut budget, &cx).unwrap());
+        assert_eq!(changes.faces, before);
+    }
+
+    /// Of what a merge took in stays what the one it made lies on, and what it did not name is added.
+    #[test]
+    fn a_merge_keeps_what_the_one_it_made_lies_on() {
+        let f = FaceId::from_raw;
+        let merge = |survivor, absorbed: &[u32], taken: &[u32]| Merge {
+            survivor: f(survivor),
+            absorbed: absorbed.iter().map(|x| f(*x)).collect(),
+            taken: taken.iter().map(|x| Origin::Face(f(*x))).collect(),
+        };
+        let mut changes = EntityChanges::default();
+        changes.created = vec![(f(9), Origins::new(vec![Origin::Face(f(1))]))];
+        changes.merged = vec![merge(1, &[2, 3], &[]), merge(4, &[5], &[6])];
+        changes.removed = vec![f(6), f(7)];
+        let on = [(1, vec![1, 2, 7]), (4, vec![4]), (9, vec![3, 5])];
+        let on = on.map(|(now, was)| (f(now), was.into_iter().map(f).collect()));
+        let from = From::from(on);
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut budget = Budget::new(1 << 10);
+        assert!(come_from(&mut changes, &from, &mut budget, &cx).unwrap());
+        assert_eq!(changes.merged, [merge(1, &[2], &[7])]);
+        assert_eq!(changes.removed, [3, 5, 6, 7].map(f));
+        let both = Origins::new(vec![Origin::Face(f(3)), Origin::Face(f(5))]);
+        assert_eq!(changes.created, [(f(9), both)]);
+        assert!(!come_from(&mut changes, &from, &mut budget, &cx).unwrap());
+    }
+
+    /// A block and two bores through its front face, filled and cut again: each piece of the front face and
+    /// of its edges leads to itself, and each bore's wall. The stop is asked for before each entry of the
+    /// changes is read, and wherever it is set no more is done; so is the budget's end.
+    #[test]
+    fn what_an_opening_parts_is_given_back_until_it_is_stopped() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let frame = |at| Frame::new(at, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let size = [70.0, 25.0, 15.0].map(Length::from_mm);
+        let whole = made::block(&frame(Point3::ORIGIN), size, &doc);
+        let whole = whole.unwrap().body;
+        let bores = [20.0, 45.0].map(|x| {
+            let [r, h] = [5.0, 80.0].map(Length::from_mm);
+            let at = frame(Point3::new(x, 2.0, -25.0));
+            made::cylinder(&at, r, h, &doc).unwrap().body
+        });
+        let mut op =
+            |a: &Brep, b: &Brep, how| super::super::op(a, b, how, &mut cx).unwrap().unwrap();
+        let body = bores.iter().fold(whole.clone(), |b, bore| {
+            op(&b, bore, BooleanOp::Subtract).body
+        });
+        let (mut out, mut changes) = (body.clone(), None);
+        for (how, by) in [(BooleanOp::Union, true), (BooleanOp::Subtract, false)] {
+            for bore in &bores {
+                let plug = by.then(|| op(&whole, bore, BooleanOp::Intersect).body);
+                let step = op(&out, plug.as_ref().unwrap_or(bore), how);
+                changes = Some(super::super::then(changes, step.changes, &step.body));
+                out = step.body;
+            }
+        }
+        let changes = crate::carry_on::own(changes.unwrap(), &[]);
+
+        // how it goes, what it spends and how often it asks for the stop, set at the time `at`
+        let run = |at: usize, limit: u64| {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut budget = Budget::new(limit);
+            let mut done = Done::new(out.clone(), changes.clone(), Report::empty(0));
+            let fails = fail_after(&stop, ("pay", at));
+            let ok = given_back(&mut done, &body, (&[], &[]), &mut budget, &cx);
+            (ok, done, budget.used(), fails.left())
+        };
+        let open = u64::MAX / 2;
+        let (ok, done, spent, left) = run(usize::MAX, open);
+        assert!(ok.unwrap());
+        let asked = usize::MAX - left.unwrap();
+        let entries = |k: [usize; 3]| k.iter().sum::<usize>();
+        let (f, e, v) = (&changes.faces, &changes.edges, &changes.vertices);
+        let told = entries([f.created.len(), e.created.len(), v.created.len()])
+            + entries([f.merged.len(), e.merged.len(), v.merged.len()])
+            + entries([f.split.len(), e.split.len(), v.split.len()]);
+        assert!(told > 20 && asked > told, "{asked} for {told}");
+
+        // three pieces of the front, two walls and the other five faces, each itself alone
+        let k = &done.changes;
+        assert_eq!(body.faces().count(), 10);
+        assert!(k.faces.merged.is_empty() && k.faces.split.is_empty());
+        let now: BTreeSet<FaceId> = body.faces().flat_map(|f| k.faces.kept(f.id())).collect();
+        let all: BTreeSet<FaceId> = done.body.faces().map(|f| f.id()).collect();
+        assert_eq!(now, all);
+        assert!(body.faces().all(|f| k.faces.kept(f.id()).len() == 1));
+        assert!(body.edges().all(|e| k.edges.kept(e.id()).len() == 1));
+        assert!(body.vertices().all(|v| k.vertices.kept(v.id()).len() == 1));
+
+        for at in 0..asked {
+            let kind = run(at, open).0.unwrap_err().kind();
+            assert_eq!(kind, ErrorKind::Cancelled, "{at} of {asked}");
+        }
+        assert!(run(asked, open).0.unwrap());
+        assert!(run(usize::MAX, spent).0.unwrap());
+        for limit in [0, spent / 2, spent - 1] {
+            let short = run(usize::MAX, limit).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{limit}");
         }
     }
 }
