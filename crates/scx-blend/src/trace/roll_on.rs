@@ -1135,7 +1135,10 @@ fn march_piece(
         planned: None,
         far_edge: [None; 2],
         after_exit: if free {
-            AfterExit::Marches
+            AfterExit::Marches {
+                rail: swap,
+                off: *pick(&run.faces(), swap),
+            }
         } else {
             AfterExit::RollsOn
         },
@@ -1289,8 +1292,15 @@ fn march_piece(
     // end face, and whether the kept rail reached that face, is judged once the piece's leaves
     // are read (`crate::plan`'s `cut_short`), as for any piece ended on that exit
     let ran_out = at.cut.is_some() && leg.out && pick(&leg.exits, swap).is_some();
+    // #3416: a rolled-on rail back over the seam before the free end: the piece is the part on
+    // the face rolled onto, and what follows is on the face it came from
+    let back = free
+        && pick(&leg.exits, swap).is_some()
+        && pick(&leg.exits, keep).is_none()
+        && leg.reached != limit
+        && !(leg.out || leg.handed);
     let reached = (leg.reached == limit || led_out || handed || ran_out) && kept_on;
-    if (leg.out && !ran_out) || (if free { !left } else { !reached }) {
+    if (leg.out && !ran_out) || (if free { !left && !back } else { !reached }) {
         return Ok(None);
     }
     let exit = *pick(&leg.exits, swap);
@@ -1322,7 +1332,7 @@ fn march_piece(
             [stop_at, start]
         }
     };
-    let last = if ran_out { leg.reached } else { limit };
+    let last = if ran_out || back { leg.reached } else { limit };
     let mut rails = [lo_hi(if led_out || handed { leg.reached } else { last }); 2];
     let mut ends = [[TraceEnd::RunsOut { t: start }; 2]; 2];
     for (j, end) in ends.iter_mut().enumerate() {

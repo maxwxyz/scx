@@ -5876,8 +5876,9 @@ enum AfterExit {
     /// A roll-on.
     RollsOn,
     /// The march: a roll-on piece's to a free end (row `PF953`), whole once both rails have left
-    /// their faces.
-    Marches,
+    /// their faces. Where its rolled-on `rail` comes back over the seam to `off`, the face it
+    /// rolled off (#3416), the piece ends there ([`Tracer::back_on`]).
+    Marches { rail: usize, off: FaceId },
     /// The edge's own run, a side rolled over all along it ([`crate::tangent_roll`],
     /// [`neighbour::on_neighbour`]): toward an open end the march, where the rail leaves across
     /// a sharp edge (the end face's), which none rolls over; a roll-on otherwise
@@ -16336,9 +16337,43 @@ impl<'a> Tracer<'a> {
 
     /// Whether a piece ends where its rail `j` leaves its face, the roll-on past that exit
     /// carrying the other rail on: a rail measured over the face it rolled off
-    /// ([`Self::led_off`]), or one rolled on round a closed edge (row `PF8638`).
+    /// ([`Self::led_off`]), or one rolled on round a closed edge (row `PF8638`), or one that may
+    /// come back to the face it rolled off ([`Self::back_on`]).
     fn ends_off(&self, j: usize) -> bool {
-        self.led_off(j) || self.ring_rail == Some(j)
+        self.led_off(j)
+            || self.ring_rail == Some(j)
+            || matches!(self.after_exit, AfterExit::Marches { rail, .. } if rail == j)
+    }
+
+    /// Whether rail `j` leaves its face at the station `st` over a smooth edge it shares with
+    /// `off`, on another surface (#3416): it is back on the face it rolled off, and its own
+    /// surface run on past that edge is none of the body's.
+    fn back_on(
+        &self,
+        j: usize,
+        off: FaceId,
+        st: &Station,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        let (Some(&face), Some(&foot)) = (self.faces.get(j), st.feet().get(j)) else {
+            return Ok(false);
+        };
+        let surface = |f: FaceId| self.body.face(f).map(scx_brep::Face::surface);
+        if surface(face) == surface(off) {
+            return Ok(false);
+        }
+        budget.charge(1)?;
+        let Some(x) = edge_within(self.body, face, foot, self.tol, budget, stop)? else {
+            return Ok(false);
+        };
+        // at the end of that edge it leaves by the end face there as well
+        let over = self.body.edge(x).is_some_and(|x| {
+            let ends = [x.start(), x.end()];
+            x.fins().any(|f| f.face == off)
+                && (ends.iter()).all(|v| v.point().distance(foot) > self.tol)
+        });
+        Ok(over && crate::chain::smooth_seam(self.body, x, budget, stop)?)
     }
 
     /// Whether a roll-on follows the exit of rail `j`, measured over the face it rolled off, at
@@ -16353,7 +16388,7 @@ impl<'a> Tracer<'a> {
     ) -> Result<bool, TraceError> {
         match self.after_exit {
             AfterExit::RollsOn => return Ok(true),
-            AfterExit::Marches => return Ok(false),
+            AfterExit::Marches { off, .. } => return self.back_on(j, off, st, budget, stop),
             AfterExit::ByEdge if join.is_some() => return Ok(true),
             AfterExit::ByEdge => {}
         }

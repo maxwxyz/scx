@@ -109,12 +109,14 @@ fn ends<'a>(
 }
 
 /// Whether a smooth edge of a face the end's run lies on ends on the end face near the chain's end,
-/// where the foot could cross its line.
+/// where the foot could cross its line; where the blend is `refused`, a smooth edge anywhere on
+/// such a face, which the foot may cross and come back over far from that end (#3416).
 // perf: the end is marched only beside such an edge
 fn beside_a_seam(
     body: &Brep,
     end: &End<'_>,
     planned: &crate::plan::Planned,
+    refused: bool,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
@@ -141,7 +143,7 @@ fn beside_a_seam(
         for lp in body.face(f).into_iter().flat_map(scx_brep::Face::loops) {
             for u in lp.uses() {
                 let e = u.record().edge;
-                if read.contains(&e) || end.run.covers(e) || !on_end(e) {
+                if read.contains(&e) || end.run.covers(e) || !(refused || on_end(e)) {
                     continue;
                 }
                 read.push(e);
@@ -267,8 +269,9 @@ fn parting(
         } else {
             continue;
         };
-        // the section before: the root of how far the supports are apart, and the feet's depths
-        let mut before: Option<[f64; 3]> = None;
+        // the section before: the root of how far the supports are apart, and the feet's depths. The
+        // change is the first: a rim so long that the next section is past the end face has no other
+        let mut before = [0.0, changed, other];
         let mut apart_there = false;
         for &(_, [u, v]) in &next.met {
             budget.charge(1)?;
@@ -280,7 +283,7 @@ fn parting(
             };
             let x1 = on.foot().point.distance(foot).sqrt();
             let (y1, z1) = (depth(foot), depth(kept.surface().point(v)));
-            let [x0, y0, z0] = before.unwrap_or([0.0, y1, z1]);
+            let [x0, y0, z0] = before;
             for k in 0..=BETWEEN {
                 let w = k as f64 / BETWEEN as f64;
                 let at = |from: f64, to: f64| from + w * (to - from);
@@ -294,7 +297,7 @@ fn parting(
                 };
                 apart_there |= part * apart * apart > tol;
             }
-            before = Some([x1, y1, z1]);
+            before = [x1, y1, z1];
         }
         most = most.max(match (apart_there, cuts) {
             (true, cuts) => cuts,
@@ -531,7 +534,7 @@ pub(crate) fn parted_end(
             continue;
         };
         for end in ends(body, planned, trace).iter().flatten() {
-            if !beside_a_seam(body, end, planned, budget, cx)? {
+            if !beside_a_seam(body, end, planned, refused, budget, cx)? {
                 continue;
             }
             let Some(out) = past(body, end, budget, cx)? else {
