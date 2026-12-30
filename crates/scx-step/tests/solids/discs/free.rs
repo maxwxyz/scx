@@ -5,6 +5,8 @@
 
 use scx_brep::{EdgeShape, Face, FaceSide};
 use scx_curve::Curve;
+use scx_make::{MakeError, Refusal};
+use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
@@ -27,10 +29,14 @@ struct Path<'a> {
 impl Path<'_> {
     /// The place on it in millimetres, and the way the disc faces there.
     fn world(&self, t: f64) -> (Point3, Vec3) {
-        let [p, d] = (self.at)(t);
+        let [p, _] = (self.at)(t);
+        // Where it starts or ends at a corner it goes as the part before or after that does.
+        let (first, last) = (self.stops[0], self.stops[self.stops.len() - 1]);
+        let own = t.clamp(first.min(last) + 1e-13, first.max(last) - 1e-13);
+        let [_, d] = (self.at)(if self.closed { t } else { own });
         let p = self.place.point(p.to_array()).map(|x| x * self.unit.mm());
         let d = Vec3::from(self.place.direction(d.to_array()));
-        let up = self.stops[0] < self.stops[self.stops.len() - 1];
+        let up = first < last;
         let d = d.normalized().unwrap().as_vec();
         (Point3::from(p), if up { d } else { -d })
     }
@@ -41,9 +47,11 @@ impl Path<'_> {
         let speed = |t| (self.at)(t)[1].length();
         let of = |a: f64, b: f64| {
             let h = (b - a) / f64::from(n);
+            // Where the speed steps at an end it is that of this part.
+            let own = |t: f64| speed(t.clamp(a.min(b) + 1e-13, a.max(b) - 1e-13));
             let one = |i: i32| {
                 let t = a + h * f64::from(i);
-                (speed(t) + 4.0 * speed(t + 0.5 * h) + speed(t + h)) * h / 6.0
+                (own(t) + 4.0 * own(t + 0.5 * h) + own(t + h)) * h / 6.0
             };
             (0..n).map(one).sum::<f64>().abs()
         };
@@ -60,6 +68,7 @@ impl Path<'_> {
             (0..=n).map(at).collect::<Vec<_>>()
         };
         let mut all: Vec<f64> = self.stops.windows(2).flat_map(of).collect();
+        all.dedup();
         if self.closed {
             let (first, last) = (all[0], all[all.len() - 1]);
             let step = (last - first) * 1e-3;
@@ -637,6 +646,432 @@ fn a_ring_up_to_its_tightest_bend() {
     }
 }
 
+/// A spline of `degree` with the knots `at` between 0 and as many as it takes, each so often, through
+/// the controls `points`; its ends are its first and last control.
+fn spans(degree: usize, points: &[[f64; 3]], at: &[(f64, usize)]) -> Spline {
+    let mut knots = Vec::new();
+    for &(k, times) in at {
+        knots.extend(std::iter::repeat_n(k, times));
+    }
+    assert_eq!(knots.len(), points.len() + degree + 1);
+    Spline {
+        degree,
+        points: points.to_vec(),
+        knots,
+    }
+}
+
+/// The spline of `degree` that goes round the controls `points` and on as it began, its knots a unit
+/// apart. It is no less smooth where it closes than anywhere else, and none of its knots is there more
+/// than once.
+fn round(degree: usize, points: &[[f64; 3]]) -> Spline {
+    let more = points.iter().take(degree);
+    let points: Vec<_> = points.iter().chain(more).copied().collect();
+    let count = u32::try_from(points.len() + degree + 1).unwrap();
+    Spline {
+        degree,
+        points,
+        knots: (0..count).map(f64::from).collect(),
+    }
+}
+
+/// What a disc or a ring of `radii` along `spline`, between the first and the last of `stops`, is.
+struct Swept<'a> {
+    what: &'a str,
+    spline: &'a Spline,
+    stops: &'a [f64],
+    radii: (f64, Option<f64>),
+    walls: usize,
+}
+
+impl Swept<'_> {
+    /// Builds it in the place and the unit of the row `k`, all round where `closed`.
+    fn check(&self, k: usize, closed: bool) {
+        let Self {
+            what,
+            spline,
+            stops,
+            radii,
+            walls,
+        } = *self;
+        let (place, unit) = lies(k);
+        let span = [stops[0], stops[stops.len() - 1]];
+        let (lo, hi) = (span[0].min(span[1]), span[0].max(span[1]));
+        let at = |t: f64| {
+            let t = if closed && !(lo..=hi).contains(&t) {
+                lo + (t - lo).rem_euclid(hi - lo)
+            } else {
+                t
+            };
+            spline.at(t)
+        };
+        let path = Path {
+            at: &at,
+            stops,
+            closed,
+            place,
+            unit,
+        };
+        let faces = Faces {
+            walls: walls * if radii.1.is_some() { 2 } else { 1 },
+            caps: if closed { 0 } else { 2 },
+        };
+        let text = along(spline, span, radii, place, unit);
+        let what = format!("{what}, {radii:?}, {place:?}, {unit:?}");
+        tube(&text, &path, radii, faces, &what);
+    }
+}
+
+/// Four spans that go one way and the other, and leave their plane.
+const WAVE: [[f64; 3]; 7] = [
+    [0.0, 0.0, 0.0],
+    [6.0, 0.0, 0.0],
+    [12.0, 8.0, 1.0],
+    [20.0, 8.0, 5.0],
+    [27.0, -2.0, 6.0],
+    [35.0, -3.0, 3.0],
+    [44.0, 2.0, 0.0],
+];
+
+/// A spline in several spans is swept along as one wall where it goes on smoothly to the second
+/// derivative, and as one for each part between the knots where it does not: a quadratic at each knot,
+/// a cubic at one that is there twice, or three times with its controls in line.
+#[test]
+fn a_spline_in_several_spans() {
+    let cubic = [(0.0, 4), (1.0, 1), (2.5, 1), (3.0, 1), (5.0, 4)];
+    let cubic = spans(3, &WAVE, &cubic);
+    let square = [(0.0, 3), (1.0, 1), (2.5, 1), (3.0, 1), (4.5, 1), (5.0, 3)];
+    let square = spans(2, &WAVE, &square);
+    let twice = [(0.0, 4), (1.0, 1), (2.5, 2), (5.0, 4)];
+    let twice = spans(3, &WAVE, &twice);
+    // The control at the knot is on the line of those beside it, at a third and not halfway: the
+    // second part starts twice as fast as the first ends.
+    let mut line = WAVE;
+    line[3] = [0, 1, 2].map(|k| line[2][k] + (line[4][k] - line[2][k]) / 3.0);
+    let thrice = spans(3, &line, &[(0.0, 4), (1.0, 3), (2.0, 4)]);
+    let rows = [
+        (
+            "a cubic",
+            &cubic,
+            &[0.0, 1.0, 2.5, 3.0, 5.0][..],
+            (2.0, None),
+            1,
+        ),
+        (
+            "one down",
+            &cubic,
+            &[4.5, 3.0, 2.5, 1.0, 0.25],
+            (3.0, Some(1.0)),
+            1,
+        ),
+        (
+            "from a knot to a knot",
+            &cubic,
+            &[1.0, 2.5, 3.0],
+            (1.0, None),
+            1,
+        ),
+        // The cut leaves less of the last span than any disc can tell.
+        (
+            "just past a knot",
+            &cubic,
+            &[1.0 - 1e-12, 2.5 + 1e-12],
+            (1.0, Some(0.5)),
+            1,
+        ),
+        (
+            "a quadratic",
+            &square,
+            &[0.0, 1.0, 2.5, 3.0, 4.5, 5.0],
+            (1.5, None),
+            5,
+        ),
+        (
+            "one down",
+            &square,
+            &[4.75, 4.5, 3.0, 2.5, 1.5],
+            (1.0, Some(0.25)),
+            4,
+        ),
+        (
+            "a cubic with a knot twice",
+            &twice,
+            &[0.0, 1.0, 2.5, 5.0],
+            (2.0, Some(1.5)),
+            2,
+        ),
+        (
+            "one with a knot three times",
+            &thrice,
+            &[0.0, 1.0, 2.0],
+            (1.5, None),
+            2,
+        ),
+    ];
+    for (k, (what, spline, stops, radii, walls)) in rows.into_iter().enumerate() {
+        Swept {
+            what,
+            spline,
+            stops,
+            radii,
+            walls,
+        }
+        .check(k, false);
+    }
+}
+
+/// A spline that ends where it starts, and goes on there as it began, has no caps, wherever on it that
+/// is, and whether its knots there are the ends of it or not.
+#[test]
+fn a_closed_spline() {
+    let ring = [
+        [10.0, 0.0, 0.0],
+        [8.0, 9.0, 2.0],
+        [-3.0, 11.0, 0.0],
+        [-12.0, 3.0, -2.0],
+        [-7.0, -9.0, 1.0],
+        [4.0, -10.0, 0.0],
+    ];
+    let mut turned = ring;
+    turned.rotate_left(2);
+    let [cubic, other, square] = [round(3, &ring), round(3, &turned), round(2, &ring)];
+    // The same as the file has it with its ends on the curve: the corner of a loop that is in line with
+    // the controls beside it.
+    let bow = [
+        [0.0, 0.0, 0.0],
+        [6.0, 0.0, 0.0],
+        [12.0, 6.0, 3.0],
+        [6.0, 14.0, 0.0],
+        [-6.0, 14.0, 0.0],
+        [-12.0, 6.0, -3.0],
+        [-6.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ];
+    let bow = spans(
+        3,
+        &bow,
+        &[(0.0, 4), (1.0, 1), (2.0, 1), (3.0, 1), (4.0, 1), (5.0, 4)],
+    );
+    let of = |from: u32, spans: u32| -> Vec<f64> { (from..=from + spans).map(f64::from).collect() };
+    let rows = [
+        ("round", &cubic, of(3, 6), (2.0, None), 1),
+        (
+            "round from elsewhere",
+            &other,
+            of(3, 6),
+            (2.0, Some(1.0)),
+            1,
+        ),
+        ("a quadratic", &square, of(2, 6), (1.0, None), 6),
+        ("a bow", &bow, of(0, 5), (2.5, Some(0.5)), 1),
+        (
+            "a bow, down",
+            &bow,
+            of(0, 5).into_iter().rev().collect(),
+            (2.5, None),
+            1,
+        ),
+    ];
+    for (k, (what, spline, stops, radii, walls)) in rows.into_iter().enumerate() {
+        Swept {
+            what,
+            spline,
+            stops: &stops,
+            radii,
+            walls,
+        }
+        .check(k, true);
+    }
+}
+
+/// Where the spans of a spline meet at an angle, or its end meets its start at one, that is told.
+#[test]
+fn a_spline_with_a_corner() {
+    let points = [
+        [0.0; 3],
+        [4.0, 0.0, 0.0],
+        [8.0, 0.0, 0.0],
+        [12.0, 0.0, 0.0],
+        [15.0, 3.0, 0.0],
+        [15.0, 8.0, 0.0],
+        [15.0, 12.0, 0.0],
+    ];
+    let bent = spans(3, &points, &[(0.0, 4), (1.0, 3), (2.0, 4)]);
+    // A knot of a quadratic that is there twice.
+    let square = spans(2, &points[2..], &[(0.0, 3), (1.0, 2), (2.0, 3)]);
+    // It leaves along x and comes back along -y.
+    let drop = [
+        [0.0; 3],
+        [12.0, 0.0, 0.0],
+        [14.0, 8.0, 0.0],
+        [8.0, 14.0, 0.0],
+        [0.0, 12.0, 0.0],
+        [0.0; 3],
+    ];
+    let drop = spans(3, &drop, &[(0.0, 4), (1.0, 1), (2.0, 1), (3.0, 4)]);
+    for (what, spline, span, want) in [
+        ("a cubic", &bent, [0.0, 2.0], PI / 4.0),
+        ("one down", &bent, [1.5, 0.5], PI / 4.0),
+        ("a quadratic", &square, [0.0, 2.0], PI / 4.0),
+        ("a drop", &drop, [0.0, 3.0], FRAC_PI_2),
+    ] {
+        for radii in [(1.0, None), (1.0, Some(0.5))] {
+            let why = why_not(&along(spline, span, radii, PLAIN, Unit::Mm));
+            let BuildError::Directrix {
+                cause: DirectrixFault::Corner(angle),
+                ..
+            } = why
+            else {
+                panic!("{what}, {radii:?}: {why:?}")
+            };
+            assert!((angle - want).abs() < 1e-9, "{what}: {angle}");
+        }
+    }
+    // A part that ends at the corner has none, nor one that stops short of the start.
+    for (what, spline, stops) in [
+        ("up to the corner", &bent, &[0.0, 1.0][..]),
+        ("short of the start", &drop, &[0.0, 1.0, 2.0, 2.75]),
+    ] {
+        let radii = (1.0, None);
+        Swept {
+            what,
+            spline,
+            stops,
+            radii,
+            walls: 1,
+        }
+        .check(0, false);
+    }
+}
+
+/// The tightest bend of a spline limits a disc wherever on it that is, and only where the disc comes by.
+/// The curvature is worked out here from the velocity of the spline alone.
+///
+/// In a plane a disc is swept up to the zone short of it. Where the spline leaves its plane the bend turns
+/// on, and the control net of a wall that only just goes forward turns back beside it: there a disc is
+/// swept up to 0.01 mm short.
+#[test]
+fn a_spline_up_to_its_tightest_bend() {
+    let zone = Document::default().resolution().zone().mm();
+    let knots = [(0.0, 4), (1.0, 1), (2.5, 1), (3.0, 1), (5.0, 4)];
+    let climbs = spans(3, &WAVE, &knots);
+    let flat = spans(3, &WAVE.map(|[x, y, _]| [x, y, 0.0]), &knots);
+    // The velocity is a square in the parameter, so its middle step is exact inside a span.
+    let bend = |spline: &Spline, t: f64| {
+        let h = 1e-4;
+        let v = spline.at(t)[1];
+        let a = (spline.at(t + h)[1] - spline.at(t - h)[1]) / (2.0 * h);
+        let speed = v.length();
+        speed * speed * speed / v.cross(a).length()
+    };
+    let least = |spline: &Spline, from: f64, to: f64| {
+        let n = 5_000;
+        let at = |k: i32| from + (to - from) * f64::from(k) / f64::from(n);
+        let bend = |t: f64| bend(spline, t);
+        let near = (1..n).map(at);
+        let best = near.min_by(|a, b| bend(*a).total_cmp(&bend(*b))).unwrap();
+        // It is between the two beside that.
+        let step = (to - from) / f64::from(n);
+        let (mut lo, mut hi) = (best - step, best + step);
+        for _ in 0..100 {
+            let third = (hi - lo) / 3.0;
+            if bend(lo + third) > bend(hi - third) {
+                lo += third;
+            } else {
+                hi -= third;
+            }
+        }
+        bend(f64::midpoint(lo, hi))
+    };
+    let all = &[0.0, 1.0, 2.5, 3.0, 5.0][..];
+    for (what, spline, stops, short) in [
+        ("in a plane", &flat, all, 1.2 * zone),
+        ("a part of it", &flat, &[0.0, 0.75], 1.2 * zone),
+        ("in space", &climbs, all, 0.01),
+        ("a part of it", &climbs, &[0.0, 0.75], 0.01),
+    ] {
+        let span = [stops[0], stops[stops.len() - 1]];
+        let most = least(spline, span[0], span[1]);
+        // The tightest is not on the part.
+        let on_all = least(spline, 0.0, 5.0);
+        assert!(
+            stops.len() > 2 || most > 1.4 * on_all,
+            "{what}: {most} {on_all}"
+        );
+        for inner in [None, Some(1.0)] {
+            // What the test finds is off by far less than a tenth of the zone.
+            let radii = (most - short, inner);
+            Swept {
+                what,
+                spline,
+                stops,
+                radii,
+                walls: 1,
+            }
+            .check(0, false);
+            let radii = (most - 0.8 * zone, inner);
+            let why = why_not(&along(spline, span, radii, PLAIN, Unit::Mm));
+            let BuildError::Directrix {
+                cause: DirectrixFault::Tight(told),
+                ..
+            } = why
+            else {
+                panic!("{what}: {why:?}")
+            };
+            assert!((told - most).abs() < 0.35 * zone, "{what}: {told} {most}");
+        }
+    }
+}
+
+/// So many turns of radius 10, each 5 above the one before, by eight controls to each.
+fn coil(turns: u32) -> (Spline, Vec<f64>) {
+    let count = turns * 8 + 3;
+    let point = |k: u32| {
+        let (s, c) = fmath::sin_cos(f64::from(k) * TAU / 8.0);
+        [10.0 * c, 10.0 * s, 5.0 * f64::from(k) / 8.0]
+    };
+    let coil = Spline {
+        degree: 3,
+        points: (0..count).map(point).collect(),
+        knots: (0..count + 4).map(f64::from).collect(),
+    };
+    (coil, (3..=count).map(f64::from).collect())
+}
+
+/// A coil comes back above itself with every turn. It is built up to where the turns would touch, and
+/// refused as a path that meets itself past that. One of many turns takes no other way.
+#[test]
+fn a_spline_that_comes_back_beside_itself() {
+    let (three, stops) = coil(3);
+    let row = |radii| Swept {
+        what: "a coil",
+        spline: &three,
+        stops: &stops,
+        radii,
+        walls: 1,
+    };
+    row((2.45, None)).check(1, false);
+    row((2.0, Some(1.75))).check(0, false);
+    for radii in [(2.55, None), (2.55, Some(1.0))] {
+        let why = why_not(&along(&three, [3.0, 27.0], radii, PLAIN, Unit::Mm));
+        let BuildError::Solid { cause, .. } = &why else {
+            panic!("{radii:?}: {why:?}")
+        };
+        assert!(
+            matches!(**cause, MakeError::Refused(Refusal::MeetsItself { .. })),
+            "{radii:?}: {why:?}"
+        );
+    }
+    let (many, stops) = coil(40);
+    let span = [stops[0], stops[stops.len() - 1]];
+    let got = read(&along(&many, span, (1.0, None), PLAIN, Unit::Mm));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    assert!(b.findings.is_clean(), "{:?}", b.findings);
+    assert_eq!(b.body.faces().len(), 3);
+}
+
 /// A ring a thousandth thick is built with no fault. The full check does not settle all of its walls
 /// against each other within its own limit, so that is not asked here.
 #[test]
@@ -759,4 +1194,8 @@ fn a_tube_tells_its_work() {
     tells_its_work(&text, "a ring round an ellipse");
     let text = along(&one_span(3, &CLIMBS), [2.0, 6.0], ring, PLAIN, Unit::Mm);
     tells_its_work(&text, "a ring along a cubic");
+    let knots = [(0.0, 3), (1.0, 1), (2.5, 1), (3.0, 1), (4.5, 1), (5.0, 3)];
+    let thin = (1.5, Some(1.0));
+    let text = along(&spans(2, &WAVE, &knots), [0.0, 5.0], thin, PLAIN, Unit::Mm);
+    tells_its_work(&text, "a ring along a quadratic in five spans");
 }

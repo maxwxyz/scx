@@ -734,7 +734,7 @@ impl fmt::Display for DirectrixFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Kind => f.write_str(
-                "expected lines and circular arcs, an ellipse or a part of one, one piece of a parabola or one piece of a cubic for a solid disc",
+                "expected lines and circular arcs, a part of an ellipse or of a parabola, or a spline of degree 2 or 3 without weights",
             ),
             Self::Corner(angle) => write!(
                 f,

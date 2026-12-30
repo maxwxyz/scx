@@ -2,7 +2,8 @@
 //! The disc of a `SWEPT_DISK_SOLID` and what it is swept along: a region, and the path of lines and
 //! circular arcs that `scx-make` sweeps it on, a full ellipse ([`ellipse`]), an open
 //! quadratic ([`quadratic`]) or an open cubic of one span ([`cubic`]). A ring along one of those
-//! three, and a disc or a ring along a part of an ellipse, is swept by [`free`].
+//! three, and a disc or a ring along a part of an ellipse or a spline of degree 2 or 3 in more than one
+//! span, is swept by [`free`].
 //!
 //! The curve may be of any kind that is made of such ([`directrix`]). It has no corner: what rounded
 //! numbers leave of one is taken out of it, where no point of the solid is moved for that by more than
@@ -179,16 +180,6 @@ impl Disc {
             }
             return cubic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
         }
-        if let [s] = stretches.as_slice()
-            && s.piece.curve.as_arc(s.piece.range, zone).is_none()
-            && let Some(way) = Way::of(&s.piece, s.entity)
-        {
-            let ends = ends + strays(s, &way, radius, &mut |n| charge(n, cx.stop, work))?;
-            if ends.is_nan() || ends > near {
-                return Err(fault(s.entity, DirectrixFault::Unsure));
-            }
-            return free::tube(&way, self.radii, [ends, near], cx, work, node);
-        }
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
         // many as take the disc no farther than the zone, one after another.
         let mut passed = 0.0;
@@ -200,6 +191,9 @@ impl Disc {
             }
             stays
         });
+        if stretches.iter().any(|s| s.is_free(zone)) {
+            return self.along(&stretches, [ends, near], cx, work, node);
+        }
         let of = |at: usize| {
             let s: Option<&Stretch> = stretches.get(at);
             s.map_or(self.directrix, |s| s.entity)
@@ -278,6 +272,43 @@ impl Disc {
             by: moved,
         });
         Ok((body, notes.into_iter().collect()))
+    }
+
+    /// The solid of the node `#node` along `stretches` that no path of lines and arcs is: up to `ends`
+    /// (mm) off at an end already, and to be off by no more than `near`.
+    fn along(
+        &self,
+        stretches: &[Stretch],
+        [ends, near]: [f64; 2],
+        cx: &mut Cx<'_>,
+        work: &mut Budget,
+        node: u64,
+    ) -> Result<(Brep, Vec<Note>), BuildError> {
+        let fault = |entity, cause| BuildError::Directrix { entity, cause };
+        let (radius, _) = self.radii;
+        // Each span of a spline is made a piece of.
+        for s in stretches {
+            charge(curves::between_knots(&s.piece).count(), cx.stop, work)?;
+        }
+        let parts = stretches.iter().map(|s| (&s.piece, s.entity));
+        let made = Way::along(parts, radius);
+        let (way, lost) = made.map_err(|entity| fault(entity, DirectrixFault::Kind))?;
+        let mut ends = ends + lost;
+        let mut off = 0.0_f64;
+        for s in stretches {
+            let mut spend = |n| charge(n, cx.stop, work);
+            let tilt = match &s.piece.curve {
+                Curve::Nurbs(n) if n.degree() != 1 => leans(s, n, &way, &mut spend)?,
+                _ => tilt(&s.piece, s.rounded, &mut spend)?,
+            };
+            off = off.max(s.rounded.by.length() + tilt * radius);
+        }
+        ends += off;
+        if ends.is_nan() || ends > near {
+            let entity = stretches.first().map_or(node, |s| s.entity);
+            return Err(fault(entity, DirectrixFault::Unsure));
+        }
+        free::tube(way, self.radii, [ends, near], cx, work, node)
     }
 
     /// The disc swept along `path`.
@@ -515,27 +546,29 @@ fn across(off: Vec3, from: Point3, to: Point3) -> f64 {
     .sum()
 }
 
-/// How far (mm) a disc of `radius` along the spline `s`, the path `way`, is off at most for what its points
-/// are rounded by: as far as they are, and as its way leans.
+/// The greatest angle that the way of the spline `n`, a part `s` of the path `way`, is off by for what
+/// its points are rounded by.
 ///
 /// # Errors
 ///
 /// That of `spend`, which pays for each part of the path before it is gone by.
-fn strays(s: &Stretch, way: &Way, radius: f64, spend: &mut Spend<'_>) -> Result<f64, BuildError> {
-    let off = s.rounded.by.length();
-    let Curve::Nurbs(n) = &s.piece.curve else {
-        return Ok(off);
-    };
-    if off == 0.0 {
-        return Ok(off);
+fn leans(
+    s: &Stretch,
+    n: &NurbsCurve<3>,
+    way: &Way,
+    spend: &mut Spend<'_>,
+) -> Result<f64, BuildError> {
+    let mut most = 0.0_f64;
+    if s.rounded.by == Vec3::ZERO {
+        return Ok(most);
     }
-    let pieces = || way.runs.iter().flat_map(|run| &run.pieces);
-    spend(64 * pieces().count())?;
-    let speed = pieces()
-        .map(way::Piece::slowest)
-        .fold(f64::INFINITY, f64::min);
-    let sways = pieces().map(|p| sway(n, p.span[0], speed, s.rounded));
-    Ok(off + sways.fold(0.0, f64::max) * radius)
+    for run in way.runs.iter().filter(|run| run.entity == s.entity) {
+        for piece in &run.pieces {
+            spend(way::Piece::PARTS.into())?;
+            most = most.max(sway(n, piece.span[0], piece.slowest(), s.rounded));
+        }
+    }
+    Ok(most)
 }
 
 /// The greatest angle that the way of `n` is off by on the span that `t` starts or is in, where it runs

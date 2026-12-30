@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! A disc or a ring swept along a free path: an ellipse or a part of one, or one span of a spline of
-//! degree 2 or 3 ([`Way`]).
+//! A disc or a ring swept along a free path: an ellipse or a part of one, or a spline of degree 2 or 3
+//! ([`Way`]).
 //!
+//! 0. **It has no corner**: where one run of the path ends the next goes on, as far as a disc so wide
+//!    tells, and where the path comes back to its start it goes on as it began.
 //! 1. **No two sections meet** ([`clear`]): the path bends less than the disc is wide, wherever the
 //!    disc goes, and where it comes back it keeps clear of itself.
 //! 2. **The walls** ([`wall`]) are cubics in the path's own parameter through the circles at
@@ -16,38 +18,45 @@ mod wall;
 
 use scx_brep::Brep;
 use scx_brep::op::Cx;
-use scx_make::{MakeError, Refusal};
+use scx_make::{FrameError, MakeError, Refusal, is_smooth_joint};
 use scx_num::budget::Budget;
 
-use crate::curves::directrix::way::Way;
+use crate::curves::directrix::way::{Joint, Way};
 use crate::import::{BuildError, DirectrixFault, Note};
 
-/// The ring of `radii` (a disc where that has no hole) swept along `way`, for the solid `#node`. The disc is up to `ends` (mm) from where the file has it at
-/// either end of the path, and no point of the solid may be farther off than `allowed`; how far
-/// one is at most is told in the note.
+/// The ring of `radii` (a disc where that has no hole) swept along `way`, for the solid `#node`; all
+/// round it where its ends are no more than `allowed` (mm) apart. The disc is up to `ends` from where the
+/// file has it at either end of the path, and no point of the solid may be farther off than `allowed`;
+/// how far one is at most is told in the note.
 ///
 /// # Errors
 ///
 /// [`BuildError::Directrix`] at the curve where the disc reaches the centre of a bend
-/// ([`DirectrixFault::Tight`]) or a wall is not proved near enough ([`DirectrixFault::Wall`]);
-/// [`BuildError::Solid`] where the path is not proved to keep clear of itself;
+/// ([`DirectrixFault::Tight`]), the path has a corner ([`DirectrixFault::Corner`]) or a wall is not
+/// proved near enough ([`DirectrixFault::Wall`]);
+/// [`BuildError::Solid`] where a run starts more than the zone from the end of the one before, or the
+/// path is not proved to keep clear of itself;
 /// [`BuildError::Exhausted`] past `work` and [`BuildError::Cancelled`] once the stop is set.
 pub(super) fn tube(
-    way: &Way,
+    mut way: Way,
     radii: (f64, Option<f64>),
     [ends, allowed]: [f64; 2],
     cx: &mut Cx<'_>,
     work: &mut Budget,
     node: u64,
 ) -> Result<(Brep, Vec<Note>), BuildError> {
+    let res = cx.doc.resolution();
+    let zone = res.zone().mm();
+    let stop = cx.stop;
+    let (radius, inner) = radii;
+    way.closed |= way.ends().is_some_and(|joint| joint.gap <= allowed);
+    let way = way;
     let fault = |at: usize, cause| {
         let run = way.runs.get(at);
         let entity = run.map_or(node, |run| run.entity);
         BuildError::Directrix { entity, cause }
     };
-    let zone = cx.doc.resolution().zone().mm();
-    let stop = cx.stop;
-    let (radius, inner) = radii;
+    let solid = |cause: MakeError| super::super::solid_error(node, cause);
     // One a quarter of the way to the centre or to the other wall does not reach that.
     let thin = inner.map_or(radius, |inner| inner.min(radius - inner));
     let most = (allowed - ends).min(0.25 * zone.min(thin));
@@ -56,12 +65,21 @@ pub(super) fn tube(
     }
     let cells = {
         let mut spend = |n| super::charge(n, stop, work);
-        let cells = clear::regular(way, radius, zone, &mut spend)?;
+        let cells = clear::regular(&way, radius, zone, &mut spend)?;
         let cells = cells.map_err(|(at, cause)| fault(at, cause))?;
+        for Joint { at, gap, ways } in way.joints() {
+            if gap > zone {
+                return Err(solid(FrameError::Gap { index: at, gap }.into()));
+            }
+            let [from, to] = ways;
+            if !is_smooth_joint(from, to, radius, res) {
+                return Err(fault(at, DirectrixFault::Corner(super::angle(from, to))));
+            }
+        }
         clear::keeps_clear(&cells, way.closed, [radius, zone], &mut spend)?.map_err(
             |[first, second]| {
                 let why = Refusal::MeetsItself { first, second };
-                super::super::solid_error(node, MakeError::Refused(why))
+                solid(MakeError::Refused(why))
             },
         )?;
         cells
@@ -69,13 +87,13 @@ pub(super) fn tube(
     let mut tubes = Vec::new();
     for radius in std::iter::once(radius).chain(inner) {
         let mut spend = |n| super::charge(n, stop, work);
-        let made = wall::fit(way, &cells, radius, [0.1 * zone, most], &mut spend)?;
+        let made = wall::fit(&way, &cells, radius, [0.1 * zone, most], &mut spend)?;
         tubes.push(made.map_err(|at| fault(at, DirectrixFault::Wall))?);
     }
     let by = tubes.iter().flatten().map(|w| w.by).fold(0.0, f64::max);
     let body = cx
         .metered(work, |cx| solid::of(&tubes, way.closed, cx))
-        .map_err(|cause| super::super::solid_error(node, cause))?;
+        .map_err(solid)?;
     let by = (ends + by).next_up();
     Ok((body, vec![Note::DirectrixMoved { solid: node, by }]))
 }
