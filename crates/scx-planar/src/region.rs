@@ -11,8 +11,8 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
-use crate::cert::{IP, Iv, greater};
-use crate::contact::{Contact, Shape, contact, joint_reach, point_apart};
+use crate::cert::{IP, Iv, greater, shorter};
+use crate::contact::{Contact, Shape, contact, joint_reach, point_apart, point_clear};
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
 use crate::segment::{Moved, Segment};
 use crate::sources::SourceMap;
@@ -162,7 +162,7 @@ pub struct InnerLine {
 }
 
 /// A planar region: one outer loop, counter-clockwise, and holes inside it, clockwise;
-/// no two segments cross or come within the resolution away from a shared joint, and no
+/// no two segments cross or come closer than the resolution away from a shared joint, and no
 /// hole lies in another. A region built by [`Region::with_pinches`] may have loops that
 /// meet at single points, its [`pinches`](Region::pinches); one built by [`Region::new`]
 /// has none.
@@ -394,7 +394,8 @@ impl Region {
     ///    form is split ([`Segment::moved_to`]; [`Loop::sources`] says which segment given each
     ///    piece came from, and errors name that segment). A cubic or ellipse arc proved a line or a circular arc within
     ///    `res` is then that line or arc ([`Segment::exact_form`]), its ends kept;
-    /// 3. no segment is degenerate ([`PlanarError::Degenerate`]);
+    /// 3. no segment is degenerate ([`PlanarError::Degenerate`]). A line exactly as long
+    ///    as the resolution is kept;
     /// 4. no two segments cross ([`PlanarError::Crossing`]) or touch
     ///    ([`PlanarError::Touching`]), within or between loops: a crossing anywhere is
     ///    reported before a touch, each as the least pair by loop and index. A loop of two
@@ -1023,6 +1024,17 @@ impl Region {
     /// [`Region::classify`] with the boundary band `r` in place of the region's resolution:
     /// [`Place::Boundary`] unless `p` is proved more than `r` from every segment.
     pub(crate) fn classify_within(&self, p: Point2, r: f64) -> Result<Place, PlanarError> {
+        self.classify_band(p, r, false)
+    }
+
+    /// The Boolean must distinguish the two straight sides of a strip exactly
+    /// one resolution wide. Ordinary point queries keep their closed band.
+    pub(crate) fn classify_band(
+        &self,
+        p: Point2,
+        r: f64,
+        keep_limit: bool,
+    ) -> Result<Place, PlanarError> {
         if !(p.x.is_finite() && p.y.is_finite()) {
             return Err(PlanarError::PointNotFinite);
         }
@@ -1049,7 +1061,13 @@ impl Region {
                 if line_box_far(s, p, r) {
                     continue;
                 }
-                if point_apart(ip, &Shape::new(s), res) != Verdict::Yes {
+                let shape = Shape::new(s);
+                let clear = if keep_limit {
+                    point_clear(p, &shape, r)
+                } else {
+                    point_apart(ip, &shape, res) == Verdict::Yes
+                };
+                if !clear {
                     return Ok(Place::Boundary);
                 }
             }
@@ -1277,8 +1295,13 @@ fn check_degenerate(l: &Pending, res: f64) -> Result<(), PlanarError> {
         if let Some(why) = crate::general::degenerate(s, res) {
             return fail(why);
         }
-        let len2 = IP::exact(s.end()).sub(IP::exact(s.start())).norm2();
-        if greater(len2, res2) != Verdict::Yes {
+        let short = match *s {
+            Segment::Line { start, end } => shorter(start, end, res),
+            _ => {
+                greater(IP::exact(s.end()).sub(IP::exact(s.start())).norm2(), res2) != Verdict::Yes
+            }
+        };
+        if short {
             return fail(Degenerate::Short);
         }
     }
@@ -1426,7 +1449,11 @@ pub(crate) fn contacts_until<E>(
                 crate::general::contact_within(sa, sb, r, &joints, res)
             }
         };
-        if c == Contact::Apart {
+        if c == Contact::Apart
+            || (c == Contact::Touching
+                && ra.in_loop == rb.in_loop
+                && apart_at_ends(sa, sb, &joints, res))
+        {
             continue;
         }
         let (a, b) = if ra <= rb { (ra, rb) } else { (rb, ra) };
@@ -1442,6 +1469,20 @@ pub(crate) fn contacts_until<E>(
         }
     }
     Ok(found)
+}
+
+/// At a side of length `res`, its neighbours can be exactly `res` apart too.
+/// A proper crossing was already ruled out. Check each remaining end against
+/// the whole opposite line, including a foot between its ends.
+fn apart_at_ends(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> bool {
+    if !matches!((a, b), (Shape::Line(_), Shape::Line(_))) {
+        return false;
+    }
+    [(a, b), (b, a)].into_iter().all(|(line, other)| {
+        line.ends()
+            .into_iter()
+            .all(|p| joints.contains(&p) || point_clear(p, other, res))
+    })
 }
 
 /// Whether `l` is a closed loop of two lines or arcs on the same two joints that lies within
