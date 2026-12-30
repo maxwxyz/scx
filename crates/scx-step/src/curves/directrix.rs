@@ -11,6 +11,7 @@
 mod at;
 mod cubic;
 mod quadratic;
+pub(crate) mod way;
 
 pub(crate) use cubic::Cubic;
 pub(crate) use quadratic::Quadratic;

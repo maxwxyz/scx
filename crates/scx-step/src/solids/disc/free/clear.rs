@@ -14,10 +14,11 @@
 
 use std::f64::consts::PI;
 
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 
-use super::way::{Way, over};
+use crate::curves::directrix::way::{Piece, Way, over};
 use crate::import::DirectrixFault;
 
 /// The most pieces that a path is looked at in for its bend, and the most pairs of them for where it
@@ -25,7 +26,10 @@ use crate::import::DirectrixFault;
 const MOST: usize = 1 << 17;
 
 /// A piece of the path.
-pub(super) struct Cell {
+pub(super) struct Cell<'a> {
+    /// Which of its runs it is of, and which piece of that.
+    pub(super) run: usize,
+    of: &'a Piece,
     pub(super) span: [f64; 2],
     /// The most that the path turns on it, in radians.
     pub(super) turn: f64,
@@ -33,8 +37,8 @@ pub(super) struct Cell {
 
 /// The pieces of `way`, one after another, on each of which its radius of curvature is proved to be
 /// more than `radius` by the document's `zone`, and it turns by no more than a sixteenth of a turn.
-/// `spend` is asked before each is looked at. Else why there are none: the least radius, to a part of
-/// the zone, where one is found that is no larger.
+/// `spend` is asked before each is looked at. Else why there are none, and on which run: the least radius
+/// of that, to a part of the zone, where one is found that is no larger.
 ///
 /// With q = |C'|² and h = |C' × C''|² that radius squared is q³ / h. What is tested is a difference, as
 /// h is nothing where the path is straight.
@@ -42,28 +46,44 @@ pub(super) struct Cell {
 /// # Errors
 ///
 /// Those of `spend`.
-pub(super) fn regular<E>(
-    way: &Way,
+pub(super) fn regular<'a, E>(
+    way: &'a Way,
     radius: f64,
     zone: f64,
     spend: &mut impl FnMut(usize) -> Result<(), E>,
-) -> Result<Result<Vec<Cell>, DirectrixFault>, E> {
-    let bend = way.bend();
-    if radius >= bend - zone {
+) -> Result<Result<Vec<Cell<'a>>, (usize, DirectrixFault)>, E> {
+    let mut out = Vec::new();
+    for (at, run) in way.runs.iter().enumerate() {
+        for of in &run.pieces {
+            if let Err(why) = piece_regular((at, of), [radius, zone], &mut out, spend)? {
+                return Ok(Err((at, why)));
+            }
+        }
+    }
+    Ok(Ok(out))
+}
+
+/// [`regular`] of one piece, whose cells are added to `out`.
+fn piece_regular<'a, E>(
+    (run, of): (usize, &'a Piece),
+    [radius, zone]: [f64; 2],
+    out: &mut Vec<Cell<'a>>,
+    spend: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Result<(), DirectrixFault>, E> {
+    if let Some(bend) = of.tightest().filter(|bend| radius >= bend - zone) {
         return Ok(Err(DirectrixFault::Tight(bend)));
     }
     let limit = (radius + zone).next_up();
-    let least = (way.span[1] - way.span[0]) / f64::from(1_u32 << 31);
+    let least = (of.span[1] - of.span[0]) / f64::from(1_u32 << 31);
     let mut best = f64::INFINITY;
-    let mut out = Vec::new();
-    let mut todo = vec![way.span];
+    let mut todo = vec![of.span];
     let mut proved = true;
     for _ in 0..MOST {
         let Some(span @ [lo, hi]) = todo.pop() else {
             break;
         };
         spend(1)?;
-        let [_, v, a] = way.jet(over(span));
+        let [_, v, a] = of.jet(over(span));
         let cross = v.cross(a);
         let (q, h) = (v.dot(v), cross.dot(cross));
         let speed = q.range();
@@ -82,12 +102,21 @@ pub(super) fn regular<E>(
             let clear = q * q * q - h.scale(Ivl::from(target).square());
             let turn = ((Ivl::from(hi) - Ivl::from(lo)) * h.range().sqrt() / speed).hi;
             if clear.range().lo > 0.0 && turn <= PI / 8.0 {
-                out.push(Cell { span, turn });
+                out.push(Cell {
+                    run,
+                    of,
+                    span,
+                    turn,
+                });
                 continue;
             }
         }
         let mid = f64::midpoint(lo, hi);
         if hi - lo <= least || mid <= lo || mid >= hi {
+            // A path that stops there and goes back is no less smooth to its numbers than any other.
+            if let Some(turn) = goes_back(of, span).filter(|_| best > limit) {
+                return Ok(Err(DirectrixFault::Corner(turn)));
+            }
             proved = false;
             break;
         }
@@ -96,7 +125,7 @@ pub(super) fn regular<E>(
     Ok(if best <= limit {
         Err(DirectrixFault::Tight(best))
     } else if proved && todo.is_empty() {
-        Ok(out)
+        Ok(())
     } else {
         Err(DirectrixFault::Wall)
     })
@@ -110,18 +139,27 @@ struct Part {
     at: Vec3<Ivl>,
 }
 
+/// The angle between the ways just before and just after the short part `[lo, hi]` of a piece, where it
+/// is more than a right one. They are looked at so far off that rounding does not turn them.
+fn goes_back(of: &Piece, [lo, hi]: [f64; 2]) -> Option<f64> {
+    let [first, last] = of.span;
+    let by = (last - first) / f64::from(1_u32 << 16);
+    let [a, b] = [lo - by, hi + by].map(|t| of.jet(t.clamp(first, last))[1]);
+    (a.dot(b) < 0.0).then(|| fmath::atan2(a.cross(b).length(), a.dot(b)))
+}
+
 /// Whether each two sections of a disc of `radius` with half a turn or more between them are apart by
-/// more than `zone`, on the `cells` of `way`. Else two fractions of the way where that is not
-/// proved. `spend` is asked before so many pairs are looked at.
+/// more than `zone`, on the `cells` of a path; on a `closed` one they have as much between them either
+/// way round. Else two fractions of the path where that is not proved. `spend` is asked before so many
+/// pairs are looked at.
 ///
 /// # Errors
 ///
 /// Those of `spend`.
 pub(super) fn keeps_clear<E>(
-    way: &Way,
-    cells: &[Cell],
-    radius: f64,
-    zone: f64,
+    cells: &[Cell<'_>],
+    closed: bool,
+    [radius, zone]: [f64; 2],
     spend: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Result<(), [f64; 2]>, E> {
     // How much it has turned at most where each cell starts, and at the end.
@@ -131,9 +169,19 @@ pub(super) fn keeps_clear<E>(
         turned.push(last + Ivl::from(cell.turn));
     }
     let turned_at = |k: usize| turned.get(k).copied().unwrap_or(Ivl::whole());
-    // Between the start of one cell and the end of another.
-    let between = |from: usize, to: usize| (turned_at(to) - turned_at(from)).hi;
-    if between(0, cells.len()) < PI {
+    // From the start of one cell to the end of another, and from the start of that one round to the end
+    // of the one.
+    let all = turned_at(cells.len());
+    let between = |[from, start]: [usize; 2], [end, to]: [usize; 2]| {
+        let round = if closed {
+            all - turned_at(start) + turned_at(end)
+        } else {
+            Ivl::from(f64::INFINITY)
+        };
+        [(turned_at(to) - turned_at(from)).hi, round.hi]
+    };
+    let little = |turn: [f64; 2]| turn.into_iter().any(|turn| turn < PI);
+    if little([all.hi, f64::INFINITY]) {
         return Ok(Ok(()));
     }
     spend(cells.len())?;
@@ -149,7 +197,7 @@ pub(super) fn keeps_clear<E>(
             .map(|(k, cell)| Part {
                 from: k,
                 to: k + 1,
-                at: way.jet(Ivl::new(cell.span[0], cell.span[1]))[0],
+                at: cell.of.jet(Ivl::new(cell.span[0], cell.span[1]))[0],
             })
             .collect(),
     ];
@@ -183,7 +231,8 @@ pub(super) fn keeps_clear<E>(
         let (Some(one), Some(other)) = (part(a), part(b)) else {
             continue;
         };
-        if between(one.from, other.to) < PI || bound.boxes(one.at, other.at) {
+        let turns = between([one.from, other.from], [one.to, other.to]);
+        if little(turns) || bound.boxes(one.at, other.at) {
             continue;
         }
         let failed = [one.from, other.from];
@@ -203,8 +252,7 @@ pub(super) fn keeps_clear<E>(
             let [Some(p), Some(q)] = pair else {
                 continue;
             };
-            let whole = between(one.from, other.to);
-            if !bound.apart(way, [p, q], whole, &mut looked, spend)? {
+            if !bound.apart([p, q], turns, &mut looked, spend)? {
                 return Ok(Err(failed.map(|k| fraction(k, cells.len()))));
             }
         } else if of_b.is_empty() || (!of_a.is_empty() && a[0] >= b[0]) {
@@ -240,29 +288,31 @@ impl Bound {
     }
 
     /// Whether the sections on two pieces are apart, wherever there is half a turn or more between
-    /// them: `whole` is the most from the start of the first to the end of the second.
+    /// them: `on` is the most from the start of the first to the end of the second, and `round` from the
+    /// start of the second to the end of the first.
     fn apart<E>(
         &self,
-        way: &Way,
-        [p, q]: [&Cell; 2],
-        whole: f64,
+        [p, q]: [&Cell<'_>; 2],
+        [on, round]: [f64; 2],
         looked: &mut usize,
         spend: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<bool, E> {
-        let rate = |c: &Cell| Ivl::from(c.turn) / (Ivl::from(c.span[1]) - Ivl::from(c.span[0]));
+        let rate = |c: &Cell<'_>| Ivl::from(c.turn) / (Ivl::from(c.span[1]) - Ivl::from(c.span[0]));
         let (rate_p, rate_q) = (rate(p), rate(q));
         let mut todo = vec![[p.span, q.span]];
         while let Some([a, b]) = todo.pop() {
-            // What is before the one and after the other is not between them.
-            let less = rate_p * (Ivl::from(a[0]) - Ivl::from(p.span[0]))
-                + rate_q * (Ivl::from(q.span[1]) - Ivl::from(b[1]));
-            if (Ivl::from(whole) - less).hi < PI {
+            // What is before the one and after the other is not between them, nor what is after the one
+            // and before the other the other way round.
+            let part = |rate: Ivl, from: f64, to: f64| rate * (Ivl::from(to) - Ivl::from(from));
+            let less = part(rate_p, p.span[0], a[0]) + part(rate_q, b[1], q.span[1]);
+            let more = part(rate_p, a[1], p.span[1]) + part(rate_q, q.span[0], b[0]);
+            if (Ivl::from(on) - less).hi < PI || (Ivl::from(round) - more).hi < PI {
                 continue;
             }
             *looked += 1;
             spend(1)?;
             let [Some(one), Some(other)] =
-                [(a, rate_p), (b, rate_q)].map(|(s, r)| Reach::of(way, s, r))
+                [(p.of, a, rate_p), (q.of, b, rate_q)].map(|(of, s, r)| Reach::of(of, s, r))
             else {
                 return Ok(false);
             };
@@ -321,11 +371,11 @@ struct Reach {
 
 impl Reach {
     /// On `span`, where it turns by no more than `rate` for one of the parameter.
-    fn of(way: &Way, [lo, hi]: [f64; 2], rate: Ivl) -> Option<Self> {
+    fn of(piece: &Piece, [lo, hi]: [f64; 2], rate: Ivl) -> Option<Self> {
         let mid = f64::midpoint(lo, hi);
         let half = (hi - mid).max(mid - lo).next_up();
-        let [middle, v, _] = way.jet(Ivl::from(mid));
-        let [_, _, a] = way.jet(Ivl::new(lo, hi));
+        let [middle, v, _] = piece.jet(Ivl::from(mid));
+        let [_, _, a] = piece.jet(Ivl::new(lo, hi));
         let speed = v.norm();
         if speed.lo <= 0.0 {
             return None;

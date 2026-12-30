@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A disc or a ring swept along a free path: a part of an ellipse ([`way`]).
+//! A disc or a ring swept along a free path: an ellipse or a part of one, or one span of a spline of
+//! degree 2 or 3 ([`Way`]).
 //!
 //! 1. **No two sections meet** ([`clear`]): the path bends less than the disc is wide, wherever the
 //!    disc goes, and where it comes back it keeps clear of itself.
@@ -12,19 +13,16 @@
 mod clear;
 mod solid;
 mod wall;
-mod way;
 
 use scx_brep::Brep;
 use scx_brep::op::Cx;
 use scx_make::{MakeError, Refusal};
 use scx_num::budget::Budget;
 
+use crate::curves::directrix::way::Way;
 use crate::import::{BuildError, DirectrixFault, Note};
 
-pub(super) use way::Way;
-
-/// The ring of `radii` (a disc where that has no hole) swept along `way`, a part of the curve
-/// `#entity`, for the solid `#node`. The disc is up to `ends` (mm) from where the file has it at
+/// The ring of `radii` (a disc where that has no hole) swept along `way`, for the solid `#node`. The disc is up to `ends` (mm) from where the file has it at
 /// either end of the path, and no point of the solid may be farther off than `allowed`; how far
 /// one is at most is told in the note.
 ///
@@ -40,9 +38,13 @@ pub(super) fn tube(
     [ends, allowed]: [f64; 2],
     cx: &mut Cx<'_>,
     work: &mut Budget,
-    [node, entity]: [u64; 2],
+    node: u64,
 ) -> Result<(Brep, Vec<Note>), BuildError> {
-    let fault = |cause| BuildError::Directrix { entity, cause };
+    let fault = |at: usize, cause| {
+        let run = way.runs.get(at);
+        let entity = run.map_or(node, |run| run.entity);
+        BuildError::Directrix { entity, cause }
+    };
     let zone = cx.doc.resolution().zone().mm();
     let stop = cx.stop;
     let (radius, inner) = radii;
@@ -50,26 +52,29 @@ pub(super) fn tube(
     let thin = inner.map_or(radius, |inner| inner.min(radius - inner));
     let most = (allowed - ends).min(0.25 * zone.min(thin));
     if most.is_nan() || most <= 0.0 {
-        return Err(fault(DirectrixFault::Unsure));
+        return Err(fault(0, DirectrixFault::Unsure));
     }
     let cells = {
         let mut spend = |n| super::charge(n, stop, work);
-        let cells = clear::regular(way, radius, zone, &mut spend)?.map_err(fault)?;
-        clear::keeps_clear(way, &cells, radius, zone, &mut spend)?.map_err(|[first, second]| {
-            let why = Refusal::MeetsItself { first, second };
-            super::super::solid_error(node, MakeError::Refused(why))
-        })?;
+        let cells = clear::regular(way, radius, zone, &mut spend)?;
+        let cells = cells.map_err(|(at, cause)| fault(at, cause))?;
+        clear::keeps_clear(&cells, way.closed, [radius, zone], &mut spend)?.map_err(
+            |[first, second]| {
+                let why = Refusal::MeetsItself { first, second };
+                super::super::solid_error(node, MakeError::Refused(why))
+            },
+        )?;
         cells
     };
-    let mut walls = Vec::new();
+    let mut tubes = Vec::new();
     for radius in std::iter::once(radius).chain(inner) {
         let mut spend = |n| super::charge(n, stop, work);
         let made = wall::fit(way, &cells, radius, [0.1 * zone, most], &mut spend)?;
-        walls.push(made.ok_or_else(|| fault(DirectrixFault::Wall))?);
+        tubes.push(made.map_err(|at| fault(at, DirectrixFault::Wall))?);
     }
-    let by = walls.iter().map(|w| w.by).fold(0.0, f64::max);
+    let by = tubes.iter().flatten().map(|w| w.by).fold(0.0, f64::max);
     let body = cx
-        .metered(work, |cx| solid::of(&walls, cx))
+        .metered(work, |cx| solid::of(&tubes, way.closed, cx))
         .map_err(|cause| super::super::solid_error(node, cause))?;
     let by = (ends + by).next_up();
     Ok((body, vec![Note::DirectrixMoved { solid: node, by }]))

@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The solid between the walls of a disc or a ring and its two caps.
 //!
-//! Each wall is one face, cut open along its seam. It meets a cap in a circle, which is an exact one
-//! about the path's end. Round the wall a circle goes in the parameter of a rational quadratic on four
+//! Each wall is one face, cut open along its seam. It meets the next one or a cap in a circle, which is an
+//! exact one about the path there. On a closed path there are no caps, and the last wall meets the first.
+//! Round the wall a circle goes in the parameter of a rational quadratic on four
 //! quarters, so its pcurve is known in closed form, and so are those of the seam.
 
 use std::f64::consts::TAU;
@@ -31,12 +32,13 @@ fn interval([lo, hi]: [f64; 2]) -> Result<Extent1d, MakeError> {
     Extent1d::new(lo, hi).ok_or(MakeError::Defect(Defect::Interval))
 }
 
-/// The solid that has the first of `walls` outside, and the other inside where there is one.
+/// The solid that has the first of `tubes` outside, and the other inside where there is one: each is the
+/// walls of one, one after another, which go round where it is `closed`.
 ///
 /// # Errors
 ///
 /// Those of [`spline_body`].
-pub(super) fn of(walls: &[Wall], cx: &Cx<'_>) -> Result<Brep, MakeError> {
+pub(super) fn of(tubes: &[Vec<Wall>], closed: bool, cx: &Cx<'_>) -> Result<Brep, MakeError> {
     let mut body = SplineBody {
         points: Vec::new(),
         edges: Vec::new(),
@@ -45,27 +47,36 @@ pub(super) fn of(walls: &[Wall], cx: &Cx<'_>) -> Result<Brep, MakeError> {
         kind: BodyKind::Solid,
     };
     let mut rims = Vec::new();
-    for (at, wall) in walls.iter().enumerate() {
-        let [start, end] = &wall.ends;
-        let first = [
-            circle(&mut body, start, wall.radius)?,
-            circle(&mut body, end, wall.radius)?,
-        ];
+    for (at, walls) in tubes.iter().enumerate() {
         let front = if at == 0 {
             Sense::Forward
         } else {
             Sense::Reversed
         };
-        let face = side(&mut body, wall, first, front)?;
-        body.faces.push(face);
-        rims.push(first);
-    }
-    if let Some(wall) = walls.first() {
-        for (at, section) in wall.ends.iter().enumerate() {
-            let of = rims.iter().filter_map(|r| r.get(at).copied()).collect();
-            let face = cap(section, of, at == 0)?;
-            body.faces.push(face);
+        let mut joints = Vec::with_capacity(walls.len() + 1);
+        for wall in walls {
+            joints.push(circle(&mut body, &wall.ends[0], wall.radius)?);
         }
+        if closed {
+            joints.extend(joints.first().copied());
+        } else if let Some(wall) = walls.last() {
+            joints.push(circle(&mut body, &wall.ends[1], wall.radius)?);
+        }
+        for (wall, ends) in walls.iter().zip(joints.windows(2)) {
+            if let &[start, end] = ends {
+                let face = side(&mut body, wall, [start, end], front)?;
+                body.faces.push(face);
+            }
+        }
+        rims.push(joints);
+    }
+    if let Some(walls) = tubes.first().filter(|_| !closed)
+        && let (Some(first), Some(last)) = (walls.first(), walls.last())
+    {
+        let of = |pick: fn(&Vec<Rim>) -> Option<&Rim>| rims.iter().filter_map(pick).copied();
+        let start = cap(&first.ends[0], of(|r| r.first()).collect(), true)?;
+        let end = cap(&last.ends[1], of(|r| r.last()).collect(), false)?;
+        body.faces.extend([start, end]);
     }
     Ok(spline_body(&body, cx)?.body)
 }
