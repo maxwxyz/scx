@@ -21460,6 +21460,12 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // a blend whose end face cuts the section where its foot changes support (#2724): one piece
+    // alone would run on over the wrong face in the corner there
+    if let Some(made) = crate::crease_sheet::cut_seam(body, plan, asks, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     // a closed convex chamfer that takes the wall it runs along whole, down to its far edge or
     // past it (row PF5548), decided from the geometry
     if let Some(made) = crate::crease_sheet::wall_taken_whole(body, plan, asks, budget, cx)? {
