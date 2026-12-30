@@ -39,6 +39,7 @@ mod error;
 mod extinct;
 mod faces;
 mod features;
+mod flat_nets;
 mod gone;
 mod holes;
 mod join;
