@@ -301,3 +301,105 @@ fn come_from<I: Tracked>(changes: &mut EntityChanges<I>, from: &From<I>) -> bool
 fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use core::f64::consts::{FRAC_PI_2, TAU};
+    use std::sync::Arc;
+
+    use scx_curve::{Circle, Ellipse, Line};
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    fn place<'a>(curve: &'a Curve, over: &'a Extent1d) -> Place<'a> {
+        Place {
+            along: [0.0, 0.25, 0.5, 0.75, 1.0].map(|t| curve.point(over.evaluate(t))),
+            curve: Some((curve, over)),
+        }
+    }
+
+    /// Whether what of `other` lies over `to` lies on `one` over `from`, its middle within the reach.
+    fn on(one: &Curve, from: [f64; 2], other: &Curve, to: [f64; 2]) -> bool {
+        let [from, to] = [from, to].map(|[a, b]| Extent1d::new(a, b).unwrap());
+        let (one, other) = (place(one, &from), place(other, &to));
+        let held = one.holds(&other, 1e-9);
+        let [low, high] = one.reach();
+        assert!(!held || (low - 1e-9..=high + 1e-9).contains(&other.middle().x));
+        held
+    }
+
+    #[test]
+    fn a_place_holds_what_lies_between_its_ends() {
+        let tilted = |turn: f64| {
+            let (z, x) = (
+                Vec3::new(1.0, 2.0, 2.0) / 3.0,
+                Vec3::new(2.0, 1.0, -2.0) / 3.0,
+            );
+            let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+            Frame::new(Point3::new(3.0, -4.0, 5.0), z, x * c + z.cross(x) * s).unwrap()
+        };
+        let mm = Length::from_mm;
+        let line = |a: f64, b: f64| {
+            let at = |x: f64| Point3::new(x, 2.0 * x, 1.0);
+            Curve::Line(Line::new(at(a), at(b) - at(a)).unwrap())
+        };
+        let circle =
+            |turn| Curve::Circle(Circle::new(tilted(turn), mm(5.0), Sense::Forward).unwrap());
+        let ellipse =
+            |sense| Curve::Ellipse(Ellipse::new(tilted(0.0), mm(7.0), mm(5.0), sense).unwrap());
+
+        // a line, and one that runs the other way
+        assert!(on(&line(0.0, 8.0), [0.0, 1.0], &line(8.0, 0.0), [0.0, 1.0]));
+        assert!(on(&line(0.0, 8.0), [0.0, 1.0], &line(8.0, 0.0), [0.0, 0.5]));
+        assert!(!on(
+            &line(0.0, 8.0),
+            [0.0, 0.5],
+            &line(8.0, 0.0),
+            [0.0, 1.0]
+        ));
+        // an arc, cut short, past its end, and on the circle read from another start
+        let arc = [0.0, FRAC_PI_2];
+        assert!(on(&circle(0.0), arc, &circle(0.0), [0.2, 1.0]));
+        assert!(!on(&circle(0.0), arc, &circle(0.0), [1.0, 2.0]));
+        assert!(!on(&circle(0.0), arc, &circle(0.0), [2.0, 3.0]));
+        assert!(on(&circle(0.0), arc, &circle(0.3), [0.0, 1.0]));
+        // the whole of one, wherever each starts
+        for start in [0.0, 1.0, -2.0] {
+            let whole = [start, start + TAU];
+            assert!(on(&circle(0.0), [0.0, TAU], &circle(0.3), whole));
+            assert!(on(&circle(0.0), whole, &circle(0.3), [0.0, TAU]));
+            let (one, other) = (ellipse(Sense::Forward), ellipse(Sense::Reversed));
+            assert!(on(&one, [0.0, TAU], &other, whole));
+            assert!(!on(&circle(0.0), [0.0, TAU], &one, whole));
+        }
+        // a spline only from end to end
+        let bow = |mut at: Vec<[f64; 3]>, back: bool| {
+            if back {
+                at.reverse();
+            }
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots, at, None).unwrap()))
+        };
+        let at = || vec![[0.0, 0.0, 0.0], [4.0, 6.0, 1.0], [9.0, 0.0, 3.0]];
+        for back in [false, true] {
+            assert!(on(
+                &bow(at(), false),
+                [0.0, 1.0],
+                &bow(at(), back),
+                [0.0, 1.0]
+            ));
+            assert!(!on(
+                &bow(at(), false),
+                [0.0, 1.0],
+                &bow(at(), back),
+                [0.0, 0.9]
+            ));
+        }
+    }
+}
