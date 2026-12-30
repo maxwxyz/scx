@@ -6,7 +6,8 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{Tool, split_faces};
+use scx_base::error::ErrorKind;
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
@@ -191,6 +192,37 @@ fn a_ring_on_one_spline_is_moved_as_the_ring() {
     }
 }
 
+/// The ring on one spline grown beside a loose cube 1 away: short of the cube both stand, each in its place. Into
+/// it, and past its corners where the cube is inside the ring, the offset is refused: never a ring with the cube
+/// left in it.
+#[test]
+fn a_ring_on_one_spline_grows_beside_a_loose_cube() {
+    let at = Frame::new(Point3::new(14., -0.5, -0.5), Vec3::Z, Vec3::X).unwrap();
+    let cube = run(|cx| scx_make::block(&at, [mm(1.); 3], cx))
+        .unwrap()
+        .body;
+    let both = |cx: &mut Cx<'_>| boolean(&ring(), &cube, BooleanOp::Union, cx);
+    let b = scx_bodyq::nurbs_twin(&run(both).unwrap().body, &[])
+        .unwrap()
+        .body;
+    assert_eq!(b.faces().len(), 7);
+    let alone = |f: &scx_brep::Face<'_>| {
+        (f.uses()).all(|u| u.edge().fins().all(|other| other.face == f.id()))
+    };
+    let face = b.faces().find(alone).unwrap().id();
+    let grown = |by: f64| run(|cx| offset_faces(&b, &[(face, mm(by))], Join::Extend, cx));
+    is(&grown(0.5).unwrap().body, &b, of_ring(3.5) + 1., "short");
+    // the cube's far corners are 5.033 from the middle of the tube
+    for by in [1.5, 2.5] {
+        let e = grown(by).unwrap_err();
+        let kind = e.kind();
+        assert!(
+            matches!(kind, ErrorKind::Refused | ErrorKind::Unsupported),
+            "{by}: {e:?}"
+        );
+    }
+}
+
 /// The ring cut by the plane through `at` square to `n`, every piece on a spline of its own.
 fn on_splines(at: Point3, n: Vec3, seam: f64) -> Brep {
     let b = split_at(&turned_ring(seam), at, n);
@@ -233,9 +265,7 @@ fn a_lens_of_two_nets_keeps_its_sharp_edge() {
         let frame = Frame::new(Point3::new(0., 0., z), Vec3::Z, Vec3::X).unwrap();
         run(|cx| scx_make::sphere(&frame, mm(5.), cx)).unwrap().body
     };
-    let lens = run(|cx| {
-        scx_boolean::boolean(&ball(3.), &ball(-3.), scx_boolean::BooleanOp::Intersect, cx)
-    });
+    let lens = run(|cx| boolean(&ball(3.), &ball(-3.), BooleanOp::Intersect, cx));
     let b = scx_bodyq::nurbs_twin(&lens.unwrap().body, &[])
         .unwrap()
         .body;
