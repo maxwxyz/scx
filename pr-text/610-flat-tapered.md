@@ -1,6 +1,6 @@
 scx-blend: `blend_between` rounds between a tapered boss and a flat wall
 
-Part of #610. Builds on #3235, two flat walls: only the last commit is new here.
+Part of #610. Builds on #3235, two flat walls. New here are the last two commits: a small one that follows two remarks in the review of #3235, and this change. All of it stands on 0.6.0.
 
 ## Problem
 
@@ -15,6 +15,11 @@ The tapered path reads a flat wall as a side now: the plane of a wall that leans
 - **Walls that draw apart downwards** are read upside down.
 - An upright wall beside a straight boss stays on its own path and is an exact cylinder, as before.
 - A part of a wall that goes on over a level line onto a face that is not named is `RunsOn` with that face, beside bosses too. It was `EndNotSquare`.
+
+The small commit is about two flat walls. Two places there took a budget that ran out for an answer about the walls:
+
+- A ball that is too small is `TooSmall` with the least radius that fits. Where the budget ran out in the search for that radius, the whole call ended as spent. Now it says `TooSmall` and names no radius.
+- Where the budget or a stop ended the reading of a filling between slanting ends, the end was `EndNotSquare`. Now the budget or the stop is passed on.
 
 ## Expected and measured
 

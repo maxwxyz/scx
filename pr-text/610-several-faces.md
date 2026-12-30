@@ -1,6 +1,6 @@
 scx-blend: `blend_between` rounds beside a side of several faces that run smoothly into each other
 
-Part of #610. Builds on #3235 and on the round between a tapered boss and a flat wall: only the last commit is new here.
+Part of #610. Builds on #3235 and on the round between a tapered boss and a flat wall: only the last commit is new here. All of it stands on 0.6.0.
 
 ## Problem
 
