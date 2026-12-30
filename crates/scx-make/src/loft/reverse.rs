@@ -41,15 +41,14 @@ const ROUNDING: f64 = 1.0e-12;
 const LEAN: f64 = 1.0 / 64.0;
 
 /// The place on `skin` at which the neighbours of a straight wall that turns round are proved to
-/// cross, and how far that wall is turned round for ([`Reversal::by`]). `us` are the rails, the
-/// first and the last being one, and `on` the control line on each. Walls in one line with each
-/// other are read as one.
+/// cross. `us` are the rails, the first and the last being one, and `on` the control line on each.
+/// Walls in one line with each other are read as one.
 pub(super) fn reversed(
     skin: &NurbsSurface<3>,
     us: &[f64],
     on: &[Option<usize>],
     zone: f64,
-) -> Option<([f64; 2], f64)> {
+) -> Option<[f64; 2]> {
     let net = Net::new(skin)?;
     let walls: Vec<Option<[usize; 2]>> = on
         .windows(2)
@@ -105,7 +104,7 @@ pub(super) fn reversed(
         let crossed = wall
             .reversals(zone)
             .into_iter()
-            .find_map(|turn| Some((beside.crossed(skin, &turn, zone)?, turn.by())));
+            .find_map(|turn| beside.crossed(skin, &turn, zone));
         if crossed.is_some() {
             return crossed;
         }
@@ -115,22 +114,21 @@ pub(super) fn reversed(
 
 /// Where the straight wall of `skin` from the rail `u` on turns round, whatever is beside it: its
 /// width along itself is proved past `zone` one way and then the other, and the place is near where
-/// it is 0 between them. With [`Reversal::by`].
+/// it is 0 between them.
 pub(super) fn narrowed(
     skin: &NurbsSurface<3>,
     us: &[f64],
     on: &[Option<usize>],
     u: f64,
     zone: f64,
-) -> Option<([f64; 2], f64)> {
+) -> Option<[f64; 2]> {
     let net = Net::new(skin)?;
     let j = us.iter().position(|x| x.total_cmp(&u).is_eq())?;
     let (a, b) = ((*on.get(j)?)?, (*on.get(j + 1)?)?);
     let d = net.straight([a, b])?;
     let rails = [net.lines.get(a)?, net.lines.get(b)?];
     let wall = Width { rails, d };
-    let turn = wall.reversals(zone).into_iter().next()?;
-    Some(([u, turn.v], turn.by()))
+    wall.reversals(zone).first().map(|turn| [u, turn.v])
 }
 
 /// A skin's control lines across the sections.
@@ -340,14 +338,6 @@ pub(super) struct Reversal {
     pub(super) widths: [f64; 2],
 }
 
-impl Reversal {
-    /// How wide the wall is where it is turned round, or where it is not where that is less.
-    fn by(&self) -> f64 {
-        let [back, on] = self.widths;
-        back.abs().min(on.abs())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -402,7 +392,7 @@ mod tests {
             .iter()
             .map(|c| f64::from(u32::try_from(c.unwrap()).unwrap()))
             .collect();
-        reversed(&skin, &us, &on, ZONE).map(|(at, _)| at)
+        reversed(&skin, &us, &on, ZONE)
     }
 
     /// `left`, `a`, `b`, `right` and a top at y = 3: `a` stays on the z axis, `b` goes over `w` and

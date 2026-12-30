@@ -17,8 +17,7 @@ use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_make::MakeError;
 use scx_make::loft::{
-    Loft, LoftError, LoftRefusal, MatchedSection, Section, SectionRule, loft, loft_connectors,
-    matched_sections,
+    Loft, LoftError, LoftRefusal, MatchedSection, Section, loft, loft_connectors, matched_sections,
 };
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -162,16 +161,7 @@ fn a_square_and_a_halved_one_match_vertex_for_vertex() {
         Section::new(level(0.0), square(5.0)),
         Section::new(level(10.0), halved_square(3.0)),
     ];
-    // By its curves the halved square has four sides, each under the wall of its halves.
-    let whole = matched(&sections, &Loft::new()).unwrap();
-    assert_eq!(
-        whole[0].sources,
-        (0..4).map(|i| vec![i]).collect::<Vec<_>>()
-    );
-    let halves = (0..4).map(|i| vec![2 * i, 2 * i + 1]);
-    assert_eq!(whole[1].sources, halves.collect::<Vec<_>>());
-    let drawn = Loft::new().with_section_rule(SectionRule::Drawn);
-    let m = matched(&sections, &drawn).unwrap();
+    let m = matched(&sections, &Loft::new()).unwrap();
     kept(&m, &sections);
     assert_eq!(m[0].segments.len(), 8);
     // The first is cut at its sides' middles, so each vertex of the second is 3/5 of the first's.
@@ -188,12 +178,9 @@ fn a_square_and_a_halved_one_match_vertex_for_vertex() {
         assert_eq!(m[0].sources[j], vec![m[1].sources[j][0] / 2], "segment {j}");
     }
     assert!(m.iter().all(|s| twice_area(&s.segments) > 0.0));
-    // The walls are the halves' by either rule.
-    for how in [&Loft::new(), &drawn] {
-        let walls = walls_of(&sections, how);
-        for (k, s) in m.iter().enumerate() {
-            assert_eq!(by_wall(s), walls[k], "section {k}");
-        }
+    let walls = walls_of(&sections, &Loft::new());
+    for (k, s) in m.iter().enumerate() {
+        assert_eq!(by_wall(s), walls[k], "section {k}");
     }
 }
 

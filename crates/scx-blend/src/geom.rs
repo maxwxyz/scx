@@ -1162,10 +1162,26 @@ impl FaceEnd {
         }
     }
 
-    /// Each face one of this end's cuts ran on past, with the box its surface was continued to
-    /// for it ([`Rib::grown`]) and the cut.
-    pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d, &Rib)> {
-        let cuts: Vec<(FaceId, &Rib)> = match self {
+    /// Every rib an open chain's end stands on, whatever cuts it. None at a join of two faces, a
+    /// corner's patch or a seam: the blend runs on there.
+    pub(crate) fn last_ribs(&self) -> Vec<&Rib> {
+        match self {
+            Self::Cut { rib, .. }
+            | Self::Rounded { rib, .. }
+            | Self::Valley { rib, .. }
+            | Self::Capped { rib, .. }
+            | Self::Open { rib, .. } => vec![rib],
+            Self::Cuts { cuts, .. } => cuts.iter().map(|(_, rib)| rib).collect(),
+            Self::SideCut { ribs, .. } | Self::Crest { ribs, .. } => ribs.iter().collect(),
+            Self::SideCuts { ribs, .. } | Self::Lens { ribs, .. } => ribs.iter().collect(),
+            Self::Mitred { ribs, .. } => ribs.iter().map(|(_, rib)| rib).collect(),
+            Self::Join { .. } | Self::Corner { .. } | Self::Seam { .. } => Vec::new(),
+        }
+    }
+
+    /// Each cut of this end by an end face, with that face.
+    pub(crate) fn cuts(&self) -> Vec<(FaceId, &Rib)> {
+        match self {
             Self::Cut { face, rib, .. } => vec![(*face, rib)],
             Self::Cuts { cuts, .. } => cuts.iter().map(|(f, rib)| (*f, rib)).collect(),
             Self::SideCut { face, ribs, .. } => {
@@ -1194,8 +1210,13 @@ impl FaceEnd {
             | Self::Rounded { .. }
             | Self::Mitred { .. }
             | Self::Valley { .. } => Vec::new(),
-        };
-        (cuts.into_iter())
+        }
+    }
+
+    /// Each face one of this end's cuts ran on past, with the box its surface was continued to
+    /// for it ([`Rib::grown`]) and the cut.
+    pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d, &Rib)> {
+        (self.cuts().into_iter())
             .filter_map(|(f, rib)| rib.grown.map(|g| (f, g.over, rib)))
             .collect()
     }
@@ -1626,7 +1647,8 @@ pub enum GeomError {
     EndsCross {
         /// The traced edge.
         edge: EdgeId,
-        /// The rail left, mm; negative where the ends have passed each other.
+        /// The rail left, mm; negative where the ends have passed each other. 0 where they cross
+        /// between the rails and each rail has its length (`ends_clear`).
         left: f64,
         /// The blend's size, mm (the larger of two distances).
         size: f64,
@@ -2690,6 +2712,12 @@ pub(crate) fn chain_faces(
             out.push(face);
             blends.push(run.blend().clone());
         }
+    }
+    if !planned.chain().is_closed()
+        && let Some(blend) = blends.first()
+    {
+        let size = blend.size().length().mm();
+        crate::ends_clear::check(body, (&out, size), tol, budget, stop)?;
     }
     Ok((out, blends))
 }
@@ -16525,7 +16553,8 @@ fn foot_copy(
 /// The nearest to `p` of `runs` (each a curve over its domain, with a key), by its distance to
 /// the run itself, not to the curve run on past it ([`Curve::foot_within`], row `PF1507`): a
 /// run whose curve passes near `p` only beyond its ends is as far as its nearer end. One
-/// budget unit per run. A run whose inversion is refused for a cause other than the budget
+/// budget unit per run, and `stop` polled before each: an analytic curve's inversion looks at
+/// neither. A run whose inversion is refused for a cause other than the budget
 /// or the stop is left out, and the answer says so (`skipped`), for the caller to record.
 ///
 /// # Errors
@@ -16543,6 +16572,7 @@ pub(crate) fn nearest_run<'c, T>(
         skipped: false,
     };
     for (curve, domain, key) in runs {
+        stop.check().map_err(|_| Halt::Stopped)?;
         budget.charge(1).map_err(Halt::Exhausted)?;
         let d = match curve.invert_within(p, domain.as_ref(), budget, stop) {
             Ok(inv) => match domain {
@@ -17757,6 +17787,25 @@ mod tests {
     /// line through `p` is 10 away, and a quarter arc of a unit circle through `p` (its
     /// circle's foot half a turn from the arc) is about 1.41 away; a run 1 away beside `p`
     /// is nearer than both, though both curves pass through `p`.
+    /// A stop set while the runs are gone through ends the search there, before the next run is
+    /// read, on lines too, whose own inversion polls nothing.
+    #[test]
+    fn a_search_over_many_lines_ends_at_the_stop() {
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        for last in [0, 1, 7] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let runs = (0..100).map(|k| {
+                if k == last {
+                    stop.set();
+                }
+                (&line, None, k)
+            });
+            let got = nearest_run(runs, Point3::ORIGIN, &mut budget, &stop);
+            assert!(matches!(got, Err(crate::flat::Halt::Stopped)));
+            assert_eq!(budget.used(), last);
+        }
+    }
+
     #[test]
     fn the_nearest_run_is_judged_over_its_domain() {
         let ivl = |a: f64, b: f64| Extent1d::new(a, b);

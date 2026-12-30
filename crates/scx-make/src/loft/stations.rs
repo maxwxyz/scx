@@ -36,10 +36,7 @@ use scx_num::math::Affine;
 use super::build::MAX_DEGREE;
 use super::error::{LoftError, LoftRefusal};
 use super::leave::Leave;
-use super::section::SectionRule;
-use super::sheet::{
-    LoftCapped, LoftSheet, loft_capped_with_rule, loft_joined, loft_sheet_with_rule,
-};
+use super::sheet::{LoftCapped, LoftSheet, loft_capped, loft_joined, loft_sheet};
 use crate::error::MakeError;
 use crate::nurbs_form::{FormFault, exact_form};
 use crate::{Made, PatchSide};
@@ -143,13 +140,11 @@ pub fn sweep_stations(
     let (body, faces) = match ends {
         StationEnds::Open => {
             let free = [Leave::default(); 2];
-            let Made { body, faces } =
-                loft_sheet_with_rule(&sections, MAX_DEGREE, free, SectionRule::Drawn, cx)?;
+            let Made { body, faces } = loft_sheet(&sections, MAX_DEGREE, free, cx)?;
             (body, StationFaces::Open(faces))
         }
         StationEnds::Capped => {
-            let Made { body, faces } =
-                loft_capped_with_rule(&sections, MAX_DEGREE, SectionRule::Drawn, cx)?;
+            let Made { body, faces } = loft_capped(&sections, MAX_DEGREE, cx)?;
             (body, StationFaces::Capped(faces))
         }
         StationEnds::Joined => {

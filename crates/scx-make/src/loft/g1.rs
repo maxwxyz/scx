@@ -58,7 +58,7 @@ use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Flat, Grid, finish_solid};
 use super::nurbs;
 use super::section::{
-    Holds, Matched, Section, SectionRule, area_centroid, matched, middle, piece_sources, pieces_in,
+    Holds, Matched, Section, area_centroid, matched, middle, piece_sources, pieces_in,
 };
 use super::sheet::{SectionCurve, SheetFace, points};
 use crate::Made;
@@ -200,16 +200,12 @@ fn planned(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Planned, LoftError> {
-    let to = Holds {
-        rule: SectionRule::Drawn,
-        ..Holds::default()
-    };
     let Matched {
         placed,
         owed,
         warnings,
         ..
-    } = matched(sections, to, res, budget, cx.stop)?;
+    } = matched(sections, Holds::default(), res, budget, cx.stop)?;
     let bad = || LoftError::Defect(LoftDefect::Matching);
     let ([pa, pb], [sa, sb]) = (
         [

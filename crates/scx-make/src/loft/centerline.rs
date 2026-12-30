@@ -75,8 +75,8 @@ use scx_planar::Segment;
 use super::build::{Loft, LoftCertificate, LoftFaces, Plan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::Flat;
-use super::section::{Section, SectionRule, middle};
-use super::slab::{Across, skinned};
+use super::section::{Section, middle};
+use super::slab::skinned;
 use crate::Made;
 use crate::error::{Defect, MakeError};
 use crate::frames::Station;
@@ -406,8 +406,7 @@ fn skin_along(
             ..s.clone()
         })
         .collect();
-    let how = Loft::new().with_section_rule(SectionRule::Drawn);
-    let mut plan = Plan::new(&straight, &how, doc, budget, stop)?;
+    let mut plan = Plan::new(&straight, &Loft::new(), doc, budget, stop)?;
     plan.owe(cx);
     let along: Vec<f64> = crossings
         .iter()
@@ -460,12 +459,9 @@ fn skin_along(
     // Its sections are in no planes: nothing is placed by height, and nothing owed.
     let (_, skin, _) = skinned(
         &compatible,
-        Across {
-            planes: None,
-            closed: true,
-            rule: SectionRule::Drawn,
-            zone,
-        },
+        None,
+        true,
+        zone,
         |v| plan.skin(&compatible, v, &[]),
         None,
         stop,

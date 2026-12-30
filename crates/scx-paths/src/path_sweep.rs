@@ -183,8 +183,8 @@ use scx_brep::op::{Cx, Warning};
 use scx_brep::{Brep, FaceId};
 use scx_curve::{Circle, Curve, CurveError, Line, PropertyError};
 use scx_make::loft::{
-    Leave, Loft, LoftError, Section, SectionRule, StationEnds, loft, loft_sheet_round,
-    loft_sheet_with_corners, loft_sheet_with_rule, sweep_stations,
+    Leave, Loft, LoftError, Section, StationEnds, loft, loft_sheet, loft_sheet_round,
+    loft_sheet_with_corners, sweep_stations,
 };
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
@@ -1223,7 +1223,6 @@ fn lofted(
         Ok(cx
             .metered(budget, |cx| {
                 let how = Loft::new()
-                    .with_section_rule(SectionRule::Drawn)
                     .with_corners(creases.to_vec())
                     .with_folds(folds.to_vec());
                 loft(&sections, &how, cx)
@@ -1313,13 +1312,7 @@ fn stitched(
                 if smooth {
                     loft_sheet_round(&sections, ROUND_DEGREE, cx)
                 } else if cut.is_empty() {
-                    loft_sheet_with_rule(
-                        &sections,
-                        ROUND_DEGREE,
-                        [Leave::default(); 2],
-                        SectionRule::Drawn,
-                        cx,
-                    )
+                    loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
                 } else {
                     loft_sheet_with_corners(&sections, cut, cx)
                 }
@@ -1371,13 +1364,7 @@ fn sheets(
             if smooth {
                 loft_sheet_round(&sections, ROUND_DEGREE, cx)
             } else if cut.is_empty() {
-                loft_sheet_with_rule(
-                    &sections,
-                    ROUND_DEGREE,
-                    [Leave::default(); 2],
-                    SectionRule::Drawn,
-                    cx,
-                )
+                loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
             } else {
                 loft_sheet_with_corners(&sections, cut, cx)
             }

@@ -230,7 +230,6 @@ pub fn loft_paired_points(
             corners: &[],
             rails: &rails,
             way: Way::Step,
-            rule: how.section_rule,
             within: 0.0,
             piecewise: false,
             uncapped: false,

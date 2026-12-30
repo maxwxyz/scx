@@ -36,7 +36,6 @@ use scx_num::error::ErrorKind;
 use super::build::{Loft, Plan};
 use super::error::{Apart, Crossed, End, LoftError, LoftRefusal};
 use super::leave::leaves_of;
-use super::section::Placed;
 
 /// How often the stretch between an angle that passes the screen and one that does not is
 /// halved at most, where the two do not come to the same two figures before: down to 1/65536 of
@@ -64,8 +63,7 @@ pub(super) fn named(
         return LoftError::Stopped(stopped);
     }
     let LoftError::Refused(LoftRefusal::WallsCross {
-        place,
-        by,
+        at,
         how: Crossed::Walls,
         ..
     }) = e
@@ -79,9 +77,6 @@ pub(super) fn named(
         Ok(plan) => plan,
         Err(other) => return ended(other).err().unwrap_or(e),
     };
-    // How far the crossing is from the plane of a section.
-    let off = |on: &Placed| (place - on.origin).dot(on.n).abs();
-    let [first, last] = [plan.placed.first(), plan.placed.last()].map(|on| on.map(off));
     let mut tried = Tried {
         plan,
         how,
@@ -89,7 +84,7 @@ pub(super) fn named(
         budget,
         stop,
     };
-    let near = if first <= last {
+    let near = if at[1] < 0.5 {
         [End::Start, End::End]
     } else {
         [End::End, End::Start]
@@ -109,8 +104,7 @@ pub(super) fn named(
         return LoftError::Stopped(stopped);
     }
     LoftError::Refused(LoftRefusal::WallsCross {
-        place,
-        by,
+        at,
         how: Crossed::Walls,
         apart,
     })

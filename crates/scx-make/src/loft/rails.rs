@@ -85,7 +85,7 @@ use super::guide::{
 };
 use super::held::{HeldSections, LAID};
 use super::rolled::{Corner, Rolled};
-use super::section::{Holds, Piece, Placed, Section, SectionRule};
+use super::section::{Holds, Piece, Placed, Section};
 use super::slab::At;
 use super::space::nearest;
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
@@ -160,7 +160,6 @@ pub(super) fn loft_rails_within(
         connectors: &how.connectors,
         corners: &how.corners,
         rails: &crossed,
-        rule: how.section_rule,
         within: tolerance.length().mm(),
         ..Holds::default()
     };
@@ -231,7 +230,6 @@ fn loft_rails_to_point_within(
         Holds {
             apex: Some(apex),
             rails: &crossed,
-            rule: SectionRule::Drawn,
             within: tolerance.length().mm(),
             ..Holds::default()
         },

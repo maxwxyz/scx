@@ -62,7 +62,7 @@ use crate::error::{Defect, MakeError, Unsupported};
 use crate::extrude::{
     free_form_degree, given, joins_in_loop, loops_of, one_curve_kinds, piece_nurbs, runs_of,
 };
-use crate::loft::{Leave, Loft, Section, SectionRule, loft, loft_sheet_with_rule};
+use crate::loft::{Leave, Loft, Section, loft, loft_sheet};
 use crate::revolve::Wall;
 
 /// Why a loop was not carried onto a section ([`mapped`]).
@@ -471,13 +471,7 @@ fn chain_sheet(
         }
         sections.push(sides);
     }
-    let sheet = loft_sheet_with_rule(
-        &sections,
-        CHAIN_DEGREE,
-        [Leave::default(); 2],
-        SectionRule::Drawn,
-        cx,
-    )?;
+    let sheet = loft_sheet(&sections, CHAIN_DEGREE, [Leave::default(); 2], cx)?;
     let mut walls: Vec<Vec<FaceId>> = vec![Vec::new(); n];
     for face in &sheet.faces.faces {
         for src in face.sources.iter().filter(|c| c.section == 0) {
@@ -575,8 +569,7 @@ fn tubes(
                 None => section,
             });
         }
-        let how = Loft::new().with_section_rule(SectionRule::Drawn);
-        let tube = loft(&sections, &how, cx)?;
+        let tube = loft(&sections, &Loft::new(), cx)?;
         // each wall's segments on the first section, by the stored segment they cut from
         let first = tube
             .faces

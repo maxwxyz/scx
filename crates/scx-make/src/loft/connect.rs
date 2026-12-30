@@ -93,7 +93,6 @@ pub fn loft_connectors(
         corners: &[],
         rails: &crossed(rails),
         way: Way::Step,
-        rule: how.section_rule,
         within: 0.0,
         piecewise: false,
         uncapped: false,

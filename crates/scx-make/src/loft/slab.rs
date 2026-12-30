@@ -18,15 +18,8 @@
 //! wall's height is linear in `v` and the skin stays in the slab, but its other coordinates can
 //! swing far out (a waist near its first section turns through its own axis). So the heights are
 //! tried only where the chord-length skin leaves the slab, and kept only where they reach less far
-//! out of the slab and of the sections' box.
-//!
-//! **What is read of a skin (issue 1497).** A skin of positive weights lies in the hull of the
-//! curves its rows of control points along the sections are: each point of it is a mean of one point
-//! of each. Those curves, and the sections' own, are measured, not their control points: the corners
-//! of the square round a circle turn with the place the circle starts at and lie up to `sqrt(2)`
-//! radii out, so the choice went by where a circle was drawn from. Where a full circle starts
-//! at the directions of the box's axes the two readings are one. [`SectionRule::Drawn`] reads the
-//! control points, for a loft made before.
+//! out of the slab and of the sections' box. Both are read on control points: a skin of positive
+//! weights lies in their convex hull.
 //!
 //! **Chord ends (#29644).** Where the heights reach farther and the loft's ends are free, an end
 //! behind whose plane some interior control row of the chord-length net lies leaves toward its
@@ -56,8 +49,7 @@
 //! skin whose net swings out can still lie closer to the sections than a chord-length skin that
 //! does leave the slab. Where the nets do not show the heights reaching less far, the walls are
 //! read on certified hulls instead ([`Slab::certified_closer`]): each Bézier patch cut into
-//! eighths across the sections, and along them until the bound is within the zone of what the rows
-//! reach ([`farthest`]), the heights' skin proved within the zone of the slab
+//! eighths across the sections, the heights' skin proved within the zone of the slab
 //! everywhere, its reach out of the slab and the sections' box bounded above, and a point of the
 //! chord-length skin (a patch corner, which is on the surface) proved farther out of the slab
 //! than that bound; the heights' skin must also be proved regular, as it can stay in the box and
@@ -77,18 +69,17 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::bezier::{bezier_spans, split};
 use scx_nurbs::fit::Param;
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::grid_parameters;
+use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
-use scx_surface::{BezierPatch, Hull, Surface};
+use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::leave::sound;
 use super::scale::{Scale, scale};
-use super::section::SectionRule;
 use super::slices::{Fault, apart, faulty, sinks};
 
 /// The angle (radians) below which two sections' planes are parallel: the pin's `EFF_ZERO_DEG`,
@@ -107,28 +98,14 @@ pub(super) type SectionPlane = (Point3, Option<Vec3>);
 /// A skin, the parameters its sections are at, and what the choice of them owes.
 pub(super) type At = (Vec<f64>, Skinned<3>, Option<Owed>);
 
-/// The sections a skin goes through, as [`skinned`] places them.
-#[derive(Clone, Copy)]
-pub(super) struct Across<'a> {
-    /// The sections' planes, `None` when one is not in a plane.
-    pub(super) planes: Option<&'a [SectionPlane]>,
-    /// Whether each section ends where it starts.
-    pub(super) closed: bool,
-    /// What the skins are compared by.
-    pub(super) rule: SectionRule,
-    pub(super) zone: f64,
-}
-
 /// The skin `skin` makes through `wires`, at their chord lengths or at the heights of their
-/// planes (the [module](self)'s rule).
+/// planes (the [module](self)'s rule). `planes` are the sections' planes, `None` when one is not
+/// in a plane.
 pub(super) fn skinned(
     wires: &CompatibleCurves<3>,
-    Across {
-        planes,
-        closed,
-        rule,
-        zone,
-    }: Across<'_>,
+    planes: Option<&[SectionPlane]>,
+    closed: bool,
+    zone: f64,
     mut skin: impl FnMut(&[f64]) -> Result<Skinned<3>, LoftError>,
     chord_ends: Option<&mut ChordEnds<'_>>,
     stop: &Stop,
@@ -165,25 +142,10 @@ pub(super) fn skinned(
     let Ok(level) = skin(&slab.heights) else {
         return Ok((v, chords, None));
     };
-    let [chorded, heights] = [&chords.surface, &level.surface];
-    let sections = match rule {
-        SectionRule::Curves => curves_box(wires, slab.origin, stop)?,
-        SectionRule::Drawn => Some(corners(wires.points())),
-    };
-    let less = match (rule, sections) {
-        (SectionRule::Curves, Some(on)) => {
-            let ours = slab.reach_of_rows(heights, on, stop)?;
-            // A tie within rounding is none, and the chord lengths keep it.
-            matches!((ours, slab.reach_of_rows(chorded, on, stop)?), (Some(a), Some(b)) if a.hi < b.lo)
-        }
-        (SectionRule::Drawn, Some(on)) => slab.reach(heights, on) < slab.reach(chorded, on),
-        (_, None) => false,
-    };
-    if less
-        || match sections {
-            Some(on) => slab.certified_closer([chorded, heights], on, rule, zone, stop)?,
-            None => false,
-        }
+    let sections = corners(wires.points());
+    let reach = |s: &Skinned<3>| slab.reach(&s.surface, sections);
+    if reach(&level) < reach(&chords)
+        || slab.certified_closer(&chords.surface, &level.surface, sections, zone, stop)?
     {
         return Ok((slab.heights, level, None));
     }
@@ -295,7 +257,7 @@ impl Slab {
                 + (*y - Ivl::from(o.y)) * Ivl::from(n.y)
                 + (*z - Ivl::from(o.z)) * Ivl::from(n.z)
         });
-        larger(a, b)
+        Ivl::new(a.lo.max(b.lo), a.hi.max(b.hi))
     }
 
     /// Whether the skin `level` (at the heights) is proved to lie within `zone` of the slab, to
@@ -303,50 +265,38 @@ impl Slab {
     /// reaches out of the slab at a point of its own, and to be regular (the [module](self)'s
     /// "Proved closer"; the pin's `SectionPlanes::certified_closer`). Read on the certified
     /// hulls of each surface's Bézier patches cut into eighths across the sections; `false` is
-    /// no answer. By [`SectionRule::Curves`] the hulls of `level` are cut along the sections too,
-    /// as far as either reading needs ([`farthest`]).
+    /// no answer.
     ///
     /// # Errors
     ///
-    /// [`LoftError::Stopped`] once `stop` is set.
+    /// [`LoftError::Stopped`] once `stop` is set during the regularity proof.
     fn certified_closer(
         &self,
-        [chords, level]: [&NurbsSurface<3>; 2],
+        chords: &NurbsSurface<3>,
+        level: &NurbsSurface<3>,
         (lo, hi): (Point3, Point3),
-        rule: SectionRule,
         zone: f64,
         stop: &Stop,
     ) -> Result<bool, LoftError> {
-        let past = |p: &[Ivl; 3]| self.beyond(p);
-        let reach = |p: &[Ivl; 3]| {
+        let Some(hulls) = strip_hulls(level) else {
+            return Ok(false);
+        };
+        let mut reach = 0.0_f64;
+        for p in hulls.iter().flat_map(Hull::points) {
+            let past = self.beyond(p).hi;
+            if past.is_nan() || past > zone {
+                return Ok(false);
+            }
             let [x, y, z] = p;
-            [(x, lo.x, hi.x), (y, lo.y, hi.y), (z, lo.z, hi.z)]
-                .into_iter()
-                .map(|(x, lo, hi)| outside(*x, lo, hi))
-                .fold(past(p), larger)
-        };
-        let Some(strips) = strips(level) else {
-            return Ok(false);
-        };
-        let row = level.degree(ParamAxis::V) + 1;
-        let most = |of: &dyn Fn(&[Ivl; 3]) -> Ivl| match rule {
-            SectionRule::Curves => farthest(&strips, row, of, zone, stop),
-            SectionRule::Drawn => Ok(strips
-                .iter()
-                .map(|s| bounded(s, row, of).0)
-                .fold(0.0, f64::max)),
-        };
-        if most(&past)? > zone {
-            return Ok(false);
+            reach = reach
+                .max(past)
+                .max(outside(*x, lo.x, hi.x))
+                .max(outside(*y, lo.y, hi.y))
+                .max(outside(*z, lo.z, hi.z));
         }
-        let bound = most(&reach)?.max(zone);
+        let bound = reach.max(zone);
         // A corner control point of a Bézier patch is a point of the surface.
-        let hulls = self::strips(chords).and_then(|s| {
-            s.iter()
-                .map(BezierPatch::hull)
-                .collect::<Option<Vec<Hull>>>()
-        });
-        let witnessed = hulls.is_some_and(|hulls| {
+        let witnessed = strip_hulls(chords).is_some_and(|hulls| {
             hulls.iter().any(|h| {
                 corners_of(h.points().len(), chords)
                     .into_iter()
@@ -467,36 +417,8 @@ impl Slab {
         behind
     }
 
-    /// The farthest a row of control points of `s` along the sections, as the curve it is
-    /// ([`rows`]), is outside the slab or, on one axis, outside the box between the corners `lo` and
-    /// `hi`. `None` where a row is not read (a weight not positive).
-    fn reach_of_rows(
-        &self,
-        s: &NurbsSurface<3>,
-        (lo, hi): (Point3, Point3),
-        stop: &Stop,
-    ) -> Result<Option<Ivl>, LoftError> {
-        let (a, b) = (lo - self.origin, hi - self.origin);
-        let within = [
-            (self.n, self.last.min(0.0), self.last.max(0.0)),
-            (Vec3::X, a.x, b.x),
-            (Vec3::Y, a.y, b.y),
-            (Vec3::Z, a.z, b.z),
-        ];
-        let mut far = Ivl::from(0.0);
-        for row in rows(s)? {
-            for (d, lo, hi) in within {
-                let Some([least, most]) = ends_along(&row, d, self.origin, stop)? else {
-                    return Ok(None);
-                };
-                far = larger(far, larger(outside(least, lo, hi), outside(most, lo, hi)));
-            }
-        }
-        Ok(Some(far))
-    }
-
     /// The farthest a control point of `s` is outside the slab or, on one axis, outside the box
-    /// between the corners `lo` and `hi` ([`SectionRule::Drawn`]).
+    /// between the corners `lo` and `hi`.
     fn reach(&self, s: &NurbsSurface<3>, (lo, hi): (Point3, Point3)) -> f64 {
         points(s).fold(0.0, |far: f64, p| {
             far.max(self.outside(p))
@@ -511,16 +433,9 @@ impl Slab {
 /// patches: a cubic can dip and come back within the first quarter (the pin's `skin_strips`).
 const STRIPS: u32 = 8;
 
-/// The most times [`farthest`] and [`ends_along`] cut one piece in two: `4^-24` of a hull's distance from its rows is
-/// under its rounding.
-const CUTS: u32 = 24;
-
-/// How near, as a share of the size of its coordinates, [`ends_along`] reads a curve: a few of the
-/// roundings of a control point cut [`CUTS`] times.
-const ROUNDING: f64 = 64.0 * f64::EPSILON;
-
-/// `s`'s Bézier patches, each cut at the [`STRIPS`] across the sections.
-fn strips(s: &NurbsSurface<3>) -> Option<Vec<BezierPatch>> {
+/// The certified hulls of `s`'s Bézier patches, each cut at the [`STRIPS`] across the sections;
+/// `None` where one has none (a weight not proved positive, a value not finite).
+fn strip_hulls(s: &NurbsSurface<3>) -> Option<Vec<Hull>> {
     let surface = Surface::Nurbs(Arc::new(s.clone()));
     let d = s.domain();
     let (v0, v1) = (d.y_min(), d.y_max());
@@ -529,171 +444,12 @@ fn strips(s: &NurbsSurface<3>) -> Option<Vec<BezierPatch>> {
     for patch in surface.bezier_patches()? {
         for k in 0..STRIPS {
             let strip = Extent2d::from_bounds(d.x_min(), at(k), d.x_max(), at(k + 1))?;
-            out.extend(patch.clipped(&strip));
+            if let Some(part) = patch.clipped(&strip) {
+                out.push(part.hull()?);
+            }
         }
     }
     Some(out)
-}
-
-/// The most of `of` over the control points of `part`'s hull, `row` of them across the sections for
-/// each along them, and the least it is at the ends of their rows along the sections, which are
-/// on the curves those rows are. Infinite and nothing for a patch with no hull (a weight not
-/// proved positive, a value not finite).
-fn bounded(part: &BezierPatch, row: usize, of: &dyn Fn(&[Ivl; 3]) -> Ivl) -> (f64, f64) {
-    let Some(hull) = part.hull() else {
-        return (f64::INFINITY, f64::NEG_INFINITY);
-    };
-    let last = hull.points().len().saturating_sub(row);
-    let mut out = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for (k, p) in hull.points().iter().enumerate() {
-        let x = of(p);
-        out.0 = out.0.max(if x.hi.is_nan() { f64::INFINITY } else { x.hi });
-        if k < row || k >= last {
-            out.1 = out.1.max(x.lo);
-        }
-    }
-    out
-}
-
-/// An upper bound of the most of `of` over the rows of `strips` along the sections, less than
-/// `close` above a value one of them has: a strip whose hull says more is cut in two along the
-/// sections, which brings its hull four times nearer to its rows, at most [`CUTS`] times.
-fn farthest(
-    strips: &[BezierPatch],
-    row: usize,
-    of: &dyn Fn(&[Ivl; 3]) -> Ivl,
-    close: f64,
-    stop: &Stop,
-) -> Result<f64, LoftError> {
-    let mut met = strips
-        .iter()
-        .map(|s| bounded(s, row, of).1)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let mut most = f64::NEG_INFINITY;
-    let mut open: Vec<(BezierPatch, u32)> = strips.iter().map(|s| (s.clone(), 0)).collect();
-    while let Some((part, cuts)) = open.pop() {
-        stop.check().map_err(LoftError::Stopped)?;
-        let (bound, on) = bounded(&part, row, of);
-        met = met.max(on);
-        let halves = (bound > met + close && bound.is_finite() && cuts < CUTS)
-            .then(|| halves(&part))
-            .flatten();
-        match halves {
-            Some(halves) => open.extend(halves.map(|h| (h, cuts + 1))),
-            None => most = most.max(bound),
-        }
-    }
-    Ok(most)
-}
-
-/// `part` cut in two along the sections.
-fn halves(part: &BezierPatch) -> Option<[BezierPatch; 2]> {
-    let uv = part.hull()?.uv();
-    let mid = f64::midpoint(uv.x_min(), uv.x_max());
-    let over = |a, b| part.clipped(&Extent2d::from_bounds(a, uv.y_min(), b, uv.y_max())?);
-    Some([over(uv.x_min(), mid)?, over(mid, uv.x_max())?])
-}
-
-/// The rows of `s`'s control points along the sections, each as the curve of its points and weights
-/// on the skin's own knots.
-fn rows(s: &NurbsSurface<3>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
-    let (net, knots) = (s.points(), s.knot_vector(ParamAxis::U));
-    (0..net.ncols())
-        .map(|j| {
-            let points = net.column(j).into_iter().flatten().copied().collect();
-            let weights = s
-                .weights()
-                .map(|w| w.column(j).into_iter().flatten().copied().collect());
-            Ok(NurbsCurve::new(knots.clone(), points, weights)?)
-        })
-        .collect()
-}
-
-/// How far `c` reaches along `d` from `about`, least and most, each between a point of it and the
-/// hull of what was not cut finer: its Bézier spans are cut in two ([`CUTS`]) until the two agree to
-/// [`ROUNDING`]. `None` where it is not read (a weight not positive, a value not finite).
-fn ends_along(
-    c: &NurbsCurve<3>,
-    d: Vec3,
-    about: Point3,
-    stop: &Stop,
-) -> Result<Option<[Ivl; 2]>, LoftError> {
-    let Some(spans) = bezier_spans(c) else {
-        return Ok(None);
-    };
-    let size = c
-        .points()
-        .iter()
-        .flatten()
-        .chain(&about.to_array())
-        .fold(0.0_f64, |m, x| m.max(x.abs()));
-    let close = ROUNDING * size;
-    let mut out = [Ivl::from(0.0); 2];
-    for (sign, out) in [-1.0, 1.0].into_iter().zip(&mut out) {
-        // each span as the quotient of two polynomials: `sign d . (C - about)` times the weight
-        let mut open: Vec<(Vec<[f64; 2]>, u32)> = spans
-            .iter()
-            .map(|span| {
-                let along = |&(p, w): &([f64; 3], f64)| {
-                    let x = d.dot(Vec3::from_array(p) - about.to_vec() * w);
-                    [sign * x, w]
-                };
-                (span.iter().map(along).collect(), 0)
-            })
-            .collect();
-        let read = |span: &[[f64; 2]]| -> Option<(f64, f64)> {
-            let mut values = span.iter().map(|&[x, w]| (w > 0.0).then_some(x / w));
-            let ends = [values.clone().next()??, values.clone().next_back()??];
-            let most = values.try_fold(f64::NEG_INFINITY, |m, x| Some(m.max(x?)))?;
-            most.is_finite().then_some((ends[0].max(ends[1]), most))
-        };
-        let (mut met, mut most) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (span, _) in &open {
-            let Some((on, _)) = read(span) else {
-                return Ok(None);
-            };
-            met = met.max(on);
-        }
-        while let Some((span, cuts)) = open.pop() {
-            stop.check().map_err(LoftError::Stopped)?;
-            let Some((on, bound)) = read(&span) else {
-                return Ok(None);
-            };
-            met = met.max(on);
-            if bound > met + close && cuts < CUTS {
-                let (a, b) = split(&span, 0.5)?;
-                open.extend([(a, cuts + 1), (b, cuts + 1)]);
-            } else {
-                most = most.max(bound);
-            }
-        }
-        *out = if sign > 0.0 {
-            Ivl::new(met, most.max(met))
-        } else {
-            Ivl::new(-most.max(met), -met)
-        };
-    }
-    Ok(Some(out))
-}
-
-/// The corners of the box the curves `wires` are in, read from `about`; `None` where one is not
-/// read.
-fn curves_box(
-    wires: &CompatibleCurves<3>,
-    about: Point3,
-    stop: &Stop,
-) -> Result<Option<(Point3, Point3)>, LoftError> {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for c in (0..wires.count()).filter_map(|k| wires.curve(k)) {
-        for ((lo, hi), d) in lo.iter_mut().zip(&mut hi).zip([Vec3::X, Vec3::Y, Vec3::Z]) {
-            let Some([least, most]) = ends_along(&c, d, about, stop)? else {
-                return Ok(None);
-            };
-            (*lo, *hi) = (lo.min(least.mid()), hi.max(most.mid()));
-        }
-    }
-    let at = |x: [f64; 3]| about + Vec3::from_array(x);
-    Ok(Some((at(lo), at(hi))))
 }
 
 /// The indices of a Bézier patch's four corner control points in its hull's points
@@ -704,14 +460,11 @@ fn corners_of(count: usize, s: &NurbsSurface<3>) -> [usize; 4] {
     [0, row - 1, last + 1 - row, last]
 }
 
-/// How far the interval `x` reaches outside `[lo, hi]`, 0 within it.
-fn outside(x: Ivl, lo: f64, hi: f64) -> Ivl {
-    larger(larger(Ivl::from(lo) - x, x - Ivl::from(hi)), Ivl::from(0.0))
-}
-
-/// The larger of two numbers, each somewhere in its interval.
-fn larger(a: Ivl, b: Ivl) -> Ivl {
-    Ivl::new(a.lo.max(b.lo), a.hi.max(b.hi))
+/// An upper bound of how far the interval `x` reaches outside `[lo, hi]`, 0 within it.
+fn outside(x: Ivl, lo: f64, hi: f64) -> f64 {
+    let below = Ivl::from(lo) - x;
+    let above = x - Ivl::from(hi);
+    below.hi.max(above.hi).max(0.0)
 }
 
 /// The control point at which the last of the curves' pieces, each 1 long, starts.
@@ -895,12 +648,9 @@ mod tests {
         let mut count = 0;
         let (v, made, _) = skinned(
             &wires,
-            Across {
-                planes,
-                closed: false,
-                rule: SectionRule::Curves,
-                zone: ZONE,
-            },
+            planes,
+            false,
+            ZONE,
             |_| {
                 count += 1;
                 let by = if count == 1 { Some(first) } else { second };
