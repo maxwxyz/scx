@@ -356,7 +356,6 @@ impl Build<'_> {
         if units.len() < 2 {
             return Ok(plan);
         }
-        let apart = self.kept_apart(body, units, &plan, cx, budget)?;
         // Candidate pairs: the boxes meet. A box is only an enclosure, so one that reaches past
         // another's does not put its unit outside; a vertex past the other's does.
         let mut boxes = Vec::with_capacity(units.len());
@@ -369,10 +368,17 @@ impl Build<'_> {
             }
             boxes.push(bx.ok_or_else(lost)?);
         }
+        let lies = self.kept_apart(body, (units, &boxes), &plan, cx, budget)?;
+        for &(i, _) in &lies.open {
+            budget.charge(1)?;
+            let at = units.get(i).and_then(|u| u.faces.first());
+            cx.scratch
+                .owe(Owed::SetsTouch, at.map(|&(f, _)| Entity::Face(f)));
+        }
         let mut holds: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, j) in BoxTree::new(&boxes).self_pairs(0.0) {
             budget.charge(1)?;
-            if plan.base.get(i) != plan.base.get(j) || apart.contains(&(i.min(j), i.max(j))) {
+            if plan.base.get(i) != plan.base.get(j) || lies.apart.contains(&(i.min(j), i.max(j))) {
                 continue;
             }
             let (Some(bi), Some(bj)) = (boxes.get(i), boxes.get(j)) else {
@@ -395,6 +401,14 @@ impl Build<'_> {
                 }
             }
         }
+        // Two whose insides overlap are one in the other, or nothing tells what they are.
+        for &(i, j) in &lies.nested {
+            budget.charge(1)?;
+            let holds = |o: usize, k: usize| within.get(k).is_some_and(|w| w.contains(&o));
+            if plan.base.get(i) == plan.base.get(j) && !holds(i, j) && !holds(j, i) {
+                return Err(self.touching(units, j)?);
+            }
+        }
         // A unit's containers nest (closed surfaces that do not cross), so the parent is
         // the container held by the most others.
         for (k, outers) in within.iter().enumerate() {
@@ -404,12 +418,7 @@ impl Build<'_> {
                 .copied()
                 .find(|&o| within.get(o).is_some_and(|w| w.len() + 1 == depth));
             if depth > 0 && parent.is_none() {
-                let (operand, face) = self.first_face(units, k)?;
-                return Err(StitchError::Unsupported(StitchUnsupported::Nesting {
-                    operand,
-                    at: Entity::Face(face),
-                    why: NestingPending::Touching,
-                }));
+                return Err(self.touching(units, k)?);
             }
             *plan.depth.get_mut(k).ok_or_else(lost)? = depth;
             *plan.parent.get_mut(k).ok_or_else(lost)? = parent;
@@ -453,8 +462,13 @@ impl Build<'_> {
                 }
             }
         }
+        Err(self.touching(units, k)?)
+    }
+
+    /// Unit `k` touches another, and whether it lies in it is not told.
+    fn touching(&self, units: &[Unit], k: usize) -> Result<StitchError, StitchError> {
         let (operand, face) = self.first_face(units, k)?;
-        Err(StitchError::Unsupported(StitchUnsupported::Nesting {
+        Ok(StitchError::Unsupported(StitchUnsupported::Nesting {
             operand,
             at: Entity::Face(face),
             why: NestingPending::Touching,
@@ -776,15 +790,19 @@ fn pay_face(rec: &FaceRecord, budget: &mut Budget, stop: &Stop) -> Result<(), St
     ask_face(rec, &mut |n| pay(n, budget, stop))
 }
 
+/// The points of a surface's own net; none of any other surface.
+fn poles(s: &Surface) -> usize {
+    match s {
+        Surface::Nurbs(n) => n.points().points().len(),
+        _ => 0,
+    }
+}
+
 fn ask_face(
     rec: &FaceRecord,
     ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
 ) -> Result<(), StitchError> {
-    let net = match &rec.surface {
-        Surface::Nurbs(n) => n.points().points().len(),
-        _ => 0,
-    };
-    ask(net.saturating_add(1))?;
+    ask(poles(&rec.surface).saturating_add(1))?;
     for l in &rec.loops {
         ask(l.uses.len().saturating_add(1))?;
         for u in &l.uses {

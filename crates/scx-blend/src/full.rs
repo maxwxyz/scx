@@ -50,12 +50,12 @@
 //! radii. Two complete coaxial cylindrical walls about a flat annulus give a torus of
 //! constant section.
 //!
-//! **Split middle.** In a call with a single ask and one face per wall the middle may be split
+//! **Split middle.** In a single ask with one face per wall the middle may be split
 //! into patches of one plane. Only the named patches are joined. They must make one
 //! face, and all of it must go. The history starts at the original patches and each
 //! round names the patch at its original wall edge.
 //!
-//! **Split walls.** On a straight strip with a single flat middle,
+//! **Split walls.** For one ask on a straight strip with a single flat middle,
 //! square walls on either side may each be split into faces of the same plane.
 //! The joins and the ends are read as [`crate::full_trace::trace`] reads them, and the
 //! width determines the radius. Where a straight split ends a panel at or above the
@@ -66,13 +66,7 @@
 //! contact, as on the unsplit wall. A ledge under just part of the run still cuts the
 //! round short.
 //!
-//! Several asks of a call may have such walls, and share them. Each is first held to what it would
-//! have to meet alone, over the panels it names itself. Then the splits that any of the balls
-//! reaches are taken out together, the lines of contact are held against each other on the walls
-//! so joined, and all rounds are built at once: the solid is the one of the unsplit walls, and
-//! the one the rounds give in turn wherever each of them is built.
-//!
-//! **Open curved strips.** An ask in a call of its own can also replace a straight extrusion
+//! **Open curved strips.** One ask can also replace a straight extrusion
 //! with cylindrical supports, or follow circular rims between plane cuts.
 //! [`BlendedFull::contact_bounds`] reports the error on each support.
 //!
@@ -85,9 +79,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Outcome, Warning};
-use scx_brep::{
-    Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FaceRecord, KeptIndex, UvSide, Vertex,
-};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FaceRecord, UvSide, Vertex};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -267,19 +259,19 @@ pub fn blend_full(
     if body.resolution() != cx.doc.resolution() {
         return Err(FullError::OtherDocument);
     }
-    cx.own_budget(|budget, cx| {
-        let faces = named(body, asks, budget, cx.stop)?;
-        let several = faces.iter().find_map(|f| f.more);
-        match (asks, several.map(|face| FullError::SeveralFaces { face })) {
-            (_, None) => rounded(body, &faces, budget, cx),
-            ([ask], Some(e)) if ask.middle.len() > 1 => middle::round(body, ask, e, budget, cx),
-            ([ask], Some(e)) => {
+    cx.own_budget(
+        |budget, cx| match (asks, named(body, asks, budget, cx.stop)) {
+            (_, Ok(faces)) => rounded(body, &faces, budget, cx),
+            ([ask], Err(e @ FullError::SeveralFaces { .. })) if ask.middle.len() > 1 => {
+                middle::round(body, ask, e, budget, cx)
+            }
+            ([ask], Err(e @ FullError::SeveralFaces { .. })) => {
                 let (round, walls) = split::read(body, ask, e, budget, cx)?;
                 build(body, vec![round], walls, budget, cx)
             }
-            (_, Some(_)) => split::together(body, asks, &faces, budget, cx),
-        }
-    })
+            (_, Err(e)) => Err(e),
+        },
+    )
 }
 
 /// The faces of one ask.
@@ -289,22 +281,13 @@ struct Named {
     middle: FaceId,
 }
 
-/// The faces an ask names, the first of each of its three places.
-#[derive(Debug, Clone, Copy)]
-struct Asked {
-    first: Named,
-    /// A face named past the first of a side, or else of the middle.
-    more: Option<FaceId>,
-}
-
-/// The faces each ask names, all in `body`, none for two places of an ask, and none that one ask
-/// replaces in another.
+/// The faces each ask names: one to a side and one in the middle, all in `body`, none twice.
 fn named(
     body: &Brep,
     asks: &[FullAsk],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Asked>, FullError> {
+) -> Result<Vec<Named>, FullError> {
     if asks.is_empty() {
         return Err(FullError::NoAsks);
     }
@@ -315,7 +298,7 @@ fn named(
             None => Ok(face),
         }
     };
-    let mut out = Vec::with_capacity(asks.len());
+    let mut out: Vec<Named> = Vec::with_capacity(asks.len());
     // the first ask before this one that replaces a face, and the first that has it as a side
     let mut replaced: BTreeMap<FaceId, usize> = BTreeMap::new();
     let mut sides_of: BTreeMap<FaceId, usize> = BTreeMap::new();
@@ -339,31 +322,31 @@ fn named(
                 return Err(FullError::Twice { face });
             }
         }
-        let more = lists
-            .into_iter()
-            .zip([first, second, middle])
-            .find_map(|(faces, one)| faces.iter().copied().find(|&f| f != one));
+        for (faces, one) in lists.into_iter().zip([first, second, middle]) {
+            if let Some(&face) = faces.iter().find(|&&f| f != one) {
+                return Err(FullError::SeveralFaces { face });
+            }
+        }
         // a face one ask replaces is not there for another
-        let gone = ask.middle.iter().map(|&f| (f, replaced.get(&f)));
-        let kept = ask.middle.iter().map(|&f| (f, sides_of.get(&f)));
-        let sides = a.iter().chain(b).map(|&f| (f, replaced.get(&f)));
-        if let Some((face, &j)) = gone
-            .chain(kept)
-            .chain(sides)
+        let before = [
+            (middle, replaced.get(&middle)),
+            (middle, sides_of.get(&middle)),
+            (first, replaced.get(&first)),
+            (second, replaced.get(&second)),
+        ];
+        if let Some((face, &j)) = before
+            .into_iter()
             .filter_map(|(face, j)| Some((face, j?)))
             .min_by_key(|&(_, j)| j)
         {
             return Err(FullError::AskedTwice { face, asks: [j, i] });
         }
-        replaced.extend(ask.middle.iter().map(|&f| (f, i)));
-        for &side in a.iter().chain(b) {
+        let sides = [first, second];
+        replaced.insert(middle, i);
+        for side in sides {
             sides_of.entry(side).or_insert(i);
         }
-        let sides = [first, second];
-        out.push(Asked {
-            first: Named { sides, middle },
-            more,
-        });
+        out.push(Named { sides, middle });
     }
     Ok(out)
 }
@@ -390,25 +373,24 @@ fn outlines<'a>(
     Ok(out)
 }
 
-/// The rounds of `named`, each with one face to a place, read and blended in one call
-/// ([`blend_full`]), on one budget.
+/// The rounds of `named` read and blended in one call ([`blend_full`]), on one budget.
 fn rounded(
     body: &Brep,
-    named: &[Asked],
+    named: &[Named],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<BlendedFull, FullError> {
     let mut rounds = Vec::with_capacity(named.len());
-    for &Asked { first: faces, .. } in named {
+    for faces in named {
         cx.stop.check()?;
-        match Full::read(body, faces, None, budget, cx.stop) {
+        match Full::read(body, *faces, None, budget, cx.stop) {
             Err(e @ (FullError::NotFlat { .. } | FullError::Ring)) if named.len() == 1 => {
-                return envelope::curved(body, faces, e, budget, cx);
+                return envelope::curved(body, *faces, e, budget, cx);
             }
             other => rounds.push(other?),
         }
     }
-    shared_walls(body, &rounds, |_, wall, _| wall, budget, cx.stop)?;
+    shared_walls(body, &rounds, budget, cx.stop)?;
     build(body, rounds, None, budget, cx)
 }
 
@@ -531,19 +513,8 @@ struct Full {
 /// so only the station of the rim along the axis matters.
 #[derive(Debug)]
 enum Contacts {
-    /// On the walls of side A and of side B.
-    Flat([Vec<Taken>; 2]),
+    Flat([Vec<Contact>; 2]),
     Ring(Point3),
-}
-
-/// What a ball takes of one wall under one run.
-#[derive(Debug, Clone, Copy)]
-struct Taken {
-    wall: FaceId,
-    /// Which run of the middle's edge with this side it is under. Where a wall is split into
-    /// panels, their runs that go on from each other are one, and so is the ball's line.
-    run: usize,
-    contact: Contact,
 }
 
 impl Full {
@@ -585,15 +556,9 @@ impl Full {
             let falls = (b.at - a.at).dot(walls[0].out) < 0.0;
             let down = if falls { -top.out } else { top.out };
             let contacts = [
-                Contact::wedge(body, first, down, falls)?,
-                Contact::wedge(body, second, down, falls)?,
+                vec![Contact::wedge(body, first, down, falls)?],
+                vec![Contact::wedge(body, second, down, falls)?],
             ];
-            let [wall_a, wall_b] = sides;
-            let contacts = [(wall_a, contacts[0]), (wall_b, contacts[1])];
-            let contacts = contacts.map(|(wall, contact)| {
-                let run = 0;
-                vec![Taken { wall, run, contact }]
-            });
             return Ok(Self {
                 faces,
                 edges: [a.edges, b.edges],
@@ -665,7 +630,9 @@ impl Full {
         let mut contacts = [Vec::new(), Vec::new()];
         for ((corner, wall), contacts) in [&a, &b].into_iter().zip(&walls).zip(&mut contacts) {
             let needed = radius * corner.lean;
-            let (reaches, on) = corner.reach(body, (&top, wall), falls[0], needed, budget, stop)?;
+            let reaches;
+            (reaches, *contacts) =
+                corner.reach(body, (&top, wall), falls[0], needed, budget, stop)?;
             if reaches < needed - zone {
                 return Err(FullError::TooShort {
                     face: wall.face,
@@ -674,9 +641,6 @@ impl Full {
                     radius: Length::from_mm(radius),
                 });
             }
-            let wall = wall.face;
-            let taken = |(run, contact)| Taken { wall, run, contact };
-            contacts.extend(on.into_iter().enumerate().map(taken));
         }
         let edges = [a.edges, b.edges];
         let radius = Length::from_mm(radius);
@@ -695,78 +659,6 @@ impl Full {
             },
             contacts: Contacts::Flat(contacts),
         })
-    }
-
-    /// The same round on `whole`, the part with edges taken out that divide faces on one plane.
-    /// `now` says what became of an edge. The ball was judged on the part. Its edges and its
-    /// strips of the walls are read again.
-    fn on(
-        mut self,
-        whole: &Brep,
-        now: &KeptIndex<EdgeId>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Self, FullError> {
-        let mut moved = |edges: &mut Vec<EdgeId>| {
-            pay(edges.len(), budget, stop)?;
-            let mut seen = BTreeSet::new();
-            let all = edges.iter().flat_map(|&e| now.of(e));
-            *edges = all.filter(|&e| seen.insert(e)).collect();
-            Ok::<_, FullError>(())
-        };
-        for edges in &mut self.edges {
-            moved(edges)?;
-            edges.sort_unstable();
-        }
-        for round in &mut self.plan.rounds {
-            moved(&mut round.edges)?;
-        }
-        let Contacts::Flat(strips) = &mut self.contacts else {
-            return Ok(self);
-        };
-        let middle = self.faces.middle;
-        let top = Flat::read(whole, middle)?;
-        // by the walls they border, a wall read once however many edges it has there
-        let walls = self.edges.each_ref().map(|edges| {
-            let mut walls: BTreeMap<FaceId, Vec<EdgeId>> = BTreeMap::new();
-            for e in edges.iter().filter_map(|&e| whole.edge(e)) {
-                if let Some(wall) = across(&e, middle) {
-                    walls.entry(wall).or_default().push(e.id());
-                }
-            }
-            walls
-        });
-        let sides = strips.iter_mut().zip(&self.edges).zip(&walls).enumerate();
-        for (k, ((strips, edges), here)) in sides {
-            let &Taken { contact, .. } = strips.first().ok_or(FullError::NotPlaced)?;
-            if let Some(ask) = self.plan.rounds.get(k)
-                && matches!(ask.size, Size::Law(_))
-            {
-                let contact = Contact::wedge(whole, ask, contact.under.down, contact.falls)?;
-                let &wall = here.keys().next().ok_or(FullError::NotPlaced)?;
-                *strips = vec![Taken {
-                    wall,
-                    run: 0,
-                    contact,
-                }];
-                continue;
-            }
-            let other = walls.get(1 - k).and_then(|w| w.keys().next());
-            let other = Flat::read(whole, *other.ok_or(FullError::NotPlaced)?)?;
-            let mut on = Vec::new();
-            let mut side = None;
-            for (&face, edges) in here {
-                let wall = Flat::read(whole, face)?;
-                let corner = Corner::on(whole, [&top, &wall, &other], edges.clone(), budget, stop)?;
-                let Contact { falls, needed, .. } = contact;
-                let (_, met) = corner.reach(whole, (&top, &wall), falls, needed, budget, stop)?;
-                on.extend(met.into_iter().map(|c| (face, c)));
-                side = Some(corner);
-            }
-            let side = side.ok_or(FullError::NotPlaced)?;
-            *strips = side.strips(whole, edges, on, budget, stop)?;
-        }
-        Ok(self)
     }
 }
 
@@ -1018,35 +910,6 @@ impl Corner {
         runs
     }
 
-    /// The strips of the panels of this corner's side from their contacts `on`, where `edges` are
-    /// all the edges the middle face has with that side.
-    fn strips(
-        &self,
-        body: &Brep,
-        edges: &[EdgeId],
-        on: Vec<(FaceId, Contact)>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Vec<Taken>, FullError> {
-        pay(edges.len() + on.len(), budget, stop)?;
-        let place = |p: Point3| (p - self.at).dot(self.along);
-        let side = Self {
-            edges: edges.to_vec(),
-            ..self.clone()
-        };
-        // where each begins, in order
-        let runs = side.runs(body).into_iter();
-        let runs: Vec<f64> = runs.map(|[from, _]| place(from.point())).collect();
-        let strips = on.into_iter().map(|(wall, contact)| {
-            let Under { at, along, .. } = contact.under;
-            let [from, to] = contact.under.stretch;
-            let mid = place(at + along * (0.5 * (from + to)));
-            let run = runs.partition_point(|&begins| begins <= mid);
-            Taken { wall, run, contact }
-        });
-        Ok(strips.collect())
-    }
-
     /// How far down the wall goes on under each run of the corner, at its shortest, and where
     /// the ball touches it there, `needed` down. A sloping end cuts the round short, but need
     /// not leave room for the ball at the very end. Even then the wall must reach the ball
@@ -1274,11 +1137,6 @@ impl Contact {
         self.needed + self.slope * place
     }
 
-    /// The point at `place` on this line.
-    fn point(&self, place: f64) -> Point3 {
-        self.under.at + (self.under.along * place + self.under.down * self.depth(place))
-    }
-
     /// The place and the depth under `other`'s run of the point at `place` on this line. No point
     /// in space is made on the way: far out it would be rounded by more than is asked here.
     fn seen(&self, place: f64, other: &Under) -> [f64; 2] {
@@ -1453,24 +1311,21 @@ fn joined(mut pieces: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 }
 
 /// Whether each of `rounds` still finds the walls it shares with others ([`FullError::TooShort`]):
-/// the module docs' several asks. `told` gives the wall to name for a round, by its place, and the
-/// wall and the contact it loses.
+/// the module docs' several asks.
 fn shared_walls(
     body: &Brep,
     rounds: &[Full],
-    told: impl Fn(usize, FaceId, &Contact) -> FaceId,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), FullError> {
     let zone = body.resolution().zone().mm();
-    // each with the ask, the side and the run whose line it is a part of
-    let mut on: Vec<(FaceId, [usize; 3], &Contact)> = Vec::new();
+    let mut on: Vec<(FaceId, usize, &Contact)> = Vec::new();
     let mut rims = BTreeMap::new();
     for (i, r) in rounds.iter().enumerate() {
         match &r.contacts {
             Contacts::Flat(contacts) => {
-                for (k, side) in contacts.iter().enumerate() {
-                    on.extend(side.iter().map(|s| (s.wall, [i, k, s.run], &s.contact)));
+                for (wall, side) in r.faces.sides.iter().zip(contacts) {
+                    on.extend(side.iter().map(|c| (*wall, i, c)));
                 }
             }
             Contacts::Ring(centre) => {
@@ -1493,27 +1348,18 @@ fn shared_walls(
             }
         }
     }
-    // On a wall split into panels a line lies on several of them, and must keep a piece on one.
-    let mut parts: BTreeMap<[usize; 3], usize> = BTreeMap::new();
-    for &(_, line, _) in &on {
-        *parts.entry(line).or_default() += 1;
-    }
-    let mut lost: BTreeMap<[usize; 3], FullError> = BTreeMap::new();
-    let mut kept: BTreeSet<[usize; 3]> = BTreeSet::new();
-    on.sort_by_key(|&(wall, [i, ..], _)| (wall, i));
+    on.sort_by_key(|&(wall, i, _)| (wall, i));
     for wall in on.chunk_by(|a, b| a.0 == b.0) {
         // a wall of one ask is its own; [`Corner::reach`] has judged it
         let alone = wall
             .iter()
-            .all(|x| wall.first().is_some_and(|y| x.1[0] == y.1[0]));
+            .all(|x| wall.first().is_some_and(|y| x.1 == y.1));
         let Some(face) = wall.first().and_then(|x| body.face(x.0)).filter(|_| !alone) else {
-            kept.extend(wall.iter().map(|&(_, line, _)| line));
             continue;
         };
         // the wall with its openings filled, by the outline the run is on
         let mut filled: BTreeMap<usize, FaceRecord> = BTreeMap::new();
-        for &(wall_id, line, c) in wall {
-            let [i, ..] = line;
+        for &(wall_id, i, c) in wall {
             if let Entry::Vacant(e) = filled.entry(c.own) {
                 pay(face.uses().count(), budget, stop)?;
                 let bounds = face
@@ -1537,15 +1383,17 @@ fn shared_walls(
             } else {
                 Length::from_mm(c.needed)
             };
-            let short = |reaches: f64| FullError::TooShort {
-                face: told(i, wall_id, c),
-                reaches: Length::from_mm(reaches),
-                needed: Length::from_mm(c.needed),
-                radius,
+            let short = |reaches: f64| {
+                Err(FullError::TooShort {
+                    face: wall_id,
+                    reaches: Length::from_mm(reaches),
+                    needed: Length::from_mm(c.needed),
+                    radius,
+                })
             };
             let mut taken = Vec::new();
             let mut least = c.needed;
-            for &(_, [j, ..], other) in wall {
+            for &(_, j, other) in wall {
                 budget.charge(1).map_err(FullError::Exhausted)?;
                 stop.check()?;
                 if i == j {
@@ -1556,21 +1404,16 @@ fn shared_walls(
                 };
                 least = least.min(c.left(other));
                 if other.falls != c.falls {
-                    return Err(short(least));
+                    return short(least);
                 }
                 taken.push(part);
             }
-            if Contact::keeps(&on_wall, taken, KEEP * zone) {
-                kept.insert(line);
-            } else if parts.get(&line) == Some(&1) {
-                return Err(short(least));
-            } else {
-                lost.entry(line).or_insert_with(|| short(least));
+            if !Contact::keeps(&on_wall, taken, KEEP * zone) {
+                return short(least);
             }
         }
     }
-    let gone = lost.into_iter().find(|(line, _)| !kept.contains(line));
-    gone.map_or(Ok(()), |(_, e)| Err(e))
+    Ok(())
 }
 
 /// The part of a wall under a run of the corner: the points whose place along the corner's

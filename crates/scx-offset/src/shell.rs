@@ -265,6 +265,13 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// pin's `Clearance::SpherePoles`, solidcraft#31454); it owes [`Owed::PinRetry`] too (RD102,
 /// PF4928), and keeps the placed sphere. A shell built by a
 /// route taken after the faces' offset refused owes [`Owed::ScxRetry`] (RD54, PF1221).
+///
+/// Where two rounds turn a corner of the face they both roll on (the ends of a slot whose edges are
+/// rounded) and an inward wall is thinner than they are, the patch between them is made again as they are:
+/// a turn at the radius less the wall about the moved sharp edge, not the parallel of the old patch, which
+/// has a hole of the wall's size about the old edge. Up to 0.4.0 some of these walls had that parallel.
+/// Only the exact turn between planes is made again; a patch of another shape is offset where it stands,
+/// or refused.
 pub fn shell(
     body: &Brep,
     open: &[FaceId],
@@ -1615,8 +1622,6 @@ pub(crate) fn hollow_on(
         // An open flat that cuts an open dome off is no wall's end: the cavity is that of the
         // dome run on over it (Brett, D126, `crate::capped`).
         dropped.run_on = crate::capped::run_on(body, &opened, cx)?;
-        // The foot of a boss goes with the rounds of its uprights and is put back in the cavity.
-        let dropped = dropped.with_feet(body, &opened);
         if !dropped.is_empty() {
             return hollow_dropped(
                 body,
@@ -1739,12 +1744,26 @@ pub(crate) fn hollow_on(
             return fell_back(made, cx);
         }
         Err(e) if reshapes(&e) => {
-            // Outwards, a boss grown past the face it stands on is grown apart (`crate::bosses`).
-            if t > 0.0
-                && join == Join::Extend
-                && let Some(other) = crate::bosses::grown(source, &asks, &opened, &e, cx)?
-            {
-                return fell_back(by_boolean(outer, &other, t, Report::empty(0), cx), cx);
+            // Outwards, where every route below declines, a boss grown past the face it stands on is
+            // grown apart (`crate::bosses`), on one budget with the offset before.
+            if t > 0.0 && join == Join::Extend {
+                let mut budget = cx.budget();
+                let looked = look.used().saturating_sub(looked);
+                budget.record(tried.work(cx).saturating_add(looked));
+                let grown = crate::bosses::grown(source, &asks, &opened, &e, &mut budget, cx)?;
+                if let Some(other) = grown {
+                    let nothing = Report::empty(0);
+                    let made =
+                        cx.metered(&mut budget, |cx| by_boolean(outer, &other, t, nothing, cx));
+                    match made {
+                        // The offset's refusal names the faces; the Boolean's would name nothing asked.
+                        Err(e) if e.declines() => {
+                            let Done { report, .. } = other;
+                            cx.scratch.note_unreported(report.work);
+                        }
+                        made => return fell_back(made, cx),
+                    }
+                }
             }
             // An empty cavity is refused (`NoSolid`): the offset's touch is local, and an
             // empty section may as well be walls crossing far past the zone, so neither shows

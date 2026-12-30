@@ -34,6 +34,8 @@ mod points;
 mod primitives;
 #[path = "solids/source.rs"]
 mod source;
+#[path = "solids/straight_tubes.rs"]
+mod straight_tubes;
 #[path = "solids/swept.rs"]
 mod swept;
 #[path = "solids/trees.rs"]

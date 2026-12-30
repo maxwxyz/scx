@@ -72,7 +72,6 @@ use scx_surface::{
 };
 
 use crate::blends::{PIN_TANGENCY_DEG, normal_at_middle, rules};
-use crate::boss_foot::Foot;
 use crate::capped::RunOn;
 use crate::error::{
     OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy,
@@ -705,21 +704,9 @@ pub(crate) struct Dropped {
     /// Those of [`Self::faces`] that are flats beside an opening, with where each closes: a gap
     /// of the deletion that is one's own is refused by its name (`crate::strip::opening`).
     pub(crate) strips: BTreeMap<FaceId, crate::strip::opening::Closes>,
-    /// The feet of bosses among [`Self::first`] that are put back in the cavity (`crate::boss_foot`).
-    pub(crate) feet: Vec<Foot>,
 }
 
 impl Dropped {
-    /// With the feet of `body` that go because an upright round of [`Self::faces`] does, or a corner of
-    /// theirs has none (`crate::boss_foot`), each deleted before the uprights that stand on it.
-    pub(crate) fn with_feet(mut self, body: &Brep, opened: &BTreeSet<FaceId>) -> Self {
-        self.feet = crate::boss_foot::feet(body, opened, &self.faces);
-        let rounds: Vec<FaceId> = self.feet.iter().flat_map(Foot::faces).collect();
-        self.first.extend(&rounds);
-        self.faces.extend(rounds);
-        self
-    }
-
     /// Whether nothing is dropped.
     pub(crate) fn is_empty(&self) -> bool {
         self.faces.is_empty() && self.run_on.is_none()
@@ -755,7 +742,6 @@ pub(crate) fn dropped(
         first,
         run_on: None,
         strips: BTreeMap::new(),
-        feet: Vec::new(),
     })
 }
 
@@ -843,8 +829,7 @@ pub(crate) fn offset_dropped(
 ) -> Result<Done<Offset>, OffsetError> {
     let (deleted, other) = source_offset(body, &BTreeSet::new(), dropped, distance, cx)?;
     let changes = deleted.then(other.changes, &other.body, |o| o);
-    let other = Done::new(other.body, changes, other.report);
-    crate::boss_foot::put_back(other, &dropped.feet, -distance.mm(), cx)
+    Ok(Done::new(other.body, changes, other.report))
 }
 
 /// The offset of `delete(body, dropped)` by `distance`, every face asked but `opened`, apexes
@@ -875,7 +860,6 @@ fn delete(
             first: dropped.first.clone(),
             run_on: None,
             strips: BTreeMap::new(),
-            feet: Vec::new(),
         };
         let ran = Done::new(on.body.clone(), on.changes.clone(), Report::empty(0));
         if rest.is_empty() {
@@ -895,9 +879,6 @@ fn delete(
     let first: Vec<FaceId> = dropped.first.iter().copied().collect();
     let step = scx_local::delete_picks_alone(body, &first, cx).map_err(OffsetError::Local)?;
     let rest: Vec<FaceId> = dropped.faces.difference(&dropped.first).copied().collect();
-    if rest.is_empty() {
-        return Ok(step);
-    }
     let next = scx_local::delete_picks_alone(&step.body, &rest, cx).map_err(OffsetError::Local)?;
     Ok(step.then(next))
 }
@@ -1018,7 +999,6 @@ pub(crate) fn hollow_dropped(
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
     // `offset_dropped`; review 1218zz56).
     other.changes = deleted.then(other.changes, &other.body, |o| o);
-    let other = crate::boss_foot::put_back(other, &dropped.feet, -thickness.mm(), cx)?;
     // Whether a dome run on over its flat meets what the cavity keeps of it is the Boolean's to
     // find: the cavity's begins above a low cut.
     let (on_each_other, read) = match (&dropped.run_on, outer.joined) {
@@ -1106,7 +1086,7 @@ mod tests {
 
     use scx_blend::{BlendAsk, Chamfer, Size, blend};
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::op::{Cx, Done, NoTrace, Proofs, Report, Scratch, Settings};
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
     use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
     use scx_local::blend::stored_supports;
     use scx_make::{Span, Turn};
@@ -1148,55 +1128,6 @@ mod tests {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap()
-    }
-
-    /// The cavity of a boss with a rounded foot on a plate says all the work of putting the foot back:
-    /// the rounding, and the check of the body after it.
-    #[test]
-    fn a_foot_put_back_is_paid_for_with_its_check() {
-        with_cx(|cx| {
-            let block = |[x, y]: [f64; 2], z: [f64; 2], cx: &mut Cx<'_>| {
-                let p = [[-x, -y], [x, -y], [x, y], [-x, y]].map(|p| Point2::new(p[0], p[1]));
-                let sides = (0..4).map(|k| Segment::line(p[k], p[(k + 1) % 4]));
-                let region = Region::new(sides.collect(), vec![], cx.doc.resolution()).unwrap();
-                let [lo, hi] = z.map(Length::from_mm);
-                scx_make::extrude(&region, &at([0.0; 3]), Span::new(lo, hi), cx)
-                    .unwrap()
-                    .body
-            };
-            let plate = block([30.0, 23.0], [0.0, 14.0], cx);
-            let boss = block([15.0, 10.0], [13.0, 32.0], cx);
-            let whole = boolean(&plate, &boss, BooleanOp::Union, cx).unwrap().body;
-            let rim = whole.edges().filter(|e| {
-                let ends = [e.start(), e.end()].map(scx_brep::Vertex::point);
-                ends.iter()
-                    .all(|p| (p.z - 14.0).abs() < 1e-9 && p.x.abs() < 16.0)
-            });
-            let ask = BlendAsk {
-                edges: rim.map(scx_brep::Edge::id).collect(),
-                size: Size::Radius(Length::from_mm(2.0)),
-                section: Section::Circle,
-            };
-            let body = blend(&whole, &[ask], cx).unwrap().done.body;
-
-            let (none, by) = (BTreeSet::new(), Length::from_mm(-1.0));
-            let asks: Vec<_> = body.faces().map(|f| (f.id(), by)).collect();
-            let dropped = super::dropped(&body, &asks, cx).unwrap();
-            let dropped = dropped.with_feet(&body, &none);
-            assert_eq!(dropped.feet.len(), 1);
-            let (_, bare) = super::source_offset(&body, &none, &dropped, by, cx).unwrap();
-            // the report of putting the foot back alone
-            let bare = Done::new(bare.body, bare.changes, Report::empty(0));
-            let before = cx.scratch.charged();
-            let made = crate::boss_foot::put_back(bare, &dropped.feet, 1.0, cx).unwrap();
-            let Report { work, .. } = made.report;
-            let charged = cx.scratch.charged() - before;
-            // a few units the rounding reads before its first step are in the scratch alone
-            assert!(
-                work <= charged && 100 * (charged - work) < charged,
-                "{work} of {charged}"
-            );
-        });
     }
 
     /// The openings that went into a dome are left out, for a unit a record and a face.
