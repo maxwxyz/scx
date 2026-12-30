@@ -59,7 +59,7 @@ mod warp;
 
 pub use build::{
     DRAFT_MOST_ANGLE, Loft, LoftCertificate, LoftEnd, LoftFaces, RailHeld, RailSpan,
-    SQUARE_MOST_ORDER, loft, loft_piecewise, loft_to_point, loft_uncapped,
+    SQUARE_MOST_ORDER, loft, loft_piecewise, loft_to_point, loft_to_point_with_rule, loft_uncapped,
 };
 pub use centerline::{
     Centerline, CenterlinePiece, CenterlinePlane, centerline_crossings, loft_centerline,
@@ -88,11 +88,12 @@ pub use pair::{
 pub use points::{loft_paired_points, loft_section_point, profile_fraction, profile_point};
 pub use rails::{MAX_RAILS, loft_rails, loft_rails_to_point};
 pub use runs::{RunSection, SectionRun, joined_pieces, section_runs, unify_columns};
-pub use section::Section;
+pub use section::{Section, SectionRule};
 pub use sheet::{
     LoftCapped, LoftSheet, MAX_SECTION_CURVES, SectionCurve, SheetFace, loft_capped,
-    loft_capped_loops, loft_open, loft_sheet, loft_sheet_round, loft_sheet_with_corners,
-    loft_sheet_with_ends, open_connectors,
+    loft_capped_loops, loft_capped_loops_with_rule, loft_capped_with_rule, loft_open, loft_sheet,
+    loft_sheet_round, loft_sheet_with_corners, loft_sheet_with_ends, loft_sheet_with_rule,
+    open_connectors,
 };
 pub use space::{
     CurveSection, SegmentsNearest, SpaceEnds, SpaceLoft, SpaceSkin, loft_rails_space,

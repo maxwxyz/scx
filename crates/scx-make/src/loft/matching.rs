@@ -66,6 +66,7 @@ pub fn matched_sections(
         corners: &[],
         rails: &crossed(rails),
         way: Way::Step,
+        rule: how.section_rule,
         within: 0.0,
         piecewise: false,
         uncapped: false,

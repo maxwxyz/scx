@@ -34,7 +34,7 @@ use super::build::MAX_DEGREE;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::nurbs::{self, Ends};
 use super::runs::{RunSection, end, halves, longest, strip_runs, whole};
-use super::section::{Piece, Section};
+use super::section::{Piece, Section, SectionRule};
 use super::sheet::{
     Chain, LoftSheet, Open, Row, SectionCurve, few_enough, halve, runs_against, sheet,
 };
@@ -98,7 +98,7 @@ pub fn loft_open_space(
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
     let rows = matched(sections, cx)?;
-    sheet(&rows, false, MAX_DEGREE, None, cx)
+    sheet(&rows, false, MAX_DEGREE, None, SectionRule::Drawn, cx)
 }
 
 /// The open `sections` of [`loft_open_space`] matched, each as one curve with its pieces (or runs)

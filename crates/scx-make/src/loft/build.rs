@@ -99,9 +99,9 @@ use super::lies_back::lies_back;
 use super::nurbs;
 use super::rails::Crossing;
 use super::rolled::Rolled;
-use super::section::{Holds, Matched, Placed, Section, Way, matched};
+use super::section::{Holds, Matched, Placed, Section, SectionRule, Way, matched};
 use super::sheet::returns;
-use super::slab::{At, ChordEnds, SectionPlane, skinned};
+use super::slab::{Across, At, ChordEnds, SectionPlane, skinned};
 use super::slices::stored;
 use super::touches::touches;
 use super::warp::{points_of, with_points};
@@ -209,6 +209,8 @@ pub struct Loft {
     pub swell: Swell,
     /// Where along each end the angle of its leave is held ([`Loft::with_leave_rule`]).
     pub leave_rule: LeaveRule,
+    /// What it reads of its sections ([`Loft::with_section_rule`]).
+    pub section_rule: SectionRule,
     /// The points its walls must join ([`Loft::with_connectors`]).
     pub connectors: Vec<Vec<SectionPoint>>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
@@ -226,6 +228,7 @@ impl Loft {
             ends: [LoftEnd::Free, LoftEnd::Free],
             swell: Swell::AsAsked,
             leave_rule: LeaveRule::AlongEnd,
+            section_rule: SectionRule::Curves,
             connectors: Vec::new(),
             corners: Vec::new(),
             folds: Vec::new(),
@@ -269,6 +272,16 @@ impl Loft {
     pub fn with_leave_rule(self, rule: LeaveRule) -> Self {
         Self {
             leave_rule: rule,
+            ..self
+        }
+    }
+
+    /// Reading its sections by `rule`: [`SectionRule::Curves`] unless this says otherwise,
+    /// [`SectionRule::Drawn`] for a loft that is to come out as it did before that rule.
+    #[must_use]
+    pub fn with_section_rule(self, rule: SectionRule) -> Self {
+        Self {
+            section_rule: rule,
             ..self
         }
     }
@@ -494,7 +507,9 @@ pub fn loft_piecewise(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<Loft
     }
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = loft_within(sections, &Loft::new(), true, cx, &mut budget);
+    // As the primitive it ports reads them.
+    let how = Loft::new().with_section_rule(SectionRule::Drawn);
+    let made = loft_within(sections, &how, true, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     crate::owing(made, cx, mark)
 }
@@ -543,6 +558,7 @@ fn uncapped_within(
         connectors: &how.connectors,
         corners: &how.corners,
         uncapped: true,
+        rule: how.section_rule,
         ..Holds::default()
     };
     let mut plan = Plan::build(sections, how.ends, to, *cx.doc, budget, cx.stop)?;
@@ -622,6 +638,7 @@ fn loft_searched(
         corners: &how.corners,
         way,
         piecewise,
+        rule: how.section_rule,
         ..Holds::default()
     };
     let planned = |way: Way, cx: &mut Cx<'_>, budget: &mut Budget| -> Result<Plan, MakeError> {
@@ -734,9 +751,24 @@ pub fn loft_to_point(
     start: LoftEnd,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    loft_to_point_with_rule(sections, apex, start, SectionRule::default(), cx)
+}
+
+/// [`loft_to_point`] with its sections read by `rule` ([`Loft::with_section_rule`]).
+///
+/// # Errors
+///
+/// As [`loft_to_point`].
+pub fn loft_to_point_with_rule(
+    sections: &[Section],
+    apex: Point3,
+    start: LoftEnd,
+    rule: SectionRule,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftFaces>, MakeError> {
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = loft_to_point_within(sections, apex, start, cx, &mut budget);
+    let made = loft_to_point_within(sections, apex, start, rule, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     crate::owing(made, cx, mark)
 }
@@ -747,12 +779,13 @@ fn loft_to_point_within(
     sections: &[Section],
     apex: Point3,
     start: LoftEnd,
+    rule: SectionRule,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
     // Several walls are not refused: they meet only where they are built to (the doc above,
     // PF1047).
-    let mut plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
+    let mut plan = Plan::to_apex(sections, apex, start, rule, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
     let found = plan.crossing(cx.doc.resolution().zone().mm(), budget, cx.stop)?;
     plan.neck(found, cx);
@@ -1154,6 +1187,8 @@ pub(super) struct Plan {
     uncapped: bool,
     /// Uncapped, and the last section is the first again: the walls close on themselves.
     across: bool,
+    /// What it reads of its sections.
+    rule: SectionRule,
     res: f64,
 }
 
@@ -1278,16 +1313,19 @@ impl Plan {
         let to = Holds {
             connectors: &how.connectors,
             corners: &how.corners,
+            rule: how.section_rule,
             ..Holds::default()
         };
         Self::build(sections, how.ends, to, doc, budget, stop)
     }
 
-    /// The plan through `sections` and on to `apex`, leaving the first by `start`.
+    /// The plan through `sections`, read by `rule`, and on to `apex`, leaving the first by `start`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn to_apex(
         sections: &[Section],
         apex: Point3,
         start: LoftEnd,
+        rule: SectionRule,
         doc: Document,
         budget: &mut Budget,
         stop: &Stop,
@@ -1298,6 +1336,7 @@ impl Plan {
             [start, LoftEnd::Free],
             Holds {
                 apex: Some(apex),
+                rule,
                 ..Holds::default()
             },
             doc,
@@ -1372,7 +1411,7 @@ impl Plan {
         ];
         let sources = super::section::sources(sections, &placed, joins.as_deref())?;
         let (v, plain, by_height) = plain_loft(
-            &curves, &placed, apex, ends, &drafts, to.corners, across, res, stop,
+            &curves, &placed, apex, ends, &drafts, to.corners, across, to.rule, res, stop,
         )?;
         owed.extend(by_height);
         Ok(Self {
@@ -1396,6 +1435,7 @@ impl Plan {
             necks: Vec::new(),
             uncapped: to.uncapped,
             across,
+            rule: to.rule,
             res,
         })
     }
@@ -1472,6 +1512,7 @@ impl Plan {
             &drafts,
             &[],
             false,
+            self.rule,
             self.res,
             stop,
         )
@@ -1957,6 +1998,7 @@ fn plain_loft(
     drafts: &[Option<DraftEnd>; 2],
     corners: &[usize],
     across: bool,
+    rule: SectionRule,
     res: f64,
     stop: &Stop,
 ) -> Result<At, LoftError> {
@@ -1971,9 +2013,12 @@ fn plain_loft(
     let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(curves, v, ends, MAX_DEGREE);
     skinned(
         curves,
-        Some(&planes),
-        true,
-        res,
+        Across {
+            planes: Some(&planes),
+            closed: true,
+            rule,
+            zone: res,
+        },
         |v| {
             skin_between(
                 end_normals(placed),

@@ -98,6 +98,17 @@ pub(super) const MIN_EDGE: f64 = 1e-5;
 /// A cut this close to a segment's end (as a share of its length) is a defect of the match.
 const END_SHARE: f64 = 1e-12;
 
+/// What a loft reads of its sections ([`Loft::with_section_rule`](super::Loft::with_section_rule)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SectionRule {
+    /// The curves they are, however they are drawn: where a circle starts does not count.
+    #[default]
+    Curves,
+    /// How they are drawn too: this kernel's lofts before 2026-12-30, and the pin's, kept so that a
+    /// loft saved from then is made again as it was.
+    Drawn,
+}
+
 /// One section of a loft: a closed loop of segments in the `x, y` plane of `frame`.
 ///
 /// The segments run end to start round the loop, within the document's resolution, or the
@@ -896,6 +907,8 @@ pub(super) struct Holds<'a> {
     pub(super) within: f64,
     /// Which way the first normal points.
     pub(super) way: Way,
+    /// What is read of the sections.
+    pub(super) rule: SectionRule,
     /// Every piece its own wall, the sections' runs not joined
     /// ([`loft_piecewise`](super::loft_piecewise)'s correspondence).
     pub(super) piecewise: bool,
