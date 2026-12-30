@@ -362,3 +362,55 @@ fn a_leaning_disc_with_the_crossing_pair_below() {
         }
     }
 }
+
+/// The disc with its bore and a hole of the radius `r` about `(x, 0)`, its seam at `seam`, and the three
+/// upper rims: the disc's, the bore's and the hole's.
+fn drilled(place: &Frame, seams: (f64, f64), [x, r]: [f64; 2], seam: f64) -> (Brep, [EdgeId; 3]) {
+    let b = cut(
+        &bored(place, 5.0, seams),
+        &post(place, [x, r], [-1.0, 6.0], seam),
+    );
+    let edges = [15.0, 5.0, r].map(|r| rim(&b, place, r, 5.0));
+    (b, edges)
+}
+
+/// The volume left by cuts of `sizes` of the disc's upper rim, the bore's and that of the hole `[x, r]`, each
+/// clear of the third where two cross.
+fn volume_with([x, r]: [f64; 2], sizes: [f64; 3], round: bool) -> f64 {
+    let section = |z: f64| {
+        let [a, b, c] = sizes.map(|s| wide(s, z, round));
+        let (disc, bore, hole) = (15.0 - a, 5.0 + b, r + c);
+        PI * disc * disc - lens(disc, bore, OFF) - lens(disc, hole, x.abs())
+            + lens(bore, hole, OFF - x)
+    };
+    over_depth(5.0, &sizes, section)
+}
+
+/// #649. A third rim clear of the two whose chamfers cross: all three in one ask, and in asks of their own
+/// in every order.
+#[test]
+fn a_third_chamfer_goes_with_the_two_that_cross() {
+    let (place, hole) = (Frame::WORLD, [-8.0, 2.0]);
+    let want = volume_with(hole, [0.5; 3], false);
+    assert!((want - 3_062.160_696_097).abs() < 1e-7, "{want}");
+    for seams in SEAMS {
+        let (b, edges) = drilled(&place, seams, hole, 0.0);
+        for proofs in BOTH {
+            let case = format!("one ask, seams {seams:?}, {proofs:?}");
+            let one = [ask(edges.to_vec(), 0.5, false)];
+            check(&case, blended(proofs, &b, &one), want);
+        }
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let case = format!("{order:?}, seams {seams:?}");
+            let own = order.map(|i: usize| ask(vec![edges[i]], 0.5, false));
+            check(&case, blended(Proofs::Prove, &b, &own), want);
+        }
+    }
+}
