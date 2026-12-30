@@ -2803,7 +2803,6 @@ pub(crate) fn rims_meet(
         || !asks
             .iter()
             .all(|a| a.section == Section::Circle && matches!(a.size, Size::Radius(_)))
-        || (count == 2 && matches!(asks, [a, b] if a.size == b.size))
     {
         return Ok(false);
     }
@@ -2907,8 +2906,10 @@ pub(crate) fn rims_meet(
         rounds.push(r);
     }
     let zone = cx.doc.resolution().zone().mm();
-    for &face in named.keys() {
-        if !returning_rims(body, &rounds, face, zone)
+    // (a rim alone on its flat is cut as it is by itself)
+    let with_others = |f: &FaceId| flats_of.iter().filter(|g| *g == f).count() > 1;
+    for &face in named.keys().filter(|f| with_others(f)) {
+        if returning_rims(body, &rounds, face, zone, budget, cx.stop)? != Some(true)
             || !walls_past(body, &rounds, face, zone, budget, cx.stop)?
         {
             return Ok(false);
@@ -2998,44 +2999,116 @@ impl FlatRim {
 /// between them at the wide end, two holes' side by side, or either beside a third. A closed rail that
 /// starts off the flat there comes back to it, and the regions are the ones taken away where the first
 /// stations lie on the flat and the trace records two leaves: none has end cuts to be parted at in
-/// [`all_apart`]. A rail off the flat at its start has to reach another rim, or touch it: it is off for
-/// no other reason. The walls are cylinders square to the face, and [`walls_past`] checks their depth.
-/// The rounds of other flats are clear of them ([`beyond_flat`]).
-fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> bool {
+/// [`all_apart`]. A rail off the flat at its start has to reach another rim, or touch it, one of these or
+/// one left sharp ([`over_sharp_rim`]): it is off for no other reason. The walls are cylinders square to
+/// the face, and [`walls_past`] checks their depth. The rounds of other flats are clear of them
+/// ([`beyond_flat`]).
+///
+/// `Some(false)` where every two of them are clear of each other, which is proof enough that their regions
+/// are apart: a rail may be off the flat over a sharp rim all the same. `None` where any of this is not so.
+///
+/// # Errors
+///
+/// A spent budget or a stop, in the search for a sharp rim.
+fn returning_rims(
+    body: &Brep,
+    rounds: &[Round],
+    face: FaceId,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
     let (on, away): (Vec<&Round>, Vec<&Round>) =
         rounds.iter().partition(|r| r.faces.contains(&face));
     let Some(first) = on.first().filter(|_| (2..=3).contains(&on.len())) else {
-        return false;
+        return Ok(None);
     };
     // On square walls equal chamfers have the same insets as rounds of that radius. The sections
     // remain chords: two cones meet in a ridge. Keep mixed sections and unequal chamfers out.
     if on.iter().any(|r| r.equal_chamfer != first.equal_chamfer) {
-        return false;
+        return Ok(None);
     }
     let Some(rims) = (on.iter().map(|r| FlatRim::of(body, r, face))).collect::<Option<Vec<_>>>()
     else {
-        return false;
+        return Ok(None);
     };
     let discs = rims.iter().filter(|r| r.outer).count();
-    if discs > 1 || (discs == 0 && first.equal_chamfer.is_some()) {
-        return false;
+    if discs > 1 {
+        return Ok(None);
     }
+    let sharp = |e: EdgeId| on.iter().all(|r| r.edge != e);
     let mut crossing = false;
     for (i, a) in rims.iter().enumerate() {
         for b in rims.iter().skip(i + 1) {
             let Some(crosses) = a.crosses(b, zone) else {
-                return false;
+                return Ok(None);
             };
             crossing |= crosses;
         }
         let margin = Ivl::from(zone);
         let reaches =
             |(j, b): (usize, &FlatRim)| i != j && a.walls(b).0.hi < (Ivl::from(a.size) + margin).lo;
-        if a.off && !rims.iter().enumerate().any(reaches) {
-            return false;
+        if a.off
+            && !rims.iter().enumerate().any(reaches)
+            && !over_sharp_rim(body, a, (face, zone), sharp, budget, stop)?
+        {
+            return Ok(None);
         }
     }
-    crossing && away.iter().all(|r| beyond_flat(body, &on, r, face, zone))
+    // the chamfers of holes alone go together only where they are clear
+    let kept = (!crossing || discs > 0 || first.equal_chamfer.is_none())
+        && away.iter().all(|r| beyond_flat(body, &on, r, face, zone));
+    Ok(kept.then_some(crossing))
+}
+
+/// Whether the rail of `rim` reaches an edge of the plane `face` that `sharp` says is not cut: a whole
+/// circle, or a line. The trace starts half round from the rim's seam, and where the flat ends short of the
+/// rail there, the round is off it though it comes back (#649: two holes side by side, the one near the
+/// disc's rim). A rail alone on its flat is cut there the same.
+///
+/// # Errors
+///
+/// A spent budget or a stop: every use of the face up to the edge found is charged.
+fn over_sharp_rim(
+    body: &Brep,
+    rim: &FlatRim,
+    (face, zone): (FaceId, f64),
+    sharp: impl Fn(EdgeId) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let own = if rim.outer { -rim.size } else { rim.size };
+    let rail = Ivl::from(rim.radius) + Ivl::from(own);
+    for u in body.face(face).into_iter().flat_map(scx_brep::Face::uses) {
+        stop.check()?;
+        budget.charge(1)?;
+        let edge = u.edge();
+        if !sharp(edge.id()) {
+            continue;
+        }
+        let met = match edge.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } if edge.ends()[0] == edge.ends()[1] => {
+                let apart = between(rim.centre, c.frame().origin()).norm_squared();
+                let (apart, other) = (apart.sqrt(), Ivl::from(c.radius().mm()));
+                apart.lo <= (rail + other).hi + zone && apart.hi >= (rail - other).mig() - zone
+            }
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            } => {
+                let [a, b] = [edge.start().point(), edge.end().point()];
+                near_segment(rim.centre, a, b, rail.hi + zone)
+            }
+            _ => false,
+        };
+        if met {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the round `r` of another flat, about an axis square to the plane `face`, stays on the side of
@@ -3273,7 +3346,7 @@ pub(crate) fn chamfer_rims_meet(
         return Ok(None);
     }
     for &face in flats {
-        if !returning_rims(body, &rounds, face, zone)
+        if returning_rims(body, &rounds, face, zone, budget, cx.stop)? != Some(true)
             || !walls_past(body, &rounds, face, zone, budget, cx.stop)?
         {
             return Ok(None);
@@ -3544,7 +3617,7 @@ fn cut_rounds(
     // so the regions are proved apart below
     let mut near = None;
     let mut links = Links::of(body, plan, &named, &mut paced, budget, cx.stop)?;
-    // the flats asked whether their crossing rims return to them, and the answers
+    // the flats asked whether their rims return to them, crossing or clear, and the answers
     let mut returning: BTreeMap<FaceId, bool> = BTreeMap::new();
     for o in plan.overflows() {
         let Overflow::Off { chain, edge, face } = o else {
@@ -3554,7 +3627,7 @@ fn cut_rounds(
             _ if fill => false,
             Some(&taken) => taken,
             None => {
-                let taken = returning_rims(body, &rounds, *face, zone)
+                let taken = returning_rims(body, &rounds, *face, zone, budget, cx.stop)?.is_some()
                     && walls_past(body, &rounds, *face, zone, budget, cx.stop)?;
                 returning.insert(*face, taken);
                 taken
@@ -10349,7 +10422,9 @@ fn changed_off(
 /// The cut did not reach that plane if its whole boundary is the same:
 /// each changed edge must cover precisely the consecutive parameter
 /// intervals it replaces on the very same circle, in traversal order.
-/// No allowance for a gap, a change of side or a different arc.
+/// No allowance for a gap, a change of side or a different arc. An arc that runs on over the
+/// circle's own start is counted on from there by a whole turn, exactly (#649: the disc's seam, where
+/// its circle starts, goes with its wall).
 /// `charge` pays for each loop and each edge before it is read.
 fn joined_arcs(
     at: &Brep,
@@ -10418,9 +10493,13 @@ fn joined_arcs(
                     return Ok(false);
                 };
                 let (start, end) = span(part);
-                if piece.sense() != now.sense() || c != circle || start != from {
+                let turn = [0.0, std::f64::consts::TAU, -std::f64::consts::TAU];
+                let turn = turn.into_iter().find(|t| start + t == from);
+                let Some(turn) = turn.filter(|_| piece.sense() == now.sense() && c == circle)
+                else {
                     return Ok(false);
-                }
+                };
+                let end = end + turn;
                 retained |= piece.edge().id() == now.edge().id();
                 if end == to {
                     if !retained || piece.end().id() != now.end().id() {
@@ -15550,8 +15629,6 @@ mod tests {
             let paid = free.used();
             assert!(paid > 0);
             assert_eq!(meet(&mut Budget::new(paid), &stop), Ok(meets));
-            // When the third round reaches another, the last charge is inside
-            // the section read. On a clear run it is in the walk down the walls.
             for grant in 0..paid {
                 let short = meet(&mut Budget::new(grant), &stop);
                 assert_eq!(
@@ -15576,10 +15653,10 @@ mod tests {
                 "{case}"
             );
         }
-        // A third round clear of both, then reaching the disc's round or the bore's.
-        // In the latter two the rims themselves are still apart by 0.6 and 0.4.
-        for (x, clear) in [(-8.0, true), (-12.4, false), (2.5, false)] {
-            read(Vec3::X, false, 0, Some(x), clear);
+        // A third round clear of both, then reaching the disc's round or the bore's: these two it is
+        // cut with. In the latter two the rims themselves are still apart by 0.6 and 0.4.
+        for x in [-8.0, -12.4, 2.5] {
+            read(Vec3::X, false, 0, Some(x), true);
         }
     }
 
@@ -15721,7 +15798,10 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let returns = |asks| returning_rims(&body, &pair(asks), top, 1e-5);
+        let returns = |asks| {
+            let budget = &mut Budget::unlimited();
+            returning_rims(&body, &pair(asks), top, 1e-5, budget, &stop).unwrap() == Some(true)
+        };
         assert!(returns(rims.map(|edge| chamfer(edge, 0.5))));
         // the wall is 0.1 thick: as thick as the chamfer, each rail touches the other rim (#2365)
         assert!(returns(rims.map(|edge| chamfer(edge, 0.1))));

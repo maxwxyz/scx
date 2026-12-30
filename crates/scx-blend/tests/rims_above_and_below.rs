@@ -1,17 +1,18 @@
 // Written for solidcorex. Apache-2.0.
-//! Issue #649: a disc with an eccentric bore, both its upper rims blended together with rims below.
+//! Issue #649: a disc with an eccentric bore, both its upper rims blended together with rims below, or
+//! with the rim of a second hole.
 //!
 //! The wall between the two is 0.1 thick at its thinnest, so the cuts of the upper rims cross there
 //! and leave flat between them at the wide end. The rims below are clear of them. At the depth `z`
-//! each cut takes a band along its rim, so what is left of a section is a disc less its lens with
-//! the bore, both by the bands' widths: closed form, and one integral over the depth.
+//! each cut takes a band along its rim, so what is left of a section is a disc less its lenses with
+//! the holes, all by the bands' widths: closed form, and one integral over the depth.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size};
-use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -47,7 +48,7 @@ fn post(place: &Frame, [x, r]: [f64; 2], [low, high]: [f64; 2], seam: f64) -> Br
     let (s, c) = fmath::sin_cos(seam.to_radians());
     let (ex, ey, z) = (*place.x(), *place.y(), *place.z());
     let at = place.origin() + ex * x + z * low;
-    let f = Frame::new(at, z.into(), ex * c + ey * s).unwrap();
+    let f = Frame::new(at, z, ex * c + ey * s).unwrap();
     with_cx(|cx| {
         scx_make::cylinder(&f, mm(r), mm(high - low), cx)
             .unwrap()
@@ -92,11 +93,14 @@ fn ask(edges: Vec<EdgeId>, size: f64, round: bool) -> BlendAsk {
     }
 }
 
-fn blended(proofs: Proofs, b: &Brep, asks: &[BlendAsk]) -> Result<Brep, InsertError> {
+fn with_mode<T>(proofs: Proofs, run: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_blend::blend(b, asks, &mut cx).map(|b| b.done.body)
+    run(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn blended(proofs: Proofs, b: &Brep, asks: &[BlendAsk]) -> Result<Brep, InsertError> {
+    with_mode(proofs, |cx| scx_blend::blend(b, asks, cx)).map(|b| b.done.body)
 }
 
 /// Of a disc of the radius `r`, the part past a line `d` from its centre.
@@ -106,16 +110,22 @@ fn past(r: f64, d: f64) -> f64 {
     r * r * fmath::acos(d / r) - d * (r * r - d * d).sqrt()
 }
 
+/// What two circles of the radii `a` and `b` have in common, their centres `d` apart.
+fn lens(a: f64, b: f64, d: f64) -> f64 {
+    if d >= a + b {
+        return 0.0;
+    }
+    if d <= (a - b).abs() {
+        return PI * a.min(b) * a.min(b);
+    }
+    let x = (d * d + a * a - b * b) / (2.0 * d);
+    past(a, x) + past(b, d - x)
+}
+
 /// What is left of a section of the disc, `outer` in, less the bore, `inner` out.
 fn left([outer, inner]: [f64; 2]) -> f64 {
     let (a, b) = (15.0 - outer, 5.0 + inner);
-    let lens = if OFF <= a - b {
-        PI * b * b
-    } else {
-        let x = (OFF * OFF + a * a - b * b) / (2.0 * OFF);
-        past(a, x) + past(b, OFF - x)
-    };
-    PI * a * a - lens
+    PI * a * a - lens(a, b, OFF)
 }
 
 /// How wide the cut of the size `s` is `z` under its rim's end.
@@ -130,16 +140,21 @@ fn wide(s: f64, z: f64, round: bool) -> f64 {
     }
 }
 
-/// The volume left by cuts of `sizes`: Simpson's rule in the depth between the depths the cuts end at. On a
-/// wall whose cuts above and below overlap the wider one counts, and they are of one size.
+/// The volume left by cuts of `sizes`: on a wall whose cuts above and below overlap the wider one counts,
+/// and they are of one size.
 fn volume(high: f64, sizes: Rims<f64>, round: bool) -> f64 {
     let [a, b, c, d] = sizes;
     let section = |z: f64| {
         let of = |[up, down]: [f64; 2]| wide(up, z, round).max(wide(down, high - z, round));
         left([of([a, c]), of([b, d])])
     };
-    let ends = [a, b, high - c, high - d, 0.5 * high];
-    let mut knots: Vec<f64> = ends.into_iter().filter(|z| *z > 0.0 && *z < high).collect();
+    over_depth(high, &[a, b, high - c, high - d, 0.5 * high], section)
+}
+
+/// `section` over the depth, by Simpson's rule between the depths `ends`.
+fn over_depth(high: f64, ends: &[f64], section: impl Fn(f64) -> f64) -> f64 {
+    let ends = ends.iter().copied();
+    let mut knots: Vec<f64> = ends.filter(|z| *z > 0.0 && *z < high).collect();
     knots.extend([0.0, high]);
     knots.sort_by(f64::total_cmp);
     let n = 2000_u32;
@@ -242,28 +257,25 @@ fn a_rim_in_an_ask_of_its_own_is_cut_with_the_others() {
     }
 }
 
-/// A disc of 0.9 has no room for a cut of 0.5 above and one below it on the same wall: the two cross on it
-/// in a ridge, as they do where neither of the upper rims' cuts reaches the other. The volumes are worked
-/// out in another program. At 1.01 the ends are clear of one another.
+/// A disc of 0.9, or of 0.95, has no room for a cut of 0.5 above and one below it on the same wall: the two
+/// cross on it in a ridge, as they do where neither of the upper rims' cuts reaches the other. The volumes
+/// are worked out in another program, for rounds at 0.9 and for chamfers at 0.95 (at 0.9 the chamfer of the
+/// disc above and that of the bore below would touch along a line). At 1.01 the ends are clear of one
+/// another.
 #[test]
 fn the_cuts_of_both_ends_of_a_low_disc_meet_in_a_ridge() {
     let place = Frame::WORLD;
     let low = [
-        ([0.5, 0.0], 554.022_253_773, 539.380_027_589),
-        ([0.0, 0.5], 557.314_878_938, 546.826_397_179),
-        ([0.5, 0.5], 552.486_030_661, 536.004_020_111),
+        ([0.5, 0.0], 554.022_253_773, 570.619_468_613),
+        ([0.0, 0.5], 557.314_878_938, 578.183_189_778),
+        ([0.5, 0.5], 552.486_030_661, 567.184_327_197),
     ];
     for (round, ([c, d], rounds, chamfers)) in
         [true, false].into_iter().flat_map(|x| low.map(|l| (x, l)))
     {
         let sizes = [0.5, 0.5, c, d];
-        for (high, seams) in [
-            (0.9, (180.0, 0.0)),
-            (0.9, (180.0, 180.0)),
-            (0.9, (0.0, 180.0)),
-            (0.9, (37.0, 37.0)),
-            (1.01, (180.0, 0.0)),
-        ] {
+        let ridged = SEAMS.map(|s| (if round { 0.9 } else { 0.95 }, s));
+        for (high, seams) in ridged.into_iter().chain([(1.01, (180.0, 0.0))]) {
             let b = bored(&place, high, seams);
             let want = volume(high, sizes, round);
             let told = if round { rounds } else { chamfers };
@@ -275,6 +287,28 @@ fn the_cuts_of_both_ends_of_a_low_disc_meet_in_a_ridge() {
                 let case = format!("{sizes:?}, round {round}, {high}, {seams:?}, {proofs:?}");
                 check(&case, blended(proofs, &b, &asks), want);
             }
+        }
+    }
+}
+
+/// At 0.9 the two ridges of the chamfers of all four rims, `0.05` in from each wall, touch at one point of
+/// the thin wall: the ring is open there but for that point. Built, and said.
+#[test]
+fn the_ridges_of_four_chamfers_that_touch_at_a_point_are_said() {
+    let (place, sizes) = (Frame::WORLD, [0.5; 4]);
+    let want = volume(0.9, sizes, false);
+    for seams in SEAMS {
+        let b = bored(&place, 0.9, seams);
+        let asks = [ask(rims(&b, &place, 0.9).to_vec(), 0.5, false)];
+        for proofs in BOTH {
+            let case = format!("{seams:?}, {proofs:?}");
+            let made = with_mode(proofs, |cx| scx_blend::blend(&b, &asks, cx));
+            let done = made.unwrap_or_else(|e| panic!("{case}: {e:?}")).done;
+            let got = vol(&done.body);
+            assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+            let said = |w: &scx_brep::op::Warning| matches!(w.kind, WarningKind::Pinched { .. });
+            let said = done.report.warnings.iter().filter(|w| said(w)).count();
+            assert_eq!(said, 1, "{case}: {:?}", done.report.warnings);
         }
     }
 }
@@ -324,6 +358,123 @@ fn a_leaning_disc_with_the_crossing_pair_below() {
                     let case = format!("{sizes:?}, round {round}, seams {seams:?}, {proofs:?}");
                     check(&case, blended(proofs, &b, &asks), want);
                 }
+            }
+        }
+    }
+}
+
+/// The disc with its bore and a hole of the radius `r` about `(x, 0)`, its seam at `seam`, and the three
+/// upper rims: the disc's, the bore's and the hole's.
+fn drilled(place: &Frame, seams: (f64, f64), [x, r]: [f64; 2], seam: f64) -> (Brep, [EdgeId; 3]) {
+    let b = cut(
+        &bored(place, 5.0, seams),
+        &post(place, [x, r], [-1.0, 6.0], seam),
+    );
+    let edges = [15.0, 5.0, r].map(|r| rim(&b, place, r, 5.0));
+    (b, edges)
+}
+
+/// The volume left by cuts of `sizes` of the disc's upper rim, the bore's and that of the hole `[x, r]`, each
+/// clear of the third where two cross.
+fn volume_with([x, r]: [f64; 2], sizes: [f64; 3], round: bool) -> f64 {
+    let section = |z: f64| {
+        let [a, b, c] = sizes.map(|s| wide(s, z, round));
+        let (disc, bore, hole) = (15.0 - a, 5.0 + b, r + c);
+        PI * disc * disc - lens(disc, bore, OFF) - lens(disc, hole, x.abs())
+            + lens(bore, hole, OFF - x)
+    };
+    over_depth(5.0, &sizes, section)
+}
+
+/// #649. A third rim clear of the two whose chamfers cross: all three in one ask, and in asks of their own
+/// in every order.
+#[test]
+fn a_third_chamfer_goes_with_the_two_that_cross() {
+    let (place, hole) = (Frame::WORLD, [-8.0, 2.0]);
+    let want = volume_with(hole, [0.5; 3], false);
+    assert!((want - 3_062.160_696_097).abs() < 1e-7, "{want}");
+    for seams in SEAMS {
+        let (b, edges) = drilled(&place, seams, hole, 0.0);
+        for proofs in BOTH {
+            let case = format!("one ask, seams {seams:?}, {proofs:?}");
+            let one = [ask(edges.to_vec(), 0.5, false)];
+            check(&case, blended(proofs, &b, &one), want);
+        }
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let case = format!("{order:?}, seams {seams:?}");
+            let own = order.map(|i: usize| ask(vec![edges[i]], 0.5, false));
+            check(&case, blended(Proofs::Prove, &b, &own), want);
+        }
+    }
+}
+
+/// #649. A second hole whose cut crosses the bore's or the disc's, beside the thin wall where those two cross:
+/// one body, wherever the three seams are. The volumes are worked out in another program.
+#[test]
+fn a_third_rim_whose_cut_meets_one_of_the_two_is_cut_with_them() {
+    let place = Frame::WORLD;
+    for (x, rounds, chamfers) in [
+        // beside the bore, the wall 0.7 and 0.3 thick
+        (3.2, 3_119.006_075_451, 3_110.089_634_275),
+        (3.6, 3_119.037_657_540, 3_110.227_035_917),
+        // beside the disc's rim, the same
+        (-13.3, 3_119.006_366_866, 3_110.092_994_654),
+        (-13.7, 3_119.042_500_191, 3_110.249_613_437),
+    ] {
+        for (round, told) in [(true, rounds), (false, chamfers)] {
+            let want = volume_with([x, 1.0], [0.5; 3], round);
+            assert!((want - told).abs() < 1e-7, "{x}: {want} {told}");
+            for (i, seams) in SEAMS.into_iter().enumerate() {
+                // toward the wall the cuts cross in, and away from it
+                for seam in if i % 2 == 0 {
+                    [0.0, 180.0]
+                } else {
+                    [180.0, 37.0]
+                } {
+                    let (b, edges) = drilled(&place, seams, [x, 1.0], seam);
+                    let one = [ask(edges.to_vec(), 0.5, round)];
+                    for proofs in BOTH {
+                        let case = format!("{x}, round {round}, {seams:?}, {seam}, {proofs:?}");
+                        check(&case, blended(proofs, &b, &one), want);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The cuts of the two holes alone, the disc's rim left sharp: the bore's runs out over it at the thin
+/// wall. The wall between the holes is thicker than one round, as thick, and thinner.
+#[test]
+fn the_cuts_of_two_holes_side_by_side_beside_a_sharp_rim() {
+    let place = Frame::WORLD;
+    for (x, told) in [
+        (3.2, 3_123.842_789_138),
+        (3.35, 3_123.848_092_114),
+        (3.4, 3_123.851_221_239),
+        (3.6, 3_123.874_371_227),
+    ] {
+        let want = volume_with([x, 1.0], [0.0, 0.5, 0.5], true);
+        assert!((want - told).abs() < 1e-7, "{x}: {want} {told}");
+    }
+    // and with cuts of 0.3, which are clear of each other between the holes
+    let cuts = [(3.2, 0.5), (3.35, 0.5), (3.4, 0.5), (3.6, 0.5), (3.2, 0.3)];
+    for (x, size, round) in (cuts.map(|(x, s)| (x, s, true)).into_iter()).chain([(3.2, 0.3, false)])
+    {
+        let want = volume_with([x, 1.0], [0.0, size, size], round);
+        for seams in SEAMS {
+            let (b, [_, bore, hole]) = drilled(&place, seams, [x, 1.0], 0.0);
+            let one = [ask(vec![bore, hole], size, round)];
+            for proofs in BOTH {
+                let case = format!("{x}, {size}, round {round}, seams {seams:?}, {proofs:?}");
+                check(&case, blended(proofs, &b, &one), want);
             }
         }
     }
