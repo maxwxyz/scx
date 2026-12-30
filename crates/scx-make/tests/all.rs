@@ -101,6 +101,7 @@ mod loft_rails_space;
 mod loft_ring_stations;
 mod loft_runs;
 mod loft_section_crosses;
+mod loft_shared_side;
 mod loft_sheet;
 mod loft_shifted;
 mod loft_slab_tp;

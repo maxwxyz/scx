@@ -75,7 +75,7 @@ use crate::{Made, PatchSide};
 use core::f64::consts::TAU;
 use scx_curve::{Circle, Closest, Curve};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_planar::edge_segments;
 use std::sync::Arc;
@@ -1466,9 +1466,9 @@ fn written(
             out,
             x: end(&row.curve, End::Start) - origin,
         };
-        let rings: Vec<&[EdgeId]> = edges
+        let rings: Vec<&[(EdgeId, Sense)]> = edges
             .iter()
-            .filter_map(|e: &[Vec<EdgeId>; 2]| e.get(k).map(Vec::as_slice))
+            .filter_map(|e: &[Vec<(EdgeId, Sense)>; 2]| e.get(k).map(Vec::as_slice))
             .collect();
         if let Some(slot) = ends.get_mut(k) {
             *slot = Some(cap_face(&mut asm, cap, k != 0, &rings)?);
