@@ -9605,11 +9605,14 @@ fn run<R: Reach>(
         // on that curve measure the first feet from its point, with the same reach,
         // both when looking for a roll across and when starting the march.
         let about = |first: &Station, t: f64| {
+            // An end start keeps its reach. A held chamfer can then start at
+            // the quarter on its face instead (PF8638).
+            let ring_middle = ring && t == tm;
             let at = on.blend.spine().point(t);
-            if !(folded || ring) || !((first.centre() - at).length() <= tol) {
+            if !(folded || ring_middle) || !((first.centre() - at).length() <= tol) {
                 return (reading.p, reach);
             }
-            if ring && t == tm {
+            if ring_middle {
                 return (at, reach);
             }
             // Row PF8634: round a bend the edge's planes fold at, a ball of 0.1
