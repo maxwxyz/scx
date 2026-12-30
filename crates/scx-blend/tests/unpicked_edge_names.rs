@@ -174,6 +174,13 @@ fn itself(case: &str, b: &Brep, done: &Blended, at: [f64; 3], ends: [[f64; 3]; 2
                 [now.id()],
                 "{case}: the end {ends:?}"
             );
+            let from = b.vertices().map(|v| v.id());
+            let from = from.filter(|v| changes.vertices.kept(*v).contains(&now.id()));
+            assert_eq!(
+                from.collect::<Vec<_>>(),
+                [v.id()],
+                "{case}: what leads to the end {ends:?}"
+            );
             if let Some(origins) = changes.vertices.origins(now.id()) {
                 assert_eq!(
                     origins.as_slice(),
