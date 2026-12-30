@@ -10,7 +10,8 @@
 //! The first edge of the mouth was traced by proof, the others, across the wall's seam, by samples.
 //! The round's net took the wall for one polynomial piece from the last joint of the first edge on. It
 //! left its rails by up to 0.49: refused (`SeamUndecided`, `Loop`, `Weight`), or, with the hole's
-//! seam within 20 degrees of the wall's, built with 1.19 too little volume.
+//! seam 10 degrees from the wall's, built with too little volume: by 1.19 on a circle, by 41.5 on the
+//! lobes.
 //!
 //! **The truth** ([`Outline::left`]), with no kernel: along x, the round takes what lies between the
 //! wall and the ball rolled round the mouth. Both are integrated over the mouth's shadow on the yz
