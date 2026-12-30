@@ -353,6 +353,52 @@ fn a_bar_runs_round_a_bend_between_two_straight_runs() {
     }
 }
 
+/// Along a rail that climbs as it turns, evenly or only from the turn on, the sections given stay upright and so
+/// do those laid in: over each place in the plan the bar is 10 high, so it has the volume of the level one,
+/// wherever its sections begin. Turned as the climbing rail turns they leaned over in the bend, and nothing
+/// said so: by 60 degrees, the rail up the middle of its top and 20 up in all, the bar had 41 % too much
+/// round the corner and 29 % round the arc.
+#[test]
+fn a_bar_that_climbs_round_a_turn_stays_upright() {
+    for degrees in [10.0, 60.0, 90.0] {
+        for (side, up) in SIDES {
+            let bend = Bend::new(degrees, side, up);
+            for by in [By::Corner, By::Arc(20.0), By::Chords(20.0, 60)] {
+                for (climb, late) in [(2.0, false), (20.0, false), (-20.0, false), (20.0, true)] {
+                    let rail = bend.rail(by);
+                    let mut points = rail.points().to_vec();
+                    let legs: Vec<f64> = points
+                        .windows(2)
+                        .map(|w| fmath::hypot(w[1][0] - w[0][0], w[1][1] - w[0][1]))
+                        .collect();
+                    // (the run up to an arc is two legs of its control points)
+                    let runs = if matches!(by, By::Arc(_)) { 2 } else { 1 };
+                    let from: f64 = legs.iter().take(if late { runs } else { 0 }).sum();
+                    let whole = legs.iter().sum::<f64>() - from;
+                    let mut far = 0.0;
+                    for (p, leg) in points.iter_mut().skip(1).zip(&legs) {
+                        far += leg;
+                        p[2] += climb * f64::max(far - from, 0.0) / whole;
+                    }
+                    let knots = rail.knot_vector().clone();
+                    let weights = rail.weights().map(<[f64]>::to_vec);
+                    let rail = NurbsCurve::new(knots, points, weights).unwrap();
+                    for from in [0, 1] {
+                        let what = format!("{bend:?}, {by:?}, climbs {climb}, {late}, from {from}");
+                        let [first, last] = bend.ends(&block(-5.0, 5.0, from));
+                        let frame = last.frame;
+                        let raised = frame.origin() + Vec3::new(0.0, 0.0, climb);
+                        let (z, x) = (frame.z().as_vec(), frame.x().as_vec());
+                        let last = Section::new(Frame::new(raised, z, x).unwrap(), last.segments);
+                        let made = lofted(&[first, last], &rail, &what);
+                        near(volume(&made.body), 100.0 * bend.way(by), 3e-3, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A round pipe, its circle's seam in several places, and the bar drawn from each of its corners: the same
 /// volume, and as many walls, wherever the section begins.
 #[test]

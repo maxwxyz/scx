@@ -580,6 +580,7 @@ fn held(
             curves: &compatible,
             tol,
             res,
+            up: None,
         }
         .rows(budget, stop)?;
         if let Some(found) = &rows {
