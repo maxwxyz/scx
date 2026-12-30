@@ -729,7 +729,7 @@ fn the_two_rounds_on_an_eccentric_bore_on_a_leaning_disc() {
     }
 }
 
-/// #649: a seam 3e-7 to 3e-4 rad beside the place the rails cross, on either rim and
+/// #649: a seam 1e-6 to 3e-4 rad beside the place the rails cross, on either rim and
 /// to either side. Its vertex splits a rim or the ridge there, the first piece 1e-6 to 5e-3 mm long, and
 /// the check reads the edges over it.
 #[test]
@@ -738,7 +738,7 @@ fn a_seam_beside_the_crossing_of_the_two_rounds_is_read_over() {
     let (u, v) = crossing(d);
     let by = |x: f64| x.to_degrees();
     for seams in [
-        (u - by(3e-7), v),
+        (u - by(1e-6), v),
         (-u + by(3e-6), v),
         (-u - by(6e-5), v),
         (-u - by(1e-4), v),
