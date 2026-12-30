@@ -179272,3 +179272,12 @@ Pinned: `a_box_is_cut_as_the_whole_net_is` (both kinds of factor), `a_small_box_
 - **A foot at the corner of an offset's box.** The walk to a point's foot (`part_foot`) ended at the domain of an offset's base and read the normal a rounding past the box the offset is proved over, where there is none. So a thickening of an offset sheet cropped out of a net refused its own corner (`Sheet(Corner)`), or not, by the last digits of the corner's place. The walk now ends at that box's sides. The new skins moved those digits.
 - **What pays:** the motions are one pass over the sections and the segments they lie on, a unit for each; each loop's copy of them a unit a section; the skin's rates a unit a point of a section; the reading of the walls a unit for each edge, face and knot span, and an edge's points and knots before its part is cut out. The stop is looked at every 256 units at most.
 - Tests: `issue_sweeps.rs`, `turned_back/tests.rs`, `bend.rs`. sampled: `fit_holds`, under the sweep's own `Owed::PathSkin`. retries: none. slow-downs: a profile the rough bound does not clear for its whole reach is asked the walls' proof, and is read against the bends again for that reach only where the proof does not clear it, so a refusal far from the origin can take seconds; from three quarters of a radius the built walls are read once more.
+
+## #932 as built (2026-12-30): a scan of several devices and clouds is written as one
+
+- `write::Scan` has `more_scanners` and `more_clouds` beside its own cloud and its `scanner`. A `write::Cloud` has a name, points and the three optional channels. All go, in the order given, into the two sets of one `SCAN_3D_MODEL`. With both lists empty the file is as before.
+- A scan of several clouds needs a device, since the schema wants one in `scanner_info`. Without, it is refused (`ScanCause::NoScanner`) and not written as several scans.
+- Both limits, the reader's on points and the caller's on entries, count every cloud. A fault in one of the other clouds is `WriteError::ScanCloud`, with the scan's index and the cloud's. The uncertainty of any device is the scan's fault, as before.
+- A write to several files copies all of it. The stop is heard before each dataset and in each block of samples of every cloud.
+- **Left:** a `POINT_CLOUD_SUPERDATASET` is read as its parts, so a caller writes these as clouds of the scan.
+- Tests: scx-step `tests/write/scans.rs`, `write/scan.rs`. sampled: none. retries: none. slow-downs: none.
