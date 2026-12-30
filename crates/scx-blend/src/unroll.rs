@@ -217,6 +217,15 @@ fn closings(s: &Surface) -> Closings {
     }
 }
 
+/// The lengths `s` repeats by in u and in v: the period it states, or else its domain's length where it
+/// closes on itself and records no period ([`closings`]). A rail that runs on across the cut goes one
+/// such length further on either.
+pub(crate) fn repeats(s: &Surface) -> [Option<f64>; 2] {
+    let d = s.domain();
+    let [u, v] = closings(s).map(|c| c.map(|(_, l, _)| l));
+    [d.u.period().or(u), d.v.period().or(v)]
+}
+
 /// `uv` on `s` moved to `line`'s side of the cut: where `s` closes along `line`'s axis (0 for u,
 /// 1 for v) and `uv` is at the other end of its domain than `line`'s value, by the whole length
 /// between them. The two are one point of `s` in space; a face beside the cut holds only its own.

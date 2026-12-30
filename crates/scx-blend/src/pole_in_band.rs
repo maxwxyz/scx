@@ -123,8 +123,8 @@ const POINTS: u32 = 256;
 /// for a disc on the left of them. `None` where they are not one closed curve, or one that runs
 /// round, or where the area read at two spacings is not told from nought.
 fn area(body: &Brep, face: FaceId, rims: &[(&EdgeUse, &BlendFace)]) -> Option<f64> {
-    let domain = body.face(face)?.surface().domain();
-    let periods = [domain.u.period(), domain.v.period()];
+    // (a net that closes and records no period repeats all the same)
+    let periods = crate::unroll::repeats(body.face(face)?.surface());
     // one closed curve: each edge starts at the vertex the one before ends at
     let ends = |u: &EdgeUse| -> Option<[VertexId; 2]> {
         let [a, b] = body.edge(u.edge)?.ends();

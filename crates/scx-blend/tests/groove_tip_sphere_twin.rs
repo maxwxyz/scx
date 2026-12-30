@@ -431,20 +431,31 @@ fn the_wide_groove_s_small_chamfer_keeps_the_mitre() {
     }
 }
 
-/// Issue 1087, the cause alone: a ball cut by one plane, its whole rim chamfered by more than the pole
-/// is off the rim. The pole and the seam to it go with the strip, whichever way the seam runs, on the
-/// sphere and on its twin.
+/// The ball in the frame `ball` cut by the plane `x cos 5 - z sin 5 = -d`, the material past it.
+fn rim_cut(ball: &Frame, proofs: Proofs) -> Brep {
+    let (sn, c) = fmath::sin_cos(5f64.to_radians());
+    let d = 6.15 * sn;
+    with_cx(proofs, |cx| {
+        let ball = sphere(ball, mm(10.0), cx).unwrap().body;
+        let into = Vec3::new(c, 0.0, -sn);
+        let up = Vec3::new(sn, 0.0, c);
+        let at = Point3::ORIGIN - into * (40.0 + d) - up * 20.0 - Vec3::Y * 20.0;
+        let f = Frame::new(at, up, into).unwrap();
+        let slab = block(&f, [mm(40.0); 3], cx).unwrap().body;
+        boolean(&ball, &slab, BooleanOp::Subtract, cx).unwrap().body
+    })
+}
+
+/// What [`rim_cut`]'s ball is left of its whole rim chamfered by 1.5.
 ///
-/// Truth: the plane is `d = 6.15 sin 5` off the centre, its rim's radius `a = sqrt(100 - d^2)`
+/// The plane is `d = 6.15 sin 5` off the centre, its rim's radius `a = sqrt(100 - d^2)`
 /// at the angle `t = asin(d / 10)` from the plane through the centre. The chamfer's foot on the ball
 /// is 1.5 on along the ball (ruling D59), `u = 1.5 / 10` further round, its other foot 1.5 in on the
 /// plane. What is left is the ball's cap past the foot's circle and the cone's frustum between the
 /// two feet.
-#[test]
-fn a_rim_s_chamfer_past_the_ball_s_pole_takes_the_pole() {
+fn rim_cut_truth() -> f64 {
     let (big, s) = (10.0f64, 1.5f64);
-    let (sn, c) = fmath::sin_cos(5f64.to_radians());
-    let d = 6.15 * sn;
+    let d = 6.15 * fmath::sin(5f64.to_radians());
     // heights along the plane's normal into the material, from the ball's centre
     let t = -fmath::asin(d / big);
     let u = s / big;
@@ -453,26 +464,99 @@ fn a_rim_s_chamfer_past_the_ball_s_pole_takes_the_pole() {
     let pi = core::f64::consts::PI;
     let cap = pi * (big - h1) * (big - h1) * (2.0 * big + h1) / 3.0;
     let frustum = pi * (h1 - h0) * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0;
-    let truth = cap + frustum;
+    cap + frustum
+}
+
+/// Issue 1087, the cause alone: a ball cut by one plane, its whole rim chamfered by more than the pole
+/// is off the rim. The pole and the seam to it go with the strip, whichever way the seam runs, on the
+/// sphere, on its twin and on the twin whose nets record no period. What is left on such a net cannot go
+/// on over the cut without a seam: with the seam in the middle of it, the chamfer is refused there.
+#[test]
+fn a_rim_s_chamfer_past_the_ball_s_pole_takes_the_pole() {
+    let truth = rim_cut_truth();
     for (name, ball) in turned() {
         let proofs = Proofs::Prove;
-        let body = with_cx(proofs, |cx| {
-            let ball = sphere(&ball, mm(big), cx).unwrap().body;
-            // the material is `x cos 5 - z sin 5 > -d`
-            let into = Vec3::new(c, 0.0, -sn);
-            let up = Vec3::new(sn, 0.0, c);
-            let at = Point3::ORIGIN - into * (40.0 + d) - up * 20.0 - Vec3::Y * 20.0;
-            let f = Frame::new(at, up, into).unwrap();
-            let slab = block(&f, [mm(40.0); 3], cx).unwrap().body;
-            boolean(&ball, &slab, BooleanOp::Subtract, cx).unwrap().body
-        });
-        let edges = rims(&body);
-        for (kind, b, within) in [("sphere", &body, 1e-6), ("twin", &twin_of(&body), 2e-4)] {
+        let body = rim_cut(&ball, proofs);
+        let (edges, twin) = (rims(&body), twin_of(&body));
+        for (kind, b, within) in [
+            ("sphere", &body, 1e-6),
+            ("twin", &twin, 2e-4),
+            ("open twin", &open_nets(&twin), 2e-4),
+        ] {
             let at = format!("{name} {kind}");
-            let (out, _) = chamfered(b, &edges, s, proofs).unwrap_or_else(|e| panic!("{at}: {e}"));
+            let made = chamfered(b, &edges, 1.5, proofs);
+            if (name, kind) == ("up", "open twin") {
+                let refused = matches!(&made, Err(InsertError::AtSeam { .. }));
+                assert!(refused, "{at}: {:?}", made.map(|(_, closed)| closed));
+                continue;
+            }
+            let (out, _) = made.unwrap_or_else(|e| panic!("{at}: {e}"));
             let v = vol(&out, &at);
             assert!((v - truth).abs() <= within, "{at}: {v} vs {truth}");
             assert_eq!(out.faces().count(), 3, "{at}");
         }
     }
+}
+
+/// The same rim where a pole of the ball stays: its foot runs once round that pole, so what is left has
+/// the pole and the seam to it still. On a net that records no period too, wherever its seam lies: read
+/// as ending at its cut, a foot once round bounds an area there, on its left or on its right as the seam
+/// lies high or low on the rim, and half of these were refused with the pole taken for gone.
+///
+/// Truth: [`rim_cut_truth`]; the ball's axis is not the cut's, so the foot is no line of the net.
+#[test]
+fn a_rim_s_chamfer_keeps_the_pole_its_foot_runs_round() {
+    let truth = rim_cut_truth();
+    let proofs = Proofs::Prove;
+    for (axis, tilt) in [(1.0, 0.3), (-1.0, 0.3)] {
+        for quarter in 0..4 {
+            let turn = 0.1 + f64::from(quarter) * core::f64::consts::FRAC_PI_2;
+            let (sn, c) = fmath::sin_cos(turn);
+            let (z, x) = (
+                Vec3::new(axis, 0.0, tilt),
+                Vec3::new(-axis * tilt * c, sn, c),
+            );
+            let body = rim_cut(&Frame::new(Point3::ORIGIN, z, x).unwrap(), proofs);
+            let (edges, twin) = (rims(&body), twin_of(&body));
+            for (kind, b) in [("twin", &twin), ("open twin", &open_nets(&twin))] {
+                let at = format!("axis {axis} seam {quarter} {kind}");
+                let (out, _) =
+                    chamfered(b, &edges, 1.5, proofs).unwrap_or_else(|e| panic!("{at}: {e}"));
+                let v = vol(&out, &at);
+                assert!((v - truth).abs() <= 2e-4, "{at}: {v} vs {truth}");
+                assert_eq!(out.faces().count(), 3, "{at}");
+                let poles = |b: &Brep| {
+                    let point = |e: &scx_brep::Edge<'_>| {
+                        matches!(e.shape(), scx_brep::EdgeShape::Collapsed)
+                    };
+                    b.edges().filter(point).count()
+                };
+                assert_eq!((poles(b), poles(&out)), (1, 1), "{at}");
+            }
+        }
+    }
+}
+
+/// `body` with every net read without its period (row `PF5973`): the same surfaces, which end at their
+/// cuts.
+fn open_nets(body: &Brep) -> Brep {
+    let nets: Vec<_> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Nurbs(n) => Some((
+                f.id(),
+                scx_nurbs_surface::NurbsSurface::clone(n).opened([true; 2]),
+            )),
+            _ => None,
+        })
+        .collect();
+    let mut draft = body.clone().into_draft();
+    for (f, net) in nets {
+        draft.face_mut(f).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    }
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
 }
