@@ -1741,11 +1741,7 @@ impl NurbsSurface<3> {
     }
 
     /// [`NurbsSurface::cut_gap_over`], paid for as [`NurbsSurface::cut_gap_paid`] says.
-    ///
-    /// # Errors
-    ///
-    /// The first error of `pay`; nothing more is read then.
-    pub fn cut_gap_over_paid<E>(
+    fn cut_gap_over_paid<E>(
         &self,
         axis: ParamAxis,
         along: (f64, f64),

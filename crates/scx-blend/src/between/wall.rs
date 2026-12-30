@@ -4,8 +4,7 @@
 //! side's axis), and what bounds it across the gap it shares with the other side.
 
 use core::f64::consts::TAU;
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use scx_bodyq::closest_to_point;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, FaceSide, RegionId};
@@ -20,7 +19,6 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_surface::{Cylinder, Surface};
 
-use super::blocks::{self, blocks, price};
 use super::lid::{self, Ground, Leaves, Lid, Work};
 use super::section::Shape;
 use super::{BetweenError, LEAST_ZONES};
@@ -296,23 +294,6 @@ impl Kind {
     }
 }
 
-/// Pays a unit for every edge of `faces`' outlines, a loop at a time, before they are walked.
-pub(super) fn outlines_paid(
-    body: &Brep,
-    faces: &[FaceId],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), BetweenError> {
-    for l in faces
-        .iter()
-        .filter_map(|&f| body.face(f))
-        .flat_map(scx_brep::Face::loops)
-    {
-        Work { budget, stop }.pay(l.uses().len() as u64)?;
-    }
-    Ok(())
-}
-
 impl<'a> Wall<'a> {
     /// The wall `faces` (ascending, at least one, in `body`) are.
     pub(super) fn read(body: &Brep, faces: &'a [FaceId]) -> Result<Self, BetweenError> {
@@ -371,13 +352,13 @@ impl<'a> Wall<'a> {
     /// `other_wall` it touches.
     pub(super) fn over(
         &self,
-        floors: &mut Floors<'_>,
+        body: &Brep,
+        seat: &Seat,
         (strip, other_wall): (&Strip, &[FaceId]),
         ground: &Ground,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Read, BetweenError> {
-        let (body, seat) = (floors.body, floors.seat);
         let zone = body.resolution().zone().mm();
         let mut out = Read {
             rims: Vec::new(),
@@ -385,12 +366,9 @@ impl<'a> Wall<'a> {
             cuts: Vec::new(),
         };
         let mut seen = BTreeSet::new();
-        // whether a face across an edge is this wall's own surface, read once for all of them
-        let mut told = BTreeMap::new();
         for &face in self.faces {
             let Some(f) = body.face(face) else { continue };
             for edge in f.uses().map(scx_brep::Use::edge) {
-                Work { budget, stop }.pay(1)?;
                 let two = edge.fins().len() == 2;
                 let other = edge
                     .fins()
@@ -417,9 +395,7 @@ impl<'a> Wall<'a> {
                 {
                     // beside a flat wall such a plane is a chamfer, or a top that slants away
                     // from a level edge: the wall ends flat there as a boss does
-                    let lid = if strip.shape != Shape::Flat
-                        && floors.tilted(across, &mut Work { budget, stop })?
-                    {
+                    let lid = if strip.shape != Shape::Flat && tilted(body, across, seat) {
                         let mut work = Work { budget, stop };
                         Lid::read(body, seat, ground, (edge.id(), across), &on, &mut work)?
                     } else {
@@ -442,17 +418,17 @@ impl<'a> Wall<'a> {
                 // what a union left of the touch itself: edges of the two walls and of the level
                 // tops and floors they end on. Whatever else is there has a side that stands up,
                 // and is in the way as elsewhere
-                let mut of_touch = strip.through.is_some();
-                for f in edge.fins().map(|x| x.face) {
-                    of_touch = of_touch
-                        && (self.faces.binary_search(&f).is_ok()
-                            || other_wall.binary_search(&f).is_ok()
-                            || floors.level(f, &mut Work { budget, stop })?.is_some());
-                }
+                let of_touch = |f: FaceId| {
+                    self.faces.binary_search(&f).is_ok()
+                        || other_wall.binary_search(&f).is_ok()
+                        || level_face(body, f, seat).is_some()
+                };
                 if let Some(through) = strip.through
-                    && of_touch
+                    && edge.fins().all(|x| of_touch(x.face))
                 {
-                    let across = blocks::ends_along(curve, [lo, hi], seat.y, budget, stop)?;
+                    let across = curve
+                        .ends_along_within(lo, hi, seat.y, budget, stop)
+                        .map_err(BetweenError::curve)?;
                     let near = (curve.point(lo) - seat.at(strip.centre, 0.0)).dot(seat.x);
                     let within = |p: &Point3| in_touch(seat, through.half, *p);
                     if near * strip.toward > 0.0 && across.is_some_and(|e| e.iter().all(within)) {
@@ -464,23 +440,22 @@ impl<'a> Wall<'a> {
                 let (n, [least, most]) = strip.beyond(zone);
                 let n3 = seat.x * n.x + seat.y * n.y;
                 let centre = seat.at(strip.centre, 0.0);
-                let [from, to] = blocks::ends_along(curve, [lo, hi], n3, budget, stop)?
+                let [from, to] = curve
+                    .ends_along_within(lo, hi, n3, budget, stop)
+                    .map_err(BetweenError::curve)?
                     .ok_or_else(|| BetweenError::WallCut { edge: edge.id() })?
                     .map(|p| (p - centre).dot(n3));
                 let (from, to) = (from.min(to), from.max(to));
                 if to < least || from > most {
                     continue;
                 }
-                let along = blocks::ends_along(curve, [lo, hi], seat.z, budget, stop)?
+                let along = curve
+                    .ends_along_within(lo, hi, seat.z, budget, stop)
+                    .map_err(BetweenError::curve)?
                     .ok_or_else(|| BetweenError::WallCut { edge: edge.id() })?
                     .map(|p| seat.height(p));
-                if let Some(g) = other
-                    && let Entry::Vacant(told) = told.entry(g)
-                {
-                    outlines_paid(body, &[g], budget, stop)?;
-                    told.insert(kind(body, g).is_ok_and(|(k, _)| self.kind.holds(body, g, &k)));
-                }
-                let own = |g: FaceId| told.get(&g) == Some(&true);
+                let own =
+                    |g: FaceId| kind(body, g).is_ok_and(|(k, _)| self.kind.holds(body, g, &k));
                 let [start, end] = [lo, hi].map(|t| strip.along(seat, curve.point(t)));
                 // an upright edge bounds the wall to one side; any other is a height over the way
                 // along the wall, on a flat one only where it does not turn back
@@ -493,7 +468,9 @@ impl<'a> Wall<'a> {
                 };
                 // how far it runs across a touch
                 let across_touch = if strip.through.is_some() {
-                    blocks::ends_along(curve, [lo, hi], seat.y, budget, stop)?
+                    curve
+                        .ends_along_within(lo, hi, seat.y, budget, stop)
+                        .map_err(BetweenError::curve)?
                 } else {
                     None
                 };
@@ -633,14 +610,17 @@ fn ends_along(
 ) -> Result<Vec<Point3>, BetweenError> {
     let mut out = Vec::new();
     for f in faces.iter().filter_map(|&f| body.face(f)) {
+        stop.check()?;
         for edge in f.uses().map(scx_brep::Use::edge) {
-            Work { budget, stop }.pay(1)?;
+            budget.charge(1).map_err(BetweenError::Exhausted)?;
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
                 out.push(edge.start().point());
                 continue;
             };
             out.extend(
-                blocks::ends_along(curve, [interval.min(), interval.max()], z, budget, stop)?
+                curve
+                    .ends_along_within(interval.min(), interval.max(), z, budget, stop)
+                    .map_err(BetweenError::curve)?
                     .ok_or_else(|| BetweenError::WallCut { edge: edge.id() })?,
             );
         }
@@ -1173,6 +1153,14 @@ fn turned([a, b, c]: [f64; 3]) -> [f64; 2] {
     }
 }
 
+/// Whether `face` is a plane that leans to the axes, over its extent.
+fn tilted(body: &Brep, face: FaceId, seat: &Seat) -> bool {
+    let plane = body
+        .face(face)
+        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)));
+    plane && level_face(body, face, seat).is_none()
+}
+
 /// `edge` as an arc of the strip's circle, or a line of its flat wall, square to the axes within
 /// `tol`: its height, and where it starts along the wall and how far it goes.
 pub(super) fn rim(
@@ -1284,28 +1272,27 @@ impl Read {
     /// What the wall ends on at `height`, `None` where it goes on past it.
     pub(super) fn end(
         &self,
-        floors: &mut Floors<'_>,
+        body: &Brep,
+        seat: &Seat,
         (height, upper): (f64, bool),
         zone: f64,
-        work: &mut Work<'_>,
     ) -> Result<Option<End>, BetweenError> {
         let mut out = None;
         let mut floor = None;
         for r in &self.rims {
-            work.pay(1)?;
             if (r.height - height).abs() > zone {
                 continue;
             }
             let flat = match &r.lid {
                 Some(lid) => Some(lid.faces_up),
-                None => floors.level(r.across, work)?,
+                None => level_face(body, r.across, seat),
             };
             // a floor faces into the gap's height, a boss's own end away from it
             let end = match flat {
                 Some(up) if up != upper => End::Floor,
                 Some(_) => End::Cap,
                 // a rounded, chamfered or domed rim of the boss: it ends flat there
-                None if draws_in(floors.body, r, floors.seat, upper) => End::Cap,
+                None if draws_in(body, r, seat, upper) => End::Cap,
                 None => {
                     return Err(BetweenError::EndNotSquare {
                         edge: r.edge,
@@ -1362,90 +1349,47 @@ fn draws_in(body: &Brep, r: &Rim, seat: &Seat, upper: bool) -> bool {
     }
 }
 
-/// Which faces of a body are planes square to the axes of one seat, each read once however many
-/// edges and ends ask for it.
-pub(super) struct Floors<'a> {
-    body: &'a Brep,
-    seat: &'a Seat,
-    told: BTreeMap<FaceId, Option<bool>>,
-}
-
-impl<'a> Floors<'a> {
-    pub(super) const fn new(body: &'a Brep, seat: &'a Seat) -> Self {
-        Self {
-            body,
-            seat,
-            told: BTreeMap::new(),
-        }
-    }
-
-    /// The body they are of.
-    pub(super) const fn body(&self) -> &'a Brep {
-        self.body
-    }
-
-    /// Whether `face`, a plane square to the axes, faces up along them (away from its material);
-    /// `None` for any other face, and for one that leans by more than the zone over its reach from
-    /// the axis: a bound over the boxes of its whole boundary, which a long round edge may be
-    /// farthest out on between its ends. The first reading of a plane pays for every edge, and for
-    /// the spans of each block of one, before it is walked.
-    pub(super) fn level(
-        &mut self,
-        face: FaceId,
-        work: &mut Work<'_>,
-    ) -> Result<Option<bool>, BetweenError> {
-        if let Some(&told) = self.told.get(&face) {
-            return Ok(told);
-        }
-        let told = self.read(face, work)?;
-        self.told.insert(face, told);
-        Ok(told)
-    }
-
-    /// Whether `face` is a plane that leans to the axes, over its extent.
-    fn tilted(&mut self, face: FaceId, work: &mut Work<'_>) -> Result<bool, BetweenError> {
-        let plane =
-            (self.body.face(face)).is_some_and(|f| matches!(f.surface(), Surface::Plane(_)));
-        Ok(plane && self.level(face, work)?.is_none())
-    }
-
-    fn read(&self, face: FaceId, work: &mut Work<'_>) -> Result<Option<bool>, BetweenError> {
-        let Some(f) = self.body.face(face) else {
-            return Ok(None);
-        };
-        let Surface::Plane(plane) = f.surface() else {
-            return Ok(None);
-        };
-        let n = Vec3::from(plane.frame().z());
-        let z = enclosed(self.seat.z);
-        let out = |p: Point3<Ivl>| {
-            let o = self.seat.origin;
-            let from = [p.x - o.x.into(), p.y - o.y.into(), p.z - o.z.into()];
-            let far = ivl_length(&ivl_cross(&from, &z)).hi;
-            if far.is_nan() { f64::INFINITY } else { far }
-        };
-        let mut reach = 1.0_f64;
-        for edge in f.uses().map(scx_brep::Use::edge) {
-            if let EdgeShape::Curve { curve, interval } = edge.shape() {
-                for [a, b] in blocks(curve, [interval.min(), interval.max()]) {
-                    work.pay(price(curve, [a, b]))?;
-                    reach = reach.max(out(curve.enclose_over(a, b)));
-                }
+/// Whether `face`, a plane square to the axes, faces up along them (away from its material);
+/// `None` for any other face, and for one that leans by more than the zone over its reach from
+/// the axis: a bound over the boxes of its whole boundary, which a long round edge may be farthest
+/// out on between its ends.
+pub(super) fn level_face(body: &Brep, face: FaceId, seat: &Seat) -> Option<bool> {
+    let f = body.face(face)?;
+    let Surface::Plane(plane) = f.surface() else {
+        return None;
+    };
+    let n = Vec3::from(plane.frame().z());
+    let z = enclosed(seat.z);
+    let out = |p: Point3<Ivl>| {
+        let o = seat.origin;
+        let from = [p.x - o.x.into(), p.y - o.y.into(), p.z - o.z.into()];
+        ivl_length(&ivl_cross(&from, &z)).hi
+    };
+    let reach = f
+        .uses()
+        .map(|u| {
+            if let EdgeShape::Curve { curve, interval } = u.edge().shape() {
+                out(curve.enclose_over(interval.min(), interval.max()))
             } else {
-                work.pay(1)?;
-                let p = edge.start().point();
-                reach = reach.max(out(Point3::new(p.x.into(), p.y.into(), p.z.into())));
+                let p = u.edge().start().point();
+                out(Point3::new(p.x.into(), p.y.into(), p.z.into()))
             }
-        }
-        // it lies along the rim's own circle, so what is left is its lean over its extent about the
-        // axis, however far along that the seat's origin is
-        let lean = ivl_length(&ivl_cross(&enclosed(n), &z));
-        if (lean * Ivl::from(reach)).hi > self.body.resolution().zone().mm() {
-            return Ok(None);
-        }
-        let up = n.dot(self.seat.z) > 0.0;
-        Ok(material(self.body, face).map(|(front, _)| up != front))
+        })
+        .fold(1.0, |far: f64, r| {
+            if r.is_nan() {
+                f64::INFINITY
+            } else {
+                far.max(r)
+            }
+        });
+    // it lies along the rim's own circle, so what is left is its lean over its extent about the
+    // axis, however far along that the seat's origin is
+    let lean = ivl_length(&ivl_cross(&enclosed(n), &z));
+    if (lean * Ivl::from(reach)).hi > body.resolution().zone().mm() {
+        return None;
     }
+    let up = n.dot(seat.z) > 0.0;
+    Some(up != material(body, face)?.0)
 }
 
 /// `reads` with a rim square to the axes read as the other wall's lid where the face across it
@@ -1488,30 +1432,25 @@ pub(super) fn together(
 
 /// The faces that draw in from the walls' rims at `height` ([`Level::drawn_in`]).
 pub(super) fn drawn_in<const N: usize>(
-    floors: &mut Floors<'_>,
+    body: &Brep,
+    seat: &Seat,
     reads: [&Read; N],
     height: f64,
-    work: &mut Work<'_>,
-) -> Result<Vec<FaceId>, BetweenError> {
-    let zone = floors.body.resolution().zone().mm();
-    let across: BTreeSet<FaceId> = reads
+) -> Vec<FaceId> {
+    let zone = body.resolution().zone().mm();
+    reads
         .iter()
         .flat_map(|r| &r.rims)
         .filter(|r| r.lid.is_none() && (r.height - height).abs() <= zone)
         .map(|r| r.across)
-        .collect();
-    let mut out = Vec::new();
-    for f in across {
-        if floors.level(f, work)?.is_none() {
-            out.push(f);
-        }
-    }
-    Ok(out)
+        .filter(|&f| level_face(body, f, seat).is_none())
+        .collect()
 }
 
 /// The heights both walls stand over, and what closes each end.
 pub(super) fn reach(
-    floors: &mut Floors<'_>,
+    body: &Brep,
+    seat: &Seat,
     reads: [&Read; 2],
     (strips, ground): (&[Strip; 2], &Ground),
     zone: f64,
@@ -1558,11 +1497,11 @@ pub(super) fn reach(
         let height = closing.height;
         let mut end = End::Cap;
         for r in reads {
-            if r.end(floors, (height, upper), zone, work)? == Some(End::Floor) {
+            if r.end(body, seat, (height, upper), zone)? == Some(End::Floor) {
                 end = End::Floor;
             }
         }
-        let drawn_in = drawn_in(floors, reads, height, work)?;
+        let drawn_in = drawn_in(body, seat, reads, height);
         Ok(Level {
             height,
             upper,

@@ -510,8 +510,7 @@ mod floor;
 mod nets;
 mod zone;
 
-pub(crate) use floor::{Meter, floor_splits};
-pub(crate) use zone::{BLOCK, in_blocks};
+pub(crate) use floor::floor_splits;
 
 #[cfg(test)]
 mod tests;

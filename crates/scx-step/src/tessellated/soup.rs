@@ -42,10 +42,8 @@ pub struct TessellatedMesh {
     /// other by any distance leave the mesh open. With no triangles it is
     /// [`MeshRefusal::Empty`].
     pub closed: Result<(), MeshError>,
-    /// The polylines of curve sets, wires and the edges selected on import.
+    /// The polylines of curve sets and wires.
     pub curves: Vec<TessellatedCurve>,
-    /// Links of ordinary edges passed over on a shell or solid, in traversal order.
-    pub(crate) skipped_edges: Vec<(u64, u64)>,
     /// The points of point sets, of a wire's vertices and of point clouds.
     pub points: Vec<TessellatedPoints>,
     /// How far a position may be from what the file states, mm ([`read_error`]), and how much of
@@ -153,7 +151,6 @@ impl TessellatedMesh {
             faces: Vec::new(),
             closed: Err(MeshError::Refused(MeshRefusal::Empty)),
             curves: Vec::new(),
-            skipped_edges: Vec::new(),
             points: Vec::new(),
             off: [0.0; 2],
             turned: (0.0, false),

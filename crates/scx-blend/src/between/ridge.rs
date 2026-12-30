@@ -206,7 +206,7 @@ struct Build<'a, 's> {
 }
 
 impl Build<'_, '_> {
-    fn run(&self) -> (Track<'static>, Run) {
+    fn run(&self) -> (Track, Run) {
         (self.crest.track, Run::Over)
     }
 

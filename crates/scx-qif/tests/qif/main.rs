@@ -22,5 +22,4 @@ mod read;
 mod readback;
 mod requirements;
 mod results;
-mod scale;
 mod tree;

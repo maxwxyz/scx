@@ -153,30 +153,17 @@ impl Sizes {
         distorted: false,
     };
 
-    /// Those of the triangles and edge strips on `positions` as written.
-    pub(crate) fn of_items<'t>(
+    /// Those of `triangles` on `positions`.
+    pub(crate) fn of_triangles<'t>(
         positions: &[Point3],
         triangles: impl IntoIterator<Item = &'t [u32; 3]>,
-        strips: impl IntoIterator<Item = &'t [u32]>,
     ) -> Self {
         let mut out = Self::NONE;
         for t in triangles {
             out.triangle(t.map(|i| positions.get(i as usize).copied()), None);
         }
-        let read = |i: u32| positions.get(i as usize).copied();
-        for strip in strips {
-            out.strip(strip, read, None);
-        }
         out.shown = out.hull;
         out
-    }
-
-    fn strip(&mut self, strip: &[u32], read: impl Fn(u32) -> Option<Point3>, map: Option<&Affine>) {
-        for ends in strip.windows(2) {
-            if let &[a, b] = ends {
-                self.segment([read(a), read(b)], map);
-            }
-        }
     }
 
     /// Those of `mesh`, moved by `map` where there is one; `hidden`: the file hides it.
@@ -188,7 +175,11 @@ impl Sizes {
             out.triangle(t.map(read), map);
         }
         for c in &mesh.curves {
-            out.strip(&c.points, read, map);
+            for ends in c.points.windows(2) {
+                if let &[a, b] = ends {
+                    out.segment([read(a), read(b)], map);
+                }
+            }
         }
         for p in mesh.points.iter().flat_map(|p| &p.points) {
             if let Some(p) = at(*p) {

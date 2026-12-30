@@ -103,7 +103,6 @@ pub fn no_body(case: &Case, n: &NotMade) -> (String, String) {
         Some(Node::Blend { kind, .. }) => match kind {
             BlendKind::Round => "Round",
             BlendKind::Chamfer => "Chamfer",
-            BlendKind::ChamferByRadius => "Chamfer by radius",
             BlendKind::Chord => "Chord round",
             BlendKind::Curvature => "Curvature round",
         },

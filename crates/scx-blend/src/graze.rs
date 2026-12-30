@@ -217,11 +217,7 @@ fn chord_at(
 }
 
 /// Pays for reading `wall`'s region, and fills it.
-pub(crate) fn region(
-    wall: scx_brep::Face<'_>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), TraceError> {
+fn region(wall: scx_brep::Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), TraceError> {
     Ok(crate::foot::on_curve(
         wall.read_region_within(budget, stop),
     )?)

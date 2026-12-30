@@ -43,7 +43,6 @@ type Result<T> = core::result::Result<T, TessellatedError>;
 /// such as those a drawn annotation is made of, reads them by entity id with one of its own.
 #[derive(Debug)]
 pub struct Reader<'a> {
-    pub(super) edges: bool,
     pub(super) ex: &'a Exchange,
     /// The points the budget still has: each `COORDINATES_LIST` is read, and charged, once in
     /// each unit it is used in.
@@ -298,24 +297,21 @@ impl<'a> Reader<'a> {
     /// A reader of `ex` with the whole budget.
     #[must_use]
     pub fn new(ex: &'a Exchange) -> Self {
-        Self::styled(ex, BTreeMap::new(), &crate::ReadOptions::default())
+        Self::styled(ex, BTreeMap::new(), None)
     }
 
     /// [`Reader::new`], giving each face its look from `styles`.
     pub(super) fn styled(
         ex: &'a Exchange,
         styles: BTreeMap<u64, Arc<Style>>,
-        opts: &crate::ReadOptions,
+        max_scan_points: Option<usize>,
     ) -> Self {
         Self {
             ex,
-            edges: opts.tessellated_edges == super::MeshEdges::IncludeBoundaries,
             points: MAX_VERTICES,
             triangles: MAX_TRIANGLES,
             corners: MAX_CORNERS,
-            clouds: opts
-                .max_scan_points
-                .map_or(MAX_CLOUD_POINTS, |limit| limit.min(MAX_CLOUD_POINTS)),
+            clouds: max_scan_points.map_or(MAX_CLOUD_POINTS, |limit| limit.min(MAX_CLOUD_POINTS)),
             items: MAX_ITEMS,
             lists: BTreeMap::new(),
             checked: BTreeMap::new(),
@@ -348,9 +344,7 @@ impl<'a> Reader<'a> {
     /// ([`TessellatedMesh::closed`] says empty).
     pub(super) fn soup(&mut self, id: u64, mm: f64) -> Result<TessellatedMesh> {
         let pieces = self.pieces(id, mm)?;
-        let mut mesh = self.joined(id, &pieces, mm)?;
-        mesh.skipped_edges = pieces.skipped_edges;
-        Ok(mesh)
+        self.joined(id, &pieces, mm)
     }
 
     /// Whether item `id` reads by itself, with the triangles and points of the whole budget;

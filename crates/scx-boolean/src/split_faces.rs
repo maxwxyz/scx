@@ -1312,7 +1312,6 @@ fn crossed(
                             tangent: false,
                             banded: false,
                             crossed: 0.0,
-                            inside: Vec::new(),
                         });
                         points.len() - 1
                     };
@@ -1415,7 +1414,6 @@ fn crossed(
                         tangent: false,
                         banded: false,
                         crossed: 0.0,
-                        inside: Vec::new(),
                     });
                     points.len() - 1
                 };

@@ -1,9 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! Part 21 deliveries whose REFERENCE entries supply Cartesian points or directions (issue 931).
+//! Part 21 deliveries whose REFERENCE entries supply Cartesian points (issue 931).
 //!
-//! Neither a point nor a direction has references of its own. Point coordinates take their
-//! units from the representation using them. Direction ratios are dimensionless. Copying an
-//! arbitrary entity this way could bind its references to unrelated local records.
+//! A point has no references of its own. Its coordinates take their units from the
+//! representation using it, just as for a local point. Copying an arbitrary entity
+//! this way would let its references pick up unrelated records of the same number.
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -31,10 +31,10 @@
 //! - **Indexing**, once: [`Delivery::new`] goes through the two link sections of each file, sorts
 //!   the ids of a file put together from several DATA sections, and finds the root's key, as
 //!   [`links::Resolver`] says. It has no budget and no stop.
-//! - **Binding**: both calls pay before they read. A unit is for a local name (at
+//! - **Binding**: [`Delivery::bind_points`] pays before it reads. A unit is for a local name (at
 //!   most [`links::MAX_HOPS`] links, which compare numbers alone), a section or a record looked at,
 //!   or 32 parts of what is copied: a parameter at any depth, or up to 64 bytes of a text or a
-//!   keyword, the header, the anchors and the names of the targets included. The stop is asked for
+//!   keyword, the header, the anchors and the names of the points included. The stop is asked for
 //!   at each payment. Memory is taken only for what is paid.
 
 use core::fmt;
@@ -55,14 +55,14 @@ pub struct Delivery<'a> {
 #[derive(Debug)]
 #[must_use]
 pub struct Bound<'a> {
-    /// Local DATA with the supplied definitions at their local REFERENCE numbers.
+    /// Local DATA with the point definitions at their local REFERENCE numbers.
     /// No source signature or REFERENCE section is carried into this copy.
     pub exchange: Exchange,
     /// One per failed local name, in id order.
     pub findings: Vec<Finding<'a>>,
 }
 
-/// Where a reference failed.
+/// Where a point reference failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Finding<'a> {
     /// REFERENCE id in the root.
@@ -71,27 +71,25 @@ pub struct Finding<'a> {
     pub document: &'a str,
     /// Id there.
     pub id: u64,
-    /// Why the target was left out.
+    /// Why the point was left out.
     pub problem: Problem<'a>,
 }
 
-/// Why a target could not be supplied.
+/// Why a point could not be supplied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Problem<'a> {
     /// The Part 21 lookup failed.
     Link(links::Problem<'a>),
-    /// The target is of this type, which the chosen binding does not accept.
+    /// The target is of this type instead of `CARTESIAN_POINT`.
     WrongType(&'a str),
     /// Something other than a name and one to three finite coordinates.
     InvalidPoint,
-    /// The direction lacks a name or one to three finite ratios, or every ratio is zero.
-    InvalidDirection,
-    /// Copying the name would pass [`super::MAX_EXTERNAL_TEXT`] bytes of target names.
+    /// Copying the name would pass [`super::MAX_EXTERNAL_TEXT`] bytes of point names.
     NameLimit,
 }
 
-/// Why binding ended without a copy.
+/// Why [`Delivery::bind_points`] ended without a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Unbound {
@@ -219,44 +217,19 @@ impl<F: FnMut(Seen)> Meter<'_, F> {
     }
 }
 
-/// Only points are moved by the writer's `into_point_files`.
+// Check the whole record, including that it has no foreign ids. Do not copy
+// arbitrary extra parameters or typed wrappers once per use of the same anchor.
 pub(crate) fn point_name(instance: &Instance) -> Option<&str> {
-    Targets::Points.name(instance).ok()
-}
-
-#[derive(Clone, Copy)]
-enum Targets {
-    Points,
-    PointsAndDirections,
-}
-
-impl Targets {
-    // Check the whole record, including that it has no foreign ids. Do not copy
-    // arbitrary extra parameters or typed wrappers once per use of the same anchor.
-    fn name(self, instance: &Instance) -> Result<&str, Problem<'_>> {
-        let invalid = match instance.name() {
-            "CARTESIAN_POINT" => Problem::InvalidPoint,
-            "DIRECTION" if matches!(self, Self::PointsAndDirections) => Problem::InvalidDirection,
-            other => return Err(Problem::WrongType(other)),
-        };
-        let [Param::Str(name), Param::List(values)] = instance.params() else {
-            return Err(invalid);
-        };
-        if instance.is_complex() || !(1..=3).contains(&values.len()) {
-            return Err(invalid);
-        }
-        let mut nonzero = false;
-        for value in values {
-            if !matches!(value, Param::Int(_) | Param::Real(_)) {
-                return Err(invalid);
-            }
-            nonzero |= value.as_f64().ok_or(invalid)? != 0.0;
-        }
-        if instance.name() == "DIRECTION" && !nonzero {
-            return Err(Problem::InvalidDirection);
-        }
-        Ok(name)
-    }
+    let [Param::Str(name), Param::List(coords)] = instance.params() else {
+        return None;
+    };
+    (!instance.is_complex()
+        && instance.name() == "CARTESIAN_POINT"
+        && (1..=3).contains(&coords.len())
+        && coords
+            .iter()
+            .all(|c| matches!(c, Param::Int(_) | Param::Real(_)) && c.as_f64().is_some()))
+    .then_some(name)
 }
 
 impl<'a> Delivery<'a> {
@@ -282,29 +255,12 @@ impl<'a> Delivery<'a> {
     /// [`Unbound`]: `budget` ran out or `stop` was set. What fails for one reference alone is a
     /// [`Finding`].
     pub fn bind_points(&self, budget: &mut Budget, stop: &Stop) -> Result<Bound<'_>, Unbound> {
-        self.bind(Targets::Points, budget, stop, |_| ())
+        self.bind(budget, stop, |_| ())
     }
 
-    /// Like [`Self::bind_points`], also accepting simple `DIRECTION` records. Ratios are
-    /// copied as written. The reader checks the type at each use, so a direction in
-    /// place of a point still fails there. For point-only deliveries use [`Self::bind_points`]
-    /// to report such a target as a [`Finding`] before reading the model.
-    ///
-    /// # Errors
-    ///
-    /// [`Unbound`] if the budget runs out or the caller asks to stop.
-    pub fn bind_points_and_directions(
-        &self,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Bound<'_>, Unbound> {
-        self.bind(Targets::PointsAndDirections, budget, stop, |_| ())
-    }
-
-    /// Bind the chosen targets, telling `seen` what is about to be read.
+    /// [`Self::bind_points`], telling `seen` what it is about to read.
     fn bind(
         &self,
-        targets: Targets,
         budget: &mut Budget,
         stop: &Stop,
         seen: impl FnMut(Seen),
@@ -317,7 +273,7 @@ impl<'a> Delivery<'a> {
             seen,
         };
         let mut findings = Vec::new();
-        let mut supplied = Vec::new();
+        let mut points = Vec::new();
         let mut left = super::MAX_EXTERNAL_TEXT;
         for source in self.root.ids() {
             meter.pay(1)?;
@@ -335,15 +291,18 @@ impl<'a> Delivery<'a> {
                 }
             };
             let instance = target.instance;
-            let problem = match targets.name(instance) {
-                Ok(name) if name.len() <= left => {
+            let problem = if instance.name() != "CARTESIAN_POINT" {
+                Problem::WrongType(instance.name())
+            } else if let Some(name) = point_name(instance) {
+                if name.len() <= left {
                     left -= name.len();
                     meter.records(instance.records())?;
-                    supplied.push((source, instance.clone()));
+                    points.push((source, instance.clone()));
                     continue;
                 }
-                Ok(_) => Problem::NameLimit,
-                Err(problem) => problem,
+                Problem::NameLimit
+            } else {
+                Problem::InvalidPoint
             };
             findings.push(Finding {
                 source,
@@ -370,8 +329,8 @@ impl<'a> Delivery<'a> {
             }
             sections.push(DataSection::new(section.params.clone(), local).0);
         }
-        if !supplied.is_empty() {
-            sections.push(DataSection::new(None, supplied).0);
+        if !points.is_empty() {
+            sections.push(DataSection::new(None, points).0);
         }
         meter.records(&self.exchange.header.records)?;
         meter.text(self.exchange.anchor.as_deref().unwrap_or_default())?;
