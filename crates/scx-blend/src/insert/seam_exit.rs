@@ -471,13 +471,14 @@ impl Insert<'_> {
         {
             creases = over;
         }
-        for b in self.backs() {
+        let over = (self.backs().into_iter()).flat_map(|b| b.edges.map(|e| (e, b.boundary)));
+        for (e, boundary) in over.chain(self.rolls.notched().map(|n| (n.edge, n.far))) {
             spend(budget, self.stop)?;
-            if self.closes(b.boundary)
-                && !creases.contains(&b.boundary)
-                && got.iter().any(|f| b.edges.iter().any(|&e| f.covers(e)))
+            if self.closes(boundary)
+                && !creases.contains(&boundary)
+                && got.iter().any(|f| f.covers(e))
             {
-                creases.push(b.boundary);
+                creases.push(boundary);
             }
         }
         for crease in creases {
@@ -793,15 +794,17 @@ impl Insert<'_> {
 
     /// Whether `v` is the one vertex of a closed edge the round rolls over, off `face` and back.
     fn rolled_over_at(&self, face: FaceId, v: VertexId) -> bool {
-        self.backs().iter().any(|b| {
-            b.off == face
-                && self.closes(b.boundary)
-                && (self.draft.edge(b.boundary)).is_some_and(|e| e.ends().contains(&v))
-        })
+        let over = (self.backs().into_iter()).map(|b| (b.off, b.boundary));
+        over.chain(self.rolls.notched().map(|n| (n.off, n.far)))
+            .any(|(off, boundary)| {
+                off == face
+                    && self.closes(boundary)
+                    && (self.draft.edge(boundary)).is_some_and(|e| e.ends().contains(&v))
+            })
     }
 
     /// Whether edge `e` is closed: it has one vertex.
-    fn closes(&self, e: EdgeId) -> bool {
+    pub(super) fn closes(&self, e: EdgeId) -> bool {
         self.draft
             .edge(e)
             .is_some_and(|x| x.ends()[0] == x.ends()[1])

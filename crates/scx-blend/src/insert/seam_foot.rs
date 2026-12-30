@@ -336,6 +336,12 @@ impl Insert<'_> {
         if let Some(b) = self.back_of(f, face) {
             return self.edge_runs_back(f, if face == b.onto { b.off } else { face });
         }
+        if self.rolls_over_whole(face)
+            && let Some(n) = self.rolls.notched().find(|n| n.onto == face)
+            && let Some(back) = self.edge_runs_back(f, n.off)
+        {
+            return Some(back);
+        }
         let face = self.rolled_from(f, face).unwrap_or(face);
         let (old, against) = self.rolls.replaced(face, f.lead(), &self.cleared).ok()?;
         let against = against != f.against;

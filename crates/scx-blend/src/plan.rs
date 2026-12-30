@@ -3056,8 +3056,9 @@ fn back_on(
             cut: None,
             owed: l.owed_along(),
         };
+        // onto the link at the join: rolled on over as any other
         if roll_on_next(body, t.runs(), k, at).is_some() {
-            return Ok(Backed::Not);
+            continue;
         }
         match roll_on_chained(
             body,
