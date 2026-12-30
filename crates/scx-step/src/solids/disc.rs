@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The disc of a `SWEPT_DISK_SOLID` and what it is swept along: a region, and the path of lines and
 //! circular arcs that `scx-make` sweeps it on, a full ellipse ([`ellipse`]), an open
-//! quadratic ([`quadratic`]) or an open cubic of one span ([`cubic`]), or a part of an ellipse
-//! ([`free`]).
+//! quadratic ([`quadratic`]) or an open cubic of one span ([`cubic`]). A ring along one of those
+//! three, and a disc or a ring along a part of an ellipse, is swept by [`free`].
 //!
 //! The curve may be of any kind that is made of such ([`directrix`]). It has no corner: what rounded
 //! numbers leave of one is taken out of it, where no point of the solid is moved for that by more than
@@ -32,6 +32,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_p21::{Exchange, P21Error};
 use scx_planar::{Region, Segment};
 
+use crate::curves::directrix::way::{self, Way};
 use crate::curves::directrix::{self, Stretch};
 use crate::curves::{self, allowed};
 use crate::geom::bounded::{CurvePiece, Rounded};
@@ -118,6 +119,7 @@ impl Disc {
             }
         }
         if let [s] = stretches.as_slice()
+            && self.radii.1.is_none()
             && let Curve::Ellipse(e) = &s.piece.curve
             && (s.piece.range.length() - TAU).abs() <= 4.0 * f64::EPSILON * TAU
         {
@@ -127,9 +129,6 @@ impl Disc {
             // Told as for an arc ([`tight`]).
             if radius >= bend - zone {
                 return Err(fault(s.entity, DirectrixFault::Tight(bend)));
-            }
-            if self.radii.1.is_some() {
-                return Err(fault(s.entity, DirectrixFault::Kind));
             }
             // Stay inside the file allowance and clear of both the spine and the first pinch.
             let tolerance = (near - ends)
@@ -181,10 +180,14 @@ impl Disc {
             return cubic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
         }
         if let [s] = stretches.as_slice()
-            && let Some(way) = free::Way::of(&s.piece)
+            && s.piece.curve.as_arc(s.piece.range, zone).is_none()
+            && let Some(way) = Way::of(&s.piece, s.entity)
         {
-            let reach = [ends, near];
-            return free::tube(&way, self.radii, reach, cx, work, [node, s.entity]);
+            let ends = ends + strays(s, &way, radius, &mut |n| charge(n, cx.stop, work))?;
+            if ends.is_nan() || ends > near {
+                return Err(fault(s.entity, DirectrixFault::Unsure));
+            }
+            return free::tube(&way, self.radii, [ends, near], cx, work, node);
         }
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
         // many as take the disc no farther than the zone, one after another.
@@ -510,6 +513,29 @@ fn across(off: Vec3, from: Point3, to: Point3) -> f64 {
     .filter(|(_, across)| *across > 0.0)
     .map(|(off, across)| off * across)
     .sum()
+}
+
+/// How far (mm) a disc of `radius` along the spline `s`, the path `way`, is off at most for what its points
+/// are rounded by: as far as they are, and as its way leans.
+///
+/// # Errors
+///
+/// That of `spend`, which pays for each part of the path before it is gone by.
+fn strays(s: &Stretch, way: &Way, radius: f64, spend: &mut Spend<'_>) -> Result<f64, BuildError> {
+    let off = s.rounded.by.length();
+    let Curve::Nurbs(n) = &s.piece.curve else {
+        return Ok(off);
+    };
+    if off == 0.0 {
+        return Ok(off);
+    }
+    let pieces = || way.runs.iter().flat_map(|run| &run.pieces);
+    spend(64 * pieces().count())?;
+    let speed = pieces()
+        .map(way::Piece::slowest)
+        .fold(f64::INFINITY, f64::min);
+    let sways = pieces().map(|p| sway(n, p.span[0], speed, s.rounded));
+    Ok(off + sways.fold(0.0, f64::max) * radius)
 }
 
 /// The greatest angle that the way of `n` is off by on the span that `t` starts or is in, where it runs

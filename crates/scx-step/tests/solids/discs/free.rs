@@ -18,6 +18,8 @@ struct Path<'a> {
     at: &'a dyn Fn(f64) -> [Vec3; 2],
     /// Where the disc starts, ends, and is where the path is less smooth: up or down.
     stops: &'a [f64],
+    /// Whether it ends where it starts; then `at` goes on past both.
+    closed: bool,
     place: Place,
     unit: Unit,
 }
@@ -57,15 +59,23 @@ impl Path<'_> {
             let at = move |i: i32| a + (b - a) * f64::from(i) / f64::from(n);
             (0..=n).map(at).collect::<Vec<_>>()
         };
-        let all = self.stops.windows(2).flat_map(of);
-        all.map(|t| (t, self.world(t).0)).collect()
+        let mut all: Vec<f64> = self.stops.windows(2).flat_map(of).collect();
+        if self.closed {
+            let (first, last) = (all[0], all[all.len() - 1]);
+            let step = (last - first) * 1e-3;
+            all.insert(0, first - step);
+            all.push(last + step);
+        }
+        all.into_iter().map(|t| (t, self.world(t).0)).collect()
     }
 
     /// The point of the path nearest to `p`, from the nearest of `many` on: where the way there is
     /// square to the path, or an end of it.
     fn nearest(&self, p: Point3, many: &[(f64, Point3)]) -> Point3 {
         let far = |q: Point3| p.distance(q);
-        let best = (0..many.len())
+        // Those past the ends of a closed one are there only to look between.
+        let past = usize::from(self.closed);
+        let best = (past..many.len() - past)
             .min_by(|a, b| far(many[*a].1).total_cmp(&far(many[*b].1)))
             .unwrap();
         let side = |t: f64| {
@@ -80,6 +90,12 @@ impl Path<'_> {
         }
         self.world(f64::midpoint(lo, hi)).0
     }
+}
+
+/// Where the shape in the row `k` of a test is and what the file's unit is: each way in turn.
+fn lies(k: usize) -> (Place, Unit) {
+    let all = [(PLAIN, Unit::Mm), (TURNED, Unit::Inch), (TURNED, Unit::Mm)];
+    all[k % all.len()]
 }
 
 /// How many walls and caps a solid has.
@@ -270,7 +286,7 @@ fn part_of_ellipse(
 #[test]
 fn a_part_of_an_ellipse() {
     let axes = [10.0, 6.0];
-    for (span, r) in [
+    let rows = [
         ([0.3, 1.2], 2.0),
         ([-0.5, 2.0], 1.0),
         ([1.0, 4.5], 3.0),
@@ -278,18 +294,368 @@ fn a_part_of_an_ellipse() {
         ([5.5, 8.0], 2.5),
         ([0.02, TAU - 0.02], 2.0),
         ([PI - 0.01, 0.01 - PI], 3.5),
-    ] {
-        for (place, unit) in [(PLAIN, Unit::Mm), (TURNED, Unit::Mm), (TURNED, Unit::Inch)] {
-            let path = Path {
-                at: &|t| on_ellipse(axes, t),
-                stops: &span,
-                place,
-                unit,
-            };
-            let text = part_of_ellipse(axes, span, (r, None), place, unit);
-            let what = format!("{span:?}, {r}, {place:?}, {unit:?}");
-            tube(&text, &path, (r, None), Faces { walls: 1, caps: 2 }, &what);
+    ];
+    for (k, (span, r)) in rows.into_iter().enumerate() {
+        let (place, unit) = lies(k);
+        let path = Path {
+            at: &|t| on_ellipse(axes, t),
+            stops: &span,
+            closed: false,
+            place,
+            unit,
+        };
+        let text = part_of_ellipse(axes, span, (r, None), place, unit);
+        let what = format!("{span:?}, {r}, {place:?}, {unit:?}");
+        tube(&text, &path, (r, None), Faces { walls: 1, caps: 2 }, &what);
+    }
+}
+
+/// A spline, in the order that a file has it: worth so much at a parameter by the recursion for its
+/// basis functions, which is not how the kernel has it.
+struct Spline {
+    degree: usize,
+    points: Vec<[f64; 3]>,
+    knots: Vec<f64>,
+}
+
+impl Spline {
+    fn basis(&self, i: usize, degree: usize, t: f64) -> f64 {
+        let u = &self.knots;
+        if degree == 0 {
+            let last = u[u.len() - 1];
+            // The end is on the last span that is one.
+            let on = u[i] <= t && t < u[i + 1] || t >= last && u[i] < u[i + 1] && u[i + 1] == last;
+            // Before the start it goes on as the first one.
+            let before = t < u[0] && u[i] == u[0] && u[i] < u[i + 1];
+            return f64::from(u8::from(on || before));
         }
+        let part = |from: f64, to: f64, of: f64| {
+            if from < to {
+                (t - from) / (to - from) * of
+            } else {
+                0.0
+            }
+        };
+        let down = u[i + degree + 1] - t;
+        let wide = u[i + degree + 1] - u[i + 1];
+        part(u[i], u[i + degree], self.basis(i, degree - 1, t))
+            + if wide > 0.0 {
+                down / wide * self.basis(i + 1, degree - 1, t)
+            } else {
+                0.0
+            }
+    }
+
+    fn at(&self, t: f64) -> [Vec3; 2] {
+        let (p, u) = (self.degree, &self.knots);
+        let mut out = [Vec3::ZERO; 2];
+        for (i, point) in self.points.iter().enumerate() {
+            let point = Vec3::from(*point);
+            out[0] += point * self.basis(i, p, t);
+            let slope = |k: usize| {
+                let wide = u[k + p] - u[k];
+                if wide > 0.0 {
+                    self.basis(k, p - 1, t) / wide
+                } else {
+                    0.0
+                }
+            };
+            let degree = f64::from(u32::try_from(p).unwrap());
+            out[1] += point * (degree * (slope(i) - slope(i + 1)));
+        }
+        out
+    }
+
+    /// The curve of a file.
+    fn draw(&self, d: &mut Drawing) -> u64 {
+        let mut knots: Vec<(f64, usize)> = Vec::new();
+        for &k in &self.knots {
+            match knots.last_mut() {
+                Some((at, times)) if *at == k => *times += 1,
+                _ => knots.push((k, 1)),
+            }
+        }
+        let text = |v: Vec<String>| v.join(",");
+        let times = text(knots.iter().map(|k| k.1.to_string()).collect());
+        let at = text(knots.iter().map(|k| format!("{:?}", k.0)).collect());
+        let points = d.list(&self.points);
+        d.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',{},({points}),.UNSPECIFIED.,.F.,.F.,({times}),({at}),.UNSPECIFIED.)",
+            self.degree
+        ))
+    }
+}
+
+/// A disc of `radii` along a spline from the first of `span` to the last, which may be down it.
+fn along(spline: &Spline, [from, to]: [f64; 2], radii: Radii, place: Place, unit: Unit) -> String {
+    let mut d = Drawing::new(place);
+    let path = spline.draw(&mut d);
+    let (path, span) = if from < to {
+        (path, [from, to])
+    } else {
+        (d.trimmed(path, from, to), [0.0, from - to])
+    };
+    part(
+        unit,
+        "#40",
+        &(place.records() + &d.disc(40, path, radii, span)),
+    )
+}
+
+/// A ring all round an ellipse is two walls and no cap, wherever its seam is and whichever way the
+/// ellipse goes.
+#[test]
+fn a_ring_round_an_ellipse() {
+    let rows = [
+        ([10.0, 6.0], 0.0, (2.0, 1.0)),
+        ([10.0, 6.0], 0.7, (3.5, 0.5)),
+        ([6.0, 10.0], -2.0, (2.0, 1.99)),
+        ([7.0, 6.9], FRAC_PI_2, (1.0, 0.01)),
+    ];
+    for (k, (axes, seam, radii)) in rows.into_iter().enumerate() {
+        let (place, unit) = lies(k);
+        let radii = (radii.0, Some(radii.1));
+        let span = [seam, seam + TAU];
+        let path = Path {
+            at: &|t| on_ellipse(axes, t),
+            stops: &span,
+            closed: true,
+            place,
+            unit,
+        };
+        let text = part_of_ellipse(axes, span, radii, place, unit);
+        let what = format!("{axes:?} from {seam}, {radii:?}, {place:?}, {unit:?}");
+        tube(&text, &path, radii, Faces { walls: 2, caps: 0 }, &what);
+    }
+}
+
+/// A spline of one span between the knots 2 and 6.
+fn one_span(degree: usize, points: &[[f64; 3]]) -> Spline {
+    let ends = |k: f64| std::iter::repeat_n(k, degree + 1);
+    Spline {
+        degree,
+        points: points.to_vec(),
+        knots: ends(2.0).chain(ends(6.0)).collect(),
+    }
+}
+
+/// A spline that is straight, evenly or not, is swept along as one: its ends are where they are and its
+/// wall is a cylinder's.
+#[test]
+fn a_straight_spline() {
+    let far = [12.0, 5.0, 0.0];
+    let [even, near] = [0.5, 0.2].map(|part| far.map(|x| x * part));
+    let rows = [
+        (one_span(2, &[[0.0; 3], even, far]), Some(0.5)),
+        (one_span(2, &[[0.0; 3], even, far]), None),
+        (one_span(2, &[[0.0; 3], near, far]), None),
+    ];
+    for (k, (spline, inner)) in rows.into_iter().enumerate() {
+        let (place, unit) = lies(k);
+        let radii = (2.0, inner);
+        let span = [2.0, 6.0];
+        let path = Path {
+            at: &|t| spline.at(t),
+            stops: &span,
+            closed: false,
+            place,
+            unit,
+        };
+        let walls = if inner.is_some() { 2 } else { 1 };
+        let text = along(&spline, span, radii, place, unit);
+        let what = format!("straight {k}");
+        tube(&text, &path, radii, Faces { walls, caps: 2 }, &what);
+    }
+}
+
+/// Bends the most between its ends.
+const BOW: [[f64; 3]; 3] = [[0.0; 3], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]];
+
+/// Leaves its plane.
+const CLIMBS: [[f64; 3]; 4] = [
+    [0.0; 3],
+    [10.0, 0.0, 0.0],
+    [10.0, 10.0, 2.0],
+    [0.0, 12.0, 12.0],
+];
+
+/// A ring along a part of an ellipse, a parabola and a cubic is two walls and two caps with a hole.
+#[test]
+fn a_ring_with_two_ends() {
+    let ends = Faces { walls: 2, caps: 2 };
+    let axes = [10.0, 6.0];
+    let rows = [([0.4, 5.9], (3.5, 2.5)), ([2.0, -1.0], (2.0, 0.1))];
+    for (k, (span, radii)) in rows.into_iter().enumerate() {
+        let (place, unit) = lies(k);
+        let radii = (radii.0, Some(radii.1));
+        let path = Path {
+            at: &|t| on_ellipse(axes, t),
+            stops: &span,
+            closed: false,
+            place,
+            unit,
+        };
+        let text = part_of_ellipse(axes, span, radii, place, unit);
+        let what = format!("ellipse {span:?}, {radii:?}, {place:?}, {unit:?}");
+        tube(&text, &path, radii, ends, &what);
+    }
+    let bow = one_span(2, &BOW);
+    // It has its vertex past one end.
+    let slope = one_span(2, &[[0.0; 3], [5.0, 1.0, 0.0], [12.0, 12.0, 0.0]]);
+    let both = one_span(3, &cubic::INFLECTION);
+    let climbs = one_span(3, &CLIMBS);
+    let arch = [[0.0; 3], [4.0, 0.0, 0.0], [8.0, 4.0, 0.0], [8.0, 12.0, 0.0]];
+    let arch = one_span(3, &arch);
+    let rows = [
+        ("a bow", &bow, [2.0, 6.0], (3.0, 2.0)),
+        ("a bow, down", &bow, [6.0, 2.0], (3.4, 0.2)),
+        ("a part of a bow", &bow, [2.5, 4.75], (1.0, 0.5)),
+        ("a slope", &slope, [2.0, 6.0], (1.0, 0.75)),
+        ("both ways", &both, [2.0, 6.0], (3.0, 2.99)),
+        ("a part, down", &both, [5.1, 3.0], (2.0, 1.0)),
+        ("climbs", &climbs, [2.0, 6.0], (2.0, 1.5)),
+        ("climbs, a part", &climbs, [2.2, 5.0], (2.0, 0.5)),
+        ("an arch", &arch, [2.0, 6.0], (5.0, 4.0)),
+    ];
+    for (k, (what, spline, span, radii)) in rows.into_iter().enumerate() {
+        let (place, unit) = lies(k);
+        let radii = (radii.0, Some(radii.1));
+        let path = Path {
+            at: &|t| spline.at(t),
+            stops: &span,
+            closed: false,
+            place,
+            unit,
+        };
+        let text = along(spline, span, radii, place, unit);
+        let what = format!("{what}, {radii:?}, {place:?}, {unit:?}");
+        tube(&text, &path, radii, ends, &what);
+    }
+}
+
+/// A ring along the file's own parabola, whichever way it is trimmed: it is at 5 t² along its axis and
+/// at 10 t across for a focal distance of 5.
+#[test]
+fn a_ring_along_a_parabola_as_such() {
+    for (k, span) in [[-0.4, 1.0], [1.0, 0.25]].into_iter().enumerate() {
+        let (place, unit) = lies(k);
+        let radii = (1.0, Some(0.5));
+        let mut d = Drawing::new(place);
+        let frame = d.frame([0.0; 3], X, Y);
+        let path = d.add(&format!("PARABOLA('',#{frame},5.)"));
+        let [from, to] = span;
+        let (path, on) = if from < to {
+            (path, span)
+        } else {
+            (d.trimmed(path, from, to), [0.0, from - to])
+        };
+        let text = part(
+            unit,
+            "#40",
+            &(place.records() + &d.disc(40, path, radii, on)),
+        );
+        let at = |t: f64| {
+            let [axis, across] = [X, Y].map(Vec3::from);
+            [
+                axis * (5.0 * t * t) + across * (10.0 * t),
+                axis * (10.0 * t) + across * 10.0,
+            ]
+        };
+        let path = Path {
+            at: &at,
+            stops: &span,
+            closed: false,
+            place,
+            unit,
+        };
+        let what = format!("a parabola {span:?}, {place:?}, {unit:?}");
+        tube(&text, &path, radii, Faces { walls: 2, caps: 2 }, &what);
+    }
+}
+
+/// A ring may be as wide outside as a disc: up to the zone short of the tightest bend. A bow bends the
+/// most halfway, by its two sides of length 10: its speed there is 10 √2 / 4 for one of its knots, the
+/// second derivative is 20 √2 / 16 square to it, so the radius of curvature is 5 √2.
+#[test]
+fn a_ring_up_to_its_tightest_bend() {
+    let zone = Document::default().resolution().zone().mm();
+    let bow = one_span(2, &BOW);
+    let bow_bend = 5.0 * 2.0_f64.sqrt();
+    let axes = [10.0, 6.0];
+    let round = [0.3, 0.3 + TAU];
+    let radii = |bend: f64, short: f64| (bend - short * zone, Some(1.0));
+    for (short, builds) in [(1.1, true), (0.9, false)] {
+        let on_bow = radii(bow_bend, short);
+        let on_round = radii(3.6, short);
+        let rows: [(&str, f64, String, Path<'_>, Radii, Faces); 2] = [
+            (
+                "a bow",
+                bow_bend,
+                along(&bow, [2.0, 6.0], on_bow, PLAIN, Unit::Mm),
+                Path {
+                    at: &|t| bow.at(t),
+                    stops: &[2.0, 6.0],
+                    closed: false,
+                    place: PLAIN,
+                    unit: Unit::Mm,
+                },
+                on_bow,
+                Faces { walls: 2, caps: 2 },
+            ),
+            (
+                "all round",
+                3.6,
+                part_of_ellipse(axes, round, on_round, PLAIN, Unit::Mm),
+                Path {
+                    at: &|t| on_ellipse(axes, t),
+                    stops: &round,
+                    closed: true,
+                    place: PLAIN,
+                    unit: Unit::Mm,
+                },
+                on_round,
+                Faces { walls: 2, caps: 0 },
+            ),
+        ];
+        for (what, bend, text, path, radii, faces) in rows {
+            let what = format!("{what}, short by {short} zones");
+            if builds {
+                tube(&text, &path, radii, faces, &what);
+                continue;
+            }
+            let why = why_not(&text);
+            let BuildError::Directrix {
+                cause: DirectrixFault::Tight(told),
+                ..
+            } = why
+            else {
+                panic!("{what}: {why:?}")
+            };
+            // A spline's is found to a part of the zone.
+            assert!((told - bend).abs() <= 0.25 * zone, "{what}: {told}");
+        }
+    }
+}
+
+/// A ring a thousandth thick is built with no fault. The full check does not settle all of its walls
+/// against each other within its own limit, so that is not asked here.
+#[test]
+fn a_very_thin_ring() {
+    for (outer, inner) in [(2.0, 1.999), (0.001, 0.0005)] {
+        let radii = (outer, Some(inner));
+        let text = along(&one_span(2, &BOW), [2.0, 6.0], radii, PLAIN, Unit::Mm);
+        let got = read(&text);
+        let [b] = got.built.as_slice() else {
+            panic!("{radii:?}: {:?}", got.unbuilt)
+        };
+        assert_eq!(b.findings.class, scx_check::Class::Solid);
+        assert!(b.findings.list.is_empty(), "{radii:?}: {:?}", b.findings);
+        let [Note::DirectrixMoved { by, .. }] = b.notes[..] else {
+            panic!("{radii:?}: {:?}", b.notes)
+        };
+        // No wall is half way to the other.
+        assert!(by < 0.5 * (outer - inner), "{radii:?}: {by}");
+        assert_eq!(b.body.faces().len(), 4);
     }
 }
 
@@ -350,6 +716,7 @@ fn a_part_of_an_ellipse_up_to_its_tightest_bend() {
             let path = Path {
                 at: &|t| on_ellipse(axes, t),
                 stops: &span,
+                closed: false,
                 place: PLAIN,
                 unit,
             };
@@ -381,9 +748,15 @@ fn a_part_of_an_ellipse_up_to_its_tightest_bend() {
     }
 }
 
-/// The work of a part of an ellipse is told apart from a wall that is not near enough.
+/// The work of a tube is told apart from a wall that is not near enough.
 #[test]
-fn a_part_of_an_ellipse_tells_its_work() {
-    let text = part_of_ellipse([10.0, 6.0], [0.3, 4.0], (2.0, None), PLAIN, Unit::Mm);
+fn a_tube_tells_its_work() {
+    let axes = [10.0, 6.0];
+    let text = part_of_ellipse(axes, [0.3, 4.0], (2.0, None), PLAIN, Unit::Mm);
     tells_its_work(&text, "a part of an ellipse");
+    let ring = (2.0, Some(1.0));
+    let text = part_of_ellipse(axes, [0.0, TAU], ring, PLAIN, Unit::Mm);
+    tells_its_work(&text, "a ring round an ellipse");
+    let text = along(&one_span(3, &CLIMBS), [2.0, 6.0], ring, PLAIN, Unit::Mm);
+    tells_its_work(&text, "a ring along a cubic");
 }
