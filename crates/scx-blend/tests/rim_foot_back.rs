@@ -93,14 +93,14 @@ fn a_rims_foot_is_back_on_the_top_before_the_side() {
     }
 }
 
-/// The round's edge comes near a large hole or boss far from the side, and the foot is back on the top
-/// after a short way over the round. The ball run on over the round's surface from there would leave the
-/// wall over the rim itself, or have no section at all.
+/// The round's edge comes near a large hole or boss far from the side: the foot is over the round for a
+/// short way there, or, at the largest size, for most of the rim up to the side. The ball run on over
+/// the round's surface past the edge would leave the wall over the rim itself, or have no section.
 #[test]
 fn a_large_rims_foot_is_back_far_from_the_side() {
     type Case = ((f64, f64), f64, [f64; 4]);
     // by the corner, and size: the hole's chamfer and round, the boss's chamfer and round
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         (
             (10.3, 9.0),
             0.31,
@@ -125,6 +125,11 @@ fn a_large_rims_foot_is_back_far_from_the_side() {
             (10.3, 9.0),
             1.3,
             [46.160_912, 19.970_137, 45.986_823, 19.476_742],
+        ),
+        (
+            (10.3, 9.0),
+            3.5,
+            [346.918_152, 166.532_838, 339.670_011, 137.795_974],
         ),
         (
             (10.2, 7.0),
@@ -167,7 +172,7 @@ fn a_rims_foot_just_over_the_rounds_edge_is_seen() {
 }
 
 /// Up to the size at which the foot crosses the round's edge on the side, on it and past it. A
-/// hundred thousandth short of it the sheet's edge from there to the side is no longer than a
+/// hundred thousandth short of it the blend's edge from there to the side is no longer than a
 /// vertex: right, or refused by name.
 #[test]
 fn a_rims_foot_comes_back_up_to_the_side() {
