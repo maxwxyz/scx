@@ -95,6 +95,7 @@ pub fn loft_end_frames(
         corners: &[],
         rails: &[],
         way: Way::Step,
+        rule: how.section_rule,
         within: 0.0,
         piecewise: false,
         uncapped: false,

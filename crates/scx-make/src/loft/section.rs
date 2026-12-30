@@ -81,6 +81,7 @@ use super::free::Free;
 use super::grid::one_point;
 use super::nurbs;
 use super::pair::{Event, Mark, Marked, about_start, align_marked};
+use super::parts::{Drawn, Whole, drawn};
 use super::rails::{Crossing, crossings};
 use super::runs::runs_on;
 use super::warp::points_of;
@@ -88,6 +89,9 @@ use crate::sweep::rail::Rail;
 
 /// The smallest arc a circle is split into (radians), and the least step between breaks.
 pub(super) const MIN_SWEEP: f64 = 1e-9;
+/// A piece no longer (mm) than this on a given segment does not lie on it: twice what a whole arc's
+/// length can be off that of the arcs it was drawn in, each within the resolution of it.
+pub(super) const END_SLACK: f64 = 2.0 * TAU * MIN_EDGE;
 /// Two lone vertices whose shares of the gap between two pairs are closer than this pair.
 const SAME_SHARE: f64 = 1e-9;
 /// Two points of a loop whose distances to another are this close, as a share of its length, are
@@ -97,6 +101,20 @@ const SAME_NEAREST: f64 = 1e-9;
 pub(super) const MIN_EDGE: f64 = 1e-5;
 /// A cut this close to a segment's end (as a share of its length) is a defect of the match.
 const END_SHARE: f64 = 1e-12;
+
+/// What a loft reads of its sections ([`Loft::with_section_rule`](super::Loft::with_section_rule)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SectionRule {
+    /// The curves they are, however they are drawn: neither where a circle starts counts, nor a
+    /// vertex between two parts of one line, one circle or one ellipse. Such a vertex still ends a
+    /// face. What should run to a point inside a side is held there by a connector
+    /// ([`loft_connectors`](super::loft_connectors)).
+    #[default]
+    Curves,
+    /// How they are drawn too: this kernel's lofts before 2026-12-30, and the pin's, kept so that a
+    /// loft saved from then is made again as it was.
+    Drawn,
+}
 
 /// One section of a loft: a closed loop of segments in the `x, y` plane of `frame`.
 ///
@@ -194,7 +212,7 @@ impl Section {
 /// A section as a loft reads it, without its points ([`Section::without_points`]).
 pub(super) struct Kept<'a> {
     pub(super) section: Cow<'a, Section>,
-    /// The segment as given that each of its segments is.
+    /// The segment as given that each of its segments is, or starts on.
     from: Vec<usize>,
     /// Every segment of it is a point.
     points: bool,
@@ -896,6 +914,8 @@ pub(super) struct Holds<'a> {
     pub(super) within: f64,
     /// Which way the first normal points.
     pub(super) way: Way,
+    /// What is read of the sections.
+    pub(super) rule: SectionRule,
     /// Every piece its own wall, the sections' runs not joined
     /// ([`loft_piecewise`](super::loft_piecewise)'s correspondence).
     pub(super) piecewise: bool,
@@ -922,6 +942,9 @@ pub(super) struct Matched {
     /// The sections two of whose segments may cross ([`WarningKind::SectionMayCross`]) or were not
     /// told apart ([`WarningKind::SectionNotChecked`]).
     pub(super) warnings: Vec<Warning>,
+    /// The sections on the whole curves they run along, where one was drawn in parts
+    /// ([`SectionRule::Curves`]).
+    pub(super) drawn: Option<Vec<Drawn>>,
 }
 
 impl Matched {
@@ -979,11 +1002,17 @@ pub(super) fn matched(
         }
         kept.push(one);
     }
-    let connectors = connectors_on(to.connectors, sections, &kept, true);
-    let read: Vec<&Section> = kept.iter().map(|k| k.section.as_ref()).collect();
+    let mut connectors = connectors_on(to.connectors, sections, &kept, true);
+    let whole: Vec<Whole<'_>> = kept.iter().map(|k| k.read_by(to.rule, res)).collect();
+    for c in &mut connectors {
+        for (p, whole) in c.iter_mut().zip(&whole) {
+            *p = whole.place(*p);
+        }
+    }
+    let read: Vec<&Section> = whole.iter().map(|w| w.section.as_ref()).collect();
     let sections = read.as_slice();
     let (mut loops, turned) =
-        Loops::new(sections, to.apex, to.way, res).map_err(|e| named_as_given(&kept, e))?;
+        Loops::new(sections, to.apex, to.way, res).map_err(|e| named_as_given(&kept, &whole, e))?;
     let warnings = not_crossed(&kept, res, budget, stop)?;
     loops.piecewise = to.piecewise;
     let crossings = crossings(&loops.placed, to.rails, res, res.max(to.within), to.apex)?;
@@ -1056,22 +1085,34 @@ pub(super) fn matched(
         crossings,
         owed,
         warnings,
+        drawn: drawn(whole),
     })
 }
 
 /// `e` of the sections `kept`, its segment the one as given.
-fn named_as_given(kept: &[Kept<'_>], e: LoftError) -> LoftError {
-    let (LoftError::Segment { section, .. }
+fn named_as_given(kept: &[Kept<'_>], whole: &[Whole<'_>], mut e: LoftError) -> LoftError {
+    let (LoftError::Segment {
+        section, segment, ..
+    }
     | LoftError::Refused(
-        LoftRefusal::Open { section, .. } | LoftRefusal::Degenerate { section, .. },
-    )) = e
+        LoftRefusal::Open { section, segment } | LoftRefusal::Degenerate { section, segment },
+    )) = &mut e
     else {
         return e;
     };
-    match kept.get(section) {
-        Some(k) => k.named(e),
-        None => e,
+    let (Some(k), Some(w)) = (kept.get(*section), whole.get(*section)) else {
+        return e;
+    };
+    let (first, last) = (w.kept(*segment), w.last_kept(*segment));
+    if let LoftError::Refused(LoftRefusal::Open { segment, .. }) = &mut e {
+        // open past its end
+        *segment = last;
+    } else if let LoftError::Segment { segment, .. }
+    | LoftError::Refused(LoftRefusal::Degenerate { segment, .. }) = &mut e
+    {
+        *segment = first;
     }
+    k.named(e)
 }
 
 /// Refuses a section with two segments proved to cross, as drawn and as the skin closes it
@@ -1388,6 +1429,7 @@ impl Loops {
                 crossings: Vec::new(),
                 owed,
                 warnings: Vec::new(),
+                drawn: None,
             });
         }
         let kept = |j: usize| marks.iter().any(|m| m.get(j).is_some_and(|m| m.kept()));
@@ -1411,6 +1453,7 @@ impl Loops {
             crossings: Vec::new(),
             owed,
             warnings: Vec::new(),
+            drawn: None,
         })
     }
 
@@ -1794,7 +1837,8 @@ pub(super) fn stations(pieces: &[Piece]) -> (Vec<f64>, f64) {
 /// over, `[section][piece]`, increasing: the pin's `MatchedSection::from`
 /// (`ops::sweep::match_loft_section_runs`). Matching only cuts, turns and restarts a section's
 /// pieces, so each matched piece lies on one given segment: the one whose stretch of the loop,
-/// as given and placed alike ([`pieces_in`]), holds the piece's middle. A given segment no piece
+/// as given and placed alike ([`pieces_in`]), holds the piece's middle. A piece along a curve drawn
+/// in parts ([`super::parts`]) lies on each it has a length of. A given segment no piece
 /// lies on has no length (a corner drawn twice): as in the pin, the piece before it runs over it,
 /// the one whose middle comes last before it.
 ///
@@ -1817,7 +1861,23 @@ pub(super) fn piece_sources(
         // answer would be linear. Measured in the slice report.
         for piece in &p.pieces {
             let at = nearest(&given, &before, piece.point(0.5), 0.0);
-            from.push(vec![before.partition_point(|&b| b <= at).saturating_sub(1)]);
+            let holds = before.partition_point(|&b| b <= at).saturating_sub(1);
+            let half = 0.5 * piece.length();
+            // Whether it has a length of the segment, once round the loop either way.
+            let runs_over = |i: usize| {
+                let (lo, hi) = (
+                    before.get(i).copied().unwrap_or(total),
+                    before.get(i + 1).copied().unwrap_or(total),
+                );
+                [-total, 0.0, total].iter().any(|round| {
+                    (hi + round).min(at + half) - (lo + round).max(at - half) > END_SLACK
+                })
+            };
+            from.push(
+                (0..given.len())
+                    .filter(|&i| i == holds || runs_over(i))
+                    .collect(),
+            );
             middles.push(at);
         }
         let named: Vec<bool> = (0..given.len())

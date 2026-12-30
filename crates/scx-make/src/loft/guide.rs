@@ -214,7 +214,7 @@ struct Held {
 
 /// The angle (radians) a rail's tangent turns by at a corner, at least: the pin's
 /// `EFF_ZERO_DEG`, `1e-4` degrees, as [`slab`](super::slab)'s planes.
-const CORNER: f64 = 1e-4 * core::f64::consts::PI / 180.0;
+pub(super) const CORNER: f64 = 1e-4 * core::f64::consts::PI / 180.0;
 
 /// Adds to `failing`, spans by their first wire, those across a wire a rail turns a corner at
 /// from one of them (the [module](self), "Beside a rail's corner").

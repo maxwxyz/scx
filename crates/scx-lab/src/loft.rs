@@ -13,7 +13,8 @@
 //! [`scx_make::loft::Swell::Limited`], for a section with a very narrow corner) or swell as far
 //! as those angles carry them (`false`, the default); `hold` where the angles are held, all along
 //! each end (`"all"`, the default) or at the control points only, as before PF8131 (`"points"`,
-//! [`scx_make::loft::LeaveRule::ControlPoints`]). The pin has neither option: it holds the angles at the
+//! [`scx_make::loft::LeaveRule::ControlPoints`], and with it the sections as they are drawn, as before
+//! issue 1497: [`scx_make::loft::SectionRule::Drawn`]). The pin has neither option: it holds the angles at the
 //! control points and swells as far as they carry it. Each kernel refuses an angle past 85 degrees or a strength not above 0
 //! and below 3. The profiles are the tapered extrusion's ([`crate::taper::Profile`]: `disc`, `polygon`, `arcs`,
 //! ...), the same pieces on both kernels.
@@ -34,7 +35,7 @@
 
 use scx_brep::Brep;
 use scx_brep::op::Cx;
-use scx_make::loft::{Leave, LeaveRule, Loft as How, LoftEnd, Section};
+use scx_make::loft::{Leave, LeaveRule, Loft as How, LoftEnd, Section, SectionRule};
 use scx_num::vector3d::Point3;
 
 use crate::case::Place;
@@ -167,7 +168,9 @@ pub fn build(l: &Loft, node: usize, cx: &mut Cx<'_>) -> Result<Brep, NotMade> {
         how = how.with_limited_swell();
     }
     if l.at_points {
-        how = how.with_leave_rule(LeaveRule::ControlPoints);
+        how = how
+            .with_leave_rule(LeaveRule::ControlPoints)
+            .with_section_rule(SectionRule::Drawn);
     }
     scx_make::loft::loft(&sections, &how, cx)
         .map(|m| m.body)
