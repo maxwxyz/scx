@@ -23515,7 +23515,7 @@ struct Insert<'a> {
     crossed: Vec<(seam_exit::SeamExit, VertexId)>,
     /// Of the same round, and of one that rolls over an edge and back mid-link ([`Insert::back_on`]):
     /// its rails' edges, and whether their face's loop runs along each against its parameter
-    /// ([`Insert::loop_runs_back`], [`Insert::edge_runs_back`]).
+    /// ([`Insert::loop_runs_back`]).
     ways: BTreeMap<EdgeId, bool>,
     /// What rails owe for being read at samples only (row `PF853`).
     open: Vec<OpenRail>,
@@ -25138,6 +25138,7 @@ impl Insert<'_> {
                     continue;
                 }
                 if self.rolls.removes(x)
+                    || self.exits.goes_whole(x)
                     || spokes.iter().any(|s| s.2.0.edge == x)
                     // a met crest end's support edge goes whole ([`Insert::meet_crests`])
                     || crests
@@ -27104,10 +27105,7 @@ impl Insert<'_> {
                         });
                     // a piece of a roll-on off its face and back onto it mid-link (row
                     // PF4306): written together ([`Self::back_on`])
-                    let back = self
-                        .backs()
-                        .iter()
-                        .any(|b| f.covers(b.edge) && (b.off == r.face() || b.onto == r.face()));
+                    let back = self.back_of(f, r.face()).is_some();
                     if f.ends().iter().any(free)
                         || back
                         || self.rolls.sliver_onto(r.face())
@@ -27116,14 +27114,9 @@ impl Insert<'_> {
                         || creased
                         || self.meets_piece(f)
                     {
-                        let runs_back = if creased {
-                            self.loop_runs_back(f, r.face())
-                        } else if back {
-                            self.edge_runs_back(f, r.face())
-                        } else {
-                            None
-                        };
-                        if let Some(runs_back) = runs_back {
+                        if (creased || back)
+                            && let Some(runs_back) = self.loop_runs_back(f, r.face())
+                        {
                             self.ways.extend(news.iter().map(|u| (u.edge, runs_back)));
                         }
                         self.free_pieces
@@ -29375,7 +29368,7 @@ impl Insert<'_> {
         self.plan
             .chains()
             .iter()
-            .flat_map(crate::plan::Planned::backs)
+            .flat_map(|c| c.backs(self.body))
             .collect()
     }
 
@@ -29419,12 +29412,34 @@ impl Insert<'_> {
                 .find(|p| p.0 == b.onto)
                 .map(|p| p.3)
                 .ok_or(InsertError::Loop { face: b.onto })?;
-            self.notch_at(b.boundary, &ends, v, budget)?;
+            match self.taken_vertex(b.boundary, &free, &ends, v, budget)? {
+                None => self.notch_at(b.boundary, &ends, v, budget)?,
+                Some(foot) => {
+                    self.drop_whole(foot, budget)?;
+                    self.notch_round(b.boundary, foot, &ends, v, budget)?;
+                }
+            }
             match off.iter_mut().find(|f| f.0 == b.off) {
-                Some((_, edges)) => edges.push(b.edge),
-                None => off.push((b.off, vec![b.edge])),
+                Some((_, edges)) => edges.extend(b.edges),
+                None => off.push((b.off, b.edges.to_vec())),
             }
         }
+        // a seam of the face rolled onto, cut where it leaves the round there, parts the piece
+        if off.is_empty() {
+            return Ok(free);
+        }
+        let mut crossed: Vec<VertexId> = Vec::with_capacity(self.crossed.len());
+        for (_, w) in &self.crossed {
+            spend(budget, self.stop)?;
+            crossed.push(*w);
+        }
+        crossed.sort_unstable();
+        crossed.dedup();
+        let mut parts: Vec<FreePiece> = Vec::with_capacity(free.len());
+        for piece in free {
+            parts.extend(self.parted_at(piece, &crossed, budget)?);
+        }
+        let mut free = parts;
         for (face, edges) in off {
             let (mine, others): (Vec<_>, Vec<_>) = free.into_iter().partition(|p| p.0 == face);
             free = others;
@@ -29450,6 +29465,22 @@ impl Insert<'_> {
             self.reloop(face, &edges, chained::Rails::Told(pieces), &carried, budget)?;
         }
         Ok(free)
+    }
+
+    /// Drops the pieces of each seam that is in the round whole ([`seam_exit::SeamExits::whole`]) and
+    /// ends at `foot`, the vertex of an edge the round rolls over.
+    fn drop_whole(&mut self, foot: VertexId, budget: &mut Budget) -> Result<(), InsertError> {
+        let ends_at = |p: &&Vec<(EdgeId, VertexId)>| p.last().is_some_and(|l| l.1 == foot);
+        for run in (self.exits.whole().iter().filter(ends_at).cloned()).collect::<Vec<_>>() {
+            for (x, far) in run {
+                spend(budget, self.stop)?;
+                self.drop_edge(x)?;
+                if far != foot {
+                    self.draft.remove_vertex(far);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The closed edge of a one-link chain whose run rolls on round it over slight creases

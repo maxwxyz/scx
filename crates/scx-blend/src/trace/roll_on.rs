@@ -1728,7 +1728,7 @@ fn join_link_section(
 /// per smooth edge sequence and splits its faces only where a rail crosses an edge of its
 /// support (`create_smooth_edge_sequence`, `split_fillet_geom`), so the two pieces are one
 /// face of the round there (715ef369 at 0.3: solidcore-blend `fillet_executive/p1.rs`).
-fn meets_at(
+pub(crate) fn meets_at(
     body: &Brep,
     runs: &[Run],
     k: usize,

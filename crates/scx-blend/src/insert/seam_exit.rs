@@ -106,12 +106,34 @@ pub(super) struct SeamExits {
     /// Those of the seams that end on an edge the strip crosses, at a vertex it takes
     /// ([`Insert::crossed_exits`]): written with that edge.
     crossed: Vec<SeamExit>,
+    /// Those that lie in the strip whole, up to the vertex of a closed edge the round rolls over and
+    /// back ([`Insert::back_on`]): each one's pieces, from the chain's vertex on, with their far
+    /// vertices.
+    whole: Vec<Vec<(EdgeId, VertexId)>>,
+}
+
+/// What the strip's border does with a seam that ends on the chain.
+enum Leaves {
+    /// It crosses it once, on its way out.
+    Across(SeamExit),
+    /// Nothing: the seam is in the strip up to its far end, on an edge the round rolls over.
+    Nowhere,
 }
 
 impl SeamExits {
     /// Whether the seam `x` ending at `v` was read here.
     pub(super) fn holds(&self, x: EdgeId, v: VertexId) -> bool {
         self.read.contains(&(x, v))
+    }
+
+    /// The seams that are in the strip whole.
+    pub(super) fn whole(&self) -> &[Vec<(EdgeId, VertexId)>] {
+        &self.whole
+    }
+
+    /// Whether the seam `x` is in the strip whole.
+    pub(super) fn goes_whole(&self, x: EdgeId) -> bool {
+        self.whole.iter().flatten().any(|p| p.0 == x)
     }
 
     /// The exits across one rail.
@@ -341,6 +363,17 @@ impl Run<'_> {
     }
 }
 
+/// The pieces of the seam `run` from its foot `v` on, each with its far vertex.
+fn run_on(run: &[SeamEdge], v: VertexId) -> Vec<(EdgeId, VertexId)> {
+    let mut at = v;
+    let mut out = Vec::with_capacity(run.len());
+    for s in run {
+        at = if s.ends[0] == at { s.ends[1] } else { s.ends[0] };
+        out.push((s.edge, at));
+    }
+    out
+}
+
 impl Insert<'_> {
     /// Each seam's exit from its chain's strip, over every chain of `all`.
     ///
@@ -396,9 +429,16 @@ impl Insert<'_> {
                     let strip = strip.get_or_init(|| {
                         self.strip(all, chain, turns.get_or_init(|| self.turns(all)))
                     });
-                    if let Some(exit) = self.seam_exit(strip, (x, v), face, &run, budget)? {
-                        out.read.push((x, v));
-                        out.exits.push(exit);
+                    match self.seam_exit(strip, (x, v), face, &run, budget)? {
+                        Some(Leaves::Across(exit)) => {
+                            out.read.push((x, v));
+                            out.exits.push(exit);
+                        }
+                        Some(Leaves::Nowhere) => {
+                            out.read.push((x, v));
+                            out.whole.push(run_on(&run, v));
+                        }
+                        None => {}
                     }
                 }
             }
@@ -408,8 +448,8 @@ impl Insert<'_> {
     }
 
     /// The exits of the seams that end at a vertex of an edge the closed round `got` rolls over
-    /// and back ([`Insert::creased_closed`]), where the strip takes that vertex: a circle has one,
-    /// and it may lie anywhere on it, so on the arc the round covers too.
+    /// and back ([`Insert::creased_closed`], [`Insert::backs`]), where the strip takes that vertex: a
+    /// circle has one, and it may lie anywhere on it, so on the arc the round covers too.
     ///
     /// # Errors
     ///
@@ -421,11 +461,20 @@ impl Insert<'_> {
         seams: &mut SeamsOf,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        let Some((edge, creases)) = self.creased_closed() else {
-            return Ok(());
-        };
-        if !got.iter().any(|f| f.covers(edge)) {
-            return Ok(());
+        let mut creases: Vec<EdgeId> = Vec::new();
+        if let Some((edge, over)) = self.creased_closed()
+            && got.iter().any(|f| f.covers(edge))
+        {
+            creases = over;
+        }
+        for b in self.backs() {
+            spend(budget, self.stop)?;
+            if self.closes(b.boundary)
+                && !creases.contains(&b.boundary)
+                && got.iter().any(|f| b.edges.iter().any(|&e| f.covers(e)))
+            {
+                creases.push(b.boundary);
+            }
         }
         for crease in creases {
             let Some(mut ends) = self.draft.edge(crease).map(|e| e.ends().to_vec()) else {
@@ -444,13 +493,16 @@ impl Insert<'_> {
                     let Some((face, run)) = self.seam_run(x, v, seams, budget)? else {
                         continue;
                     };
-                    out.crossed.extend(self.seam_exit_of(
+                    let exit = self.seam_exit_of(
                         &[(chain, got)],
                         (x, v),
                         face,
                         (&run, Foot::Either),
                         budget,
-                    )?);
+                    )?;
+                    if let Some(Leaves::Across(exit)) = exit {
+                        out.crossed.push(exit);
+                    }
                 }
             }
         }
@@ -641,7 +693,7 @@ impl Insert<'_> {
     /// # Errors
     ///
     /// [`InsertError::SeamUndecided`] where it has none or several: a seam that starts inside the
-    /// strip and is found to cross nothing has no place to end.
+    /// strip and is found to cross nothing has no place to end, but on an edge the round rolls over.
     fn seam_exit(
         &self,
         strip: &[(usize, &[BlendFace])],
@@ -649,7 +701,7 @@ impl Insert<'_> {
         face: FaceId,
         run: &[SeamEdge],
         budget: &mut Budget,
-    ) -> Result<Option<SeamExit>, InsertError> {
+    ) -> Result<Option<Leaves>, InsertError> {
         self.seam_exit_of(strip, at, face, (run, Foot::Taken), budget)
     }
 
@@ -662,7 +714,7 @@ impl Insert<'_> {
         face: FaceId,
         (run, foot): (&[SeamEdge], Foot),
         budget: &mut Budget,
-    ) -> Result<Option<SeamExit>, InsertError> {
+    ) -> Result<Option<Leaves>, InsertError> {
         let undecided = |edge: EdgeId| InsertError::SeamUndecided {
             face,
             seam: x,
@@ -707,6 +759,11 @@ impl Insert<'_> {
             if border.starts_outside().ok_or_else(|| undecided(x))? {
                 return Ok(None);
             }
+        } else if self.rolled_over_at(face, at) {
+            border.at_ends(self.reach).ok_or_else(|| undecided(x))?;
+            if border.passed.is_empty() && border.touched.is_empty() {
+                return Ok(Some(Leaves::Nowhere));
+            }
         }
         let p = border.one_exit(self.reach).ok_or_else(|| undecided(x))?;
         let piece = p.place.along.0;
@@ -720,14 +777,28 @@ impl Insert<'_> {
             .take(piece)
             .map(|(s, &far)| (s.edge, far))
             .collect();
-        Ok(Some(SeamExit {
+        Ok(Some(Leaves::Across(SeamExit {
             foot: (x, v),
             rail: p.rail,
             at: p.at,
             leaves: (last.edge, start),
             gone,
             owed,
-        }))
+        })))
+    }
+
+    /// Whether `v` is the one vertex of a closed edge the round rolls over, off `face` and back.
+    fn rolled_over_at(&self, face: FaceId, v: VertexId) -> bool {
+        self.backs().iter().any(|b| {
+            b.off == face
+                && self.closes(b.boundary)
+                && (self.draft.edge(b.boundary)).is_some_and(|e| e.ends().contains(&v))
+        })
+    }
+
+    /// Whether edge `e` is closed: it has one vertex.
+    fn closes(&self, e: EdgeId) -> bool {
+        self.draft.edge(e).is_some_and(|x| x.ends()[0] == x.ends()[1])
     }
 
     /// Whether rail `r` between its parameters `a` and `b` stays within the zone of the piece `s`
