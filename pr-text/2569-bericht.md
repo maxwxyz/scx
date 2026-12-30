@@ -8,7 +8,7 @@
 
 - Beide Felder kommen aus meinem Zweig, `net_goal` und `pinched`, also brauchen beide eine Zeile in `ADDED_SINCE_CAPTURE`. Sie stehen hinter der letzten Blend-Zeile, so geht der Merge mit main `54e2907924` ohne Konflikt.
 - Auf dem Zweig: `t_sc_calls` 18 Testteile bestanden (alle Teile), `scx-rig` ganz bestanden, Clippy für `scx-rig` ohne Befund. `cargo nextest` gibt es hier nicht, gelaufen ist `cargo test`.
-- Auf dem lokalen Merge mit main läuft derselbe Test noch, das Ergebnis trage ich nach.
+- Auf dem lokalen Merge mit main `54e2907924`: `t_sc_calls` 18 Testteile bestanden, 0 gescheitert.
 - `cargo xtask lint` lief für diesen Commit nicht zu Ende.
 - **2571** (`3459a87a2d`) bringt `net_goal` ebenfalls mit und braucht dieselbe Zeile `("opts", ", net_goal: Approx")`, sonst wird difftest dort auch rot. `pinched` gibt es dort nicht.
 - Autor: Die Commits hier tragen weiter die in dieser Umgebung eingestellte Identität. Eine andere stelle ich erst ein, wenn Max es selbst sagt.
