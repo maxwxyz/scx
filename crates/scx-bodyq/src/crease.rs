@@ -31,7 +31,6 @@ use scx_surface::Cylinder;
 
 use crate::along::{Edge, Faces, normals};
 use crate::error::{BodyqError, BodyqRefusal};
-use crate::geom::{coincidence, recorded};
 use crate::joint::natural_normal;
 
 /// Refuses an angle outside `(0, pi / 2)`.
@@ -216,19 +215,6 @@ const TURN_SAMPLES: usize = 16;
 /// Halvings that place a turn of the crease to rounding (the pin's `TURN_HALVINGS`).
 const TURN_HALVINGS: usize = 64;
 
-/// The crease at a place of an edge ([`crease_turns`]).
-#[derive(Clone, Copy)]
-struct CreaseSide {
-    /// `(n_a x n_c) . C'`, whose sign is the crease's side.
-    along: f64,
-    /// The sine of the angle the faces part by.
-    sine: f64,
-    /// Whether they part by more than the angle asked.
-    parted: bool,
-    /// Whether the side is known apart from rounding.
-    known: bool,
-}
-
 /// Where an edge's crease turns over ([`crease_turns`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreaseTurns {
@@ -256,15 +242,6 @@ pub struct CreaseTurns {
 /// is placed, not proved ([`Owed::CreaseTurns`]). A turn within a millionth of the interval
 /// of an end is a crease closing at a vertex, not a turn inside the edge (the pin's margin).
 ///
-/// **A turn close to an end** (issue #1378). Past such a turn the faces may part by less than
-/// `smooth` as far as the edge goes, where a seam cuts it a quarter of a degree on: no sample
-/// counts there. The end itself tells it then, where its side is known apart from rounding and is
-/// not that of the counted sample next to it, the sides change once between the two, and the turn
-/// is another point than the end. A side is the faces' own only where they open all the way from
-/// the turn to the end, and by more than they are known to: a crease that closes at the end turns
-/// by no more than their recorded accuracy, and one that goes on smooth has no such way. An edge
-/// whose faces part by less than `smooth` all along has no turn.
-///
 /// No turns, and nothing owed, for an edge between two planes or on one surface oriented
 /// alike on both sides. The pin first reads every sample in f64 and skips the interval
 /// sampler where all keep one clear side (`crease_keeps_its_side`, a speed filter); here the
@@ -272,8 +249,7 @@ pub struct CreaseTurns {
 ///
 /// The work is one normal pair per sample, charged to `budget` (the pin's `MAX_POINTS`
 /// bound), and beside a face read through its use what is walked before the first: the uses up to
-/// the edge's, the knots and pieces of its curve and pcurves. A turn close to an end is charged the
-/// uses of the edge's faces too, once: their recorded accuracy is read from all of them.
+/// the edge's, the knots and pieces of its curve and pcurves.
 ///
 /// # Errors
 ///
@@ -307,11 +283,9 @@ pub fn crease_turns(
         Faces::Uses { sides, .. } => run.pieces_with(sides.iter(), budget, stop)?,
     };
     let open = fmath::sin(smooth);
-    // how far apart two points of the edge are told
-    let accuracy = body.edge(edge).and_then(scx_brep::Edge::accuracy);
-    let apart = coincidence(body, recorded(accuracy));
+    // the crease's side at `t`, and whether the faces part by more than `smooth` there;
     // `None` where a normal or the derivative is not enclosed
-    let side = |t: f64| -> Option<CreaseSide> {
+    let side = |t: f64| -> Option<(f64, bool)> {
         let below = t >= run.hi;
         let jet = run.curve.jet_over::<Ivl, 1>(
             Ivl::from(t),
@@ -331,18 +305,12 @@ pub fn crease_turns(
                 [a.normal_at(p, dp, t)?, c.normal_at(p, dp, t)?]
             }
         };
-        let within = na.cross(nc).dot(dp);
         let mid = |v: Vec3<Ivl>| Vec3::new(v.x.mid(), v.y.mid(), v.z.mid());
         let (na, nc, h) = (mid(na), mid(nc), mid(dp));
         let x = na.cross(nc);
         let along = x.dot(h);
-        let sine = x.length() / (na.length() * nc.length());
-        along.is_finite().then_some(CreaseSide {
-            along,
-            sine,
-            parted: x.length() > open * na.length() * nc.length(),
-            known: within.lo > 0.0 || within.hi < 0.0,
-        })
+        let parted = x.length() > open * na.length() * nc.length();
+        along.is_finite().then_some((along, parted))
     };
     let mut samples: Vec<(f64, f64)> = Vec::new();
     for (s0, s1) in pieces {
@@ -354,25 +322,31 @@ pub fn crease_turns(
                 reason = "a sample's place on a piece: j <= TURN_SAMPLES = 16"
             )]
             let t = s0 + (s1 - s0) * (j as f64 / TURN_SAMPLES as f64);
-            if let Some(s) = side(t).filter(|s| s.parted) {
-                samples.push((t, s.along));
+            if let Some((along, true)) = side(t) {
+                samples.push((t, along));
             }
         }
     }
     let (t0, t1) = (run.lo, run.hi);
     let margin = (t1 - t0).abs() * 1e-6;
-    // where the side changes between `a`, on the side of `sa`, and `z`
-    let placed = |(a, sa): (f64, f64), z: f64, budget: &mut Budget| -> Result<f64, BodyqError> {
+    let mut turns: Vec<(f64, Point3)> = Vec::new();
+    for w in samples.windows(2) {
+        let &[(a, sa), (z, sz)] = w else {
+            continue;
+        };
+        if sa * sz >= 0.0 {
+            continue;
+        }
         let (mut lo, mut hi, mut s_lo) = (a, z, sa);
         for _ in 0..TURN_HALVINGS {
             let m = 0.5 * (lo + hi);
-            if !((m > lo && m < hi) || (m < lo && m > hi)) {
+            if !(m > lo && m < hi) {
                 break;
             }
             stop.check()?;
             budget.charge(1)?;
-            match side(m).map(|s| s.along) {
-                Some(s) if (s > 0.0) == (s_lo > 0.0) => {
+            match side(m) {
+                Some((s, _)) if (s > 0.0) == (s_lo > 0.0) => {
                     lo = m;
                     s_lo = s;
                 }
@@ -380,75 +354,7 @@ pub fn crease_turns(
                 None => break,
             }
         }
-        Ok(0.5 * (lo + hi))
-    };
-    // how far the edge's faces are known, read over all their uses: only where an end asks for it
-    let mut off: Option<f64> = None;
-    let mut known = |budget: &mut Budget| -> Result<f64, BodyqError> {
-        if let Some(off) = off {
-            return Ok(off);
-        }
-        let mut sum = 0.0;
-        for face in faces.iter().filter_map(|&f| body.face(f)) {
-            for l in face.loops() {
-                stop.check()?;
-                budget.charge(l.uses().len() as u64)?;
-            }
-            sum += face.accuracy().map_or(0.0, |a| a.length().mm());
-        }
-        Ok(*off.insert(sum))
-    };
-    // the turn past which no sample counts as far as `end`, `next` the counted sample beside it
-    let mut short = |next: Option<&(f64, f64)>, end: f64, budget: &mut Budget| {
-        let Some(&(a, sa)) = next.filter(|n| (n.0 - end).abs() > margin) else {
-            return Ok(None);
-        };
-        // the end is a sample already paid for
-        let Some(last) = side(end).filter(|s| !s.parted && s.known && sa * s.along < 0.0) else {
-            return Ok(None);
-        };
-        let t = placed((a, sa), end, budget)?;
-        let long = run.curve.point(t).distance(run.curve.point(end));
-        if long <= apart || last.sine * long <= known(budget)? {
-            return Ok(None);
-        }
-        // one side as far as the turn, and from there on the other, opening all the way
-        for (from, to, on, opens) in [(a, t, sa, false), (t, end, last.along, true)] {
-            let mut before = 0.0;
-            for j in 1..TURN_SAMPLES {
-                stop.check()?;
-                budget.charge(1)?;
-                #[allow(
-                    clippy::cast_precision_loss,
-                    reason = "a sample's place: j < TURN_SAMPLES = 16"
-                )]
-                let s = side(from + (to - from) * (j as f64 / TURN_SAMPLES as f64));
-                let Some(s) = s.filter(|s| !(s.known && s.along * on < 0.0)) else {
-                    return Ok(None);
-                };
-                if opens && s.sine < before {
-                    return Ok(None);
-                }
-                before = s.sine;
-            }
-            if opens && last.sine < before {
-                return Ok(None);
-            }
-        }
-        Ok::<_, BodyqError>(Some(t))
-    };
-    let mut found = Vec::new();
-    found.extend(short(samples.first(), t0, budget)?);
-    for w in samples.windows(2) {
-        if let &[(a, sa), (z, sz)] = w
-            && sa * sz < 0.0
-        {
-            found.push(placed((a, sa), z, budget)?);
-        }
-    }
-    found.extend(short(samples.last(), t1, budget)?);
-    let mut turns: Vec<(f64, Point3)> = Vec::new();
-    for t in found {
+        let t = 0.5 * (lo + hi);
         if t > t0 + margin && t < t1 - margin && turns.last().is_none_or(|(p, _)| t - p > margin) {
             turns.push((t, run.curve.point(t)));
         }

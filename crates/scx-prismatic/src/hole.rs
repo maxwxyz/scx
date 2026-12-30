@@ -51,10 +51,9 @@
 //!   narrower hole's opening is a notch across that face's edge or seam rather than an
 //!   opening inside it (a crease through the origin, a bore's seam on the axis): the face
 //!   meets that hole's rim, an edge it shares with a cylinder or cone about a line through
-//!   the origin (PF3800). So do the faces of a crease through the origin that were cut open there
-//!   by anything else, a square pilot say, where the opening closes round the axis (issue #1378).
-//!   A seam is not geometry, and a hole drilled first does not change the result. A wall
-//!   beside the hole has no piece of the face the datum sits on, so it stays kept;
+//!   the origin (PF3800). A seam is not geometry, and a hole drilled first does not change
+//!   the result. A wall beside the hole has no piece of the face the datum sits on, so it
+//!   stays kept;
 //! - every other lump is not the hole's (a plate across a gap, a body floating over the
 //!   entry face, a wall beside the hole standing on that face, a piece of the start face's
 //!   surface leaning with the axis, as a bore's far wall). It is kept: material
@@ -108,15 +107,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use core::f64::consts::FRAC_PI_2;
 
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, PointClass, box_along, classify_point_under, face_normal_angle,
-    face_normal_at, face_range_along, face_uv, pick, point_within_face_outline,
+    PointClass, box_along, classify_point_under, face_normal_angle, face_normal_at,
+    face_range_along, face_uv, pick, point_within_face_outline,
 };
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, Entity, EntityKind, Face, FaceId, FaceSide, PartError, RegionId};
 use scx_curve::Curve;
 use scx_make::{Defect, MakeError, Turn, revolve};
-use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -129,7 +127,6 @@ use scx_surface::{Surface, same_surface};
 use crate::cut::{CutCause, CutError, Order, Quantity, fail, size, span_along, subtract};
 use crate::error::Stage;
 use crate::exit::Featured;
-use crate::opening::faces_round;
 use crate::params::{Feature, Params};
 
 tags! {
@@ -1045,21 +1042,6 @@ struct SitsOn<'b> {
     across: bool,
 }
 
-/// [`face_normal_at`], and `None` for a wall between two cells: material on both its sides, it
-/// bounds nothing a datum could sit on.
-fn bounding_normal_at(
-    body: &Brep,
-    face: FaceId,
-    p: Point3,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Vec3>, BodyqError> {
-    match face_normal_at(body, face, p, budget, stop) {
-        Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { .. })) => Ok(None),
-        n => n,
-    }
-}
-
 /// The faces of `body` the datum sits on, by `class`, its origin's class in `body`, each with
 /// the axis going into the material there (the face's normal out of the material at the
 /// origin leans against the axis, or lies across it within the angular resolution: `enters`'
@@ -1073,9 +1055,7 @@ fn bounding_normal_at(
 /// - on the body (PF3801): the faces at the origin (a face, an edge's or a vertex's);
 /// - in its air (PF3234), the faces it would sit on but for a narrower hole: faces whose
 ///   surface holds the origin in one of their openings, or on the rim of a notch the narrower
-///   hole cuts across their edge or seam ([`on_rim`], PF3800); and the start faces whose opening
-///   closes round the axis where they are taken as one over the creases between them, whatever
-///   the shape of what was cut there ([`faces_round`], issue #1378).
+///   hole cuts across their edge or seam ([`on_rim`], PF3800).
 ///
 /// Empty for any other class.
 fn sits_on<'b>(
@@ -1092,8 +1072,6 @@ fn sits_on<'b>(
     let n = at.z().as_vec();
     let flat = zone / radius;
     let tol = Length::from_mm(zone);
-    // The faces of an opening in none of them: beside `near`, where they close round the axis.
-    let mut beside: Vec<Face<'b>> = Vec::new();
     let near: Vec<Face<'b>> = match class {
         PointClass::On(e) => faces_at(body, e)
             .into_iter()
@@ -1114,46 +1092,26 @@ fn sits_on<'b>(
                         .is_some()
                 {
                     near.push(face);
-                } else {
-                    beside.push(face);
                 }
             }
             near
         }
         _ => return Ok(Vec::new()),
     };
-    // How the face leans at the origin; `None` where its surface does not hold it.
-    let mut lean = |face: Face<'_>| {
-        let m = bounding_normal_at(body, face.id(), o, &mut budget, cx.stop).map_err(query)?;
-        Ok::<_, CutError>(m.map(|m| m.dot(n)))
-    };
     let mut on = Vec::new();
     for face in near {
-        if let Some(lean) = lean(face)?.filter(|&l| l < flat) {
+        // `None` where the face's surface does not hold the origin.
+        let Some(m) = face_normal_at(body, face.id(), o, &mut budget, cx.stop).map_err(query)?
+        else {
+            continue;
+        };
+        let lean = m.dot(n);
+        if lean < flat {
             on.push(SitsOn {
                 face,
                 across: lean >= -flat,
             });
         }
-    }
-    // perf: a normal read per body face, only on the enclosing path, and the walk only where a
-    // start face is cut open at the origin.
-    let mut opened = Vec::new();
-    for face in beside {
-        if lean(face)?.is_some_and(|l| l < -flat) {
-            opened.push(face);
-        }
-    }
-    if !opened.is_empty() {
-        let start = on.iter().filter(|s| !s.across).map(|s| s.face.id());
-        let start = start.chain(opened.iter().map(|f| f.id())).collect();
-        let round =
-            faces_round(body, &start, at, cx.stop).map_err(|_| query(BodyqError::Cancelled))?;
-        opened.retain(|f| round.contains(&f.id()));
-        on.extend(opened.into_iter().map(|face| SitsOn {
-            face,
-            across: false,
-        }));
     }
     Ok(on)
 }
@@ -1250,8 +1208,8 @@ fn rises_from(
             *point.insert(c)
         };
         let (Some(a), Some(b)) = (
-            bounding_normal_at(met, face.id(), p, &mut budget, cx.stop).map_err(query)?,
-            bounding_normal_at(body, f.id(), p, &mut budget, cx.stop).map_err(query)?,
+            face_normal_at(met, face.id(), p, &mut budget, cx.stop).map_err(query)?,
+            face_normal_at(body, f.id(), p, &mut budget, cx.stop).map_err(query)?,
         ) else {
             continue;
         };
