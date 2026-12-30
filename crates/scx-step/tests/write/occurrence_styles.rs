@@ -822,9 +822,25 @@ const SHEETS: &str = include_str!("../data/local_spline_style.step");
 fn a_bad_control_point_cannot_colour_or_hide_a_face_on_another_sheet() {
     use scx_step::{BuildError, LocalSplineFault};
 
-    for bad_point in [false, true] {
+    // The same patch as a complex instance.
+    let complex = SHEETS
+        .replace(
+            "=LOCALLY_REFINED_SPLINE_SURFACE('',(",
+            "=(BOUNDED_SURFACE() GEOMETRIC_REPRESENTATION_ITEM() LOCALLY_REFINED_SPLINE_SURFACE((",
+        )
+        .replace(
+            ".F.,.F.,.F.,((0.,1.),(0.,1.)));",
+            ".F.,.F.,.F.,((0.,1.),(0.,1.))) REPRESENTATION_ITEM('') SURFACE());",
+        );
+    assert!(complex.contains("SURFACE());"));
+    for (sheets, bad_point) in [
+        (SHEETS, false),
+        (SHEETS, true),
+        (complex.as_str(), false),
+        (complex.as_str(), true),
+    ] {
         for context in [10, 1010] {
-            let mut text = SHEETS.replace("(#9006),#10)", &format!("(#9006),#{context})"));
+            let mut text = sheets.replace("(#9006),#10)", &format!("(#9006),#{context})"));
             if bad_point {
                 text = text.replace("(#910,#911,#912,#913)", "(#1012,#911,#912,#913)");
             }

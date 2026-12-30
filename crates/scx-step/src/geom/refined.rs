@@ -1,9 +1,11 @@
 // Written for solidcorex. Apache-2.0.
-//! Read conversion of ISO 10303-42 locally refined spline surfaces (#939).
-//! A degree-one local B-spline is a hat. In the linear nodal basis of a finer
-//! grid its coefficients are exactly its values at the grid knots. Quadratic
-//! and cubic functions use exact knot insertion instead. In either case each
-//! product expands as an outer product, including products that cross a T.
+//! Read conversion of ISO 10303-42 locally refined splines (#939).
+//!
+//! Each term is a product of local functions with a point, a scale factor and a weight. Exact knot
+//! insertion writes every function in the ordinary basis of one common grid ([`basis`]), also one
+//! that crosses a T, and the products are added up there in homogeneous coordinates. The same
+//! rule reads all five kinds of refinement that the schema names, as all have the same attributes:
+//! the scaled functions have to add up to exactly one. What a kind promises beyond that is not asked.
 //! This is coefficient conversion, with no fitting or plane recognition here.
 
 use std::sync::Arc;
@@ -17,14 +19,30 @@ use scx_p21::{Exchange, Instance, Param};
 
 use super::Recognize;
 use crate::{BuildError, LocalSplineFault as Fault, Note};
+use basis::{Axis, Grid, LOCAL_FUNCTION};
 
-mod insertion;
+mod basis;
 
 pub(crate) const LOCAL: &str = "LOCALLY_REFINED_SPLINE_SURFACE";
 pub(crate) const RATIONAL: &str = "RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE";
 // Bound storage AND work: a small number of long supports can cover the entire grid.
 const MAX_NODES: usize = 4096;
 const MAX_PRODUCTS: usize = 65_536;
+
+/// The components of a complex instance besides the local ones, each with its number of attributes.
+const ABOVE: [(&str, usize); 4] = [
+    ("BOUNDED_SURFACE", 0),
+    ("GEOMETRIC_REPRESENTATION_ITEM", 0),
+    ("REPRESENTATION_ITEM", 1),
+    ("SURFACE", 0),
+];
+const KINDS: [&str; 5] = [
+    "ANALYSIS_SUITABLE_T_SPLINE",
+    "HIERARCHICAL_B_SPLINE",
+    "LR_B_SPLINE",
+    "SEMI_STANDARD_T_SPLINE",
+    "STANDARD_T_SPLINE",
+];
 
 type Result<T> = core::result::Result<T, Fault>;
 
@@ -87,8 +105,9 @@ pub(crate) fn on_face(
         (id, e, true)
     };
     let rational = e.has(RATIONAL);
-    let params = e.record(LOCAL).unwrap_or_else(|| e.params());
-    let form = params
+    let form = e
+        .record(LOCAL)
+        .unwrap_or_else(|| e.params())
         .get(if e.is_complex() { 7 } else { 8 })
         .and_then(Param::as_enum)
         .unwrap_or("unknown");
@@ -99,58 +118,16 @@ pub(crate) fn on_face(
         form: form.chars().take(80).collect(),
         cause,
     };
-    if wrapped || e.is_complex() || !matches!(form, "LR_B_SPLINE" | "HIERARCHICAL_B_SPLINE") {
+    if wrapped || !KINDS.contains(&form) {
         return Err(fail(Fault::Unsupported));
     }
-    let input = Input::read(params, rational).map_err(fail)?;
-    // Bound the file's lists before walking the terms. The control grid
-    // includes all repetitions before we allocate or evaluate anything.
-    let distinct = [input.u.len(), input.v.len()];
-    let terms = input.controls.len();
-    let minimum = work(distinct, terms).map_err(fail)?;
-    if rec.stop.is_set() {
-        return Err(BuildError::Cancelled);
-    }
-    rec.budget.charge(minimum).map_err(BuildError::Exhausted)?;
-    let first = input.u_terms.first().ok_or_else(|| fail(Fault::Support))?;
-    let degree = local_basis(ex, first)
-        .map_err(fail)?
-        .params()
-        .get(1)
-        .and_then(Param::as_i64);
-    let mut grid = distinct;
-    let mut u_plan;
-    let mut v_plan;
-    let plans = if let Some(degree @ (2 | 3)) = degree.and_then(|d| usize::try_from(d).ok()) {
-        u_plan = insertion::Plan::new(input.u.len(), degree);
-        v_plan = insertion::Plan::new(input.v.len(), degree);
-        for (u, v) in input.u_terms.iter().zip(input.v_terms) {
-            if rec.stop.is_set() {
-                return Err(BuildError::Cancelled);
-            }
-            u_plan
-                .include(local_basis(ex, u).map_err(fail)?, input.u.len())
-                .map_err(fail)?;
-            v_plan
-                .include(local_basis(ex, v).map_err(fail)?, input.v.len())
-                .map_err(fail)?;
-        }
-        grid = [u_plan.count, v_plan.count];
-        let total = work(grid, terms).map_err(fail)?;
-        rec.budget
-            .charge(total - minimum)
-            .map_err(BuildError::Exhausted)?;
-        Some((&u_plan, &v_plan))
-    } else {
-        None
-    };
-    let (b, moved) = input
-        .expand(ex, reader, rec, plans)
-        .map_err(|halt| match halt {
-            Halt::Fault(cause) => fail(cause),
-            Halt::Exhausted(why) => BuildError::Exhausted(why),
-            Halt::Cancelled => BuildError::Cancelled,
-        })?;
+    let (own, weights) = attributes(e).map_err(fail)?;
+    let input = Input::read(own, weights).map_err(fail)?;
+    let (b, grid, moved) = input.expand(ex, reader, rec).map_err(|halt| match halt {
+        Halt::Fault(cause) => fail(cause),
+        Halt::Exhausted(why) => BuildError::Exhausted(why),
+        Halt::Cancelled => BuildError::Cancelled,
+    })?;
     let loss = Note::LocalRefinementLost {
         face,
         surface,
@@ -216,113 +193,151 @@ fn number(p: &Param) -> Result<f64> {
     p.as_f64().ok_or(Fault::Support)
 }
 
-fn local_basis<'a>(ex: &'a Exchange, p: &Param) -> Result<&'a Instance> {
-    let e = p
-        .as_ref_id()
-        .and_then(|id| ex.get(id))
-        .ok_or(Fault::Support)?;
-    if e.is_complex() {
-        return Err(Fault::Unsupported);
-    }
-    if e.name() != "LOCAL_B_SPLINE" {
-        return Err(Fault::Support);
-    }
-    Ok(e)
+fn local_function<'a>(ex: &'a Exchange, p: &Param) -> Result<&'a Instance> {
+    let e = p.as_ref_id().and_then(|id| ex.get(id));
+    e.filter(|e| e.has(LOCAL_FUNCTION)).ok_or(Fault::Support)
 }
 
-/// Borrow the lists until their lengths and the product have been checked.
+/// The attributes the patch `e` has of its own, without its name, and the weights of a rational one.
+/// Every component of a complex instance is looked at, in any order: another one could say something
+/// else about the surface, and is not passed over.
+fn attributes(e: &Instance) -> Result<(&[Param], Option<&Param>)> {
+    if !e.is_complex() {
+        let own = e.params().get(1..).ok_or(Fault::Support)?;
+        return match own.split_last() {
+            Some((weights, own)) if e.name() == RATIONAL => Ok((own, Some(weights))),
+            _ => Ok((own, None)),
+        };
+    }
+    let (mut own, mut weights) = (None, None);
+    let mut seen = Vec::with_capacity(ABOVE.len() + 2);
+    for r in e.records() {
+        let name = r.name.as_str();
+        if seen.contains(&name) {
+            return Err(Fault::Support);
+        }
+        match name {
+            LOCAL => own = Some(r.params.as_slice()),
+            RATIONAL => {
+                let [w] = r.params.as_slice() else {
+                    return Err(Fault::Support);
+                };
+                weights = Some(w);
+            }
+            _ => match ABOVE.iter().find(|(known, _)| *known == name) {
+                None => return Err(Fault::Unsupported),
+                Some((_, n)) if r.params.len() != *n => return Err(Fault::Support),
+                Some(_) => {}
+            },
+        }
+        seen.push(name);
+    }
+    Ok((own.ok_or(Fault::Support)?, weights))
+}
+
+/// What the patch has along one axis. The lists are borrowed until their lengths and the product
+/// have been checked.
+struct Along<'a> {
+    functions: &'a [Param],
+    knots: &'a [Param],
+    domain: &'a Param,
+    closed: Logical,
+}
+
 struct Input<'a> {
-    u: &'a [Param],
-    v: &'a [Param],
-    u_terms: &'a [Param],
-    v_terms: &'a [Param],
+    axes: [Along<'a>; 2],
     controls: &'a [Param],
     scales: &'a [Param],
     weights: Option<&'a [Param]>,
-    domain: [&'a Param; 2],
 }
 
 impl<'a> Input<'a> {
-    fn read(p: &'a [Param], rational: bool) -> Result<Self> {
+    fn read(own: &'a [Param], weights: Option<&'a Param>) -> Result<Self> {
         let [
-            _,
-            us,
-            vs,
-            u,
-            v,
+            u_functions,
+            v_functions,
+            u_knots,
+            v_knots,
             points,
             scales,
             independent,
             _,
             crosses,
-            uc,
-            vc,
+            u_closed,
+            v_closed,
             domain,
-            extra @ ..,
-        ] = p
+        ] = own
         else {
             return Err(Fault::Support);
-        };
-        let weights = match (rational, extra) {
-            (true, [w]) => Some(list(w)?),
-            (false, []) => None,
-            _ => return Err(Fault::Support),
         };
         if !matches!(
             independent.as_enum(),
             Some("INDEPENDENT" | "NOT_INDEPENDENT" | "NOT_TESTED")
         ) || !matches!(crosses.as_enum(), Some("F" | "U"))
-            || uc.as_bool() != Some(false)
-            || vc.as_bool() != Some(false)
         {
             return Err(Fault::Unsupported);
         }
         let [du, dv] = list(domain)? else {
             return Err(Fault::Support);
         };
-        let (u_terms, v_terms, controls, scales) =
-            (list(us)?, list(vs)?, list(points)?, list(scales)?);
-        let n = controls.len();
+        let input = Self {
+            axes: [
+                Along::read(u_functions, u_knots, du, u_closed)?,
+                Along::read(v_functions, v_knots, dv, v_closed)?,
+            ],
+            controls: list(points)?,
+            scales: list(scales)?,
+            weights: weights.map(list).transpose()?,
+        };
+        let n = input.controls.len();
+        let [u, v] = &input.axes;
         if n < 4
-            || [u_terms.len(), v_terms.len(), scales.len()] != [n; 3]
-            || weights.is_some_and(|w| w.len() != n)
+            || [u.functions.len(), v.functions.len(), input.scales.len()] != [n; 3]
+            || input.weights.is_some_and(|w| w.len() != n)
         {
             return Err(Fault::Support);
         }
-        Ok(Self {
-            u: list(u)?,
-            v: list(v)?,
-            u_terms,
-            v_terms,
-            controls,
-            scales,
-            weights,
-            domain: [du, dv],
-        })
+        Ok(input)
     }
 
+    /// The ordinary spline on the common grid, the size of the grid, and how far (mm) the rounding of
+    /// its numbers moves the patch at most.
     fn expand(
         &self,
         ex: &Exchange,
         reader: &Reader<'_>,
         rec: &mut Recognize<'_>,
-        plans: Option<(&insertion::Plan, &insertion::Plan)>,
-    ) -> core::result::Result<(BSplineSurface, f64), Halt> {
-        let [du, dv] = self.domain;
-        let u = knots(self.u, du)?;
-        let v = knots(self.v, dv)?;
-        let (rows, cols) = plans.map_or((u.len(), v.len()), |(a, b)| (a.count, b.count));
-        let axes = plans.map(|(a, b)| (a.axis(&u), b.axis(&v)));
+    ) -> core::result::Result<(BSplineSurface, [usize; 2], f64), Halt> {
+        // The knots of the file are fewer than those of the grid where the domain has them all. So the
+        // lists are bounded by it before the terms are walked, and the grid with all repetitions
+        // before it is allocated.
+        let terms = self.controls.len();
+        let least = work(self.axes.each_ref().map(|a| a.knots.len()), terms)?;
+        if rec.stop.is_set() {
+            return Err(Halt::Cancelled);
+        }
+        rec.budget.charge(least).map_err(Halt::Exhausted)?;
+        let [u, v] = &self.axes;
+        let [mut u_axis, mut v_axis] = [u.axis(ex)?, v.axis(ex)?];
+        for (fu, fv) in u.functions.iter().zip(v.functions) {
+            if rec.stop.is_set() {
+                return Err(Halt::Cancelled);
+            }
+            u_axis.include(local_function(ex, fu)?)?;
+            v_axis.include(local_function(ex, fv)?)?;
+        }
+        let size @ [rows, cols] = [u_axis.count, v_axis.count];
+        let all = work(size, terms)?;
+        let more = all.saturating_sub(least);
+        rec.budget.charge(more).map_err(Halt::Exhausted)?;
+        let (u_grid, v_grid) = (u_axis.grid()?, v_axis.grid()?);
+
         let mut net = vec![vec![Node::empty(); cols]; rows];
-        let at = |p: &Param| p.as_ref_id().ok_or(Fault::Support);
+        let functions = u.functions.iter().zip(v.functions);
         // A truncated function must be given by its surviving products. Add
         // every term, even if it shares a point or a support with another.
-        for (i, (((pu, pv), point), scale)) in self
-            .u_terms
-            .iter()
-            .zip(self.v_terms)
-            .zip(self.controls)
-            .zip(self.scales)
+        for (i, ((fu, fv), (point, scale))) in functions
+            .zip(self.controls.iter().zip(self.scales))
             .enumerate()
         {
             if rec.stop.is_set() {
@@ -339,14 +354,11 @@ impl<'a> Input<'a> {
             if w <= 0.0 {
                 return Err(Fault::Weight.into());
             }
-            let point = reader.point(at(point)?).map_err(|_| Fault::Support)?;
-            let (hu, hv) = (local_basis(ex, pu)?, local_basis(ex, pv)?);
-            let (us, vs) = match &axes {
-                None => (hat(hu, &u)?, hat(hv, &v)?),
-                Some((a, b)) => (along(a, hu, &u, rec)?, along(b, hv, &v, rec)?),
-            };
-            let scale = Q::from_f64(scale)?;
-            let weight = Q::from_f64(w)?;
+            let point = point.as_ref_id().ok_or(Fault::Support)?;
+            let point = reader.point(point).map_err(|_| Fault::Support)?;
+            let us = along(&u_grid, local_function(ex, fu)?, rec)?;
+            let vs = along(&v_grid, local_function(ex, fv)?, rec)?;
+            let (scale, weight) = (Q::from_f64(scale)?, Q::from_f64(w)?);
             for (row, a) in net.iter_mut().zip(us) {
                 if a.is_zero() {
                     continue;
@@ -360,119 +372,67 @@ impl<'a> Input<'a> {
                 }
             }
         }
-        let mut moved = 0.0_f64;
+        let mut change = Change::default();
         let mut points = Vec::with_capacity(rows);
-        let mut weights = self.weights.map(|_| Vec::with_capacity(rows));
+        let mut weights = Vec::with_capacity(rows);
         for row in net {
-            let mut ps = Vec::with_capacity(cols);
-            let mut ws = Vec::new();
+            let (mut ps, mut ws) = (Vec::with_capacity(cols), Vec::with_capacity(cols));
             for node in row {
                 pay(rec, FINISH * node.growth())?;
-                let (p, w) = node.finish(&mut moved)?;
+                let (p, w) = node.finish(&mut change)?;
                 ps.push(p);
-                if weights.is_some() {
-                    ws.push(w);
-                }
+                ws.push(w);
             }
             points.push(ps);
-            if let Some(all) = &mut weights {
-                all.push(ws);
-            }
+            weights.push(ws);
         }
+        let moved = change.bound(&points)?;
         if moved > rec.accuracy.length().mm() {
             return Err(Fault::Rounding.into());
         }
-        let mult = |n: usize| {
-            (0..n)
-                .map(|i| if i == 0 || i + 1 == n { 2 } else { 1 })
-                .collect()
+        let surface = BSplineSurface {
+            u_degree: u_grid.degree(),
+            v_degree: v_grid.degree(),
+            points,
+            weights: self.weights.map(|_| weights),
+            u_multiplicities: u_grid.mult,
+            v_multiplicities: v_grid.mult,
+            u_knots: u_grid.knots,
+            v_knots: v_grid.knots,
+            form: SurfaceForm::Unspecified,
+            knot_spec: KnotSpec::Unspecified,
+            u_closed: u.closed,
+            v_closed: v.closed,
+            self_intersect: Logical::Unknown,
         };
-        let (degree, u_mult, v_mult) = match axes {
-            Some((a, b)) => (a.degree, a.mult, b.mult),
-            None => (1, mult(u.len()), mult(v.len())),
-        };
-        Ok((
-            BSplineSurface {
-                u_degree: degree,
-                v_degree: degree,
-                points,
-                weights,
-                u_multiplicities: u_mult,
-                v_multiplicities: v_mult,
-                u_knots: u,
-                v_knots: v,
-                form: SurfaceForm::Unspecified,
-                knot_spec: KnotSpec::Unspecified,
-                u_closed: Logical::False,
-                v_closed: Logical::False,
-                self_intersect: Logical::Unknown,
-            },
-            moved,
-        ))
+        Ok((surface, size, moved))
     }
 }
 
-fn knots(values: &[Param], domain: &Param) -> Result<Vec<f64>> {
-    let [a, b] = list(domain)? else {
-        return Err(Fault::Support);
-    };
-    let k: Vec<_> = values.iter().map(number).collect::<Result<_>>()?;
-    if k.len() < 2
-        || !k.is_sorted_by(|a, b| a < b)
-        || k.first() != Some(&number(a)?)
-        || k.last() != Some(&number(b)?)
-    {
-        return Err(Fault::Support);
-    }
-    Ok(k)
-}
-
-/// `LOCAL_B_SPLINE` carries one-based indices into the axis knot list.
-/// The only repeats in an open continuous linear hat are at the domain ends.
-fn hat(e: &Instance, knots: &[f64]) -> Result<Vec<Q>> {
-    let Some([_, degree, ids, mult]) = e.record("LOCAL_B_SPLINE") else {
-        return Err(Fault::Support);
-    };
-    if degree.as_i64() != Some(1) {
-        return Err(Fault::Unsupported);
-    }
-    let index = |p: &Param| {
-        let i = usize::try_from(p.as_i64()?).ok()?.checked_sub(1)?;
-        knots.get(i).copied()
-    };
-    let knot = |p: &Param| index(p).ok_or(Fault::Support);
-    let (a, b, c) = match (list(ids)?, list(mult)?) {
-        ([i, j], [l, r]) => {
-            let (a, c) = (knot(i)?, knot(j)?);
-            match (l.as_i64(), r.as_i64()) {
-                (Some(2), Some(1)) if a < c && Some(&a) == knots.first() => (a, a, c),
-                (Some(1), Some(2)) if a < c && Some(&c) == knots.last() => (a, c, c),
+impl<'a> Along<'a> {
+    fn read(
+        functions: &'a Param,
+        knots: &'a Param,
+        domain: &'a Param,
+        closed: &Param,
+    ) -> Result<Self> {
+        Ok(Self {
+            functions: list(functions)?,
+            knots: list(knots)?,
+            domain,
+            closed: match closed.as_enum() {
+                Some("T") => Logical::True,
+                Some("F") => Logical::False,
+                Some("U") => Logical::Unknown,
                 _ => return Err(Fault::Support),
-            }
-        }
-        ([i, j, k], [l, m, r]) if [l, m, r].iter().all(|p| p.as_i64() == Some(1)) => {
-            let (a, b, c) = (knot(i)?, knot(j)?, knot(k)?);
-            if !(a < b && b < c) {
-                return Err(Fault::Support);
-            }
-            (a, b, c)
-        }
-        _ => return Err(Fault::Support),
-    };
-    knots
-        .iter()
-        .map(|&x| {
-            if x == b {
-                return Ok(Q::one());
-            }
-            if x <= a || x >= c {
-                return Ok(Q::zero());
-            }
-            let end = Q::from_f64(if x < b { a } else { c })?;
-            let span = Q::from_f64(b)?.try_sub(&end)?;
-            Ok(Q::from_f64(x)?.try_sub(&end)?.try_div(&span)?)
+            },
         })
-        .collect()
+    }
+
+    fn axis(&self, ex: &Exchange) -> Result<Axis> {
+        let first = self.functions.first().ok_or(Fault::Support)?;
+        Axis::new(self.knots, self.domain, local_function(ex, first)?)
+    }
 }
 
 #[derive(Clone)]
@@ -482,14 +442,15 @@ struct Node {
     weight: Q,
 }
 
-/// The coefficients of `e` along `axis`: what the long ones cost is paid as they are made.
-fn along(
-    axis: &insertion::Axis,
-    e: &Instance,
-    knots: &[f64],
-    rec: &mut Recognize<'_>,
-) -> core::result::Result<Vec<Q>, Halt> {
-    axis.coefficients(e, knots, |c| pay(rec, long(c.bits())))
+/// The coefficients of `e` on `grid`: what the long ones cost is paid as they are made, and so are the
+/// many steps of a high degree.
+fn along(grid: &Grid, e: &Instance, rec: &mut Recognize<'_>) -> core::result::Result<Vec<Q>, Halt> {
+    let (high, mut steps) = (grid.degree() > 3, 0_u64);
+    grid.coefficients(e, |c| {
+        steps += 1;
+        let step = high && steps.is_multiple_of(STEPS);
+        pay(rec, long(c.bits()) + u64::from(step))
+    })
 }
 
 /// What arithmetic on a number of so many bits costs beyond the unit paid: the time grows with
@@ -513,6 +474,8 @@ fn pay(rec: &mut Recognize<'_>, units: u64) -> core::result::Result<(), Halt> {
 
 // A node is finished with about four times the arithmetic of adding a term to it.
 const FINISH: u64 = 4;
+// Steps of a coefficient that one unit pays for.
+const STEPS: u64 = 8;
 
 impl Node {
     /// What the next term costs beyond its one unit. Terms whose knots share no factor make the
@@ -541,12 +504,10 @@ impl Node {
         Ok(())
     }
 
-    /// All coefficients of the scaled sum must be exactly one: the common
-    /// tensor basis then proves unity everywhere. Require exact output
-    /// weights, so the positive rational basis is unchanged.
-    /// Then the largest control error bounds the entire map by convexity.
-    /// Check both P and the rounded product W*P stored by `NurbsSurface::new`.
-    fn finish(self, moved: &mut f64) -> Result<(P3, f64)> {
+    /// The point and the weight as they are stored. All coefficients of the scaled sum must be exactly
+    /// one: the common tensor basis then proves unity everywhere. What rounding does goes to `change`,
+    /// of both P and the product W*P that `NurbsSurface::new` stores.
+    fn finish(self, change: &mut Change) -> Result<(P3, f64)> {
         if self.sum != Q::one() {
             return Err(Fault::Scaling);
         }
@@ -554,34 +515,76 @@ impl Node {
             return Err(Fault::Weight);
         }
         let w = self.weight.to_f64_approx();
-        if Q::from_f64(w)? != self.weight {
+        let weight = Q::from_f64(w)?;
+        if weight.signum() <= 0 {
             return Err(Fault::Rounding);
         }
+        let off = weight.try_sub(&self.weight)?.try_div(&self.weight)?;
+        change.weights = change.weights.max(above(&off, 1)?);
         let mut p = [0.0; 3];
         for (out, x) in p.iter_mut().zip(self.xyz) {
-            *out = x.try_div(&self.weight)?.to_f64_approx();
-            let euclidean = Q::from_f64(*out)?.try_mul(&self.weight)?;
-            let stored = Q::from_f64(*out * w)?;
-            for y in [euclidean, stored] {
-                let delta = x.try_sub(&y)?.abs();
-                if delta.is_zero() {
-                    continue;
-                }
-                let error = delta.try_div(&self.weight)?;
-                // The candidate is accepted only by exact comparison. Three
-                // times the largest component bounds the Euclidean norm.
-                let bound = 4.0 * error.to_f64_approx();
-                if Q::from_f64(bound)?
-                    .try_cmp(&error.try_mul(&Q::from_u128(3))?)?
-                    .is_lt()
-                {
-                    return Err(Fault::Rounding);
-                }
-                *moved = moved.max(bound);
+            let exact = x.try_div(&self.weight)?;
+            *out = exact.to_f64_approx();
+            let stored = Q::from_f64(*out * w)?.try_div(&weight)?;
+            for y in [Q::from_f64(*out)?, stored] {
+                // Three times the largest component bounds the Euclidean norm.
+                let error = above(&exact.try_sub(&y)?, 3)?;
+                change.points = change.points.max(error);
             }
         }
         Ok((p, w))
     }
+}
+
+/// What the rounding of the net does to the patch.
+#[derive(Default)]
+struct Change {
+    /// How far (mm) a point is moved at most.
+    points: f64,
+    /// By what part of itself a weight is changed at most.
+    weights: f64,
+}
+
+impl Change {
+    /// How far (mm) the patch is moved at most, with its `points` as stored.
+    ///
+    /// The patch is a mean of its points everywhere, each with a positive share. So it moves no farther
+    /// than the points do where the shares stay. A weight that is changed by a part e of itself changes
+    /// the shares: the patch then moves by no more than e / (1 - e) of the distance to the farthest
+    /// point, which is less than the diagonal of the box about them all.
+    fn bound(&self, points: &[Vec<P3>]) -> Result<f64> {
+        if self.weights == 0.0 {
+            return Ok(self.points);
+        }
+        if self.weights > 0.25 {
+            return Err(Fault::Rounding);
+        }
+        let mut wide = 0.0;
+        for k in 0..3 {
+            let along = || points.iter().flatten().filter_map(|p| p.get(k).copied());
+            let low = along().fold(f64::INFINITY, f64::min);
+            let high = along().fold(f64::NEG_INFINITY, f64::max);
+            wide += high - low;
+        }
+        // The sum of the sides is no less than the diagonal, and twice e covers the rest and the
+        // rounding here.
+        let wide = wide + 2.0 * self.points;
+        Ok((self.points + 2.0 * self.weights * wide).next_up())
+    }
+}
+
+/// A number no less than `times` the size of `x`, by exact comparison.
+fn above(x: &Q, times: u8) -> Result<f64> {
+    if x.is_zero() {
+        return Ok(0.0);
+    }
+    let x = x.abs();
+    let bound = (f64::from(times) + 1.0) * x.to_f64_approx();
+    let least = x.try_mul(&Q::from_u128(times.into()))?;
+    if Q::from_f64(bound)?.try_cmp(&least)?.is_lt() {
+        return Err(Fault::Rounding);
+    }
+    Ok(bound)
 }
 
 #[cfg(test)]

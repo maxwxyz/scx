@@ -162,7 +162,9 @@ impl fmt::Display for Blocked {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LocalSplineFault {
-    /// A form, degree or boundary condition outside the supported open patches of degrees one to three.
+    /// A form that is not one of the schema's, a degree past that of an ordinary spline, functions of
+    /// more than one degree along an axis, another entity in the same instance, or a patch that says it
+    /// crosses itself.
     Unsupported,
     /// The grid or the work of expanding the terms exceeds the import limit.
     Size,
@@ -180,7 +182,7 @@ impl fmt::Display for LocalSplineFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unsupported => {
-                "expected an open bilinear, biquadratic or bicubic spline patch with explicit local products"
+                "expected one of the kinds of local refinement, of one degree along each axis and not crossing itself"
             }
             Self::Size => "common knot grid or expansion too large",
             Self::Support => "inconsistent local supports, parameter domain or lists",
