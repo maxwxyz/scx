@@ -831,7 +831,9 @@ fn cut(
     let by = off.into_iter().zip(is_ends).filter(|(_, end)| *end);
     let mut most = by.map(|(by, _)| by).fold(0.0, f64::max);
     if let [s] = out.as_slice()
-        && (s.quadratic(zone).is_some() || s.cubic().is_some())
+        && (matches!(s.piece.curve, Curve::Ellipse(_))
+            || s.quadratic(zone).is_some()
+            || s.cubic().is_some())
     {
         most = most.max(off[0]).max(off[1]);
     }
