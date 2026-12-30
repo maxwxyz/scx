@@ -38,9 +38,9 @@ use scx_surface::{Definition, Surface};
 
 use super::{
     Carried, On, PIN_TANGENCY_DEG, Route, at_an_angle, crosses_crease, exact_radius, matched,
-    rail_normal, rules, stored_on,
+    normal_at_middle, rail_normal, rules, stored_on, unsupported,
 };
-use crate::error::OffsetError;
+use crate::error::{BlendWhy, OffsetError};
 use crate::read_nets::OwnSurfaces;
 
 /// A round as its faces show it.
@@ -313,12 +313,37 @@ fn mitred(
                 return Ok(false);
             };
             let common = s.supports.iter().filter(|x| o.supports.contains(x)).count();
-            if common != 1
-                || rail_normal(body, *f, *g, cx)?
-                    .dot(rail_normal(body, *g, *f, cx)?)
-                    .abs()
-                    >= along
-            {
+            if common != 1 || !apart_at_each(body, [*f, *g], along, cx)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the two rounds meet at an angle in the middle of every edge they share: the normals of the two at
+/// one point of each, whose cosine is under `along`. A round around a wall in two halves is two pieces that
+/// share two edges, so the edge must be the same for both.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`]; [`BlendWhy::NoSection`] where a normal cannot be read.
+fn apart_at_each(
+    body: &Brep,
+    [f, g]: [FaceId; 2],
+    along: f64,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let (Some(face), Some(next)) = (body.face(f), body.face(g)) else {
+        return Ok(false);
+    };
+    for u in face.uses() {
+        for v in next.uses().filter(|v| v.edge().id() == u.edge().id()) {
+            cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+            let lost = || unsupported(f, BlendWhy::NoSection);
+            let m = normal_at_middle(face, u).ok_or_else(lost)?;
+            let n = normal_at_middle(next, v).ok_or_else(lost)?;
+            if m.dot(n).abs() >= along {
                 return Ok(false);
             }
         }
