@@ -181,6 +181,9 @@ enum Seen {
     Source,
     Record,
     Param,
+    /// A direction of a placement, looked at before anything is copied. The lookup that led there
+    /// has paid for it.
+    Checked,
     /// So many bytes, to be copied.
     Text(usize),
 }
@@ -256,7 +259,7 @@ impl<F: FnMut(Seen)> Meter<'_, F> {
 
 /// Only points are moved by the writer's `into_point_files`.
 pub(crate) fn point_name(instance: &Instance) -> Option<&str> {
-    Targets::Points.name(instance).ok()
+    Targets::Points.name(instance, &mut |_| ()).ok()
 }
 
 #[derive(Clone, Copy)]
@@ -271,8 +274,13 @@ enum Targets {
 impl Targets {
     /// The name of a target of these types. Check the whole record: what it names is looked up in
     /// its own file, so nothing but a placement may name anything, and arbitrary extra parameters
-    /// or typed wrappers are not copied once per use of the same anchor.
-    fn name(self, instance: &Instance) -> Result<&str, Problem<'_>> {
+    /// or typed wrappers are not copied once per use of the same anchor. Nor are they read once per
+    /// use: a record is counted before what it holds is looked at.
+    fn name<'a>(
+        self,
+        instance: &'a Instance,
+        seen: &mut impl FnMut(Seen),
+    ) -> Result<&'a str, Problem<'a>> {
         let placements = matches!(self, Self::Placements);
         match instance.name() {
             "CARTESIAN_POINT" if !matches!(self, Self::Directions) => {
@@ -281,8 +289,8 @@ impl Targets {
             "DIRECTION" if !matches!(self, Self::Points) => {
                 numbers(instance, Problem::InvalidDirection)
             }
-            "AXIS1_PLACEMENT" if placements => placement(instance, 1),
-            "AXIS2_PLACEMENT_3D" if placements => placement(instance, 2),
+            "AXIS1_PLACEMENT" if placements => placement(instance, 1, seen),
+            "AXIS2_PLACEMENT_3D" if placements => placement(instance, 2, seen),
             other => Err(Problem::WrongType(other)),
         }
     }
@@ -311,14 +319,23 @@ fn numbers<'a>(instance: &'a Instance, invalid: Problem<'a>) -> Result<&'a str, 
 
 /// The name of a placement that has a location and `directions` directions, each of which the file
 /// may leave out. Whether they are a point and directions is asked where they are looked up.
-fn placement(instance: &Instance, directions: usize) -> Result<&str, Problem<'_>> {
+fn placement<'a>(
+    instance: &'a Instance,
+    directions: usize,
+    seen: &mut impl FnMut(Seen),
+) -> Result<&'a str, Problem<'a>> {
     let [Param::Str(name), Param::Ref(_), axes @ ..] = instance.params() else {
         return Err(Problem::InvalidPlacement);
     };
-    let whole = axes
-        .iter()
-        .all(|a| matches!(a, Param::Ref(_) | Param::Unset));
-    if instance.is_complex() || axes.len() != directions || !whole {
+    // Their count first: every name that leads here asks this again, however many there are.
+    if instance.is_complex() || axes.len() != directions {
+        return Err(Problem::InvalidPlacement);
+    }
+    let whole = axes.iter().all(|a| {
+        seen(Seen::Checked);
+        matches!(a, Param::Ref(_) | Param::Unset)
+    });
+    if !whole {
         return Err(Problem::InvalidPlacement);
     }
     Ok(name)
@@ -517,7 +534,7 @@ impl<'a> Delivery<'a> {
         };
         meter.source()?;
         let target = self.root.resolve(source).map_err(link)?;
-        let name = targets.name(target.instance).map_err(|p| at(&target, p))?;
+        let name = (targets.name(target.instance, &mut meter.seen)).map_err(|p| at(&target, p))?;
         let (mut left, mut last) = (copies.left, copies.last);
         let mut takes = |target: &links::Target<'s>, name: &str| {
             left = left
@@ -542,7 +559,7 @@ impl<'a> Delivery<'a> {
             } else {
                 Targets::Directions
             };
-            let name = wanted.name(part.instance).map_err(|p| at(&part, p))?;
+            let name = (wanted.name(part.instance, &mut meter.seen)).map_err(|p| at(&part, p))?;
             let known = copies.numbers.get(&core::ptr::from_ref(part.instance));
             let known = known.copied().or_else(|| {
                 let mut new = new.iter();

@@ -449,6 +449,43 @@ fn what_a_target_names_is_looked_up_beside_it() {
     assert_eq!(bad.problem, Problem::MissingDocument("part.stp"));
 }
 
+/// Two roots that share a key, at the same place among their documents, but not the file under it: a
+/// target of the one is none of the other's, though its key is the same text at the same address.
+#[test]
+fn a_target_of_another_file_under_a_shared_key_is_refused() {
+    let caller = exchange("REFERENCE;#91=<part.stp#place>;ENDSEC;DATA;#3=OWN();ENDSEC;");
+    let part = |of: &str| {
+        exchange(&format!(
+            "ANCHOR;<place>=#42;ENDSEC;DATA;#1={of}();#42=PLACE(#1);ENDSEC;"
+        ))
+    };
+    let (first, second) = (part("FIRST"), part("SECOND"));
+    let [root_key, part_key] = ["root.stp", "part.stp"];
+    let root = |part| {
+        let files = BTreeMap::from([(root_key, &caller), (part_key, part)]);
+        Resolver::new(files).into_root(root_key).unwrap()
+    };
+    let (one, two) = (root(&first), root(&second));
+    for (own, other, name) in [(&one, &two, "FIRST"), (&two, &one, "SECOND")] {
+        let place = own.resolve(91).unwrap();
+        assert_eq!(own.resolve_from(&place, 1).unwrap().instance.name(), name);
+        for id in [1, 42] {
+            let bad = other.resolve_from(&place, id).unwrap_err();
+            assert_eq!((bad.source, bad.document, bad.id), (id, part_key, id));
+            assert_eq!(bad.problem, Problem::MissingDocument(part_key));
+        }
+    }
+    // The same file under the same key is the same document, whichever root found it.
+    let again = root(&first);
+    let place = again.resolve(91).unwrap();
+    assert_eq!(one.resolve_from(&place, 1), again.resolve_from(&place, 1));
+    // A target whose id was changed by hand names nothing.
+    let mut moved = place;
+    moved.id = 1;
+    let bad = one.resolve_from(&moved, 1).unwrap_err();
+    assert_eq!(bad.problem, Problem::MissingDocument(part_key));
+}
+
 /// Each lookup has its own [`MAX_HOPS`], also one that goes on from the end of a long chain.
 #[test]
 fn a_lookup_from_a_target_starts_counting_again() {

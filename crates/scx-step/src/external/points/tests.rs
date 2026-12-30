@@ -14,6 +14,7 @@ struct Reads {
     sources: u64,
     records: u64,
     params: u64,
+    checked: u64,
     bytes: usize,
 }
 
@@ -23,6 +24,7 @@ impl Reads {
             Seen::Source => self.sources += 1,
             Seen::Record => self.records += 1,
             Seen::Param => self.params += 1,
+            Seen::Checked => self.checked += 1,
             Seen::Text(n) => self.bytes += n,
         }
     }
@@ -197,6 +199,41 @@ fn a_placement_pays_for_each_lookup_and_copy() {
         });
         assert!(matches!(got, Err(Unbound::Stopped(_))));
         assert_eq!(reads.records, after);
+    }
+}
+
+/// A placement with too many parameters is refused by their count, for every one of the names that
+/// lead to it: none of them is looked at, and each name costs its one lookup. Of a placement that
+/// has its count, no more than the directions are looked at.
+#[test]
+fn a_placement_of_many_parameters_is_refused_by_their_count() {
+    let (names, many) = (300, 10_000);
+    let bound = |keyword, axes| {
+        let mut params = vec![Param::Str(String::new()), Param::Ref(8)];
+        params.extend(vec![Param::Unset; axes]);
+        let place = Instance::simple(keyword, params);
+        let mut part = data(vec![(7, place), (8, point(String::new()))]);
+        part.anchor = Some("<p>=#7;".to_owned());
+        let (root, _) = pair(names, String::new());
+        let files = BTreeMap::from([("root", &root), ("part", &part)]);
+        let delivery = Delivery::new("root", files).unwrap();
+        let (mut reads, mut budget) = (Reads::default(), Budget::unlimited());
+        let got = delivery.bind(Targets::Placements, &mut budget, &Stop::new(), |s| {
+            reads.add(s);
+        });
+        let got = got.unwrap();
+        let problems: Vec<_> = got.findings.iter().map(|f| f.problem).collect();
+        let invalid = problems == vec![Problem::InvalidPlacement; problems.len()];
+        assert!(invalid, "{problems:?}");
+        (reads, budget.used(), problems.len())
+    };
+    for (keyword, axes) in [("AXIS1_PLACEMENT", 1), ("AXIS2_PLACEMENT_3D", 2)] {
+        let (reads, _, refused) = bound(keyword, axes);
+        assert_eq!((reads.checked, refused), (names * axes as u64, 0));
+        let few = bound(keyword, axes + 1);
+        let (reads, _, refused) = few;
+        assert_eq!((reads.checked, reads.sources, refused), (0, names, 300));
+        assert_eq!(bound(keyword, many), few);
     }
 }
 

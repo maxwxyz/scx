@@ -413,7 +413,8 @@ impl<'a> Root<'a> {
 
     /// The entity that `from` calls `#id`: an instance names others by the ids of its own exchange.
     /// Like [`Self::resolve`], but from the document of `from`, a target that this root gave. It
-    /// follows up to [`MAX_HOPS`] references of its own, and the finding's source is `id`.
+    /// follows up to [`MAX_HOPS`] references of its own, and the finding's source is `id`. A target
+    /// of a root over other files is [`Problem::MissingDocument`], also where the two share a key.
     pub fn resolve_from(&self, from: &Target<'a>, id: u64) -> Result<Target<'a>, Finding<'_>> {
         let unknown = Finding {
             source: id,
@@ -421,9 +422,12 @@ impl<'a> Root<'a> {
             id,
             problem: Problem::MissingDocument(from.document),
         };
-        // The key's place in memory tells whether the target is one of this resolver.
-        let document = self.resolver.documents.get(from.at);
-        if !document.is_some_and(|d| core::ptr::eq(d.key, from.document)) {
+        // The target is one of this resolver if its key and its instance are, told by their places
+        // in memory. The key alone does not tell: another resolver may have it for another file.
+        let own = (self.resolver.documents.get(from.at))
+            .filter(|d| core::ptr::eq(d.key, from.document))
+            .and_then(|d| self.resolver.files.get(d.file)?.exchange.get(from.id));
+        if !own.is_some_and(|instance| core::ptr::eq(instance, from.instance)) {
             return Err(unknown);
         }
         self.resolver.follow_from(from.at, unknown)
