@@ -259,14 +259,35 @@ impl<'a> Wall<'a> {
         }
     }
 
-    /// Whether `other`, a face of `body`, lies on this wall's own surface.
-    fn holds(&self, body: &Brep, other: FaceId) -> bool {
+    /// Whether `other`, a face of `body`, lies on this wall's own surface. A plane beside a round
+    /// wall and the other way round tell by their kind alone; only where the kinds agree is the
+    /// outline of `other` walked, and paid for.
+    fn holds(
+        &self,
+        body: &Brep,
+        other: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BetweenError> {
+        let Some(face) = body.face(other) else {
+            return Ok(false);
+        };
         match &self.form {
-            Form::Round(round) => round_of(body, other).is_some_and(|(r, _)| {
+            Form::Round(round) => {
+                let Some((r, _)) = Round::read(face.surface()) else {
+                    return Ok(false);
+                };
+                outlines_paid(body, &[other], budget, stop)?;
                 let tol = body.resolution().zone().mm() * STRAY;
-                round.same(&r, r.length(&starts(body, other)), tol)
-            }),
-            Form::Flat(wall) => wall.holds(body, other),
+                Ok(round.same(&r, r.length(&starts(body, other)), tol))
+            }
+            Form::Flat(wall) => {
+                if !matches!(face.surface(), Surface::Plane(_)) {
+                    return Ok(false);
+                }
+                outlines_paid(body, &[other], budget, stop)?;
+                Ok(wall.holds(body, other))
+            }
         }
     }
 
@@ -506,10 +527,7 @@ impl Gap {
         let mut runs_on = |g: FaceId, budget: &mut Budget| -> Result<bool, BetweenError> {
             Ok(match own.entry(g) {
                 Entry::Occupied(own) => *own.get(),
-                Entry::Vacant(own) => {
-                    outlines_paid(body, &[g], budget, stop)?;
-                    *own.insert(wall.holds(body, g))
-                }
+                Entry::Vacant(own) => *own.insert(wall.holds(body, g, budget, stop)?),
             })
         };
         let mut seen = BTreeSet::new();
@@ -1320,10 +1338,11 @@ mod tests {
 
     use core::f64::consts::TAU;
 
-    use scx_boolean::{BooleanOp, boolean};
+    use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
     use scx_num::extent1d::Extent1d;
+    use scx_surface::Plane;
 
     use super::super::blocks::tests::circle;
     use super::*;
@@ -1420,6 +1439,97 @@ mod tests {
         }
         assert_eq!(works[1] - works[0], 64);
         assert_eq!(works[2] - works[1], 128);
+    }
+
+    /// The outline of a face across a rim is paid for where it is read, and once: that of the rest
+    /// of a wall that goes on over the rim, or that of a cap and a floor beside a flat wall, which
+    /// could be the wall's own plane. A cap on a round wall is told without its outline.
+    #[test]
+    fn a_face_across_a_rim_is_paid_for_where_its_outline_is_read() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let uses = |body: &Brep, f: FaceId| body.face(f).unwrap().uses().count() as u64;
+        let mut works = Vec::new();
+        for n in [64, 128] {
+            let (whole, [a, b]) = posts(n);
+            let level = Frame::new(Point3::new(0.0, 0.0, 15.0), Vec3::Z, Vec3::X).unwrap();
+            let level = Surface::Plane(Plane::new(level));
+            let tools = [Tool::Surface(&level)];
+            let split = split_faces(&whole, &[a], &tools, &mut plain.cx(&doc)).unwrap();
+            let body = &split.body;
+            let on = |f: &scx_brep::Face<'_>| match f.surface() {
+                Surface::Cylinder(c) => {
+                    c.radius() == Length::from_mm(15.0) && c.frame().origin().x.abs() < 1e-9
+                }
+                _ => false,
+            };
+            let mut parts: Vec<FaceId> = body.faces().filter(on).map(|f| f.id()).collect();
+            parts.sort_unstable_by_key(|&f| uses(body, f));
+            let [low, high] = parts[..] else {
+                unreachable!("{parts:?}")
+            };
+            let (a, b) = ([low], [b]);
+            let walls = [&a, &b].map(|f| Wall::read(body, f).unwrap());
+            let gap = Gap::read(body, walls.each_ref()).unwrap();
+            let read = |limit: u64| {
+                let mut budget = Budget::new(limit);
+                let read = gap.over(body, (&walls[0], 0), None, &mut budget, &Stop::new());
+                (read, budget.used())
+            };
+            let (told, used) = read(u64::MAX);
+            let told = told.unwrap();
+            assert_eq!(told.rims.len(), 1);
+            assert!(!told.cuts.is_empty());
+            for cut in &told.cuts {
+                assert_eq!((cut.across, cut.kind), (Some(high), CutKind::Join));
+            }
+            assert_eq!(used, uses(body, low) + uses(body, high));
+            let (short, _) = read(used - 1);
+            assert!(matches!(short, Err(BetweenError::Exhausted(_))));
+            works.push(used);
+        }
+        assert_eq!(works[1] - works[0], 64);
+
+        let mm = Length::from_mm;
+        let base = Frame::new(Point3::new(-30.0, -30.0, -5.0), Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(&base, [mm(90.0), mm(60.0), mm(5.0)], &mut plain.cx(&doc));
+        let mut body = plate.unwrap().body;
+        let foot = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let post = scx_make::cylinder(&foot, mm(15.0), mm(30.0), &mut plain.cx(&doc)).unwrap();
+        let beside = Frame::new(Point3::new(40.0, -20.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&beside, [mm(10.0), mm(40.0), mm(30.0)], &mut plain.cx(&doc));
+        for part in [post.body, block.unwrap().body] {
+            body = boolean(&body, &part, BooleanOp::Union, &mut plain.cx(&doc))
+                .unwrap()
+                .body;
+        }
+        let find = |on: &dyn Fn(&Surface) -> bool| {
+            let mut all = body.faces().filter(|f| on(f.surface()));
+            let one = all.next().unwrap().id();
+            assert!(all.next().is_none());
+            one
+        };
+        let level = |s: &Surface, z: f64, out: Vec3| match s {
+            Surface::Plane(p) => {
+                let (at, n) = (p.frame().origin(), Vec3::from(p.frame().z()));
+                n.cross(out).length() < 1e-9 && (at.to_vec().dot(out) - z).abs() < 1e-9
+            }
+            _ => false,
+        };
+        let round = [find(&|s| matches!(s, Surface::Cylinder(_)))];
+        let flat = [find(&|s| level(s, 40.0, Vec3::X))];
+        let floor = find(&|s| level(s, 0.0, Vec3::Z));
+        let walls = [&round, &flat].map(|f| Wall::read(&body, f).unwrap());
+        let gap = Gap::read(&body, walls.each_ref()).unwrap();
+        let used = |i: usize| {
+            let mut budget = Budget::unlimited();
+            let read = gap.over(&body, (&walls[i], i), None, &mut budget, &Stop::new());
+            assert_eq!(read.unwrap().rims.len(), 2);
+            budget.used()
+        };
+        assert_eq!(used(0), uses(&body, round[0]));
+        // the cap is a rectangle
+        assert_eq!(used(1), uses(&body, flat[0]) + 4 + uses(&body, floor));
     }
 
     /// The floor of two posts with holes away from the round, each rim a circle in `n` spans, is
