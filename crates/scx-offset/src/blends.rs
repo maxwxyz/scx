@@ -565,14 +565,22 @@ fn found_each(
                 continue;
             }
             let mut mitred = false;
-            if picks == Picks::Read && round(c) && !c.supports.contains(&n.face) {
+            let mitres = picks == Picks::Read && round(c);
+            // (or a round in pieces over a division of its wall, whoever asks: issue 2829)
+            if (mitres || divided::stored(body, c)) && !c.supports.contains(&n.face) {
                 step()?;
                 let at = match &mut place {
                     Some(at) => at,
                     none => none.insert(placed(&out, &mut step)?),
                 };
                 let mate = at.get(&n.face).and_then(|i| out.get(*i));
-                mitred = mate.is_some_and(|o| round(o) && !o.supports.contains(&c.face));
+                if mate.is_some_and(|o| divided::run_on(body, c, o)) {
+                    continue;
+                }
+                mitred = mate.is_some_and(|o| {
+                    !o.supports.contains(&c.face)
+                        && (mitres && round(o) || divided::pieces(body, c, o))
+                });
             }
             if !mitred {
                 return Err(unsupported(c.face, BlendWhy::Chain));
@@ -3684,6 +3692,7 @@ fn follow<K>(
 mod aside;
 mod behind;
 mod cuts;
+mod divided;
 mod feet;
 mod flat_end;
 mod hanging;
@@ -3765,6 +3774,47 @@ fn tallied<T>(
     made
 }
 
+/// `moved` with the walls of the blends `carried` that stayed where they were put back on their own
+/// surfaces, `own`, for the blends made again: a revolution or an extrusion is only read on its net
+/// for the edit, and the net has knot lines a rail would have to cross. `None` where there is none.
+fn on_their_own<K>(
+    body: &Brep,
+    own: &OwnSurfaces,
+    carried: &[Carried],
+    moved: &Brep,
+    cx: &Cx<'_>,
+) -> Result<Option<Done<K>>, OffsetError> {
+    if own.is_empty() {
+        return Ok(None);
+    }
+    let mut back: BTreeMap<FaceId, &Surface> = BTreeMap::new();
+    for f in carried.iter().flat_map(|c| c.supports) {
+        let (Some(was), Some(now), Some(s)) = (body.face(f), moved.face(f), own.get(&f)) else {
+            continue;
+        };
+        let exact = matches!(s, Surface::Procedural(p)
+            if matches!(p.definition(), Definition::Revolution(_) | Definition::Extrusion(_)));
+        if exact && was.surface() == now.surface() {
+            back.insert(f, s);
+        }
+    }
+    if back.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = moved.edit();
+    for (f, s) in back {
+        draft.edit_face(f, |r| r.surface = s.clone());
+    }
+    let (body, changes) = draft
+        .finish(cx.doc)
+        .map_err(|un| OffsetError::Defect(crate::error::OffsetDefect::Finish(un.cause)))?;
+    Ok(Some(Done::new(
+        body,
+        changes,
+        scx_brep::op::Report::empty(0),
+    )))
+}
+
 fn rebuild<K>(
     body: &Brep,
     own: &OwnSurfaces,
@@ -3813,6 +3863,10 @@ fn rebuild<K>(
         None => removed,
         Some(done) => removed.then(done),
     };
+    if let Some(done) = on_their_own(body, own, carried, &moved, cx)? {
+        let done = Done::new(moved, changes, report).then(done);
+        (moved, changes, report) = (done.body, done.changes, done.report);
+    }
     let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
     let mut rounds = Vec::new();
     // the blends each asked edge is the edge of: several only where alike blends of one edge
