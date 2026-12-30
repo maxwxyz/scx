@@ -108,7 +108,10 @@ impl AlongRail<'_> {
         let next = |up: bool| breakpoints(self.rail, t, up).map(|(k, _)| k);
         let above = next(true).find(|k| *k > t);
         let below = next(false).find(|k| *k < t || above.is_some());
-        let [a, b] = [below.unwrap_or(d.min()), above.unwrap_or(d.max())];
+        let [a, b] = [
+            below.unwrap_or_else(|| d.min()),
+            above.unwrap_or_else(|| d.max()),
+        ];
         pay(2, budget, stop)?;
         let [p, q] = [a, b].map(|t| self.rail.point(t, Approach::Above));
         if Point3::from_array(p?).distance(Point3::from_array(q?)) <= self.res {
