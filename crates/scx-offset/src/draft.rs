@@ -268,7 +268,8 @@ fn between_nets(
 ) -> Result<Option<Done<Drafted>>, OffsetError> {
     let mut budget = cx.budget();
     let nets = NetsRead::of(body, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    let read = budget.used();
+    cx.scratch.note_charged(read);
     let Some(nets) = nets.map_err(OffsetError::Local)? else {
         return Ok(None);
     };
@@ -276,10 +277,7 @@ fn between_nets(
     let made = cx.metered(&mut budget, |cx| {
         pocketed(&nets.body, faces, neutral, pull, angle, cx)
     })?;
-    let before = budget.used();
-    let back = nets.back(made, &mut budget, cx);
-    cx.scratch.note_charged(budget.used() - before);
-    back.map_err(OffsetError::Local)
+    crate::direct::pull::put_back(&nets, made, (&mut budget, read), cx).map_err(OffsetError::Local)
 }
 
 /// Whether `e` ends the draft whatever route is tried next: a stop or a spent budget at any

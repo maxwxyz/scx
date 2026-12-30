@@ -477,13 +477,33 @@ pub(super) fn on_planes(
     let Some(nets) = cx.metered(&mut budget, |cx| read_all(body, asks, cx))? else {
         return make(body, cx);
     };
+    let read = budget.used();
     let Some(made) = cx.metered(&mut budget, |cx| make(&nets.body, cx))? else {
         return Ok(None);
     };
+    put_back(&nets, made, (&mut budget, read), cx).map_err(OffsetError::of_move)
+}
+
+/// [`NetsRead::back`] of `made` on `budget`. The report of what it gives says the work of putting the nets
+/// back and the `read` units that reading them took, beside that of the edit.
+///
+/// # Errors
+///
+/// As [`NetsRead::back`].
+pub(crate) fn put_back<K>(
+    nets: &NetsRead,
+    made: Done<K>,
+    (budget, read): (&mut Budget, u64),
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<K>>, scx_local::LocalError> {
     let before = budget.used();
-    let back = nets.back(made, &mut budget, cx);
-    cx.scratch.note_charged(budget.used() - before);
-    back.map_err(OffsetError::of_move)
+    let back = nets.back(made, budget, cx);
+    let work = budget.used() - before;
+    cx.scratch.note_charged(work);
+    Ok(back?.map(|mut done| {
+        done.report = done.report.plus_work(read.saturating_add(work));
+        done
+    }))
 }
 
 /// [`past_flush`] for the face offset, where an end may have a chamfer that
@@ -710,16 +730,14 @@ pub(super) fn closed(
     let Some(nets) = cx.metered(&mut budget, |cx| read_all(body, &asks, cx))? else {
         return Ok(None);
     };
+    let read = budget.used();
     let Some(closes) = super::vanish::all(&nets.body, faces, request, cx, &mut budget)? else {
         return Ok(None);
     };
     let made = cx.metered(&mut budget, |cx| {
         super::construct(&nets.body, faces, request, Some(&closes), cx)
     })?;
-    let before = budget.used();
-    let back = nets.back(made, &mut budget, cx);
-    cx.scratch.note_charged(budget.used() - before);
-    back.map_err(OffsetError::of_move)
+    put_back(&nets, made, (&mut budget, read), cx).map_err(OffsetError::of_move)
 }
 
 /// Whether `asks` is every face of `body`, and those are two or more pieces of one torus, sphere or net.
@@ -1162,5 +1180,33 @@ mod tests {
         stop.set();
         let (used, loose) = read(u64::MAX, &stop);
         assert!(used == 0 && loose.is_err_and(|e| e.kind() == ErrorKind::Cancelled));
+    }
+
+    /// An edit made between nets: what its report says is the work of the edit, of reading the nets before it
+    /// and of putting them back after it.
+    #[test]
+    fn an_edit_between_nets_says_the_work_of_the_nets() {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let cx = &mut own.cx(&doc);
+        let size = [Length::from_mm(10.0); 3];
+        let cube = scx_make::block(&Frame::WORLD, size, cx).unwrap().body;
+        let body = scx_bodyq::nurbs_twin(&cube, &[]).unwrap().body;
+        let asks = [(body.faces().next().unwrap().id(), Length::from_mm(1.0))];
+        let edit = |b: &Brep, cx: &mut Cx<'_>| {
+            scx_local::move_faces(b, &[asks[0].0], Motion::Offset(asks[0].1), cx).unwrap()
+        };
+        let mut spent = Budget::unlimited();
+        let nets = NetsRead::of(&body, &mut spent, cx).unwrap().unwrap();
+        let read = spent.used();
+        let alone = edit(&nets.body, cx);
+        let edited = &alone.report;
+        let work = edited.work;
+        nets.back(alone, &mut spent, cx).unwrap().unwrap();
+        let back = spent.used() - read;
+        assert!(read > 0);
+        let whole = on_planes(&body, &asks, cx, |b, cx| Ok(Some(edit(b, cx))));
+        let said = whole.unwrap().unwrap().report;
+        assert_eq!(said.work, read + work + back);
     }
 }
