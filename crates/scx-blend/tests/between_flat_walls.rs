@@ -17,11 +17,11 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, Size};
+use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, Size, blend_between};
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_boolean::{Tool, split_faces};
-use scx_brep::op::Outcome;
-use scx_brep::{Brep, EdgeShape, FaceId, Located};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, Located};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -776,6 +776,70 @@ fn balls_that_do_not_fit() {
     for r in [0.0, -1.0, 1e-300, f64::NAN, f64::INFINITY] {
         let e = refused(&b, &one(STD.walls(&b), r), "no size");
         assert_eq!(e.kind(), ErrorKind::Refused, "r {r}: {e:?}");
+    }
+}
+
+/// `asks` of `b` under a budget of `limit`, with what it took of it.
+fn within(
+    b: &Brep,
+    asks: &[BetweenAsk],
+    limit: u64,
+) -> (Result<BlendedBetween, BetweenError>, u64) {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let (settings, mut scratch) = (Settings::new().with_budget(limit), Scratch::new());
+    let mark = scratch.charged();
+    let made = {
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_between(b, asks, &mut cx)
+    };
+    let took = scratch.charged() - mark;
+    (made, took)
+}
+
+/// A budget that runs out while a radius that fits is looked for leaves the refusal it words: the
+/// ball is too small, with no radius named. Most of the work is that search.
+#[test]
+fn a_budget_that_ends_in_the_search_names_no_radius() {
+    let b = bar(&STD.drawn(), 30.0);
+    let asks = one(STD.walls(&b), 1.0);
+    let BetweenError::TooSmall { gap, fits, .. } = refused(&b, &asks, "no limit") else {
+        panic!("not too small");
+    };
+    assert!(fits.is_some());
+    let (_, most) = within(&b, &asks, u64::MAX);
+    let mut unnamed = 0;
+    for limit in (0..200).map(|i| most * i / 200) {
+        match within(&b, &asks, limit).0.unwrap_err() {
+            BetweenError::TooSmall {
+                gap: g, fits: f, ..
+            } => {
+                assert_eq!((g, f), (gap, None), "{limit}");
+                unnamed += 1;
+            }
+            e => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+                // (only before the gap is measured)
+                assert_eq!(unnamed, 0, "{limit}: {e:?}");
+            }
+        }
+    }
+    assert!(unnamed > 150, "{unnamed}");
+}
+
+/// A spent budget is told as one wherever it runs out in a filling between slanting ends, and not as
+/// a refusal of the walls: where the filling's piece is told by a point, that took two of 4716 limits.
+#[test]
+fn a_budget_that_ends_between_slanting_ends_is_told() {
+    let g = Groove { under: 1.0, ..STD };
+    let long = bar(&g.drawn(), 60.0);
+    let b = cut(&long, &beyond([0.0, 0.0, 40.0], [-0.25, 0.0, 1.0]));
+    let asks = one(g.walls(&b), 10.0);
+    let (made, most) = within(&b, &asks, u64::MAX);
+    made.unwrap();
+    for limit in (0..500).chain((500..most).step_by(50)) {
+        if let Err(e) = within(&b, &asks, limit).0 {
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+        }
     }
 }
 
