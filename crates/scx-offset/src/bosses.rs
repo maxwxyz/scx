@@ -48,11 +48,11 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::{ConvexAlong, convex_along};
-use scx_boolean::BooleanOp;
+use scx_boolean::{BooleanOp, NoItems};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, Origin, Use};
 use scx_local::Replaced;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
@@ -62,13 +62,16 @@ use scx_surface::{Plane, Surface};
 
 use crate::error::{OffsetError, OffsetUnsupported};
 use crate::features::{came_of, kept, parted};
-use crate::join::{Join, Offset, offset_faces_opened};
+use crate::join::{Join, Offset, counted, offset_faces_opened, settled};
 use crate::shell::{offset_origins, operands_as, solid_boolean};
 
 /// `body` grown by `asks`, its faces' own distances, all outwards and joined by [`Join::Extend`], open
 /// through `opened`, where the offset was refused with `refused`: the bosses on the faces that names are
 /// grown apart and united with the rest (module docs). `None` where there is no such boss or a step
-/// refuses.
+/// refuses, or leaves faces undecided: the offset's refusal then stands, and what else is tried past it.
+///
+/// All of it is on one budget. The report says all that was spent, tries that came to nothing too; where
+/// nothing is made that is noted as unreported.
 ///
 /// # Errors
 ///
@@ -82,6 +85,25 @@ pub(crate) fn grown(
     refused: &OffsetError,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
+    cx.own_budget(|budget, cx| {
+        let made = grown_on(body, asks, opened, refused, budget, cx)?;
+        let Some(made) = made else {
+            cx.scratch.note_unreported(budget.used());
+            return Ok(None);
+        };
+        settled(made, budget).map(Some)
+    })
+}
+
+/// [`grown`] on `budget`.
+fn grown_on(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    opened: &BTreeSet<FaceId>,
+    refused: &OffsetError,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
     let OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }) = refused else {
         return Ok(None);
     };
@@ -90,14 +112,11 @@ pub(crate) fn grown(
         if by.mm() <= 0.0 || !faces.contains(&on) || !tried.insert(on) {
             continue;
         }
-        let bosses = on_face(body, on, cx)?;
+        let bosses = on_face(body, on, budget, cx.stop)?;
         if bosses.is_empty() {
             continue;
         }
-        let made = match apart(body, asks, opened, &bosses, cx) {
-            Err(e) => kept(e)?,
-            Ok(made) => made,
-        };
+        let made = taken(apart(body, asks, opened, &bosses, budget, cx))?;
         if made.is_some() {
             return Ok(made);
         }
@@ -105,11 +124,46 @@ pub(crate) fn grown(
     Ok(None)
 }
 
+/// What a split made: `None` too where a step declined ([`OffsetError::declines`]), by a refusal or by
+/// faces it left undecided.
+///
+/// # Errors
+///
+/// A stop, an exhausted budget and a defect.
+fn taken<T>(made: Result<Option<T>, OffsetError>) -> Result<Option<T>, OffsetError> {
+    match made {
+        Err(e) if e.declines() => Ok(None),
+        Err(e) => kept(e),
+        made => made,
+    }
+}
+
+/// A step of the split on what `budget` has left, its work counted there whether or not it builds.
+///
+/// # Errors
+///
+/// The step's.
+fn step<K>(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Done<K>, OffsetError>,
+) -> Result<Done<K>, OffsetError> {
+    counted(budget, cx, f, |done| Some(&done.report))?
+}
+
 /// The faces of every boss of `body` on its face `on` (module docs, **The bosses**).
-fn on_face(body: &Brep, on: FaceId, cx: &Cx<'_>) -> Result<BTreeSet<FaceId>, OffsetError> {
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+fn on_face(
+    body: &Brep,
+    on: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
     let mut found = BTreeSet::new();
     let mut seen = BTreeSet::from([on]);
-    let mut budget = Budget::unlimited();
     let beside = |f: FaceId| {
         (body.face(f).into_iter())
             .flat_map(Face::uses)
@@ -124,7 +178,11 @@ fn on_face(body: &Brep, on: FaceId, cx: &Cx<'_>) -> Result<BTreeSet<FaceId>, Off
         let mut stack = vec![start];
         let mut foot = BTreeSet::new();
         while let Some(f) = stack.pop() {
-            for (e, next) in beside(f) {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            let beside = beside(f);
+            let read = u64::try_from(beside.len()).unwrap_or(u64::MAX);
+            budget.charge(read).map_err(|_| OffsetError::Exhausted)?;
+            for (e, next) in beside {
                 if next == on {
                     foot.insert(e);
                 } else if seen.insert(next) {
@@ -133,13 +191,15 @@ fn on_face(body: &Brep, on: FaceId, cx: &Cx<'_>) -> Result<BTreeSet<FaceId>, Off
                 }
             }
         }
-        let concave = foot.iter().all(|&e| {
-            let along = convex_along(body, e, EFF_ZERO_RAD, &mut budget, cx.stop);
-            matches!(along, Ok(ConvexAlong::Concave))
-        });
-        // A stop reads as an edge that is not concave.
-        if cx.stop.is_set() {
-            return Err(OffsetError::Stopped);
+        let mut concave = true;
+        for &e in &foot {
+            concave = match convex_along(body, e, EFF_ZERO_RAD, budget, stop) {
+                Ok(along) => along == ConvexAlong::Concave,
+                Err(e) => OffsetError::of_spent(e.kind()).map_or(Ok(false), Err)?,
+            };
+            if !concave {
+                break;
+            }
         }
         if concave {
             found.extend(piece);
@@ -160,20 +220,22 @@ fn apart(
     asks: &[(FaceId, Length)],
     opened: &BTreeSet<FaceId>,
     bosses: &BTreeSet<FaceId>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let faces: Vec<FaceId> = bosses.iter().copied().collect();
-    let rest = scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local)?;
+    let rest = step(budget, cx, |cx| {
+        scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local)
+    })?;
     let mut read = Report::empty(0);
-    if !within(&rest.body, body, &mut read, cx)? {
+    if !within(&rest.body, body, &mut read, budget, cx)? {
         return Ok(None);
     }
-    let took = solid_boolean(body, &rest.body, BooleanOp::Subtract, cx);
-    let took = took.map_err(OffsetError::Boolean)?;
+    let took = combined(body, &rest.body, BooleanOp::Subtract, budget, cx)?;
     let Some(asked) = moved(&rest.body, asks, opened, &BTreeSet::new()) else {
         return Ok(None);
     };
-    let grown = outward(&rest.body, &asked, cx)?;
+    let grown = outward(&rest.body, &asked, budget, cx)?;
     let mut made = rest.kind().then(grown);
     made.report.extend(took.report.kind());
     let lumps: Vec<_> = took.body.lumps().collect();
@@ -187,18 +249,18 @@ fn apart(
             return Ok(None);
         };
         // perf: a second growth of the boss, and two steps before it, where the first is not taken.
-        let both = match united(&made.body, &boss, &asked, &caps, cx) {
+        let both = match united(&made.body, &boss, &asked, &caps, budget, cx) {
             Ok(Some(both)) => both,
             Err(e) if !e.declines() => return Err(e),
             Ok(None) | Err(_) => {
-                let Some(deep) = deepened(&boss, &caps, &asked, cx)? else {
+                let Some(deep) = deepened(&boss, &caps, &asked, budget, cx)? else {
                     return Ok(None);
                 };
-                if !within(&deep.body, body, &mut read, cx)? {
+                if !within(&deep.body, body, &mut read, budget, cx)? {
                     return Ok(None);
                 }
                 read.extend(deep.report.kind());
-                let Some(both) = united(&made.body, &deep.body, &asked, &caps, cx)? else {
+                let Some(both) = united(&made.body, &deep.body, &asked, &caps, budget, cx)? else {
                     return Ok(None);
                 };
                 both
@@ -258,14 +320,28 @@ fn in_one_piece(bosses: &BTreeSet<FaceId>, made: &Done<Offset>) -> bool {
         .all(|f| seen.insert(f))
 }
 
+/// The Boolean `a op b` of two solids as a [`step`] on `budget`.
+fn combined(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, OffsetError> {
+    step(budget, cx, |cx| {
+        solid_boolean(a, b, op, cx).map_err(OffsetError::Boolean)
+    })
+}
+
 /// Whether nothing of `part` lies outside `body`; the Boolean's report goes to `read`.
 fn within(
     part: &Brep,
     body: &Brep,
     read: &mut Report<Offset>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
-    let past = solid_boolean(part, body, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
+    let past = combined(part, body, BooleanOp::Subtract, budget, cx)?;
     read.extend(past.report.kind());
     Ok(past.body.lumps().next().is_none())
 }
@@ -281,11 +357,11 @@ fn united(
     boss: &Brep,
     asked: &Asked,
     caps: &BTreeSet<FaceId>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let grown = outward(boss, asked, cx)?;
-    let both = solid_boolean(rest, &grown.body, BooleanOp::Union, cx);
-    let mut both = both.map_err(OffsetError::Boolean)?;
+    let grown = outward(boss, asked, budget, cx)?;
+    let mut both = combined(rest, &grown.body, BooleanOp::Union, budget, cx)?;
     let of = |x: Entity| offset_origins(&grown.changes, x);
     let capped = |x: Entity| {
         of(x)
@@ -316,6 +392,7 @@ fn deepened(
     boss: &Brep,
     caps: &BTreeSet<FaceId>,
     asked: &Asked,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Replaced>>, OffsetError> {
     let by = asked.faces.iter().map(|a| a.1.mm()).fold(0.0, f64::max);
@@ -326,8 +403,10 @@ fn deepened(
         };
         with.push((cap.id(), plane));
     }
-    let made = scx_local::replace_faces(boss, &with, cx).map_err(OffsetError::Local)?;
-    Ok(Some(made))
+    let made = step(budget, cx, |cx| {
+        scx_local::replace_faces(boss, &with, cx).map_err(OffsetError::Local)
+    });
+    made.map(Some)
 }
 
 /// The plane [`deepened`] puts the face `cap` of `boss` on, `by` further in than the cap's deepest point,
@@ -435,10 +514,196 @@ fn moved(
 /// # Errors
 ///
 /// The offset's refusal; [`grown`]'s errors.
-fn outward(part: &Brep, asked: &Asked, cx: &mut Cx<'_>) -> Result<Done<Offset>, OffsetError> {
+fn outward(
+    part: &Brep,
+    asked: &Asked,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     let Asked { faces, open } = asked;
-    match offset_faces_opened(part, faces, open, Join::Extend, cx) {
-        Ok(made) => crate::apex::capped(part, faces, Join::Extend, made.done, cx),
-        Err(e) => grown(part, faces, open, &e, cx)?.ok_or(e),
+    let offset = |cx: &mut Cx<'_>| match offset_faces_opened(part, faces, open, Join::Extend, cx) {
+        Ok(made) => crate::apex::capped(part, faces, Join::Extend, made.done, cx).map(Ok),
+        Err(e) => Ok(Err(e)),
+    };
+    let refused = match counted(budget, cx, offset, |made| {
+        made.as_ref().ok().map(|done| &done.report)
+    })?? {
+        Ok(done) => return Ok(done),
+        Err(e) => e,
+    };
+    let split = |cx: &mut Cx<'_>| grown(part, faces, open, &refused, cx);
+    let split = counted(budget, cx, split, |made| {
+        made.as_ref().map(|done| &done.report)
+    })??;
+    split.ok_or(refused)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_base::error::ErrorKind;
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_check::Why;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    use super::*;
+
+    fn mm(v: f64) -> Length {
+        Length::from_mm(v)
+    }
+
+    /// The faces of `body` on the plane square to `n`, `off` out along it.
+    fn flat_at(body: &Brep, (n, off): (Vec3, f64)) -> Vec<FaceId> {
+        let on = |f: &Face<'_>| match f.surface() {
+            Surface::Plane(p) => {
+                let (o, z) = (p.frame().origin() - Point3::ORIGIN, p.frame().z().as_vec());
+                z.is_parallel_to(n, 1e-9) && (o.dot(n) - off).abs() < 1e-9
+            }
+            _ => false,
+        };
+        body.faces().filter(on).map(Face::id).collect()
+    }
+
+    /// A bar along x with a chamfer of 10 below its side at y = 50 and one above it, and on that side a
+    /// pipe of radius `r` along y at the height `z`; with the pipe's end at y = 90 open.
+    fn piped(z: f64, r: f64) -> (Brep, BTreeSet<FaceId>) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let around = [
+            (0.0, 0.0),
+            (40.0, 0.0),
+            (50.0, 10.0),
+            (50.0, 30.0),
+            (40.0, 40.0),
+            (0.0, 40.0),
+        ];
+        let corners: Vec<_> = around.iter().map(|&(y, z)| Point2::new(y, z)).collect();
+        let sides = (corners.iter().zip(corners.iter().cycle().skip(1)))
+            .map(|(&start, &end)| Segment::Line { start, end });
+        let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+        let across = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let bar = scx_make::extrude(
+            &region,
+            &across,
+            scx_make::Span::new(mm(0.0), mm(100.0)),
+            &mut cx,
+        );
+        let at = Frame::new(Point3::new(50.0, 25.0, z), Vec3::Y, Vec3::X).unwrap();
+        let pipe = scx_make::cylinder(&at, mm(r), mm(65.0), &mut cx).unwrap();
+        let both = solid_boolean(&bar.unwrap().body, &pipe.body, BooleanOp::Union, &mut cx);
+        let body = both.unwrap().body;
+        let open = flat_at(&body, (Vec3::Y, 90.0)).into_iter().collect();
+        (body, open)
+    }
+
+    /// A disc of radius 50 and 40 high, and on its side a pipe of radius `r` along y at the height `z`; with
+    /// its top and the pipe's end at y = 90 open.
+    fn drum(z: f64, r: f64) -> (Brep, BTreeSet<FaceId>) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let disc = scx_make::cylinder(&Frame::WORLD, mm(50.0), mm(40.0), &mut cx).unwrap();
+        let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Y, Vec3::X).unwrap();
+        let pipe = scx_make::cylinder(&at, mm(r), mm(90.0), &mut cx).unwrap();
+        let both = solid_boolean(&disc.body, &pipe.body, BooleanOp::Union, &mut cx);
+        let body = both.unwrap().body;
+        let open = [(Vec3::Y, 90.0), (Vec3::Z, 40.0)];
+        let open = open.map(|at| flat_at(&body, at)).concat();
+        (body, open.into_iter().collect())
+    }
+
+    /// What [`grown`] says of `body` grown by `by` on a budget of `limit`: how it ends, the work its report
+    /// tells and the work it notes as unreported.
+    fn split(
+        (body, open): &(Brep, BTreeSet<FaceId>),
+        by: f64,
+        limit: u64,
+        stop: &Stop,
+    ) -> (Result<bool, OffsetError>, u64, u64) {
+        let doc = Document::default();
+        let asks: Vec<_> = (body.faces().map(Face::id))
+            .filter(|f| !open.contains(f))
+            .map(|f| (f, mm(by)))
+            .collect();
+        let refused = {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = offset_faces_opened(body, &asks, open, Join::Extend, &mut cx);
+            made.map(|_| ()).unwrap_err()
+        };
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let made = grown(body, &asks, open, &refused, &mut cx);
+        let told = made.as_ref().ok().and_then(Option::as_ref);
+        let told = told.map(|d| &d.report).map_or(0, |all| all.work);
+        (made.map(|d| d.is_some()), told, scratch.unreported())
+    }
+
+    /// A pipe that grows out over both chamfers beside its side: the split is on one budget, and its report
+    /// tells all of it. With one unit less it runs out, and what it spent is noted.
+    #[test]
+    fn the_split_is_on_one_budget_and_tells_its_work() {
+        let shape = piped(20.0, 8.0);
+        let go = Stop::new();
+        let (made, told, lost) = split(&shape, 5.0, u64::MAX, &go);
+        assert_eq!((made, lost), (Ok(true), 0));
+        assert_eq!(split(&shape, 5.0, told, &go), (Ok(true), told, 0));
+        for limit in [0, 10, told / 2, told - 1] {
+            let (made, _, lost) = split(&shape, 5.0, limit, &go);
+            let ended = made.map_err(|e| e.kind());
+            assert_eq!(ended, Err(ErrorKind::Exhausted), "{limit} of {told}");
+            assert!(lost > limit, "{lost} of {limit}");
+        }
+    }
+
+    /// A pipe that grows past the open top of a disc is not split off: all that was tried is noted as
+    /// unreported, and is on one budget as well.
+    #[test]
+    fn a_split_that_declines_notes_its_work() {
+        let shape = drum(30.5, 9.0);
+        let go = Stop::new();
+        let (made, told, lost) = split(&shape, 2.0, u64::MAX, &go);
+        assert_eq!((made, told), (Ok(false), 0));
+        // more than the reading of the bosses: a deletion, Booleans and offsets
+        assert!(lost > 1000, "{lost}");
+        // a step may ask for a little more than it then spends
+        assert_eq!(split(&shape, 2.0, 2 * lost, &go), (Ok(false), 0, lost));
+        for limit in [0, lost / 2] {
+            let (made, _, spent) = split(&shape, 2.0, limit, &go);
+            let ended = made.map_err(|e| e.kind());
+            assert_eq!(ended, Err(ErrorKind::Exhausted), "{limit} of {lost}");
+            // what the last step asked for in vain is its own to count
+            assert!(spent > limit / 2, "{spent} of {limit}");
+        }
+    }
+
+    #[test]
+    fn a_stop_ends_the_split() {
+        let stop = Stop::new();
+        stop.set();
+        let (made, ..) = split(&piped(20.0, 8.0), 5.0, u64::MAX, &stop);
+        assert_eq!(made, Err(OffsetError::Stopped));
+    }
+
+    /// Faces a step left undecided decline the split, as a refusal does: the shell goes on with the offset's
+    /// own refusal and the ways past it. A stop, a spent budget and a defect are the answer.
+    #[test]
+    fn faces_left_undecided_decline_the_split() {
+        let of = |e: OffsetError| taken::<()>(Err(e));
+        let undecided = OffsetError::FacesUndecided {
+            a: FaceId::from_raw(1),
+            b: FaceId::from_raw(2),
+            why: Why::Exhausted,
+        };
+        assert_eq!(of(undecided), Ok(None));
+        assert_eq!(of(OffsetError::AllOpen), Ok(None));
+        assert_eq!(of(OffsetError::Stopped), Err(OffsetError::Stopped));
+        assert_eq!(of(OffsetError::Exhausted), Err(OffsetError::Exhausted));
+        assert_eq!(taken(Ok(Some(3))), Ok(Some(3)));
     }
 }
