@@ -317,8 +317,7 @@ fn circles_that_touch_meet_at_one_point() {
             let t = point(&got.meets[0]);
             // where the gap is within the reach
             close(t[0], 1.0, 2e-3);
-            // near it over that one stretch, and past the reach elsewhere
-            assert!(got.proved, "{got:?}");
+            assert!(!got.proved);
         }
     }
 }

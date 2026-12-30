@@ -23,17 +23,9 @@
 #[must_use]
 pub fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
-    (s, two_sum_error(a, b, s))
-}
-
-/// The exact rounding error `(a + b) - s` of `s = fl(a + b)` (Knuth's two-sum), for a sum
-/// `s` that the caller has already formed. Valid under the same overflow conditions as
-/// [`two_sum`].
-#[inline]
-#[must_use]
-pub fn two_sum_error(a: f64, b: f64, s: f64) -> f64 {
     let bb = s - a;
-    (a - (s - bb)) + (b - bb)
+    let e = (a - (s - bb)) + (b - bb);
+    (s, e)
 }
 
 /// Dekker's fast two-sum: as [`two_sum`] with three operations instead of six, valid when
@@ -54,10 +46,8 @@ pub fn fast_two_sum(a: f64, b: f64) -> (f64, f64) {
 /// is shorter in throughput but longer in latency, and the Horner loops that use `two_prod`
 /// are latency bound). Elsewhere (wasm32), where `mul_add` is a software `fma` (about 15 ns
 /// against 2), it is Dekker's product of Veltkamp halves ([`two_prod_split`]) whenever that
-/// is exact, and the `mul_add` otherwise. The checked implementation gives the pair of the fused
-/// instruction, so the bits do not depend on the path (research note 70, section 4.0). The
-/// identity `a * b = p + e` is exact under the module's range assumptions, not for every double.
-/// An exactly zero residual is `+0`.
+/// is exact, and the `mul_add` otherwise. Both give the exact `a * b - p` (one number) with a
+/// zero as `+0`, so the bits do not depend on the path.
 #[inline]
 #[must_use]
 pub fn two_prod(a: f64, b: f64) -> (f64, f64) {
@@ -90,26 +80,21 @@ pub fn two_prod(a: f64, b: f64) -> (f64, f64) {
 /// The product and the difference are each held in two numbers, so nothing is lost where they
 /// cancel: `h` is a double of its own, not the product `c * w`, and far from the origin the
 /// rounding between them is past any tolerance. Forming `(P - c) w` from the control point
-/// instead drops it.
-///
-/// Where `|c w|` is at least `2^-968`, or `c` or `w` is 0, `err` is 0 where `x` is exact, and
-/// else at most about an ulp of `x`. Below `2^-968` the lower part of the product can be lost,
-/// and `err` is larger by [`f64::MIN_POSITIVE`] (`2^-1022`): it is then not 0 where `x` is
-/// exact, and it can be more than an ulp of `x`, or more than `x`. `err` is infinite where the
-/// product or the difference overflows.
+/// instead drops it. `err` is 0 where nothing rounds, and else about an ulp of `x`; it is infinite
+/// where the product or the difference overflows.
 #[inline]
 #[must_use]
 pub fn less_product(h: f64, c: f64, w: f64) -> (f64, f64) {
     let (p, below) = two_prod(c, w);
     let (d, e) = two_sum(h, -p);
-    // what each of the two additions drops, exactly; the product's lower part is exact unless
-    // the product is near the bottom of the range
-    let (rest, e1) = two_sum(e, -below);
-    let (x, e2) = two_sum(d, rest);
-    let mut err = if e1 == 0.0 && e2 == 0.0 {
+    let rest = e - below;
+    let x = d + rest;
+    // each of the two additions is within half an ulp of its own result; the product's lower
+    // part is exact unless the product is near the bottom of the range
+    let mut err = if d == 0.0 || (below == 0.0 && e == 0.0) {
         0.0
     } else {
-        (e1.abs() + e2.abs()).next_up()
+        f64::EPSILON * (rest.abs() + x.abs())
     };
     if c != 0.0 && w != 0.0 && p.abs() < SMALLEST_PRODUCT {
         err += f64::MIN_POSITIVE;
@@ -179,9 +164,7 @@ fn split(a: f64) -> (f64, f64) {
 }
 
 /// Dekker's two-product (Ogita, Rump and Oishi's `TwoProduct`): exact where
-/// [`split_is_exact`] holds; a zero error is `+0`, as the `mul_add` gives. A proof covers this
-/// (research note 70, section 4.0). The error is also exact in the range of [`two_prod_err`],
-/// which is a little larger at the top and permits a zero.
+/// [`split_is_exact`] holds; a zero error is `+0`, as the `mul_add` gives.
 #[inline]
 #[must_use]
 #[cfg_attr(
@@ -199,54 +182,6 @@ fn two_prod_split(a: f64, b: f64) -> (f64, f64) {
     let e = al * bl - (((p - ah * bh) - al * bh) - ah * bl);
     // `-0 + 0 = +0`; a nonzero `e` is unchanged
     (p, e + 0.0)
-}
-
-/// `a * b - p` for `p = fl(a * b)`: the error of [`two_prod`] without its test of the range. It
-/// is one `mul_add` on the targets where [`two_prod`] takes it, else [`two_prod_split`].
-///
-/// The two forms give the same bits, and the error is exact, in this range:
-///
-/// - each factor is a zero, or a normal number below `2^996` in size;
-/// - the product is 0, or its size is from `2^-966` to `3 2^1020`.
-///
-/// Below that range, for `|a| <= 2^-900` and `|b| <= 1`, the error can be inexact. But it is at
-/// most `2^-800` in size, and `p` plus the error is within `2^-800` of the product.
-///
-/// The callers are the fast paths of `fmath`. A proof covers the two cases, and that each result
-/// that a caller uses is in one of them (research note 70, section 4.0). Only `exp2` needs the
-/// second case, for a tiny argument.
-#[inline]
-#[must_use]
-pub(crate) fn two_prod_err(a: f64, b: f64, p: f64) -> f64 {
-    #[cfg(any(
-        target_feature = "fma",
-        target_arch = "aarch64",
-        target_arch = "x86_64"
-    ))]
-    {
-        fma(a, b, -p)
-    }
-    #[cfg(not(any(
-        target_feature = "fma",
-        target_arch = "aarch64",
-        target_arch = "x86_64"
-    )))]
-    {
-        let _ = p; // `two_prod_split` makes the same product again
-        two_prod_split(a, b).1
-    }
-}
-
-/// Whether `q` is `w p` exactly. The residual of a product is itself exact only clear of
-/// underflow, so a smaller product that is not zero by a zero factor is not shown to be. For a
-/// `w` not finite it is `false`.
-#[must_use]
-pub fn exact_product(w: f64, p: f64, q: f64) -> bool {
-    if p == 0.0 || w == 1.0 {
-        return q == p && w.is_finite();
-    }
-    let (product, rest) = two_prod(w, p);
-    product == q && rest == 0.0 && product.abs() > 1e-250 && product.is_finite()
 }
 
 #[cfg(test)]
@@ -286,30 +221,6 @@ mod tests {
         assert!(!err.is_finite());
         let (x, err) = less_product(0.0, 1e-200, 1e-200);
         assert!(x == 0.0 && err >= 1e-308);
-    }
-
-    /// Near the bottom of the range the bound is at least `2^-1022`, though `x` is exact and
-    /// smaller than that bound.
-    #[test]
-    fn a_stored_numerator_near_the_bottom_of_the_range_has_a_bound_that_is_not_zero() {
-        // `0 - 2^-1030`, exactly
-        let (x, err) = less_product(0.0, p2(-515), p2(-515));
-        assert_eq!(x, -p2(-515) * p2(-515));
-        assert_eq!(err, f64::MIN_POSITIVE);
-        assert!(err > x.abs());
-    }
-
-    /// A weight that is not finite has no exact product with zero.
-    #[test]
-    fn a_product_by_a_weight_not_finite_is_not_exact() {
-        for w in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
-            for p in [0.0, -0.0, 1.0] {
-                assert!(!exact_product(w, p, 0.0), "{w} {p}");
-                assert!(!exact_product(w, p, w * p), "{w} {p}");
-            }
-        }
-        assert!(exact_product(3.0, 0.0, 0.0) && exact_product(1.0, 0.1, 0.1));
-        assert!(exact_product(3.0, 0.5, 1.5) && !exact_product(3.0, 0.1, 3.0 * 0.1));
     }
 
     /// Exact rational check through integers: every value here is a small dyadic.
@@ -353,13 +264,12 @@ mod tests {
                 (f.0.to_bits(), f.1.to_bits()),
                 "{a:e} {b:e}: {s:?} against {f:?}"
             );
-            assert_eq!(two_prod_err(a, b, f.0).to_bits(), f.1.to_bits());
         }
     }
 
     #[test]
     fn split_path_matches_the_fma() {
-        let mut r = scx_base::hash::Rng::new(0x5EED_D3C3);
+        let mut r = crate::hash::Rng::new(0x5EED_D3C3);
         let mut taken = 0;
         for i in 0..200_000 {
             // random bits: every exponent, sign and mantissa, NaN and infinity included
@@ -381,7 +291,7 @@ mod tests {
                 )
             } else {
                 // ordinary sizes, where the split is taken
-                let e = |r: &mut scx_base::hash::Rng| (r.next_u64() % 120) as i32 - 60;
+                let e = |r: &mut crate::hash::Rng| (r.next_u64() % 120) as i32 - 60;
                 let (ea, eb) = (e(&mut r), e(&mut r));
                 (r.next_signed_unit() * p2(ea), r.next_signed_unit() * p2(eb))
             };
@@ -433,78 +343,6 @@ mod tests {
         }
     }
 
-    /// The error of the split against that of the `mul_add`, bit for bit, in the range of
-    /// [`two_prod_err`]. That function is the `mul_add` on x86-64, so this calls the split itself.
-    fn same_error(a: f64, b: f64) {
-        let (p, e) = two_prod_fma(a, b);
-        let split = two_prod_split(a, b).1;
-        assert_eq!(
-            split.to_bits(),
-            e.to_bits(),
-            "{a:e} {b:e}: {split:e}, {e:e}"
-        );
-        assert_eq!(two_prod_err(a, b, p).to_bits(), e.to_bits(), "{a:e} {b:e}");
-    }
-
-    #[test]
-    fn the_error_of_the_split_is_exact_to_the_ends_of_its_range() {
-        let (least, most) = (p2(-966), 3.0 * p2(1020));
-        let below = p2(996).next_down();
-        let mut r = scx_base::hash::Rng::new(0x5EED_0996);
-        let (mut low, mut high) = (0, 0);
-        for i in 0..100_000 {
-            // products near an end, with factors to the smallest normal and to `2^996`
-            let ea = [-1022, -1000, -500, 0, 25, 500, 995][(r.next_u64() % 7) as usize];
-            let sum = if i % 2 == 0 { -966 } else { 1019 } + (r.next_u64() % 2) as i32;
-            let eb = (sum - ea).clamp(-1022, 995);
-            let a = (1.0 + r.next_f64()) * p2(ea);
-            let b = -(1.0 + r.next_f64()) * p2(eb);
-            let size = (a * b).abs();
-            if a < p2(996) && -b < p2(996) && least < size && size < most {
-                same_error(a, b);
-                same_error(b, a);
-                low += usize::from(size < p2(-963));
-                high += usize::from(size > p2(1019));
-            }
-        }
-        assert!(low > 20_000 && high > 20_000, "{low} and {high} products");
-        // the ends themselves
-        for (a, b) in [
-            (f64::MIN_POSITIVE, p2(56)),
-            (f64::MIN_POSITIVE.next_up(), p2(56).next_up()),
-            (p2(995), 3.0 * p2(25)),
-            (below, 3.0 * p2(24)),
-            (below, f64::MIN_POSITIVE),
-        ] {
-            same_error(a, b);
-            same_error(-b, a);
-        }
-        // zeros of both signs: the error is `+0`
-        for zero in [0.0, -0.0] {
-            for x in [0.0, 1.5, 0.1, f64::MIN_POSITIVE, below] {
-                for (a, b) in [(zero, x), (zero, -x), (x, zero), (-x, zero)] {
-                    same_error(a, b);
-                    assert_eq!(two_prod_split(a, b).1.to_bits(), 0, "{a:e} {b:e}");
-                }
-            }
-        }
-    }
-
-    /// Below the range, the error of the split is not always exact, but it is small.
-    #[test]
-    fn the_error_of_the_split_stays_small_for_a_small_factor() {
-        let mut r = scx_base::hash::Rng::new(0x5EED_0900);
-        for _ in 0..100_000 {
-            // each size from 0 to `2^-900`, subnormal numbers too, and from 0 to 1
-            let a = f64::from_bits(r.next_u64() % (p2(-900).to_bits() + 1));
-            let b = f64::from_bits(r.next_u64() % (1.0_f64.to_bits() + 1));
-            for (a, b) in [(a, b), (-a, b), (a, 1.0), (a, -0.7)] {
-                let (p, e) = two_prod_split(a, b);
-                assert!(p.abs() <= p2(-900) && e.abs() <= p2(-800), "{a:e} {b:e}");
-            }
-        }
-    }
-
     #[test]
     fn two_prod_is_exact() {
         // (1 + 2^-30)^2 = 1 + 2^-29 + 2^-60: the last term is the error.
@@ -518,30 +356,5 @@ mod tests {
         let (p, e) = two_prod(0.1, 0.1);
         assert_eq!(p, 0.1 * 0.1);
         assert!(e != 0.0 && e.abs() <= p * p2(-53));
-    }
-
-    #[test]
-    fn two_sum_error_matches_two_sum_and_is_exact() {
-        let pairs = [
-            (1.0, p2(-53)),
-            (1.0, -p2(-53)),
-            (p2(-53), 1.0),
-            (1.0e16, 0.5),
-            (1.0e16, -0.25),
-            (0.1, 0.2),
-            (-1.0 / 3.0, 1.0e-12),
-            (f64::MIN_POSITIVE, f64::from_bits(1)),
-            (0.0, 0.0),
-        ];
-        for (a, b) in pairs {
-            let s = a + b;
-            let e = two_sum_error(a, b, s);
-            let (ts, te) = two_sum(a, b);
-            assert_eq!((s, e), (ts, te), "pair ({a:e}, {b:e})");
-            let diff = crate::expansion::Expansion::of(a)
-                .add(&crate::expansion::Expansion::of(b))
-                .sub(&crate::expansion::Expansion::of(s).add(&crate::expansion::Expansion::of(e)));
-            assert_eq!(diff.sign(), 0, "exactness for ({a:e}, {b:e})");
-        }
     }
 }

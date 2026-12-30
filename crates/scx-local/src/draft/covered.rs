@@ -348,7 +348,7 @@ pub(super) fn build(
         .map(scx_brep::Edge::id)
         .collect();
     joining
-        .join_edges(&protected, cx.doc)
+        .join_edges(&protected)
         .map_err(LocalDefect::Absent)?;
     let (joined, joins) = joining
         .finish(cx.doc)

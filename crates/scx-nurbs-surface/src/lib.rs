@@ -76,8 +76,6 @@ pub mod across;
 mod across_tests;
 mod bernstein;
 pub mod bezier;
-#[cfg(test)]
-mod bezier_tests;
 pub mod canal;
 #[cfg(test)]
 mod canal_tests;
@@ -126,12 +124,10 @@ pub mod rim_coincidence;
 pub mod ruled;
 pub mod seam_normals;
 mod seconds;
-pub mod self_cross;
 pub mod skin;
 #[cfg(test)]
 mod skin_tests;
 mod slice_gap;
-mod slice_scale;
 mod step;
 mod surface;
 pub mod sweeps;
@@ -146,7 +142,7 @@ pub use bernstein::BernsteinForm;
 pub use canal::{Canal, CanalError, SpineMap};
 pub use collapse::{
     Collapse, MEAN_BASIS, ON_RANGE_SLACK, OntoKnots, PoleNormal, PoleNormalRead,
-    RATIONAL_BOUND_LEVELS, RowsRounding,
+    RATIONAL_BOUND_LEVELS,
 };
 pub use compatible::CompatibleSurfaces;
 pub use enclose::{About, Expansion};
@@ -165,10 +161,9 @@ pub use fold::{
 };
 pub use jets::Jets;
 pub use net::Net;
-pub use pole_factor::{CornerTerms, PlaneReading, PoleFactor, SmoothPole};
+pub use pole_factor::{CornerTerms, PlaneReading, PoleFactor};
 pub use removal::SurfaceRemoval;
-pub use slice_scale::{ScaleCell, SliceScale};
-pub use surface::{Boundary, CopySpan, KnotLine, NurbsSurface, ParamAxis, SideOrigin};
+pub use surface::{Boundary, KnotLine, NurbsSurface, ParamAxis};
 pub use toward::{BesidePole, PoleParam};
 
 /// `Result` with [`NurbsSurfaceError`].

@@ -2642,12 +2642,7 @@ Decisions, with cases for and against:
   for the same profile; recorded, open.
 - **Not checked**: the swept body meeting itself across pieces that are not neighbours (a path
   that comes back near itself). The pin does not check it either; a later check would be a
-  distance between non-adjacent pieces' tubes. Checked since issue 638 for a region square to a
-  path with a corner or a closed one (`sweep::walls::crossing`): two pieces whose hulls are not
-  shown apart have their finished walls asked by the body check's crossing test. After a proved
-  crossing the path is cut at every corner and the runs united; where that cannot be done it is
-  `Refusal::PiecesMeet` with the two pieces and the place. A pair the test does not decide is
-  united the same way, or refused (`Refusal::PiecesUndecided`).
+  distance between non-adjacent pieces' tubes.
 
 Pin shapes designed out: per-piece bodies plus copy and global stitch; the planar path's Boolean
 union per piece and SSI per mitre; `cap: bool` (open paths always have caps and closed ones none;
@@ -4014,7 +4009,7 @@ API:
 - `fillet_crossing(a, b, [SheetSide::{Front, Back}; 2], section, &mut Cx) -> Result<FilletCrossing { parts: [Brep; 2], fillet: FilletSheets }, _>`.
 - Errors: `SheetBlendError::{Refused(SheetBlendRefusal), Unsupported(SheetBlendUnsupported), Blend, Make, Boolean, Surface, Motion, Defect}`, with `kind()` and `name()`.
   - `SheetBlendRefusal` has 16 cases, among them `NoSharedEdge`, `SharedEdges`, `Angle`, `NoCrossing`, `Setback` and `OtherDocument`.
-  - `SheetBlendUnsupported` names what is missing: `NurbsSheet` (SM9), `RollingBall`, `Curvature`, `SpindleTorus`, `CurvedImprint`, `ClosedSection` and `ClosedCorner`.
+  - `SheetBlendUnsupported` names what is missing: `NurbsSheet` (SM9), `RollingBall`, `Curvature`, `SpindleTorus`, `CurvedImprint` and `ClosedSection`.
 
 Decisions.
 - **The definition keeps motions as affine maps on the rebuilt surface.** Motions are not pushed into the frames.
@@ -4028,8 +4023,6 @@ Decisions.
   - Ellipses and the other conics have no exact form here and are `SeamGap::Unproved`. That is a typed answer, not a sampled distance.
   - The tangent-plane angle across a seam is only *measured at the stations* (`angle_at_stations`), not proved. A bound needs the Bernstein form of the cross derivative, which MK12 also did not certify (13.38).
   - For: an honest certificate for the position and an honest label on the tangent. Against: a G1 caller gets no proved angle.
-  - Between two closed edges the sheet is one band all the way round, with two closed rims and one seam (issue 911). The second rim's way round and start come from `rings_run_against` and `ChainLine::nearest_start`, the pairing `scx-surfacing`'s bridge had and now shares. A closed edge with an open one stays `ClosedSection`; a closed edge with a corner at its vertex is `ClosedCorner`, because the periodic cubic through the stations would round the corner off. Fewer than four stations round a closed edge are `RingStations`: three, the last the first again, lie on one line.
-  - A band's gap is proved from station to station: one bound over a whole closed curve starts from a chord of no length and says nothing.
 - **Fillets are exact rounds and never a sampled rolling ball.**
   - Two planes along a line give a cylinder.
   - Two surfaces of revolution about a circle edge's axis give a torus, or a sphere when the centre is on the axis. Each face along the edge may be a plane square to the axis, or a cylinder, cone, torus or sphere about it, all within the resolution.
@@ -7492,8 +7485,7 @@ The pin has no such entry; an app ran a Boolean and looked at the result.
   interior, and a sheet through a solid would read as touching. Another document's body
   is `OtherDocument` as in every Boolean.
 - `InterferenceUnsupported`:
-  - `AtCoincidence { gap }`: the gap is the coincidence to within a quarter of it, or to within what the
-    coordinates tell where that is more (to within all of it until PF10096);
+  - `AtCoincidence { gap }`: the gap is the coincidence to within the floating point;
   - `Unsettled { a, b, why: FlushDoubt }`: a face pair `flush_contact` cannot settle;
   - `Query(BodyqUnsupported)`.
 - `BooleanDefect::Query(BodyqError)` and `BooleanDefect::Interference` carry what should

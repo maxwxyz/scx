@@ -181,9 +181,8 @@ fn filled(r: [f64; 3], s: [f64; 3], opts: &BlendOptions) {
     // the block's six faces, the three rounds and the fill's six faces
     assert_eq!(out.faces().len(), 15, "{r:?}");
     assert_eq!(a.made.len(), 3);
-    let fills = a.fills();
-    let [fill] = fills.as_slice() else {
-        panic!("{:?}", a.fills());
+    let [fill] = a.fills.as_slice() else {
+        panic!("{:?}", a.fills);
     };
     assert_eq!(fill.faces().len(), 6);
     for f in fill.faces() {
@@ -205,7 +204,7 @@ fn filled(r: [f64; 3], s: [f64; 3], opts: &BlendOptions) {
         scx_record::encode(out).unwrap(),
         scx_record::encode(&b.done.body).unwrap()
     );
-    assert_eq!(a.fills(), b.fills());
+    assert_eq!(a.fills, b.fills);
 }
 
 #[test]
@@ -332,9 +331,8 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3], opts: &BlendOptions) {
     sound(out);
     assert_eq!(out.faces().len(), 15, "{area:?}");
     assert_eq!(a.made.len(), 3);
-    let fills = a.fills();
-    let [fill] = fills.as_slice() else {
-        panic!("{:?}", a.fills());
+    let [fill] = a.fills.as_slice() else {
+        panic!("{:?}", a.fills);
     };
     assert_eq!(fill.faces().len(), 6);
     // the graph fill's springs are its own; beside a chamfer the n-sided patch's sides proved
@@ -357,13 +355,14 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3], opts: &BlendOptions) {
         scx_record::encode(out).unwrap(),
         scx_record::encode(&b.done.body).unwrap()
     );
-    assert_eq!(a.fills(), b.fills());
+    assert_eq!(a.fills, b.fills);
 }
 
 /// Row `BL14g`'s chord: a chamfer of distances `d₁` (on the top face) and `d₂` along x
 /// meeting rounds of radius 1 along y and z takes the triangle `d₁ d₂ / 2` off its run.
-/// Unasked, the chamfer goes first and the rounds end on it (row `PF8825`,
-/// `round_on_bevel.rs`); the setback fill is the one asked, so each edge asks the setback the fill would choose.
+/// Unasked, that corner is the pin's convex N x N patch (row `PF2442`,
+/// `chamfer_corner::chamfer_corners_off_the_closed_forms_are_routed_by_name`); the setback
+/// fill is the one asked, so each edge asks the setback the fill would choose.
 #[test]
 fn a_chamfer_meeting_rounds_at_a_block_corner_is_filled() {
     let body = block();
@@ -483,7 +482,7 @@ fn asked_setbacks_too_short_for_a_convex_fill_name_the_scale_that_builds() {
     assert_eq!(err.kind(), ErrorKind::Refused);
     let made = run(&body, &asks, &at(builds)).unwrap();
     sound(&made.done.body);
-    assert_eq!(made.fills().len(), 1);
+    assert_eq!(made.fills.len(), 1);
 }
 
 /// A setback asked at a vertex where its one round only ends (the block's corner, the x edge
@@ -629,7 +628,7 @@ fn a_setback_just_past_the_rails_crossing_names_one_its_real_fill_builds() {
         assert_eq!(builds, scale, "setback {asked}");
         let made = run(&body, &asks, &at(builds * asked)).unwrap();
         sound(&made.done.body);
-        assert_eq!(made.fills().len(), 1);
+        assert_eq!(made.fills.len(), 1);
         if let Some(pin) = pin {
             let v = vol(&made.done.body);
             assert!(
@@ -638,12 +637,11 @@ fn a_setback_just_past_the_rails_crossing_names_one_its_real_fill_builds() {
             );
         }
     }
-    // the setback the pin names for 5.000005 builds too; the pin's volume is 47372.610212906, its
-    // fill of degree 8 where scx's is of 9 (row PF8801)
+    // the setback the pin names for 5.000005 builds too, to its volume
     let made = run(&body, &asks, &at(5.940_941)).unwrap();
     sound(&made.done.body);
     let v = vol(&made.done.body);
-    assert!((v - 47_375.591_127_658).abs() < 1e-9 * v, "{v}");
+    assert!((v - 47_372.610_212_906).abs() < 1e-9 * v, "{v}");
 }
 
 /// Rows `PF6266`, `PF6111`: the corner's edge on the top is kept only where the trimmed face

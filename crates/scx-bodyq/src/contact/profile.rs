@@ -23,14 +23,9 @@
 //! the nearest points run along, the rim of a countersink's seat, would close only as cells
 //! shrink along the edge.
 
-use core::convert::Infallible;
-use std::collections::BTreeMap;
-
-use scx_brep::{Face, FaceId, UseGeom, UvSide};
+use scx_brep::{Face, UseGeom, UvSide};
 use scx_curve::arcs::Arcs;
 use scx_curve::{Circle, Curve, Curve2};
-use scx_num::budget::{Budget, Stop};
-use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -41,8 +36,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{Part, Piece, ROUND, axis_spread, off_line, peaks, proved_gap};
-use crate::BodyqError;
+use super::{Part, Piece, ROUND, off_line, peaks, proved_gap};
 
 /// A torus's `v` round its tube, from the outer equator, and a sphere's from pole to pole.
 const TUBE: Arcs = Arcs::turn(1.0);
@@ -345,7 +339,7 @@ fn turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
 /// centre whole and about its own axis the band between its circles.
 fn cell_turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
     match part {
-        Part::Node(_) | Part::Piece(_) | Part::Rim(_) | Part::Trim(_) => [None, None],
+        Part::Node(_) | Part::Piece(_) => [None, None],
         Part::Cell(c) => {
             let s = c.face.surface();
             let (lo, hi) = (c.uv.min(), c.uv.max());
@@ -543,149 +537,22 @@ fn pair_gap(x: Turn<'_>, bx: &Extent3d, y: Turn<'_>, by: &Extent3d) -> Option<f6
             let mag = o.to_vec().max_dimension() + m;
             Some(g - 16.0 * ROUND * mag)
         }
-        // (two lines are their own tubes: [`tubes_gap`])
-        (Turn::Line { .. }, Turn::Line { .. }) => None,
-    }
-}
-
-/// The discs of the plane faces a search meets ([`disc`]), each body's by itself: they are read
-/// from the faces' edges alone, so each is worked out once, and so is what the trims of a face of
-/// the other body leave between them and its centre.
-#[derive(Default)]
-pub(super) struct Discs {
-    own: [BTreeMap<FaceId, Option<(Point3, f64)>>; 2],
-    /// How near and how far each disc's centre comes to a face of the other body
-    /// ([`reach_within`]).
-    reach: [Reaches; 2],
-}
-
-/// By the disc's face and the other body's; `None` for a boundary left unread.
-type Reaches = BTreeMap<(FaceId, FaceId), Option<(f64, f64)>>;
-
-/// The most that is read of a face's trims for [`Discs::gap`], a unit a use and one a knot of a
-/// spline: the containment of the disc's centre can't be stopped, so a longer boundary is left to
-/// the other bounds.
-const MOST_READ: u64 = 1024;
-
-impl Discs {
-    /// A lower bound on the distance between a cell `a` of a plane face of the first body and one
-    /// `b` of the second, both reaching their trims, from either face's disc: every point of a face is at
-    /// most `r` from its disc's centre `c` ([`disc`]), and the other cell's points are at least
-    /// `near` from `c`'s foot in their plane and `h` across it, so `sqrt(near^2 + h^2) - r`. The
-    /// radius is only subtracted: unlike the circle in [`pair_gap`], a disc has an interior.
-    /// Coplanar caps can be separated by a narrow annulus (#655): the planes' gap alone vanishes,
-    /// and boxes along the rims part only at the gap's scale.
-    // perf: a unit an edge read: a face's own once a search, up to the first that is no circle,
-    // and all of the other face's once for each pair of faces where the first has a disc
-    ///
-    /// # Errors
-    /// The budget's and the stop's, asked before each edge is read: of the walk they end nothing
-    /// is kept, and a budget that runs out is charged at most one unit past its limit.
-    pub(super) fn gap(
-        &mut self,
-        a: &Part<'_>,
-        b: &Part<'_>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<f64>, BodyqError> {
-        self.gap_by(a, b, &mut |units| {
-            stop.check()?;
-            Ok(budget.charge(units.min(budget.remaining().saturating_add(1)))?)
-        })
-    }
-
-    /// [`Discs::gap`], told by `ask` how many units it reads next, or 0 where it only offers to
-    /// stop; its error ends the read.
-    fn gap_by<E>(
-        &mut self,
-        a: &Part<'_>,
-        b: &Part<'_>,
-        ask: &mut impl FnMut(u64) -> Result<(), E>,
-    ) -> Result<Option<f64>, E> {
-        let plane = |p: &Part<'_>| match p {
-            Part::Cell(c) => {
-                matches!(c.face.surface(), Surface::Plane(_)) && c.side != UvSide::Inside
-            }
-            _ => false,
-        };
-        if !(plane(a) && plane(b)) {
-            return Ok(None);
-        }
-        let mut best = None;
-        let kept = self.own.iter_mut().zip(&mut self.reach);
-        for ((own, reach), (cap, flat)) in kept.zip([(a, b), (b, a)]) {
-            let (Part::Cell(cap), [Some(flat), _]) = (cap, cell_turns(flat)) else {
-                continue;
-            };
-            let id = cap.face.id();
-            let held = if let Some(&d) = own.get(&id) {
-                d
-            } else {
-                let d = disc_by(cap.face, ask)?;
-                own.insert(id, d);
-                d
-            };
-            let (
-                Some((c, r)),
-                Turn::Flat {
-                    o,
-                    x,
-                    y,
-                    n,
-                    uv,
-                    rim: Some(rim),
-                },
-            ) = (held, flat)
-            else {
-                continue;
-            };
-            let w = Point2::new(x.dot(c - o), y.dot(c - o));
-            let pair = (id, rim.id());
-            let trims = if let Some(&t) = reach.get(&pair) {
-                t
-            } else {
-                let t = reach_within(rim, w, ask)?;
-                reach.insert(pair, t);
-                t
-            };
-            let Some(trims) = trims else {
-                continue;
-            };
-            let (near, far) = span_within(uv, Some(trims), w);
-            let mag = c.to_vec().max_dimension() + o.to_vec().max_dimension() + r;
-            let slack = 16.0 * ROUND * (mag + w.x.abs() + w.y.abs() + far);
-            best = max_of(best, Some(norm(near, n.dot(c - o)) - r - slack));
-        }
-        Ok(best)
-    }
-}
-
-/// [`face_reach`], `ask` told of each read before it. `None` where the boundary takes more than
-/// [`MOST_READ`].
-fn reach_within<E>(
-    face: Face<'_>,
-    w: Point2,
-    ask: &mut impl FnMut(u64) -> Result<(), E>,
-) -> Result<Option<(f64, f64)>, E> {
-    let cost = |u: scx_brep::Use<'_>| match u.geom() {
-        UseGeom::Pcurve { curve, .. } => match curve {
-            Curve2::Nurbs(n) => n.knots().len() as u64,
-            // (its curve in space may be a spline of any length)
-            Curve2::OnChart(_) => MOST_READ + 1,
-            _ => 1,
-        },
-        UseGeom::Point(_) => 1,
-    };
-    ask(0)?;
-    let mut all = 0_u64;
-    for u in face.uses() {
-        all = all.saturating_add(cost(u));
-        if all > MOST_READ {
-            ask(1)?;
-            return Ok(None);
+        (
+            Turn::Line {
+                p0: a0,
+                p1: a1,
+                mag: ma,
+            },
+            Turn::Line {
+                p0: b0,
+                p1: b1,
+                mag: mb,
+            },
+        ) => {
+            let mag = ma + mb;
+            Some(seg3_gap(a0, a1, b0, b1) - 16.0 * ROUND * mag)
         }
     }
-    reach_by(face, w, &mut |u| ask(u.map_or(0, cost))).map(Some)
 }
 
 /// The larger of two optional bounds.
@@ -750,8 +617,7 @@ fn tube(part: &Part<'_>) -> Option<Tube> {
                 _ => None,
             }
         }
-        // (a trim, or an edge with its trims, is bounded by its edge's tube less the gap: `lower`)
-        Part::Node(_) | Part::Piece(_) | Part::Rim(_) | Part::Trim(_) => None,
+        Part::Node(_) | Part::Piece(_) => None,
     }
 }
 
@@ -761,16 +627,6 @@ fn tube(part: &Part<'_>) -> Option<Tube> {
 /// rod is bounded at once so; its own cells part from the other's wall only as small as the root of the gap,
 /// and all along the rim there (row PF8118).
 fn disc(face: Face<'_>) -> Option<(Point3, f64)> {
-    let Ok(d) = disc_by(face, &mut |_| Ok::<_, Infallible>(()));
-    d
-}
-
-/// [`disc`], a unit asked of `ask` before each edge is read, up to the first that is no circle, and
-/// 0 before each is read again for the radius.
-fn disc_by<E>(
-    face: Face<'_>,
-    ask: &mut impl FnMut(u64) -> Result<(), E>,
-) -> Result<Option<(Point3, f64)>, E> {
     let circle = |u: scx_brep::Use<'_>| match u.edge().shape() {
         scx_brep::EdgeShape::Curve {
             curve: Curve::Circle(k),
@@ -780,30 +636,22 @@ fn disc_by<E>(
     };
     let mut widest: Option<(Point3, f64)> = None;
     for u in face.uses() {
-        ask(1)?;
-        let Some(k) = circle(u) else {
-            return Ok(None);
-        };
+        let k = circle(u)?;
         if widest.is_none_or(|w| k.1 > w.1) {
             widest = Some(k);
         }
     }
-    let Some((c, mut r)) = widest else {
-        return Ok(None);
-    };
+    let (c, mut r) = widest?;
     for u in face.uses() {
-        ask(0)?;
-        let (Some((o, k)), Some(gap)) = (circle(u), proved_gap(u)) else {
-            return Ok(None);
-        };
+        let (o, k) = circle(u)?;
         let off = if o == c {
             0.0
         } else {
             (o - c).length() + ROUND * (o.to_vec().max_dimension() + c.to_vec().max_dimension())
         };
-        r = r.max((off + k + gap) * (1.0 + ROUND));
+        r = r.max((off + k + proved_gap(u)?) * (1.0 + ROUND));
     }
-    Ok(Some((c, r)))
+    Some((c, r))
 }
 
 /// Every point within `r` of the segment between `ends`.
@@ -853,9 +701,7 @@ fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
 /// distance less both radii. For any `n`, `n . (q - p)` over `p` on one segment and `q` on the
 /// other is least at two of their ends, and `|q - p|` is at least that over `|n|`: worked out
 /// in intervals, so it is proved whichever `n` is taken. It is taken across each segment in
-/// turn, between the segments seen along that one ([`across`]), and between their [`nearest`]
-/// points, which for two segments past each other's ends is across neither; the largest bound
-/// is kept.
+/// turn, between the segments seen along that one ([`across`]), and the larger bound kept.
 ///
 /// Exact to the rounding of the ends' differences for two parallel cylinders whose nearest
 /// points lie across both axes, where a part's box and range close only in second order as cells
@@ -877,10 +723,7 @@ fn tube_gap(a: &Tube, b: &Tube) -> f64 {
         let g = (Ivl::from(least) / dot(m, m).sqrt()).lo;
         if g.is_finite() { g } else { 0.0 }
     };
-    let (p, q) = nearest([a0, a1], [b0, b1]);
-    let g = apart(across(a0, a1, b0, b1))
-        .max(apart(across(b0, b1, a0, a1) * -1.0))
-        .max(apart(q - p));
+    let g = apart(across(a0, a1, b0, b1)).max(apart(across(b0, b1, a0, a1) * -1.0));
     (Ivl::from(g) - Ivl::from(a.r) - Ivl::from(b.r)).lo
 }
 
@@ -964,13 +807,13 @@ fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
             // across: the distance from a point to one axis differs from that to the other
             // by at most the distance from its foot on either axis to the other axis, which
             // is convex along the axis, so greatest at an end of the box's span
-            let across = axis_spread(bx, o, d, o2, d2);
+            let spread = |p: Point3, e: Vec3, q: Point3, f: Vec3| {
+                let [t0, t1] = bx.span_along(p, e);
+                off_line(p + e * t0, q, f).max(off_line(p + e * t1, q, f))
+            };
+            let across = spread(o2, d2, o, d).max(spread(o, d, o2, d2));
             // along: `d . (q - o)` less `sigma d2 . (q - o2) + off` is `(d - sigma d2) . (q - o2)`
-            let far = bx.max_distance_to_point(o2);
-            let along = tilt * far;
-            // the other's heights and the way between the origins, which may be far larger than
-            // the parts themselves
-            mag += (o2 - o).length() + far + other.mag();
+            let along = tilt * bx.max_distance_to_point(o2);
             prof.gap(other.moved(sigma, off)) - across - along
         }
         Turn::Ball { c, r, arc } => {
@@ -1026,10 +869,7 @@ fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
                 // from the axis; `s` is linear along the line, so the profile is within `h`
                 // of the chord while `s` keeps its sign
                 let nv = w * (1.0 / wl);
-                // off a line nearly along the axis `w` is mostly rounding: square it again, and
-                // take the farther end's `h`
-                let nv = (nv - d * nv.dot(d)).normalized()?.as_vec();
-                let h = nv.dot(q0).abs().max(nv.dot(q1).abs());
+                let h = nv.dot(q0).abs();
                 let e = d.cross(nv);
                 let (s0, s1) = (e.dot(q0), e.dot(q1));
                 if s0 * s1 < 0.0 {
@@ -1088,20 +928,16 @@ fn band_of(k: &Circle, [t0, t1]: [f64; 2], d: Vec3, zc: f64) -> Option<Arc> {
 /// plane cell over `uv` (the uv being the plane's own lengths), narrowed for a cell that
 /// may reach past its face's boundary (`rim`) to the face's own reach from `w`.
 fn flat_span(uv: Extent2d, rim: Option<Face<'_>>, w: Point2) -> (f64, f64) {
-    span_within(uv, rim.map(|face| face_reach(face, w)), w)
-}
-
-/// [`flat_span`], the face's own reach from `w` given.
-fn span_within(uv: Extent2d, trims: Option<(f64, f64)>, w: Point2) -> (f64, f64) {
     let (lo, hi) = (uv.min(), uv.max());
     let near = norm(w.x - w.x.clamp(lo.x, hi.x), w.y - w.y.clamp(lo.y, hi.y));
     let far = norm(
         (w.x - lo.x).abs().max((w.x - hi.x).abs()),
         (w.y - lo.y).abs().max((w.y - hi.y).abs()),
     );
-    let Some((floor, ceil)) = trims else {
+    let Some(face) = rim else {
         return (near, far);
     };
+    let (floor, ceil) = face_reach(face, w);
     // a cell and its face that the bounds leave apart: keep the cell's own
     if floor > ceil {
         return (near, far);
@@ -1113,22 +949,12 @@ fn span_within(uv: Extent2d, trims: Option<(f64, f64)>, w: Point2) -> (f64, f64)
 /// the plane's own lengths. The farthest point of a bounded region is on its boundary; the
 /// nearest is too when the face's boundary proves `w` outside it, else the least is 0. The
 /// boundary is each use's pcurve within its recorded bound: a circle's exactly, a line's
-/// segment by its two ends ([`line_end`]), another curve's by its box over its interval. `(0, inf)` when a use
+/// segment exactly, another curve's by its box over its interval. `(0, inf)` when a use
 /// gives no finite answer.
 fn face_reach(face: Face<'_>, w: Point2) -> (f64, f64) {
-    let Ok(reach) = reach_by(face, w, &mut |_| Ok::<_, Infallible>(()));
-    reach
-}
-
-/// [`face_reach`], each use named to `ask` before it is read, and none before `w` is placed.
-fn reach_by<E>(
-    face: Face<'_>,
-    w: Point2,
-    ask: &mut impl FnMut(Option<scx_brep::Use<'_>>) -> Result<(), E>,
-) -> Result<(f64, f64), E> {
+    let off = face.contains_uv(w) == Some(UvSide::Outside);
     let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
     for u in face.uses() {
-        ask(Some(u))?;
         let (near, far) = match u.geom() {
             UseGeom::Point(p) => {
                 let d = norm(w.x - p.x, w.y - p.y);
@@ -1142,13 +968,11 @@ fn reach_by<E>(
                         let (d, r) = (norm(w.x - c.x, w.y - c.y), k.radius().mm());
                         ((d - r).abs(), d + r)
                     }
-                    Curve2::Line(k) => {
-                        let [a, b] = [t0, t1].map(|t| line_end(k, t));
-                        let off = a.1.max(b.1);
-                        let near = point_seg((w.x, w.y), [a.0, b.0]);
-                        let far = [a, b].map(|(p, _)| norm(w.x - p.0, w.y - p.1));
-                        let (near, far) = (near, far[0].max(far[1]));
-                        (near - off, far + off)
+                    Curve2::Line(_) => {
+                        let (a, b) = (curve.point(t0), curve.point(t1));
+                        let near = point_seg((w.x, w.y), [(a.x, a.y), (b.x, b.y)]);
+                        let far = norm(w.x - a.x, w.y - a.y).max(norm(w.x - b.x, w.y - b.y));
+                        (near, far)
                     }
                     _ => {
                         let p = curve.point_over(Ivl::new(t0, t1));
@@ -1167,32 +991,18 @@ fn reach_by<E>(
         };
         let slack = u.bound().map_or(0.0, |r| r.acc.length().mm());
         if !(near.is_finite() && far.is_finite() && slack.is_finite()) {
-            return Ok((0.0, f64::INFINITY));
+            return (0.0, f64::INFINITY);
         }
         least = least.min(near - slack);
         most = most.max(far + slack);
     }
     if !(least.is_finite() && most > 0.0) {
-        return Ok((0.0, f64::INFINITY));
+        return (0.0, f64::INFINITY);
     }
-    ask(None)?;
-    let off = face.contains_uv(w) == Some(UvSide::Outside);
     // the rounding of the distances above, in the uv's own lengths
     let round = 16.0 * ROUND * (w.x.abs() + w.y.abs() + most);
     let floor = if off { (least - round).max(0.0) } else { 0.0 };
-    Ok((floor, most + round))
-}
-
-/// The point of `k` at `t`, and how far from it, in both axes together, the true one may stand (no
-/// point of a segment read between two such ends is farther from the true one than an end is). The
-/// two terms are summed exactly: they may be far larger than the end itself, and rounded one by one
-/// they moved a side stored from `2^34` out by a whole `2^-19` (row `PF10943`).
-// perf: two exact products and sums an end, for each straight trim of a plane face read
-fn line_end(k: &scx_curve::Line2, t: f64) -> (Rz, f64) {
-    let (o, d, t) = (k.origin(), k.direction(), Expansion::of(t));
-    let [x, y] = [(o.x, d.x), (o.y, d.y)]
-        .map(|(o, d)| Expansion::of(o).add(&Expansion::of(d).mul(&t)).enclosure());
-    ((x.mid(), y.mid()), norm(x.hi - x.lo, y.hi - y.lo))
+    (floor, most + round)
 }
 
 /// The gap between the plane through `oa` with unit normal `na` and the points of the
@@ -1233,29 +1043,41 @@ fn seg_mag(s: [Rz; 2]) -> f64 {
 
 /// The point of the segment from `p0` to `p1` nearest `q`.
 fn closest_on(p0: Point3, p1: Point3, q: Point3) -> Point3 {
-    scx_num::line::nearest_on_segment(q, p0, p1).0
+    let v = p1 - p0;
+    let len2 = v.dot(v);
+    let t = if len2 > 0.0 {
+        (v.dot(q - p0) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    p0 + v * t
 }
 
-/// A point of each of two segments, the nearest to rounding: where the lines come nearest when
-/// that falls inside both, else an end and the point of the other segment nearest it.
-fn nearest([a0, a1]: [Point3; 2], [b0, b1]: [Point3; 2]) -> (Point3, Point3) {
+/// The distance between the segments `a0 a1` and `b0 b1`: the least over the pair of
+/// nearest points of the lines when both fall inside, and each end against the other
+/// segment.
+fn seg3_gap(a0: Point3, a1: Point3, b0: Point3, b1: Point3) -> f64 {
+    let ends = [
+        (a0 - closest_on(b0, b1, a0)).length(),
+        (a1 - closest_on(b0, b1, a1)).length(),
+        (b0 - closest_on(a0, a1, b0)).length(),
+        (b1 - closest_on(a0, a1, b1)).length(),
+    ]
+    .into_iter()
+    .fold(f64::INFINITY, f64::min);
     let (u, v, w) = (a1 - a0, b1 - b0, a0 - b0);
     let (aa, bb, ab) = (u.dot(u), v.dot(v), u.dot(v));
     let den = aa * bb - ab * ab;
+    if den <= 1e-12 * aa * bb {
+        return ends;
+    }
     let s = (ab * v.dot(w) - bb * u.dot(w)) / den;
     let t = (aa * v.dot(w) - ab * u.dot(w)) / den;
-    let inside = (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t);
-    let (s, t) = if inside { (s, t) } else { (0.0, 0.0) };
-    [
-        (a0 + u * s, b0 + v * t),
-        (a0, closest_on(b0, b1, a0)),
-        (a1, closest_on(b0, b1, a1)),
-        (closest_on(a0, a1, b0), b0),
-        (closest_on(a0, a1, b1), b1),
-    ]
-    .into_iter()
-    .min_by(|x, y| x.0.distance(x.1).total_cmp(&y.0.distance(y.1)))
-    .unwrap_or((a0, b0))
+    if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
+        ends.min(((a0 + u * s) - (b0 + v * t)).length())
+    } else {
+        ends
+    }
 }
 
 /// `sqrt(a^2 + b^2)`.
@@ -1316,10 +1138,10 @@ fn circle_gap(s: [Rz; 2], c: Rz, r: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::exact;
     use scx_brep::Document;
     use scx_brep::iso_face::{box_loops, iso_sheet};
     use scx_curve::Line;
+    use scx_num::budget::Budget;
     use scx_num::extent1d::Extent1d;
     use scx_num::units::Length;
     use scx_surface::Plane;
@@ -1364,58 +1186,30 @@ mod tests {
         }
     }
 
-    /// A line a hair off the axis's direction is no farther from a part about the axis than its
-    /// own points, at every lean about the one below which it is taken as parallel.
-    #[test]
-    fn a_line_nearly_along_the_axis_is_no_farther_than_its_ends() {
-        // the line runs inside the tube, 0.1 off its axis: the end farther out is the nearer.
-        // Its heights are on both sides of the axis's origin, then on one
-        for k in 0..200_u32 {
-            let t = 0.1 + 0.15 * f64::from(k);
-            let d = Vec3::new(fmath::cos(t), fmath::sin(t), 0.3 * t);
-            let d = d * (1.0 / d.length());
-            let x = Vec3::Z.cross(d);
-            let x = x * (1.0 / x.length());
-            let axial = Turn::Axial {
-                o: Point3::new(0.0, 0.0, 0.0),
-                d,
-                prof: Prof::Seg([(10.0, -50.0), (10.0, 130.0)]),
-            };
-            for (lean, z) in [1.2e-9, 2e-9, 1e-8, 1e-7]
-                .iter()
-                .flat_map(|&l| [(l, -40.0), (l, 40.0)])
-            {
-                let p0 = (x * 0.1 + d * z).to_point();
-                let p1 = p0 + d * 80.0 + d.cross(x) * (80.0 * lean);
-                let least = [p0, p1].map(|p| 10.0 - p.to_vec().cross(d).length() / d.length());
-                let mag = p0.max_dimension().max(p1.max_dimension());
-                let line = Turn::Line { p0, p1, mag };
-                let bx = Extent3d::spanning(p0, p1).unwrap();
-                if let Some(g) = axial_gap(axial, line, &bx) {
-                    let least = least[0].min(least[1]);
-                    assert!(g <= least + 1e-12, "{k} {lean} {z}: {g} {least}");
-                }
-            }
-        }
-    }
-
     #[test]
     fn skew_and_parallel_segments() {
         let p = |x, y, z| Point3::new(x, y, z);
-        let gap = |a0: Point3, a1: Point3, b0: Point3, b1: Point3| {
-            let line = |q: Point3, r: Point3| about(q, r - q, [0.0, 1.0], 0.0);
-            tube_gap(&line(a0, a1), &line(b0, b1))
-        };
-        let near = |g: f64, exact: f64| assert!(g <= exact && exact - g < 1e-14, "{g} {exact}");
-        // crossing 1 apart, side by side, and past each other's ends
-        let a = [p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0)];
-        near(gap(a[0], a[1], p(1.0, -1.0, 1.0), p(1.0, 1.0, 1.0)), 1.0);
-        near(gap(a[0], a[1], p(1.0, 1.0, 0.0), p(3.0, 1.0, 0.0)), 1.0);
-        let past = gap(a[0], a[1], p(3.0, 0.0, 1.0), p(3.0, 0.0, 3.0));
-        near(past, 2.0_f64.sqrt().next_up());
-        // crossing at 1e-7 rad, 1e-3 apart: no more than that, however the crossing is placed
-        let b = [p(0.0, -1e-7, 1e-3), p(2.0, 1e-7, 1e-3)];
-        assert!(gap(a[0], a[1], b[0], b[1]) <= 1e-3);
+        let g = seg3_gap(
+            p(0.0, 0.0, 0.0),
+            p(2.0, 0.0, 0.0),
+            p(1.0, -1.0, 1.0),
+            p(1.0, 1.0, 1.0),
+        );
+        assert!((g - 1.0).abs() < 1e-15);
+        let g = seg3_gap(
+            p(0.0, 0.0, 0.0),
+            p(2.0, 0.0, 0.0),
+            p(1.0, 1.0, 0.0),
+            p(3.0, 1.0, 0.0),
+        );
+        assert!((g - 1.0).abs() < 1e-15);
+        let g = seg3_gap(
+            p(0.0, 0.0, 0.0),
+            p(1.0, 0.0, 0.0),
+            p(2.0, 0.0, 1.0),
+            p(2.0, 0.0, 3.0),
+        );
+        assert!((g - 2.0_f64.sqrt()).abs() < 1e-15);
     }
 
     /// The tube of radius `r` about the segment from `o` along `d` over `t`.
@@ -1795,390 +1589,11 @@ mod tests {
         }
     }
 
-    /// #655: two round caps are no farther apart than their points, one cap leaning any way, at
-    /// home and far from the origin, in either order; level with each other the bound is their gap.
-    #[test]
-    fn a_cap_beside_a_cap_is_bounded_by_its_disc() {
-        let doc = Document::default();
-        let mm = Length::from_mm;
-        let (r, s) = (10.0, 3.0);
-        for out in [0.0, 1e5, 1_048_576.0] {
-            let o = Point3::new(out, -out, out);
-            // (what the coordinates round to there)
-            let slack = 1e-13 + 8.0 * f64::EPSILON * out;
-            for gap in [1e-2, 1e-4, 2e-5] {
-                for lean in [0.0, 1e-6, 1e-3, 0.3, 1.5, 3.0] {
-                    for lift in [0.0, 1e-5, 0.7] {
-                        let level = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
-                        // turned about the line where the two rims are nearest
-                        let (sin, cos) = (fmath::sin(lean), fmath::cos(lean));
-                        let (x, z) = (Vec3::new(cos, 0.0, sin), Vec3::new(-sin, 0.0, cos));
-                        let c = o + Vec3::new(r + gap, 0.0, lift) + x * s;
-                        let turned = Frame::new(c, z, x).unwrap();
-                        let made = [(level, r), (turned, s)].map(|(f, r)| {
-                            let deep = Frame::new(
-                                f.origin() - f.z().as_vec(),
-                                f.z().as_vec(),
-                                f.x().as_vec(),
-                            );
-                            let b = scx_testkit::bodies::made::cylinder(
-                                &deep.unwrap(),
-                                mm(r),
-                                mm(1.0),
-                                &doc,
-                            );
-                            b.unwrap().body
-                        });
-                        let caps = made.each_ref().map(|b| {
-                            let top = b.faces().find(|f| match (f.surface(), disc(*f)) {
-                                (Surface::Plane(_), Some((at, _))) => [level, turned]
-                                    .iter()
-                                    .any(|t| (at - t.origin()).length() < 0.1),
-                                _ => false,
-                            });
-                            let face = top.unwrap();
-                            let uv = face.uv_box().unwrap();
-                            let bx = face.surface().box_over(uv).unwrap();
-                            let side = UvSide::Near;
-                            Part::Cell(Cell { face, uv, bx, side })
-                        });
-                        // the least distance of the turned rim's points from the level disc
-                        let truth = (0..=360)
-                            .map(|i| f64::from(i) * core::f64::consts::PI / 180.0)
-                            .map(|t| {
-                                let y = turned.y().as_vec() * (s * fmath::sin(t));
-                                let p = (turned.origin() - o) + x * (s * fmath::cos(t)) + y;
-                                let past = (fmath::hypot(p.x, p.y) - r).max(0.0);
-                                fmath::hypot(past, p.z)
-                            })
-                            .fold(f64::INFINITY, f64::min);
-                        let what = format!("{out} {gap} {lean} {lift}");
-                        for (p, q) in [(&caps[0], &caps[1]), (&caps[1], &caps[0])] {
-                            let mut budget = Budget::unlimited();
-                            let g = Discs::default().gap(p, q, &mut budget, &Stop::new());
-                            let g = g.unwrap().unwrap();
-                            assert!(g <= truth + slack, "{what}: {g} {truth}");
-                            if lean == 0.0 && lift == 0.0 {
-                                assert!(g > gap - 1e3 * slack - 1e-9, "{what}: {g}");
-                            }
-                        }
-                        for (p, q) in [(&caps[0], &caps[1]), (&caps[1], &caps[0])] {
-                            assert!(lower(p, q) <= truth + slack, "{what}: {}", lower(p, q));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// The plane face `(1, 0) (5, 0) (5, 5 + 5d) (1, 1 + d)`, `d = 2^-19`, its slanting side stored
-    /// from its own end or from `2^34` out along it. Out there both products of the side's ends lie
-    /// midway between two doubles and round so that either end reads `d` low.
-    fn slanted(far: bool) -> scx_brep::Brep {
-        use scx_brep::Draft;
-        use scx_brep::{EdgeGeom, EdgeShape, FaceRecord, RegionId, ShellRecord, VertexRecord};
-        let d = fmath::powi(2.0, -19);
-        let ends = [(1.0, 0.0), (5.0, 0.0), (5.0, 5.0 + 5.0 * d), (1.0, 1.0 + d)];
-        let mut draft = Draft::new();
-        let outside = draft
-            .add_shell(ShellRecord::new(RegionId::OUTSIDE))
-            .unwrap();
-        let at = ends.map(|(x, y)| Point3::new(x, y, 0.0));
-        let ids = at.map(|p| draft.add_vertex(VertexRecord::new(p)).unwrap());
-        let uses = [0, 1, 2, 3].map(|k| {
-            let (p, q) = (at[k], at[(k + 1) % 4]);
-            let (line, over) = if far && k == 2 {
-                let t = fmath::powi(2.0, 34);
-                let o = Point3::new(t + 8.0, (t + 8.0) * (1.0 + d), 0.0);
-                let way = Vec3::new(-1.0, -(1.0 + d), 0.0);
-                (Line::new(o, way), Extent1d::new(t + 3.0, t + 7.0))
-            } else {
-                (Line::new(p, q - p), Extent1d::new(0.0, 1.0))
-            };
-            let shape = EdgeShape::Curve {
-                curve: Curve::Line(line.unwrap()),
-                interval: over.unwrap(),
-            };
-            let of = EdgeGeom::new(shape, [ids[k], ids[(k + 1) % 4]]);
-            (draft.add_edge(of).unwrap(), Sense::Forward)
-        });
-        let (doc, plane) = (
-            Document::default(),
-            Surface::Plane(Plane::new(Frame::WORLD)),
-        );
-        let loops = draft.exact_loops(&plane, &[uses.to_vec()], &doc).unwrap();
-        let face = FaceRecord::new(plane, [outside, outside], loops);
-        draft.add_face(face).unwrap();
-        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
-    }
-
-    /// Row PF10943: a straight side stored from far along it is no farther than it is. Read at its
-    /// rounded ends it stood `1.35e-6` too far, and a ball or a cap `9.5e-6` off read as past `1e-5`.
-    #[test]
-    fn a_side_stored_from_far_along_it_is_no_farther_than_it_is() {
-        use scx_surface::Aim;
-
-        use crate::faces_contact;
-        let a = 1.0 + fmath::powi(2.0, -19);
-        let truth = (4.0 - 3.0 * a) / fmath::hypot(1.0, a);
-        let gap = 9.5e-6;
-        let doc = Document::default();
-        let r = Length::from_mm(truth - gap);
-        let up = Frame::new(Point3::new(3.0, 4.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-        let down = Frame::new(Point3::new(3.0, 4.0, 0.0), -Vec3::Z, Vec3::X).unwrap();
-        let ball = scx_testkit::bodies::made::sphere(&up, r, &doc)
-            .unwrap()
-            .body;
-        let post = scx_testkit::bodies::made::cylinder(&down, r, Length::from_mm(1.0), &doc);
-        let post = post.unwrap().body;
-        for far in [false, true] {
-            let sheet = slanted(far);
-            let face = sheet.faces().next().unwrap();
-            let (near, most) = face_reach(face, Point2::new(3.0, 4.0));
-            assert!(near <= truth, "{far}: {near} {truth}");
-            assert!(near > truth - 1e-12, "{far}: {near}");
-            assert!(most >= fmath::hypot(2.0, 4.0), "{far}: {most}");
-            let ids = |b: &scx_brep::Brep| b.faces().map(Face::id).collect::<Vec<_>>();
-            for other in [&ball, &post] {
-                for (p, q) in [(&sheet, other), (other, &sheet)] {
-                    let aim = Aim::Decide {
-                        allowance: 1e-5,
-                        width: 1e-7,
-                    };
-                    let mut budget = Budget::new(1 << 16);
-                    let got = faces_contact(p, &ids(p), q, &ids(q), aim, &mut budget, &Stop::new());
-                    let lower = match got {
-                        Ok(near) => near.gap.lower(),
-                        Err(crate::ContactError::Short { reached, .. }) => reached.gap.lower(),
-                        Err(e) => panic!("{far}: {e:?}"),
-                    };
-                    assert!(lower <= gap + 1e-12, "{far}: {lower}");
-                }
-            }
-        }
-    }
-
-    /// The upper plane cell of a body whose top stands at `z = 0`.
-    fn top(b: &scx_brep::Brep) -> Part<'_> {
-        let level = |f: &Face<'_>| match f.surface() {
-            Surface::Plane(p) => {
-                p.frame().origin().z.abs() < 1e-12 && p.frame().z().as_vec().z.abs() > 0.5
-            }
-            _ => false,
-        };
-        let face = b.faces().find(level).unwrap();
-        let uv = face.uv_box().unwrap();
-        let bx = face.surface().box_over(uv).unwrap();
-        let side = UvSide::Near;
-        Part::Cell(Cell { face, uv, bx, side })
-    }
-
-    /// #655: every edge a disc's bound reads is paid for and asks the stop: a rim in many pieces,
-    /// and a face whose one straight side stands behind them. A grant that ends on the way leaves
-    /// nothing behind that a later read would take for an answer.
-    #[test]
-    fn a_disc_s_edges_are_paid_for_and_can_be_stopped() {
-        use scx_testkit::bodies::made::{Region, Segment, Span, cylinder, extrude};
-        let doc = Document::default();
-        let mm = Length::from_mm;
-        let at = |x: f64| Frame::new(Point3::new(x, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
-        let split = |x: f64, r: f64| {
-            let made = cylinder(&at(x), mm(r), mm(1.0), &doc).unwrap().body;
-            let mut draft = made.into_draft();
-            let rims: Vec<_> = draft
-                .edges()
-                .filter_map(|e| match e.shape() {
-                    Some(scx_brep::EdgeShape::Curve {
-                        curve: Curve::Circle(_),
-                        interval,
-                    }) => Some((e.id(), *interval)),
-                    _ => None,
-                })
-                .collect();
-            for (id, over) in rims {
-                // (each cut leaves the first part under the old id)
-                for k in (1..40).rev() {
-                    let t = over.min() + over.length() * f64::from(k) / 40.0;
-                    draft.split_edge(id, t).unwrap();
-                }
-            }
-            draft.finish(&doc).map_err(|u| u.cause).unwrap().0
-        };
-        let (one, two) = (split(0.0, 10.0), split(13.0 + 1e-4, 3.0));
-        // three quarters of a circle in 30 pieces, then its chord
-        let turn = |k: u32| {
-            let t = 1.5 * core::f64::consts::PI * f64::from(k) / 30.0;
-            Point2::new(3.0 * fmath::cos(t), 3.0 * fmath::sin(t))
-        };
-        let middle = Point2::new(0.0, 0.0);
-        let mut sides: Vec<_> = (0..30)
-            .map(|k| Segment::arc(middle, turn(k), turn(k + 1), Sense::Forward))
-            .collect();
-        sides.push(Segment::line(turn(30), turn(0)));
-        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
-        let cut = extrude(
-            &region,
-            &at(-13.0 - 1e-4),
-            Span::new(mm(0.0), mm(1.0)),
-            &doc,
-        );
-        let cut = cut.unwrap().body;
-        let count = |p: &Part<'_>| match p {
-            Part::Cell(c) => c.face.uses().count() as u64,
-            _ => 0,
-        };
-        for (a, b) in [(&one, &two), (&one, &cut), (&cut, &one)] {
-            let (p, q) = (top(a), top(b));
-            let mut all = Budget::unlimited();
-            let told = Discs::default()
-                .gap(&p, &q, &mut all, &Stop::new())
-                .unwrap();
-            assert!(
-                told.is_some_and(|g| g > 9e-5 && g <= 1e-4 + 1e-12),
-                "{told:?}"
-            );
-            // each face's own once, and the other's for each disc
-            let discs = if core::ptr::eq(b, &raw const two) {
-                2 * (count(&p) + count(&q))
-            } else {
-                let first = |p: &Part<'_>| match p {
-                    Part::Cell(c) => c
-                        .face
-                        .uses()
-                        .position(|u| {
-                            !matches!(
-                                u.edge().shape(),
-                                scx_brep::EdgeShape::Curve {
-                                    curve: Curve::Circle(_),
-                                    ..
-                                }
-                            )
-                        })
-                        .map_or_else(|| count(&Part::Cell(*c)) + 31, |k| k as u64 + 1),
-                    _ => 0,
-                };
-                first(&p) + first(&q)
-            };
-            assert_eq!(all.used(), discs);
-            // the same two faces asked again: both reads are kept
-            let mut kept = Discs::default();
-            kept.gap(&p, &q, &mut Budget::unlimited(), &Stop::new())
-                .unwrap();
-            let again = kept.gap(&p, &q, &mut Budget::new(0), &Stop::new());
-            assert_eq!(again.unwrap(), told);
-            for grant in 0..discs {
-                let mut kept = Discs::default();
-                let mut few = Budget::new(grant);
-                let short = kept.gap(&p, &q, &mut few, &Stop::new());
-                assert!(short.is_err(), "{grant}: {short:?}");
-                assert_eq!(few.used(), grant + 1);
-                let again = kept.gap(&p, &q, &mut Budget::unlimited(), &Stop::new());
-                assert_eq!(again.unwrap(), told, "{grant}");
-            }
-            // a stop set at any ask ends the read there: in the first pass over the circles, in the
-            // second (which pays nothing), and in the other face's trims
-            let stopped = |at: usize| {
-                let (stop, mut kept) = (Stop::new(), Discs::default());
-                let (mut asks, mut paid) = (0, 0);
-                let got = kept.gap_by(&p, &q, &mut |units| {
-                    if asks == at {
-                        stop.set();
-                    }
-                    stop.check()?;
-                    (asks, paid) = (asks + 1, paid + units);
-                    Ok::<_, scx_num::budget::Stopped>(())
-                });
-                (got, asks, paid, kept)
-            };
-            let (whole, asks, paid, _) = stopped(usize::MAX);
-            assert_eq!((whole, paid), (Ok(told), discs));
-            assert!(asks as u64 > discs);
-            for at in 0..asks {
-                let (got, asked, paid, mut kept) = stopped(at);
-                assert!(
-                    got.is_err() && asked == at && paid <= discs,
-                    "{at}: {got:?}"
-                );
-                let again = kept.gap(&p, &q, &mut Budget::unlimited(), &Stop::new());
-                assert_eq!(again.unwrap(), told, "{at}");
-            }
-            if core::ptr::eq(b, &raw const two) {
-                // 40 circles read, then 20 again; nothing is kept of them, nor of 20 trims after both
-                let (_, _, paid, kept) = stopped(60);
-                assert_eq!((paid, kept.own[0].len()), (40, 0));
-                let (_, _, paid, kept) = stopped(101);
-                assert_eq!((paid, kept.own[0].len(), kept.reach[0].len()), (60, 1, 0));
-            }
-        }
-    }
-
-    /// A boundary of more than [`MOST_READ`] is not read for the disc of a cap beside it: one unit
-    /// tells so, and is kept.
-    #[test]
-    fn a_long_boundary_is_left_to_the_other_bounds() {
-        use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
-        let doc = Document::default();
-        let many = |n: u32| {
-            let at = |k: u32| {
-                let t = core::f64::consts::TAU * f64::from(k % n) / f64::from(n);
-                Point2::new(10.0 * fmath::cos(t), 10.0 * fmath::sin(t))
-            };
-            let sides = (0..n).map(|k| Segment::line(at(k), at(k + 1))).collect();
-            let region = Region::new(sides, vec![], doc.resolution()).unwrap();
-            let over = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
-            extrude(&region, &Frame::WORLD, over, &doc).unwrap().body
-        };
-        for (n, read) in [(1024, true), (1025, false)] {
-            let body = many(n);
-            let top = body.faces().find(|f| f.uses().count() == n as usize);
-            let mut paid = 0;
-            let reach = reach_within(top.unwrap(), Point2::new(20.0, 0.0), &mut |units| {
-                paid += units;
-                Ok::<_, Infallible>(())
-            });
-            let Ok(reach) = reach;
-            assert_eq!(reach.is_some(), read);
-            assert_eq!(paid, if read { u64::from(n) } else { 1 });
-            assert!(reach.is_none_or(|(near, _)| (near - 10.0).abs() < 1e-9));
-        }
-    }
-
     #[test]
     fn segments_against_circles() {
         let s = [(3.0, -1.0), (3.0, 1.0)];
         assert!((circle_gap(s, (0.0, 0.0), 1.0) - 2.0).abs() < 1e-15);
         assert!((circle_gap([(0.1, 0.0), (0.2, 0.0)], (0.0, 0.0), 1.0) - 0.8).abs() < 1e-15);
         assert_eq!(circle_gap([(0.0, 0.0), (3.0, 0.0)], (0.0, 0.0), 1.0), 0.0);
-    }
-
-    #[test]
-    fn a_profile_far_from_its_origin_is_bounded_under_its_gap() {
-        // a circle about the axis by the origin, and a cylinder of its radius about the same
-        // axis whose origin is far down it, either way round: the way along the axis
-        let origin = Point3::new(0.0, 0.0, 0.0);
-        for k in 0..400 {
-            let [a, b] = [0.37, 0.61].map(|s| f64::from(k) * s);
-            let d = Vec3::new(fmath::cos(a), fmath::sin(a), fmath::cos(b));
-            let d = d.normalized().unwrap().as_vec();
-            for (far, sigma) in [(1e3, 1.0), (1e6, 1.0), (1e6, -1.0), (3.3e6, -1.0)] {
-                let (r, z) = (2.5, [far + 20.0, far + 25.0]);
-                let (o, up) = ((d * -far).to_point(), d * sigma);
-                let near = Turn::Axial {
-                    o: origin,
-                    d,
-                    prof: Prof::Seg([(r, 0.0); 2]),
-                };
-                let other = Turn::Axial {
-                    o,
-                    d: up,
-                    prof: Prof::Seg(z.map(|z| (r, z * sigma))),
-                };
-                let gap = (exact(o.to_vec()) + exact(d) * Ivl::from(z[0])).norm();
-                let bx = Extent3d::spanning((d * 15.0).to_point(), (d * 30.0).to_point()).unwrap();
-                let g = axial_gap(near, other, &bx).unwrap();
-                assert!(g <= gap.hi, "{k} {far} {sigma}: {g} {gap:?}");
-                assert!(gap.lo - g <= 128.0 * ROUND * (far + 40.0), "{k} {far}: {g}");
-            }
-        }
     }
 }

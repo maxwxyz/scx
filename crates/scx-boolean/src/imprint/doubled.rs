@@ -604,14 +604,14 @@ mod tests {
     #[test]
     fn a_section_ending_off_its_shared_vertex_past_its_record_still_folds() {
         use scx_brep::{Document, VertexRecord};
-        use scx_num::cert::{Proofs, Recorded};
+        use scx_num::cert::Proofs;
         use scx_num::frame::Frame;
         use scx_num::units::{Accuracy, Length};
         use scx_num::vector3d::Vec3;
         use scx_testkit::bodies::made::block;
 
         use crate::geom::Operands;
-        use crate::imprint::Build;
+        use crate::imprint::{Build, measured};
 
         let doc = Document::default();
         let frame = Frame::new(
@@ -629,8 +629,7 @@ mod tests {
             let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
             let mut v = |p: Point3| {
                 let mut r = VertexRecord::new(p);
-                r.accuracy =
-                    held.and_then(|mm| Recorded::measured(Length::from_mm(mm)).map(Arc::new));
+                r.accuracy = held.and_then(measured);
                 b.draft.add_vertex(r).unwrap()
             };
             let ends = [v(keep.point(0.0)), v(keep.point(1.0))];
@@ -767,7 +766,7 @@ mod tests {
     /// middle. Says which folded, and the edge's record after.
     fn folds(all: &[Beside]) -> (Vec<bool>, Option<f64>) {
         use scx_brep::{Document, EdgeGeom, EdgeId, EdgeShape, VertexRecord};
-        use scx_num::cert::{Proofs, Recorded};
+        use scx_num::cert::Proofs;
         use scx_num::frame::Frame;
         use scx_num::units::Length;
         use scx_num::vector3d::Vec3;
@@ -776,7 +775,7 @@ mod tests {
 
         use crate::faceface::{FaceFace, Lying, Section};
         use crate::geom::{Operands, Side, recorded};
-        use crate::imprint::{Build, Piece};
+        use crate::imprint::{Build, Piece, measured};
 
         let doc = Document::default();
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
@@ -829,7 +828,7 @@ mod tests {
                     interval,
                 };
                 let mut g = EdgeGeom::new(shape, ends);
-                g.accuracy = Recorded::measured(Length::from_mm(x.held)).map(Arc::new);
+                g.accuracy = measured(x.held);
                 let e = b.draft.add_edge(g).unwrap();
                 b.sections.push(e);
                 for at in [(Side::A, own), (Side::B, faces[x.face])] {
@@ -847,7 +846,6 @@ mod tests {
                     stated: None,
                     gaps: [None, None],
                     near: Length::from_mm(0.0),
-                    near_faces: false,
                     sampled: None,
                 });
                 ids.push(e);

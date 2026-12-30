@@ -158,9 +158,7 @@ pub struct Swept {
     pub pieces: usize,
     /// What the union of the pieces said (its report's warnings): each gap or crevice under
     /// the resolution it closed (`FeatureRemoved`), on the entities its steps name (row
-    /// `PF4223`); empty where the route unites nothing. And
-    /// [`Pinched`](scx_brep::op::WarningKind::Pinched) for each vertex at which a ring slid by
-    /// just the width of its hole touches itself.
+    /// `PF4223`); empty where the route unites nothing.
     pub warnings: Vec<scx_brep::op::Warning>,
 }
 
@@ -840,7 +838,14 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
     {
         let d = dir.as_vec();
         if body.faces().all(|f| {
-            f.surface().is_analytic() && !crate::sweep_envelope::torus_slides_aslant(f.surface(), d)
+            matches!(
+                f.surface(),
+                Surface::Plane(_)
+                    | Surface::Cylinder(_)
+                    | Surface::Cone(_)
+                    | Surface::Sphere(_)
+                    | Surface::Torus(_)
+            ) && !crate::sweep_envelope::torus_slides_aslant(f.surface(), d)
         }) && !crate::sweep_revolved::square_axis(body, d, floor.mm())
         {
             return crate::sweep_envelope::slide(body, v, cx);

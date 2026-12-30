@@ -54,16 +54,13 @@
 //! | `glue_self_touching_edges` / `glue_copies_sharing_ends` | one edge of four fins in radial order, the sectors' shells linked |
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
-use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Fin, FinOrderError, FitCause, PcurveWriteError,
     ShellId, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
 use scx_num::frame::Sense;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length};
@@ -72,6 +69,7 @@ use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
 use crate::error::{StitchDefect, StitchError};
 use crate::report::NoItems;
+use crate::stitch::measured;
 
 /// Work charged per entity read.
 const UNIT: u64 = 1;
@@ -109,7 +107,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
         .map(scx_brep::Vertex::point)
         .flat_map(|p| [p.x, p.y, p.z])
         .fold(0.0, |m: f64, x| m.max(x.abs()));
-    let acc = |r: Option<&Recorded>| r.map_or(Accuracy::ZERO, |r| r.acc);
+    let acc = |r: Option<&scx_num::cert::Recorded>| r.map_or(Accuracy::ZERO, |r| r.acc);
     let reach = |a: Accuracy, b: Accuracy| coincidence_reach_3d(res, a, b, size).mm();
     // 1. Vertex classes.
     let verts: Vec<(VertexId, Point3, Accuracy)> = body
@@ -170,11 +168,17 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
     // step 2 runs over classes of one vertex each (PF2119).
     let mut parent: Vec<usize> = (0..verts.len()).collect();
     for &(i, j) in &pairs {
-        union_find::join(&mut parent, i, j);
+        let (ri, rj) = (
+            crate::single::find(&mut parent, i),
+            crate::single::find(&mut parent, j),
+        );
+        if let Some(slot) = parent.get_mut(ri.max(rj)) {
+            *slot = ri.min(rj);
+        }
     }
     let mut classes: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for i in (0..verts.len()).filter(|_| !pairs.is_empty()) {
-        let r = union_find::root(&mut parent, i);
+        let r = crate::single::find(&mut parent, i);
         classes.entry(r).or_default().push(i);
     }
     for members in classes.values().filter(|m| m.len() > 1) {
@@ -203,7 +207,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             .get(v.index())
             .copied()
             .flatten()
-            .map(|i| union_find::root(parent, i))
+            .map(|i| crate::single::find(parent, i))
     };
     // 2. Copies: edges grouped by their (unordered) end classes (the pin's buckets by vertex
     // pair, `glue_copies_sharing_ends`, after the vertex joins).
@@ -310,9 +314,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             kind: WarningKind::Coincident,
         });
         if far > a0.length().mm().max(zone) {
-            let after = Recorded::measured(Length::from_mm(far))
-                .map(Arc::new)
-                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            let after = measured(far).ok_or(StitchError::Defect(StitchDefect::Draft))?;
             raised.push(Raise {
                 entity: Entity::Vertex(v0),
                 before: a0,
@@ -377,9 +379,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
         let before = rec.accuracy.as_ref().map_or(Accuracy::ZERO, |r| r.acc);
         if far > before.length().mm().max(zone) {
-            let after = Recorded::measured(Length::from_mm(far))
-                .map(Arc::new)
-                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            let after = measured(far).ok_or(StitchError::Defect(StitchDefect::Draft))?;
             raised.push(Raise {
                 entity: Entity::Edge(s),
                 before,
@@ -483,7 +483,7 @@ fn copies(
     else {
         return Ok(Copy::No);
     };
-    let acc = |r: Option<&Recorded>| r.map_or(Accuracy::ZERO, |r| r.acc);
+    let acc = |r: Option<&scx_num::cert::Recorded>| r.map_or(Accuracy::ZERO, |r| r.acc);
     let allowance = reach(acc(ex.accuracy()), acc(ey.accuracy()));
     // The pin's bound proves a copy, and a stretch proved far a pair that is none, each in a
     // few hull and box reads; the searched gaps only where neither does.

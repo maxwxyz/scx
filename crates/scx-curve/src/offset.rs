@@ -42,7 +42,6 @@
 //! between a plane and an extruded wall takes it for its plane row.
 
 pub mod hermite;
-pub mod moved_end;
 
 use core::fmt;
 use std::sync::Arc;

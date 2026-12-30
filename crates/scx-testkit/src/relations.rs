@@ -38,28 +38,18 @@
 //! refuses a moved copy of it is a finding ([`Outcome::Broken`]), as is a result the
 //! checker refuses.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{
-    Brep, Document, Draft, EdgeId, EdgeShape, Face, FaceId, LoopRecord, RegionId, ShellRecord,
-    UseGeom, VertexId,
-};
+use scx_brep::{Brep, Document, Draft, EdgeId, RegionId, ShellRecord, VertexId};
 use scx_check::{Contacts, Scope};
-use scx_curve::{Curve, Line};
 use scx_mass::{MassSpec, RelAccuracy};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
-use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
-use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
-use scx_surface::{Cylinder, Surface};
 
 /// The integrals' relative accuracy: far tighter than any band, so their stated error
 /// never decides a verdict.
@@ -199,13 +189,13 @@ pub fn valid(body: &Brep) -> Result<(), String> {
 #[must_use]
 pub fn accuracy(body: &Brep) -> f64 {
     body.faces()
-        .filter_map(Face::accuracy)
+        .filter_map(scx_brep::Face::accuracy)
         .map(|a| a.length().mm())
         .fold(body.resolution().zone().mm(), f64::max)
 }
 
 fn extent(body: &Brep) -> Option<Extent3d> {
-    let mut boxes = body.faces().filter_map(Face::bounding_box);
+    let mut boxes = body.faces().filter_map(scx_brep::Face::bounding_box);
     let first = boxes.next()?;
     Some(boxes.fold(first, Extent3d::union))
 }
@@ -528,143 +518,6 @@ pub fn moved(body: &Brep, map: &Map) -> Result<Brep, String> {
     d.finish(&doc)
         .map(|(b, _)| b)
         .map_err(|u| format!("finish after transform: {:?}", u.cause))
-}
-
-/// `body` with the frame of every cylinder slid `by` along its axis, and the trims written again: the
-/// same solid, its walls' heights counted from elsewhere.
-///
-/// # Errors
-///
-/// A frame's, a trim's fit's or the finish's refusal.
-pub fn walls_from_afar(body: &Brep, by: f64) -> Result<Brep, String> {
-    let doc = doc_of(body);
-    let mut d = body.edit();
-    for face in body.faces() {
-        let Surface::Cylinder(c) = face.surface() else {
-            continue;
-        };
-        let (at, z) = (c.frame(), c.frame().z().as_vec());
-        let frame = Frame::new(at.origin() + z * by, z, at.x().as_vec()).ok_or("frame")?;
-        let wall = Cylinder::new(frame, c.radius(), c.sense()).map_err(|x| format!("{x:?}"))?;
-        let wall = Surface::Cylinder(wall);
-        let written = trims_on(&d, face, &wall, doc)?;
-        let record = d.face_mut(face.id()).ok_or("face")?;
-        record.surface = wall;
-        record.loops = written;
-        record.made_over = None;
-    }
-    d.finish(&doc)
-        .map(|(b, _)| b)
-        .map_err(|u| format!("finish from afar: {:?}", u.cause))
-}
-
-/// `body` with every cylinder's seam at unit speed on a line that starts `by` before it, and the trims
-/// written again: the same solid, the places on its seams told by parameters from `by` up.
-///
-/// # Errors
-///
-/// A line's, a trim's fit's or the finish's refusal.
-pub fn seams_from_afar(body: &Brep, by: f64) -> Result<Brep, String> {
-    let doc = doc_of(body);
-    let mut d = body.edit();
-    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
-    for e in body.edges() {
-        let EdgeShape::Curve {
-            curve: Curve::Line(l),
-            interval,
-        } = e.shape()
-        else {
-            continue;
-        };
-        let on: BTreeSet<FaceId> = e.uses().map(|u| u.face().id()).collect();
-        let wall = |&f: &FaceId| {
-            body.face(f)
-                .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_)))
-        };
-        if on.len() != 1 || !on.iter().all(wall) {
-            continue;
-        }
-        let speed = l.direction().length();
-        let along = l.direction() / speed;
-        let line = Line::new(l.point(interval.min()) - along * by, along)
-            .map_err(|x| format!("line: {x:?}"))?;
-        let length = (interval.max() - interval.min()) * speed;
-        let interval = Extent1d::new(by, by + length).ok_or("interval")?;
-        d.edge_mut(e.id()).ok_or("edge")?.shape = EdgeShape::Curve {
-            curve: Curve::Line(line),
-            interval,
-        };
-        faces.extend(on);
-    }
-    for id in faces {
-        let face = body.face(id).ok_or("face")?;
-        let written = trims_on(&d, face, face.surface(), doc)?;
-        d.face_mut(id).ok_or("face")?.loops = written;
-    }
-    d.finish(&doc)
-        .map(|(b, _)| b)
-        .map_err(|u| format!("finish from afar: {:?}", u.cause))
-}
-
-/// The loops of `face` with their trims written on `surface`.
-fn trims_on(
-    d: &Draft,
-    face: Face<'_>,
-    surface: &Surface,
-    doc: Document,
-) -> Result<Vec<LoopRecord>, String> {
-    let loops: Vec<Vec<_>> = face
-        .loops()
-        .map(|l| l.uses().map(|u| (u.edge().id(), u.sense())).collect())
-        .collect();
-    d.fitted_loops(
-        surface,
-        &loops,
-        &[],
-        &doc,
-        Proofs::Prove,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .map(|(written, _)| written)
-    .map_err(|x| format!("trims: {x:?}"))
-}
-
-/// `body` with every edge on an arc stored as its exact rational net, over the same interval, and
-/// the trims beside it written again.
-///
-/// # Errors
-///
-/// The net's, a trim's fit's or the finish's refusal.
-pub fn arcs_as_nets(body: &Brep) -> Result<Brep, String> {
-    let doc = doc_of(body);
-    let mut d = body.edit();
-    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
-    for e in body.edges() {
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            continue;
-        };
-        if !matches!(curve, Curve::Circle(_)) {
-            continue;
-        }
-        let net = curve
-            .nurbs_over(*interval)
-            .map_err(|x| format!("net: {x:?}"))?;
-        let geom = d.edge_mut(e.id()).ok_or("edge")?;
-        geom.shape = EdgeShape::Curve {
-            curve: Curve::Nurbs(Arc::new(net)),
-            interval: *interval,
-        };
-        faces.extend(e.uses().map(|u| u.face().id()));
-    }
-    for id in faces {
-        let face = body.face(id).ok_or("face")?;
-        let written = trims_on(&d, face, face.surface(), doc)?;
-        d.face_mut(id).ok_or("face")?.loops = written;
-    }
-    d.finish(&doc)
-        .map(|(b, _)| b)
-        .map_err(|u| format!("finish as nets: {:?}", u.cause))
 }
 
 /// The scaling relation of `map` on `body` alone: the moved body is valid and measures
@@ -1145,54 +998,4 @@ impl Sweep {
         }
         s
     }
-}
-
-/// How far into its face, of the way to the middle of its box, [`turn_at`] reads a normal: past
-/// the rounding of the foot, which may put it on the other side of a knot at the joint.
-const INSIDE: f64 = 1e-7;
-
-/// The angle, in radians, between the normals of the two faces of `b` that meet in the edge from
-/// `at` to `to` (either way round, each end within `near`), read at `at`; `None` where no edge of
-/// two faces joins the two points, or a face has no normal there. A smooth joint kept as an edge
-/// has none to speak of; a real crease has the angle its shape gives it.
-#[must_use]
-pub fn turn_at(b: &Brep, at: Point3, to: Point3, near: f64) -> Option<f64> {
-    let is = |p: Point3, q: Point3| p.distance(q) <= near;
-    let edge = b.edges().find(|e| {
-        let (s, t) = (e.start().point(), e.end().point());
-        (is(s, at) && is(t, to)) || (is(s, to) && is(t, at))
-    })?;
-    // the end of the edge itself, and of its use in each face: the place asked may be off by `near`,
-    // past the joint on the next span of a net both faces share
-    let first = is(edge.start().point(), at);
-    let mut normals = edge.fins().map(|fin| {
-        let face = b.face(fin.face)?;
-        let surface = face.surface();
-        let own = face.uses().find(|u| u.edge().id() == edge.id())?;
-        let foot = match own.geom() {
-            UseGeom::Pcurve { curve, interval } => curve.point(if first {
-                interval.min()
-            } else {
-                interval.max()
-            }),
-            UseGeom::Point(p) => *p,
-        };
-        let foot = face
-            .uv_box()
-            .map_or(foot, |d| foot + (d.mid() - foot) * INSIDE);
-        // from the face's own side of the joint: two faces may share one net that breaks there
-        let side = |x: f64, d: Extent1d| {
-            if x > d.mid() {
-                Approach::Below
-            } else {
-                Approach::Above
-            }
-        };
-        let sides = face.uv_box().map_or([Approach::Above; 2], |d| {
-            [side(foot.x, d.x_interval()), side(foot.y, d.y_interval())]
-        });
-        Some(surface.normal(foot, sides)?.as_vec())
-    });
-    let (m, n) = (normals.next()??, normals.next()??);
-    Some(m.cross(n).length())
 }

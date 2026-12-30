@@ -32,19 +32,9 @@ pub enum SheetBlendRefusal {
     NoFace,
     /// No face round the chain has a tangent plane keeping any of the leave direction.
     NoSupport,
-    /// On a knot of a face's surface past which that is another, the way an edge of the chain runs
-    /// in the surface's parameters is not determined, and with it which side the face lies on:
-    /// the edge's curve there stands still, or its numbers are past exact arithmetic.
-    NoWay,
     /// Fewer than two stations, or fewer than two points of a polyline.
     Stations {
         /// How many were asked for or given.
-        count: usize,
-    },
-    /// Too few stations round a closed edge: the last is the first again, and fewer than three
-    /// others lie on one line, which goes round nothing.
-    RingStations {
-        /// How many.
         count: usize,
     },
     /// A point or direction that is not finite, or a polyline of no length.
@@ -113,15 +103,9 @@ pub enum SheetBlendUnsupported {
     /// Trimming or splitting a sheet that is not a plane: the sheet round's cut is not yet
     /// carried by the uv route of `scx_boolean::imprint_curves` (`PF105`).
     CurvedImprint,
-    /// Section `section`'s ends are one point within the resolution where an open one is asked: a
-    /// closed section has no end to pair with an open one's, and blends to a closed one alone.
+    /// Section `section`'s ends are one point within the resolution: matching a closed
+    /// section's winding and seam to the one before is not a turn, and is not built.
     ClosedSection {
-        /// The section.
-        section: usize,
-    },
-    /// Section `section` is one closed edge that turns a corner at its vertex: a blend round it
-    /// in one face would round the corner off, and one that breaks there is not built.
-    ClosedCorner {
         /// The section.
         section: usize,
     },
@@ -160,22 +144,6 @@ pub enum SheetBlendError {
 }
 
 impl SheetBlendError {
-    /// Whether this is [`SheetBlendRefusal::NoWay`], which says nothing against the face it was
-    /// met on: a choice between faces that meets it is not decided.
-    pub(super) const fn is_no_way(&self) -> bool {
-        matches!(self, Self::Refused(SheetBlendRefusal::NoWay))
-    }
-
-    /// Whether a choice between faces ends with this and passes over no face for it: where it is
-    /// not decided ([`Self::is_no_way`]), and where its budget ran out or it was stopped.
-    pub(super) const fn ends_the_choice(&self) -> bool {
-        self.is_no_way()
-            || matches!(
-                self,
-                Self::Surface(SurfaceError::Exhausted(_) | SurfaceError::Stopped)
-            )
-    }
-
     /// The kind.
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
@@ -204,9 +172,7 @@ impl SheetBlendError {
                 SheetBlendRefusal::NotChained { .. } => "sheet_blend_not_chained",
                 SheetBlendRefusal::NoFace => "sheet_blend_no_face",
                 SheetBlendRefusal::NoSupport => "sheet_blend_no_support",
-                SheetBlendRefusal::NoWay => "sheet_blend_no_way",
                 SheetBlendRefusal::Stations { .. } => "sheet_blend_stations",
-                SheetBlendRefusal::RingStations { .. } => "sheet_blend_ring_stations",
                 SheetBlendRefusal::NotFinite => "sheet_blend_not_finite",
                 SheetBlendRefusal::NotSheet { .. } => "sheet_blend_not_sheet",
                 SheetBlendRefusal::OtherDocument { .. } => "sheet_blend_other_document",
@@ -225,7 +191,6 @@ impl SheetBlendError {
                 SheetBlendUnsupported::SpindleTorus => "sheet_blend_spindle_torus",
                 SheetBlendUnsupported::CurvedImprint => "sheet_blend_curved_imprint",
                 SheetBlendUnsupported::ClosedSection { .. } => "sheet_blend_closed_section",
-                SheetBlendUnsupported::ClosedCorner { .. } => "sheet_blend_closed_corner",
             },
             Self::Blend(e) => e.name(),
             Self::Net(e) => e.name(),
@@ -253,14 +218,7 @@ impl fmt::Display for SheetBlendRefusal {
             Self::NoSupport => {
                 f.write_str("no face round the chain keeps any of the leave direction")
             }
-            Self::NoWay => f.write_str(
-                "the way an edge of the chain runs is not determined on a knot of its face's surface",
-            ),
             Self::Stations { count } => write!(f, "{count} stations or points; at least 2"),
-            Self::RingStations { count } => write!(
-                f,
-                "{count} stations round a closed edge; at least 4, the last the first again"
-            ),
             Self::NotFinite => f.write_str("a point or direction is not finite, or has no length"),
             Self::NotSheet { operand } => write!(f, "operand {operand} is not a sheet"),
             Self::OtherDocument { operand } => {
@@ -289,26 +247,14 @@ impl fmt::Display for SheetBlendRefusal {
 
 impl fmt::Display for SheetBlendUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ClosedSection { section } => {
-                return write!(
-                    f,
-                    "section {section} is closed where an open one is asked: a closed section \
-                     blends to a closed one alone"
-                );
-            }
-            Self::ClosedCorner { section } => {
-                return write!(
-                    f,
-                    "section {section} is closed and turns a corner where it ends: no one face \
-                     blends round it"
-                );
-            }
-            _ => {}
+        if let Self::ClosedSection { section } = self {
+            return write!(
+                f,
+                "section {section} is closed: its winding is not matched yet"
+            );
         }
         f.write_str(match self {
             Self::ClosedSection { .. } => "a closed section",
-            Self::ClosedCorner { .. } => "a closed section with a corner",
             Self::NurbsSheet => {
                 "a round on a NURBS sheet needs the NURBS surface-surface intersection (SM9)"
             }
@@ -410,9 +356,7 @@ impl scx_brep::Located for SheetBlendRefusal {
             | Self::NotChained { .. }
             | Self::NoFace
             | Self::NoSupport
-            | Self::NoWay
             | Self::Stations { .. }
-            | Self::RingStations { .. }
             | Self::NotFinite
             | Self::NotSheet { .. }
             | Self::OtherDocument { .. }

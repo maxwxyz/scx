@@ -253,7 +253,6 @@ mod tests {
         let mut budget = Budget::unlimited();
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
-            hull: None,
             budget: &mut budget,
             stop: &Stop::new(),
         };

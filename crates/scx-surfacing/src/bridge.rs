@@ -17,7 +17,7 @@
 //! | `bridge::Frame` | [`scx_make::SectionFrame`] |
 //! | `bridge::frames`, `frames_across`, `frames_on`, `Support`, `shape` | [`scx_make::section_frames`] (`Leave::Along`), [`scx_make::section_frames_across`] (`Leave::Across`), both read along a chain with corners by [`scx_make::ChainLine`], and [`scx_make::section_frames_outward`] (duplicate: the frame reading exists in `MK12b`) |
 //! | `bridge::chain`, `ChainLine` stations | the caller's `EdgeId` chain, [`scx_make::section_frames`] stations (the pin picked edges by points: app level) |
-//! | `bridge::pair_with` | [`scx_make::rings_run_against`] and [`scx_make::ChainLine::nearest_start`]: the pin's rule for the way round and the start, moved between the stations; corners pair in order (`cuts`, private), which the pin does not see |
+//! | `bridge::pair_with` | `cuts` and `least_start` (private): the pin's rule for the way round and the start, moved between the stations; corners pair in order, which the pin does not see |
 //! | `bridge::support_faces` (a face per edge) | [`scx_make::ChainLine::new`]: one face bounding every chain edge where it holds enough of the direction, else a face per edge |
 //! | `bridge::blend_between` | [`blend_between`] (a face a run between corners, where the pin's one face strays from the edges beside them) and [`stitch_blend`] |
 //! | `bridge::bridge_round` (closed) | [`scx_make::section_blend_closed`]: the periodic cubic along closed chains (#3458) |
@@ -43,9 +43,9 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_curve::plane_of::plane_of;
 use scx_make::{
-    AcrossFace, BlendError, Blended, ChainLine, ChainPoint, ChainWay as Way, CornerLeave, EndOrder,
-    Leave, Made, MakeError, PatchError, PatchSide, SectionFrame, SheetBlendError, nurbs_sheet,
-    rings_run_against, section_blend, section_blend_closed,
+    AcrossFace, BlendError, Blended, ChainLine, ChainPoint, CornerLeave, EndOrder, Leave, Made,
+    MakeError, PatchError, PatchSide, SectionFrame, SheetBlendError, nurbs_sheet, section_blend,
+    section_blend_closed,
 };
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -73,6 +73,12 @@ pub const CORNER_TURN: f64 = 0.0175;
 /// The share of the direction towards the other boundary a support face must hold at a
 /// chain's edge (the pin's `support_faces` threshold).
 pub const MIN_IN_PLANE: f64 = 0.2;
+
+/// The most steps a ring's start is moved in between its stations.
+const START_STEPS: usize = 40;
+/// How closely that start is found, as a share of the stations' spacing: where a cost smooth
+/// near its least stops telling nearby starts apart (the pin's `f64::EPSILON.sqrt()`).
+const START_SHARE: f64 = 1.5e-8;
 
 /// What a bridge or boundary construction refuses, as data.
 #[derive(Debug, Clone, PartialEq)]
@@ -121,27 +127,6 @@ pub enum BridgeError {
     AlignSeam,
     /// A closed chain blends only to a closed chain, and an open one to an open one.
     ClosedOpen,
-    /// Closed curves in both directions of a boundary surface (a network round a torus): the
-    /// surface would close both ways, which is not built.
-    ClosedBothWays {
-        /// The first closed u-curve.
-        u: usize,
-        /// The first closed v-curve, counted after the u-curves.
-        v: usize,
-    },
-    /// The curves of one direction of a boundary surface are all closed (rings round a tube) or
-    /// all open.
-    ClosedAndOpen {
-        /// The first closed curve.
-        closed: usize,
-        /// The first open one of its direction.
-        open: usize,
-    },
-    /// A closed curve of a boundary surface held G1 or G2, which is not built.
-    ClosedHeld {
-        /// The curve.
-        curve: usize,
-    },
     /// The two chains coincide: there is nothing to blend.
     Coincide,
     /// The blend's boundaries are not decided within the document's zone of its chains (past
@@ -364,20 +349,6 @@ impl fmt::Display for BridgeError {
             }
             Self::ClosedOpen => f.write_str(
                 "a closed chain blends only to a closed chain, and an open one to an open one",
-            ),
-            Self::ClosedBothWays { u, v } => write!(
-                f,
-                "curves {u} and {v} are both closed: closed curves in both directions are not \
-                 built"
-            ),
-            Self::ClosedAndOpen { closed, open } => write!(
-                f,
-                "curve {closed} is closed and curve {open} is open: the curves of one direction \
-                 are all closed or all open"
-            ),
-            Self::ClosedHeld { curve } => write!(
-                f,
-                "curve {curve} is closed: a closed curve is not held to the face beside it"
             ),
             Self::Coincide => f.write_str("the two chains coincide: there is nothing to blend"),
             Self::GapPastZone { gap, stations } => write!(
@@ -759,10 +730,32 @@ fn middle(points: &[Point3], closed: bool) -> Option<Point3> {
     Some(Point3::new(sum[0] / k, sum[1] / k, sum[2] / k))
 }
 
+/// The vector area of a closed ring of points (half the sum of the cross products of
+/// neighbours about the first point).
+fn loop_area(ring: &[Point3]) -> Vec3 {
+    let Some(&o) = ring.first() else {
+        return Vec3::new(0.0, 0.0, 0.0);
+    };
+    let mut sum = Vec3::new(0.0, 0.0, 0.0);
+    for w in ring.windows(2) {
+        if let [a, b] = w {
+            sum += (*a - o).cross(*b - o);
+        }
+    }
+    sum * 0.5
+}
+
 /// The one of a pair, a value for each chain, that is chain `i`'s: 0 the first's.
 const fn of<T>(pair: &[T; 2], i: usize) -> &T {
     let [first, second] = pair;
     if i == 0 { first } else { second }
+}
+
+/// Where a blend starts on a chain and which way it runs along it.
+#[derive(Debug, Clone, Copy)]
+struct Way {
+    from: ChainPoint,
+    backwards: bool,
 }
 
 /// A place where one face of the blend ends and the next starts: a point of each chain, and
@@ -794,12 +787,116 @@ fn foot(
     Ok(line.on_edge(edge, t)?)
 }
 
+/// `count` points of even arc length over the whole chain, the way it runs, each with the
+/// chain's unit tangent that way. Round a closed chain the last is the first again.
+fn along(line: &ChainLine<'_>, way: Way, count: usize) -> Result<Vec<(Point3, Vec3)>, BridgeError> {
+    let sign = if way.backwards { -1.0 } else { 1.0 };
+    (0..count)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)] // a count of stations
+            let f = if line.closed() && i + 1 == count {
+                0.0
+            } else {
+                i as f64 / (count - 1) as f64
+            };
+            let (p, t) = line.moving(way.from.along() + sign * line.length() * f)?;
+            Ok((p, t * sign))
+        })
+        .collect()
+}
+
 /// The point `share` of the chain's whole length on from where it starts, the way it runs, as it
 /// stands ([`settle`] puts it on a vertex beside it).
 fn shared(line: &ChainLine<'_>, way: Way, share: f64) -> Result<ChainPoint, BridgeError> {
     let d = line.length() * share;
     let s = way.from.along() + if way.backwards { -d } else { d };
     Ok(line.exactly(s)?)
+}
+
+/// Whether the second ring runs against the first: by their area vectors, or `None` where they
+/// stand almost at right angles and those cannot say (the pin's `pair_with`).
+fn against(a: &[(Point3, Vec3)], b: &[(Point3, Vec3)]) -> Option<bool> {
+    let ring = |s: &[(Point3, Vec3)]| {
+        let points: Vec<Point3> = s.iter().rev().skip(1).rev().map(|(p, _)| *p).collect();
+        loop_area(&points)
+    };
+    let (area_a, area_b) = (ring(a), ring(b));
+    let agree = area_a.dot(area_b);
+    (agree.abs() > 0.2 * area_a.length() * area_b.length()).then_some(agree < 0.0)
+}
+
+/// The start on the second ring that puts its stations closest to the first's `a`, over the
+/// `ways` round it (the pin's `pair_with`): the best of the starts at its own stations, then
+/// moved between them to where the summed distance is least, by its derivative along the ring.
+fn least_start(
+    a: &[(Point3, Vec3)],
+    line: &ChainLine<'_>,
+    ways: &[bool],
+) -> Result<Way, BridgeError> {
+    let from = line.start()?;
+    let n = a.len() - 1;
+    let mut best = (f64::INFINITY, 0usize, false);
+    for &backwards in ways {
+        let ring = along(line, Way { from, backwards }, a.len())?;
+        for s in 0..n {
+            let c: f64 = (0..n)
+                .filter_map(|k| Some(a.get(k)?.0.distance(ring.get((s + k) % n)?.0)))
+                .sum();
+            if c < best.0 {
+                best = (c, s, backwards);
+            }
+        }
+    }
+    let (_, s, backwards) = best;
+    #[allow(clippy::cast_precision_loss)] // a count of stations
+    let step = line.length() / n as f64;
+    #[allow(clippy::cast_precision_loss)]
+    let at = {
+        let d = step * s as f64;
+        from.along() + if backwards { -d } else { d }
+    };
+    // the summed distance's derivative with the start moved `d` the way the ring runs
+    let slope = |d: f64| -> Result<f64, BridgeError> {
+        let from = at + if backwards { -d } else { d };
+        let sign = if backwards { -1.0 } else { 1.0 };
+        let mut sum = 0.0;
+        for (k, (p, _)) in a.iter().take(n).enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let (q, t) = line.moving(from + sign * step * k as f64)?;
+            sum += (q - *p).normalized().map_or(0.0, |u| u.dot(t)) * sign;
+        }
+        Ok(sum)
+    };
+    // perf: the start is moved between the stations, up to `START_STEPS` reads of the ring (the
+    // pin's own narrowing takes about 40)
+    let (mut lo, mut hi) = (-step, step);
+    let (mut below, mut above) = (slope(lo)?, slope(hi)?);
+    let mut d = 0.0;
+    for _ in 0..START_STEPS {
+        let g = slope(d)?;
+        if g > 0.0 {
+            (hi, above) = (d, g);
+        } else if g < 0.0 {
+            (lo, below) = (d, g);
+        } else {
+            break;
+        }
+        if hi - lo <= START_SHARE * step {
+            break;
+        }
+        // the secant's zero where it falls inside, held off the ends so both close in
+        let secant = lo - below * (hi - lo) / (above - below);
+        let room = 0.01 * (hi - lo);
+        d = if secant.is_finite() && below < 0.0 && above > 0.0 {
+            secant.clamp(lo + room, hi - room)
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    Ok(Way {
+        from: line.at(at + if backwards { -d } else { d })?,
+        backwards,
+    })
 }
 
 /// The corners of a chain in the order a way runs over them, from where it starts.
@@ -1014,11 +1111,11 @@ fn cuts(
         let wb = if let Some(s) = seams[1] {
             way(b, from_end(b, s))?
         } else {
-            let stations = a.even(wa, samples)?;
+            let stations = along(a, wa, samples)?;
             let cost = |w: Way| -> Result<f64, BridgeError> {
                 Ok(stations
                     .iter()
-                    .zip(b.even(w, samples)?)
+                    .zip(along(b, w, samples)?)
                     .map(|(p, q)| p.0.distance(q.0))
                     .sum())
             };
@@ -1077,13 +1174,19 @@ fn cuts(
         from: seams[0].unwrap_or(start),
         backwards: false,
     };
-    let stations = a.even(wa, samples)?;
+    let stations = along(a, wa, samples)?;
     let from = b.start()?;
-    let on = Way {
-        from,
-        backwards: false,
-    };
-    let sure = rings_run_against(&stations, &b.even(on, samples)?);
+    let sure = against(
+        &stations,
+        &along(
+            b,
+            Way {
+                from,
+                backwards: false,
+            },
+            samples,
+        )?,
+    );
     let ways: &[bool] = match sure {
         Some(false) => &[false],
         Some(true) => &[true],
@@ -1094,7 +1197,7 @@ fn cuts(
         let wb = match (seams[1], sure) {
             (Some(from), Some(backwards)) => Way { from, backwards },
             (seam, _) => {
-                let w = b.nearest_start(&stations, ways)?;
+                let w = least_start(&stations, b, ways)?;
                 Way {
                     from: seam.unwrap_or(w.from),
                     ..w
@@ -1270,16 +1373,12 @@ fn between_pairs(
 /// A blend between two chains of edges of two bodies (the pin's `blend_between`): each side
 /// leaves the face its chain bounds, repeating that face up to its requested continuity, and
 /// the two sides blend station to station. Each side leaves its face square to the chain, on
-/// the side towards the other chain's middle ([`Leave::Across`]: one side for the whole chain,
-/// also where a long rim turns away from that middle), so the
+/// the side towards the other chain's middle ([`Leave::Across`]), so the
 /// blend carries the face on past its edge and its ends meet faces that run square to the
 /// chains without a corner; a side given an `align` point leaves towards it instead, projected
 /// into the face ([`Leave::Along`]). The support face's tangent plane must hold at
 /// least [`MIN_IN_PLANE`] of the direction towards the other chain (or the `align` point): one
 /// face that bounds the whole chain and does, or each edge's own that holds most of it.
-/// Without an `align` point, the face of a chain that runs once round a free boundary of it (a
-/// ring's edge) needs no minimum projection, so the other chain's middle may be right above its
-/// own (row PF11492).
 ///
 /// **Corners.** The blend is one face between two chains that turn no corner (a run of tangent
 /// lines and arcs, a round rim), closed along closed chains without a crease at its seam
@@ -1415,9 +1514,7 @@ fn chain_lines<'b>(
         middle(&pa, closed).ok_or(BridgeError::Coincide)?,
         middle(&pb, closed).ok_or(BridgeError::Coincide)?,
     );
-    // one budget for the two sides: they are chosen in one step
-    let mut budget = cx.budget();
-    let mut line = |s: &ChainSide<'b>, own: Point3, other: Point3| {
+    let line = |s: &ChainSide<'b>, own: Point3, other: Point3| {
         // the pin's `Leave::Along` for an aligned side, `Leave::Across` otherwise
         let (to, how, none) = match s.align {
             Some(p) => (p, Leave::Along, BridgeError::AlignSeam),
@@ -1425,19 +1522,8 @@ fn chain_lines<'b>(
         };
         let toward = (to - own).normalized().map(Vec3::from).ok_or(none)?;
         let res = cx.doc.resolution();
-        ChainLine::new(
-            s.body,
-            s.chain,
-            closed,
-            toward,
-            how,
-            MIN_IN_PLANE,
-            s.order,
-            res,
-            &mut budget,
-            cx.stop,
-        )
-        .map_err(BridgeError::Frames)
+        ChainLine::new(s.body, s.chain, closed, toward, how, MIN_IN_PLANE, res)
+            .map_err(BridgeError::Frames)
     };
     Ok((line(a, ma, mb)?, line(b, mb, ma)?))
 }
@@ -1983,14 +2069,10 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// curves across it starting on it, or one curve across held curves (row PF1825); with only
 /// the `v` curves held
 /// the families are swapped, so the patch's per-curve refusals count the `v` curves first.
-/// Closed curves in one direction are rings round a tube ([`scx_make::tube`], solidcraft#34061):
-/// the face is closed round them, on one seam edge along the first curve across.
 /// A sheet; its face and edges are new.
 ///
 /// # Errors
 ///
-/// [`BridgeError::ClosedBothWays`], [`BridgeError::ClosedAndOpen`] and
-/// [`BridgeError::ClosedHeld`] for closed curves no tube is made of;
 /// [`BridgeError::Curves`] for no curve in a direction with curves in the other, one curve
 /// with none, or one curve each way not held;
 /// [`BridgeError::NoFace`] for a held curve that is not an edge or a chain;
@@ -2021,9 +2103,6 @@ pub fn boundary_surface(
         {
             return Err(BridgeError::PointInside { curve: at + k });
         }
-    }
-    if let Some(made) = tube_of(u, v, cx)? {
-        return Ok(made);
     }
     if v.is_empty() && u.len() >= 2 {
         // Curves in one direction: the skin through them (the pin's `network_surface` with no
@@ -2135,82 +2214,6 @@ pub fn boundary_surface(
         body: m.body,
         faces: plain(m.faces.face),
     })
-}
-
-/// The tube of a network with closed curves (the pin's `network_surface`, #35147), or `None`
-/// where every curve is open: the rings on their own or with curves across them, given either
-/// way round.
-fn tube_of(
-    u: &[BoundaryCurve],
-    v: &[BoundaryCurve],
-    cx: &mut Cx<'_>,
-) -> Result<Option<Made<BoundaryFace>>, BridgeError> {
-    let doc = *cx.doc;
-    let sides = |cs: &[BoundaryCurve], at: usize| -> Result<Vec<PatchSide>, BridgeError> {
-        cs.iter()
-            .enumerate()
-            .map(|(k, c)| side_of(at + k, c, doc))
-            .collect()
-    };
-    let (us, vs) = (sides(u, 0)?, sides(v, u.len())?);
-    let closed = |sides: &[PatchSide], at: usize| -> Result<Vec<bool>, BridgeError> {
-        sides
-            .iter()
-            .enumerate()
-            .map(|(k, s)| scx_make::is_ring(at + k, s, &doc).map_err(BridgeError::Patch))
-            .collect()
-    };
-    let (cu, cv) = (closed(&us, 0)?, closed(&vs, u.len())?);
-    let first = |c: &[bool]| c.iter().position(|x| *x);
-    let (curves, across, rings, lines, is_ring, at, across_at, ring) =
-        match (first(&cu), first(&cv)) {
-            (None, None) => return Ok(None),
-            (Some(a), Some(b)) => {
-                return Err(BridgeError::ClosedBothWays {
-                    u: a,
-                    v: u.len() + b,
-                });
-            }
-            (Some(k), None) => (u, v, us, vs, cu, 0, u.len(), k),
-            (None, Some(k)) => (v, u, vs, us, cv, u.len(), 0, k),
-        };
-    let open = curves
-        .iter()
-        .zip(&is_ring)
-        .position(|(c, r)| !r && !matches!(c.source, CurveSource::Point(_)));
-    if let Some(open) = open {
-        return Err(BridgeError::ClosedAndOpen {
-            closed: at + ring,
-            open: at + open,
-        });
-    }
-    let held = |cs: &[BoundaryCurve]| cs.iter().position(|c| c.order != EndOrder::G0);
-    if let Some(k) = held(curves) {
-        return Err(BridgeError::ClosedHeld { curve: at + k });
-    }
-    // the curves across a tube lie inside the network
-    if let Some(k) = held(across) {
-        return Err(BridgeError::InnerHeld {
-            curve: across_at + k,
-        });
-    }
-    let seamed = scx_make::seamed(&rings, &lines, cx).map_err(BridgeError::Patch)?;
-    for (sides, order, at) in [
-        (seamed.rings(), seamed.ring_order(), at),
-        (seamed.across(), seamed.across_order(), across_at),
-    ] {
-        for (s, k) in sides.iter().zip(order) {
-            refuse_corners(core::slice::from_ref(s), at + k)?;
-        }
-    }
-    let m = scx_make::tube(&seamed, cx).map_err(BridgeError::Patch)?;
-    Ok(Some(Made {
-        body: m.body,
-        faces: BoundaryFace {
-            face: m.faces.face,
-            basis: None,
-        },
-    }))
 }
 
 /// [`BridgeError::Corner`] for the first of `sides` (curve `at` the first) that turns at a
@@ -2540,9 +2543,6 @@ impl scx_brep::Located for BridgeError {
             | Self::BetweenStations(..)
             | Self::AlignSeam
             | Self::ClosedOpen
-            | Self::ClosedBothWays { .. }
-            | Self::ClosedAndOpen { .. }
-            | Self::ClosedHeld { .. }
             | Self::Coincide
             | Self::GapPastZone { .. }
             | Self::Curves { .. }

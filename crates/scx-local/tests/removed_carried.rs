@@ -21,7 +21,6 @@ const NOTED: Removed = Removed {
     how: scx_brep::op::Removal::Collapsed,
     area: 2.0,
     bound: 3e-6,
-    owed: None,
 };
 
 #[test]

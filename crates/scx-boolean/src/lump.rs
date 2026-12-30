@@ -129,7 +129,6 @@ pub(crate) fn remove_thin(draft: &mut Draft, zone: f64, warnings: &mut Vec<Warni
             how: Removal::Opened,
             area,
             bound: area * zone,
-            owed: None,
         });
     }
 }

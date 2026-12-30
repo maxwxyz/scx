@@ -148,7 +148,6 @@ mod tests {
             point: Point3::ORIGIN,
             uv: [Point2::new(0.0, 0.0); 2],
             kind,
-            owed: None,
         }
     }
 

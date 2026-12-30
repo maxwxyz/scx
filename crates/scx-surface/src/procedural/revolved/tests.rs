@@ -195,34 +195,6 @@ fn cone_apex_whose_offset_leaves_the_axis_is_refused() {
     assert_eq!(e.kind(), ErrorKind::Unsupported);
 }
 
-/// The same offset taken with its rim (row PF7215): the whole generator's, its end where the
-/// tip's normal goes, `d cos` off the axis and `d sin` along it, for a rim wider than the least
-/// asked and no other.
-#[test]
-fn a_cones_offset_is_taken_with_its_rim() {
-    let (cos, sin) = (2.0 / 5.0_f64.sqrt(), 1.0 / 5.0_f64.sqrt());
-    let taken = |least: f64| {
-        let s = revolution(&cone_generator());
-        let mut budget = Budget::unlimited();
-        offset_revolved_rimmed(
-            &s,
-            -0.5,
-            (AIM, least),
-            Proofs::Prove,
-            &mut budget,
-            &Stop::new(),
-        )
-    };
-    let made = taken(1e-6).unwrap().unwrap();
-    let ends = made.meridian.domain();
-    assert_eq!((ends.min(), ends.max()), (0.0, 1.0));
-    let tip = Point3::from_array(made.meridian.point_over(0.0, Approach::Above));
-    let (off, along) = (hypot(tip.x, tip.y), tip.z - 2.0);
-    assert!((off - 0.5 * cos).abs() <= made.bound + 1e-12, "{off}");
-    assert!((along - 0.5 * sin).abs() <= made.bound + 1e-12, "{along}");
-    assert_eq!(taken(0.5).unwrap_err(), RevolvedError::Apex { at: 0.0 });
-}
-
 /// Inward the apex's offset meridian crosses the axis: cut there (the pin's WR-343 trim), the
 /// pole is the offset cone's apex `d / sin α` below the old one along the axis, at the
 /// generator's parameter `s = 2 d sin α` (closed form: the offset line is
@@ -789,7 +761,7 @@ fn a_deferred_meridian_fit_is_marked_and_stays_on_the_exact_offset() {
         assert_eq!(
             fast.deferred,
             Some(Basis::Deferred {
-                owed: Owed::FitWithin
+                owed: scx_num::cert::Owed::FitWithin
             })
         );
         assert!(fast.bound <= AIM / 10.0, "d {d}: estimate {}", fast.bound);
@@ -1102,10 +1074,10 @@ fn a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs() {
     let m = 2.0;
     let run = |n: NurbsSurface<3>, d: f64| {
         let n = Arc::new(n);
-        let (base, rest, _) = continued_along_meridian(
+        let (base, rest) = continued_along_meridian(
             &n,
             n.domain(),
-            (SideMargins::all(m), [false; 4]),
+            SideMargins::all(m),
             d,
             &mut Budget::unlimited(),
             &Stop::new(),
@@ -1145,147 +1117,6 @@ fn a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs() {
             ..SideMargins::default()
         }
     );
-}
-
-/// A whole turn about the line through `(x, y)` along z of the meridian with the controls `(r, z,
-/// weight)`, one within 1e-7 of the axis a pole: one point in every row. And the least `v` of what its
-/// meridian is continued to by 0.5 below, for an offset by 0.5.
-fn continued_below((x, y): (f64, f64), meridian: &[(f64, f64, f64)], knots: Vec<f64>) -> f64 {
-    let turn = [
-        (1.0, 0.0),
-        (1.0, 1.0),
-        (0.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 0.0),
-        (-1.0, -1.0),
-        (0.0, -1.0),
-        (1.0, -1.0),
-        (1.0, 0.0),
-    ];
-    let mut points = Vec::new();
-    let mut weights = Vec::new();
-    for (i, (c, s)) in turn.into_iter().enumerate() {
-        for &(r, z, v) in meridian {
-            // a pole is one point in every row
-            let (c, s) = if r.abs() < 1e-7 { (1.0, 0.0) } else { (c, s) };
-            points.push([x + r * c, y + r * s, z]);
-            weights.push(if i % 2 == 1 { v * FRAC_1_SQRT_2 } else { v });
-        }
-    }
-    let quarters = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
-    let n = NurbsSurface::new(
-        KnotVector::new(2, quarters).unwrap(),
-        KnotVector::new(2, knots).unwrap(),
-        Net::new(9, meridian.len(), points).unwrap(),
-        Some(Net::new(9, meridian.len(), weights).unwrap()),
-    )
-    .unwrap();
-    let margins = SideMargins {
-        v_min: 0.5,
-        ..SideMargins::default()
-    };
-    let (base, ..) = continued_along_meridian(
-        &Arc::new(n.clone()),
-        n.domain(),
-        (margins, [false; 4]),
-        0.5,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .unwrap();
-    let Surface::Nurbs(b) = base else {
-        unreachable!()
-    };
-    b.domain().y_min()
-}
-
-/// Row PF10695: a ball's cap, whose pole stands off the axis by a rounding on one side or the
-/// other. Its meridian is continued past the rim either way; with the last control 1e-11 or a
-/// hundredth past the axis it is not. Nor is it where a rounding far from the origin is more than
-/// the offset takes for a pole: at 2^22 mm the one is 1.5e-8 and the other 7e-9.
-#[test]
-fn a_poles_rounding_does_not_stop_the_continuation() {
-    let grown = |far: f64, pole: f64| {
-        let meridian = [(5.0, 0.0, 1.0), (5.0, 5.0, FRAC_1_SQRT_2), (pole, 5.0, 1.0)];
-        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-        continued_below((far, 0.0), &meridian, knots) < 0.0
-    };
-    assert!(grown(0.0, 0.0) && grown(0.0, 4.0e-15) && grown(0.0, -4.0e-15));
-    assert!(!grown(0.0, -1.0e-11) && !grown(0.0, -0.01));
-    // 5e-10 and 9.3e-9 past it there
-    let far = f64::from(1 << 22);
-    let least = far - far.next_down();
-    assert!(grown(far, 0.0) && grown(far, -least) && !grown(far, -20.0 * least));
-}
-
-/// Row PF10695: the last control 1e-10 past the axis, which the offset would take for a pole, at
-/// `y = 1.01e8`, where the next number is 1.5e-8 on. With a weight whose product and quotient do not give
-/// `y` back the end of the curve is evaluated that far off the axis, and the offset takes it for no
-/// pole: not continued. With the weight 1 the end is the control, and the meridian is continued.
-#[test]
-fn a_pole_the_weights_put_off_the_axis_is_not_continued() {
-    let grown = |weight: f64| {
-        let meridian = [
-            (5.0, -0.5, 1.0),
-            (5.0, -0.25, 1.0),
-            (5.0, 0.0, 1.0),
-            (5.0, 4.9, FRAC_1_SQRT_2),
-            (-1.0e-10, 5.0, weight),
-        ];
-        let knots = vec![-1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-        continued_below((0.0, 1.01e8), &meridian, knots) < -1.0
-    };
-    assert!(grown(1.0));
-    assert!(!grown(1.359_999_999_999_999_9));
-}
-
-/// Row PF10695: the walk over a continued meridian's controls is paid and can be stopped, whether
-/// the continuation is taken or not.
-#[test]
-fn the_walk_over_a_continued_meridian_is_paid_and_stopped() {
-    let count = 1_000_u32;
-    let top = f64::from(count - 1);
-    // a wall of radius 5, its control numbered `at` moved to the radius `to`
-    let wall = |moved: Option<(u32, f64)>| {
-        let points: Vec<[f64; 3]> = (0..count)
-            .map(|j| {
-                let r = moved.filter(|m| m.0 == j).map_or(5.0, |m| m.1);
-                [r, 0.0, f64::from(j)]
-            })
-            .collect();
-        let knots = [vec![0.0], (0..count).map(f64::from).collect(), vec![top]].concat();
-        let ring = |r: f64| Vec3::new(r, 0.0, 0.0);
-        NurbsRevolution {
-            centre: Point3::new(0.0, 0.0, 0.0),
-            z: Vec3::Z,
-            x: Vec3::X,
-            rows: vec![ring(5.0)],
-            ratios: vec![1.0],
-            radius: 5.0,
-            profile: NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap(),
-            slack: 0.0,
-        }
-    };
-    let source = wall(None);
-    let end = Some((count - 1, -1.0e-14));
-    for (made, taken, blocks) in [
-        (wall(None), true, 16),
-        // and the end's point read
-        (wall(end), true, 32),
-        (wall(Some((count - 1, -1.0))), false, 16),
-        (wall(Some((900, -1.0e-14))), false, 15),
-    ] {
-        let mut budget = Budget::unlimited();
-        let got = on_its_side(&made, &source, &mut budget, &Stop::new());
-        assert_eq!((got, budget.used()), (Ok(taken), blocks));
-        let short = on_its_side(&made, &source, &mut Budget::new(blocks - 1), &Stop::new());
-        assert_eq!(short, Err(Halted::Exhausted));
-        let stop = Stop::new();
-        stop.set();
-        let stopped = on_its_side(&made, &source, &mut Budget::unlimited(), &stop);
-        assert_eq!(stopped, Err(Halted::Stopped));
-    }
 }
 
 /// Row PF5101: a torus's image over a turn that starts beside a quarter has a span as short as
@@ -1916,7 +1747,7 @@ fn a_span_one_float_wide_is_not_judged_by_its_neighbour() {
             Vec3::Z,
         )
         .unwrap();
-        let m = Meridian::new(&r, d, None).unwrap();
+        let m = Meridian::new(&r, d).unwrap();
         assert!(!m.clear(short.0, short.1), "{short:?}");
         // across the knot between them: neither span's
         assert!(!m.clear(from, to), "{from} to {to}");
@@ -1930,252 +1761,5 @@ fn a_span_one_float_wide_is_not_judged_by_its_neighbour() {
         for k in 0..64 {
             assert!(m.clear(at(k), at(k + 1)), "{} to {}", at(k), at(k + 1));
         }
-    }
-}
-
-/// The profile `(z, radius)` of knots `vk`, turned about z through `arcs` arcs of a quarter each.
-fn turned(profile: &[(f64, f64)], vk: Vec<f64>, arcs: usize) -> Surface {
-    let step = core::f64::consts::FRAC_PI_4;
-    let (mut pts, mut ws) = (Vec::new(), Vec::new());
-    for i in 0..=2 * arcs {
-        #[allow(clippy::cast_precision_loss)] // at most 8
-        let (s, c) = sin_cos(step * i as f64);
-        let (out, w) = if i % 2 == 0 { (1.0, 1.0) } else { (1.0 / H, H) };
-        for &(z, r) in profile {
-            pts.push([r * c * out, r * s * out, z]);
-            ws.push(w);
-        }
-    }
-    let mut uk = vec![0.0; 3];
-    for i in 1..arcs {
-        #[allow(clippy::cast_precision_loss)] // at most 4
-        uk.extend([i as f64; 2]);
-    }
-    #[allow(clippy::cast_precision_loss)] // at most 4
-    uk.extend([arcs as f64; 3]);
-    let (rows, n) = (2 * arcs + 1, profile.len());
-    let net = NurbsSurface::new(
-        KnotVector::new(2, uk).unwrap(),
-        KnotVector::new(vk.len() - n - 1, vk).unwrap(),
-        Net::new(rows, n, pts).unwrap(),
-        Some(Net::new(rows, n, ws).unwrap()),
-    )
-    .unwrap();
-    Surface::Nurbs(Arc::new(net))
-}
-
-/// A profile `C2` or smoother at a knot is `G2` there, and so is its offset, whose curvature is
-/// `k / (1 - d k)`: the turned net's tangent and curvature agree across the profile's knots,
-/// and from a quartic on, `G3`, the curvature's slope too. The pin's
-/// `a_turned_net_is_curvature_continuous_where_its_cubic_profile_is` and
-/// `a_turned_net_keeps_third_order_continuity_where_its_profile_has_it`.
-#[test]
-fn an_offset_is_as_smooth_at_a_profile_s_knots_as_the_profile() {
-    let profile = [
-        (-10.0, 2.0),
-        (-7.0, 4.0),
-        (-3.0, 6.0),
-        (2.0, 6.5),
-        (6.0, 5.0),
-        (10.0, 2.0),
-    ];
-    for (p, inner) in [(3, vec![0.35, 0.6]), (4, vec![0.45])] {
-        let mut vk = vec![0.0; p + 1];
-        vk.extend(&inner);
-        vk.extend(vec![1.0; p + 1]);
-        let s = turned(&profile, vk, 2);
-        for d in [0.5, -0.5] {
-            let o = offset(&s, d).unwrap().expect("a revolution");
-            assert!(o.bound <= AIM, "{p} {d}: {}", o.bound);
-            for &v in &inner {
-                // The unit tangent, the curvature and its slope in arc length, in the meridian.
-                let jet = |side| {
-                    let j = o
-                        .surface
-                        .jet::<3>(Point2::new(0.3, v), [Approach::Above, side]);
-                    let at = o.surface.point(Point2::new(0.3, v));
-                    let r = hypot(at.x, at.y);
-                    let out = Vec3::new(at.x / r, at.y / r, 0.0);
-                    let part = |k| {
-                        let w = j.get(0, k).unwrap();
-                        (w.z, w.dot(out))
-                    };
-                    let [(a1, b1), (a2, b2), (a3, b3)] = [part(1), part(2), part(3)];
-                    let q = a1 * a1 + b1 * b1;
-                    let speed = q.sqrt();
-                    let k = (a1 * b2 - b1 * a2) / (q * speed);
-                    let turn = (a1 * b3 - b1 * a3) / (q * speed);
-                    let slope = (turn - 3.0 * k * (a1 * a2 + b1 * b2) / speed) / speed;
-                    ([a1 / speed, b1 / speed], k, slope)
-                };
-                let (b, a) = (jet(Approach::Below), jet(Approach::Above));
-                let what = format!("degree {p}, {d}, knot {v}: {b:?} {a:?}");
-                assert!(hypot(b.0[0] - a.0[0], b.0[1] - a.0[1]) <= 1e-12, "{what}");
-                assert!((b.1 - a.1).abs() <= 1e-9 * b.1.abs(), "{what}");
-                if p > 3 {
-                    assert!((b.2 - a.2).abs() <= 1e-8 * b.2.abs(), "{what}");
-                }
-            }
-        }
-    }
-}
-
-/// An elliptic wall, `10` by `10.01`, is no revolution however far from the origin it stands or
-/// however long it is (the pin's `an_extruded_ellipse_is_left_to_the_general_net` and
-/// `a_far_ellipse_is_not_taken_for_a_circle`).
-#[test]
-fn a_far_or_long_ellipse_is_not_taken_for_a_circle() {
-    for z in [[0.0, 1.0], [1e8, 1e8 + 1.0], [0.0, 1e8]] {
-        let pts = [(10.0, 0.0), (10.0, 10.01), (0.0, 10.01)]
-            .iter()
-            .flat_map(|&(x, y)| z.map(|z| [x, y, z]))
-            .collect();
-        let net = NurbsSurface::new(
-            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            Net::new(3, 2, pts).unwrap(),
-            Some(Net::new(3, 2, vec![1.0, 1.0, H, H, 1.0, 1.0]).unwrap()),
-        )
-        .unwrap();
-        let o = offset(&Surface::Nurbs(Arc::new(net)), 0.1).unwrap();
-        assert!(o.is_none(), "{z:?}");
-    }
-}
-
-/// A profile of more spans than [`MAX_PIECES`] is offset: the checks' pool of halvings holds one
-/// for each of its spans and [`MAX_PIECES`] more.
-#[test]
-fn a_profile_of_more_spans_than_the_checks_may_add_is_offset() {
-    let n = 6000_u32;
-    assert!(n as usize > MAX_PIECES);
-    let k = |i: u32| f64::from(i) / f64::from(n);
-    let mut vk = vec![0.0; 2];
-    vk.extend((1..n).map(k));
-    vk.extend([1.0; 2]);
-    let profile: Vec<_> = (0..=n).map(|i| (20.0 * k(i), 10.0)).collect();
-    let o = offset(&turned(&profile, vk, 4), 0.5)
-        .unwrap()
-        .expect("a revolution");
-    assert!(o.bound <= AIM, "{}", o.bound);
-    for v in [0.0, 1e-5, 0.37, 1.0] {
-        let p = o.surface.point(Point2::new(0.3, v));
-        assert!((hypot(p.x, p.y) - 10.5).abs() <= o.bound + 1e-12, "{p:?}");
-        assert!((p.z - 20.0 * v).abs() <= o.bound + 1e-12, "{p:?}");
-    }
-}
-
-/// A net of two spans of a cylinder of radius `1/128` about z, each almost half a turn, the last point
-/// `e` farther out; read off its own ends, the second span's middle point and weight fit them to the
-/// last bit whatever `e` is (t2 on row `PF11101`).
-fn almost_opposite(e: f64) -> NurbsSurface<3> {
-    let r = 1.0 / 128.0;
-    let x = r / 131_072.0;
-    let y = (r * r - x * x).sqrt();
-    let u = -4.0 * x;
-    let v = -((r + e) * (r + e) - u * u).sqrt();
-    let (a, b) = (0.5 * (u + x), 0.5 * (v + y));
-    let m = a * a + b * b;
-    let rows = [
-        (x, -y, 1.0),
-        (1024.0, 0.0, x / r),
-        (x, y, 1.0),
-        (a * r * r / m, b * r * r / m, m.sqrt() / r),
-        (u, v, 1.0),
-    ];
-    let points = rows
-        .iter()
-        .flat_map(|&(x, y, _)| [[x, y, 0.0], [x, y, 1.0]])
-        .collect();
-    let weights = rows.iter().flat_map(|&(_, _, w)| [w, w]).collect();
-    NurbsSurface::new(
-        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
-        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-        Net::new(5, 2, points).unwrap(),
-        Some(Net::new(5, 2, weights).unwrap()),
-    )
-    .unwrap()
-}
-
-/// The most the net's points are nearer to or farther from the axis of `r` than the meridian's
-/// start, over both spans of a net of [`almost_opposite`].
-fn out_of_round(n: &NurbsSurface<3>, r: &NetRevolution) -> f64 {
-    let radius = |p: [f64; 3]| {
-        let q = Point3::from_array(p) - r.centre;
-        (q - r.axis * q.dot(r.axis)).length()
-    };
-    let at = |t: f64| {
-        let uv = match r.turn {
-            ParamAxis::U => [t, 0.5],
-            ParamAxis::V => [0.5, t],
-        };
-        radius(n.point(uv, [Approach::Above; 2]).unwrap())
-    };
-    let first = at(0.0);
-    (1..64)
-        .map(|k| (at(f64::from(k) / 32.0) - first).abs())
-        .fold(0.0, f64::max)
-}
-
-/// The gap of [`net_revolution_proved`] holds the net where the reading's own does not, and is of
-/// roundings for the same net without the fault, turning along either parameter.
-#[test]
-fn a_proved_gap_holds_a_net_whose_spans_end_almost_opposite() {
-    for e in [9e-10, 5e-10, -5e-10] {
-        let net = almost_opposite(e);
-        for n in [net.swapped(), net] {
-            let read = net_revolution(&n).unwrap();
-            let far = out_of_round(&n, &read);
-            assert!(far > 5e-6, "{e:e}: {far:e}");
-            assert!(
-                net_revolution_proved(&n).is_none_or(|p| p.gap >= far),
-                "{e:e}: {far:e}"
-            );
-        }
-    }
-    let net = almost_opposite(0.0);
-    for n in [net.swapped(), net] {
-        let gap = net_revolution_proved(&n).unwrap().gap;
-        assert!(gap < 1e-9, "{gap:e}");
-    }
-}
-
-/// A point or a weight of a quarter turn's net moved within what the reading allows: the proved gap
-/// holds the net's own distance, and is of the size of the move.
-#[test]
-fn a_proved_gap_follows_what_was_moved() {
-    let quarter = |row: usize, by: f64, weight: f64| {
-        let points = (0..3)
-            .flat_map(|i| [0.0, 1.0].map(|z| (i, z)))
-            .map(|(i, z)| {
-                let [x, y] = [[5.0, 0.0], [5.0, 5.0], [0.0, 5.0]][i];
-                let s = if i == row { 1.0 + by / 5.0 } else { 1.0 };
-                [x * s, y * s, z]
-            })
-            .collect();
-        let weights = (0..3)
-            .flat_map(|i| {
-                let w = if i == 1 { H } else { 1.0 };
-                [if i == row { w * (1.0 + weight) } else { w }; 2]
-            })
-            .collect();
-        NurbsSurface::new(
-            KnotVector::new(2, vec![0.0, 0.0, 0.0, 2.0, 2.0, 2.0]).unwrap(),
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            Net::new(3, 2, points).unwrap(),
-            Some(Net::new(3, 2, weights).unwrap()),
-        )
-        .unwrap()
-    };
-    let exact = net_revolution_proved(&quarter(1, 0.0, 0.0)).unwrap().gap;
-    assert!(exact < 1e-13, "{exact:e}");
-    for (row, by, weight) in [(1, 1e-10, 0.0), (1, -1e-10, 0.0), (1, 0.0, 5e-11)] {
-        let n = quarter(row, by, weight);
-        let p = net_revolution_proved(&n).unwrap();
-        let far = out_of_round(&n, &p);
-        assert!(
-            far > 1e-11 && far <= p.gap && p.gap < 2e-9,
-            "{far:e} {:e}",
-            p.gap
-        );
     }
 }

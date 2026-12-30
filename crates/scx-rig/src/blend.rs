@@ -20,8 +20,8 @@
 //! `scx_blend::blend_with` (`blend_open` for `blend_setback_open`) ([`crate::ops::run`]).
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, MixedChamfers, SetBack, Size, SizeError,
-    SurfaceExtension, TurnChoice, edge_faces_along, two_distance_conic,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, MixedChamfers, SetBack, Size, SizeError, TurnChoice,
+    edge_faces_along, two_distance_conic,
 };
 use scx_brep::EdgeId;
 use scx_brep::VertexId;
@@ -206,7 +206,13 @@ fn read_asks(
                 Some(t) => return Err(input(&format!("turn {t}"))),
             };
             let sizes = lengths(get(p, "sizes")).ok_or_else(|| input("sizes"))?;
-            Ok((grouped(kind, &sizes)?, BlendOptions { turn, ..the_pins() }))
+            Ok((
+                grouped(kind, &sizes)?,
+                BlendOptions {
+                    turn,
+                    ..BlendOptions::default()
+                },
+            ))
         }
         "blend_setback" | "blend_setback_open" => {
             let sizes = lengths(get(p, "sizes")).ok_or_else(|| input("sizes"))?;
@@ -237,7 +243,7 @@ fn read_asks(
                 grouped(kind, &sizes)?,
                 BlendOptions {
                     setbacks,
-                    ..the_pins()
+                    ..BlendOptions::default()
                 },
             ))
         }
@@ -279,7 +285,7 @@ fn read_asks(
                     section: Section::Chord,
                 });
             }
-            Ok((out, the_pins()))
+            Ok((out, BlendOptions::default()))
         }
         "fillet_variable" => {
             let [e] = edges.as_slice() else {
@@ -328,7 +334,7 @@ fn read_asks(
                     size: Size::law(law),
                     section: Section::Circle,
                 }],
-                the_pins(),
+                BlendOptions::default(),
             ))
         }
         "fillet_two_distances" => {
@@ -345,7 +351,7 @@ fn read_asks(
                     size: Size::Radius(mm(a)),
                     section: Section::Circle,
                 };
-                return Ok((vec![none], the_pins()));
+                return Ok((vec![none], BlendOptions::default()));
             }
             let asks = two_distance_conic(
                 o.body,
@@ -360,19 +366,10 @@ fn read_asks(
                 asks,
                 BlendOptions {
                     turn: TurnChoice::Mitre,
-                    ..the_pins()
+                    ..BlendOptions::default()
                 },
             ))
         }
         op => Err(input(&format!("op {op}"))),
-    }
-}
-
-/// The options of a recorded solidcore blend: the crate's defaults, a round's end on the end
-/// face carried on, solidcore's only end (row `PF6136`).
-fn the_pins() -> BlendOptions {
-    BlendOptions {
-        surface_extension: SurfaceExtension::Follow,
-        ..BlendOptions::default()
     }
 }

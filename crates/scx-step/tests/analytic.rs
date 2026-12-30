@@ -36,10 +36,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::ParamAxis;
 use scx_p21::{Exchange, parse};
-use scx_step::assemble::allowance;
 use scx_step::{
-    BuildError, Built, GapKind, GeomCause, ImportWarning, Note, ReadOptions, SolidOrSheet,
-    Uncertainty, Waits, build, build_closing_gaps, import, read,
+    BuildError, Built, GapKind, GeomCause, Note, ReadOptions, SolidOrSheet, Waits, build,
+    build_closing_gaps, import, read,
 };
 use scx_surface::{Cylinder, Sphere, Surface, same_revolution};
 
@@ -742,7 +741,7 @@ fn two_vertices_at_one_point_are_not_joined() {
         // The loops do not join and the records do not finish, as the pin refuses a loop
         // that is not connected. A vertex 1 mm off also leaves its line 1 mm off a face,
         // past the largest tolerance a record takes, but the pin reads the loop first.
-        assert!(matches!(e, BuildError::Unfinished { .. }), "{off}: {e:?}");
+        assert!(matches!(e, BuildError::Unfinished(_)), "{off}: {e:?}");
     }
 }
 
@@ -777,79 +776,6 @@ fn a_vertex_off_its_edges_is_raised_to_its_gap() {
         "{:?}",
         s.findings
     );
-}
-
-/// PF8526: an uncertainty in a unit of its own whose size cannot be read allows no gap. The cube
-/// has a corner 1e-3 mm off its lines. Stating 0.001 in metres, 1 mm, the file allows the gap and
-/// nothing is raised. Stating 1 in a unit of no stated size it allows nothing, so the gap is held to
-/// the document's zone and raised, and the import says which uncertainty it left out.
-#[test]
-fn an_uncertainty_in_a_unit_of_no_stated_size_allows_no_gap() {
-    let text = scx_p21::write(&cube(BoxStyle {
-        off_vertex: Some(1e-3),
-        ..Default::default()
-    }))
-    .unwrap();
-    let start = text.find("=UNCERTAINTY_MEASURE_WITH_UNIT(").unwrap();
-    let end = start + text[start..].find(';').unwrap() + 1;
-    let measure: u64 = text[..start].rsplit_once('#').unwrap().1.parse().unwrap();
-    let stating = |value: &str, unit: &str| {
-        let with = format!(
-            "=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({value}),#9001,'distance_accuracy_value','');\n\
-             #9001={unit};"
-        );
-        parse(&format!("{}{with}{}", &text[..start], &text[end..]))
-            .unwrap()
-            .exchange
-    };
-    let zone = Document::default().resolution().zone().mm();
-    for (value, unit, allowed) in [
-        (
-            "0.001",
-            "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.))",
-            Some(1.0),
-        ),
-        // In the context's millimetres the 1. would be 1 mm as well.
-        (
-            "1.",
-            "(CONTEXT_DEPENDENT_UNIT('u')LENGTH_UNIT()NAMED_UNIT(*))",
-            None,
-        ),
-        ("1.", "(LENGTH_UNIT()NAMED_UNIT(*))", None),
-    ] {
-        let ex = stating(value, unit);
-        let r = read(&ex, &ReadOptions::default()).unwrap();
-        let stated = r.bodies[0].context.uncertainty;
-        assert_eq!(
-            allowance(Document::default(), stated),
-            allowed.unwrap_or(zone),
-            "{unit}"
-        );
-        let ignored = ImportWarning::IgnoredUncertainty {
-            representation: r.bodies[0].representation,
-            measure,
-        };
-        let raised: Vec<_> = try_built(&ex).unwrap().raised;
-        if let Some(mm) = allowed {
-            assert_eq!(stated, Uncertainty::Stated(mm));
-            assert_eq!(r.report.warnings, [], "{unit}");
-            assert!(raised.is_empty(), "{raised:?}");
-        } else {
-            assert_eq!(stated, Uncertainty::Absent, "{unit}");
-            assert!(
-                ignored.to_string().ends_with(&format!(
-                    "uncertainty #{measure} is in a unit whose size cannot be read, so it is not used"
-                )),
-                "{ignored}"
-            );
-            assert_eq!(r.report.warnings, [ignored], "{unit}");
-            let [one] = raised.as_slice() else {
-                panic!("{raised:?}");
-            };
-            assert_eq!((one.gap, one.before), (GapKind::VertexToEdge, zone));
-            assert!(one.after >= 1e-3 && one.after <= 1e-3 + zone, "{one:?}");
-        }
-    }
 }
 
 /// A gap past `MAX_ACCURACY_RATIO` zones is still raised (R3), with a note.
@@ -1072,14 +998,23 @@ fn a_cone_reaching_its_apex_through_a_vertex_loop_is_a_third_of_its_cylinder() {
     near(vol(&s), PI * 25.0 * 10.0 / 3.0);
 }
 
-/// A `VERTEX_LOOP` at a point of the cone that is not its apex takes nothing from the cone (row
-/// PF8777), and the seam keeps clear of it: the point is on the ruling at the circle's vertex.
+/// A `VERTEX_LOOP` at a point of the cone that is not its apex bounds nothing the read can
+/// join to a seam: it waits, by name.
 #[test]
-fn a_vertex_loop_off_the_apex_takes_nothing_from_the_cone() {
+fn a_vertex_loop_off_the_apex_waits() {
     let mut w = W::default();
     let solid = cone_with(&mut w, Some([2.5, 0.0, 5.0]));
-    let s = built(&w.file(&[solid]));
-    near(vol(&s), PI * 25.0 * 10.0 / 3.0);
+    let e = try_built(&w.file(&[solid])).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::VertexLoop,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }
 
 fn plate(marked: bool) -> Exchange {
@@ -1528,8 +1463,7 @@ fn import_builds_each_body_once_and_lists_the_rest() {
     let faces = box_faces(&mut w, [0.0; 3], [1.0; 3], BoxStyle::default(), none);
     let shell = closed_shell(&mut w, &faces);
     let good = w.add(format!("MANIFOLD_SOLID_BREP('good',#{shell})"));
-    // A point bound that is not on its cone.
-    let bad = cone_with(&mut w, Some([4.0, 0.0, 5.0]));
+    let bad = cone_with(&mut w, Some([2.5, 0.0, 5.0]));
     let ex = w.part(&[good, bad]);
     let doc = Document::default();
     let (settings, stop) = (Settings::new(), Stop::new());
@@ -3131,7 +3065,7 @@ fn a_solid_with_small_edge_gaps_is_closed_by_close_gaps() {
     let off = imported(&ex, &ReadOptions::default());
     assert!(off.built.is_empty());
     assert!(
-        matches!(off.unbuilt[0].why, BuildError::Unfinished { .. }),
+        matches!(off.unbuilt[0].why, BuildError::Unfinished(_)),
         "{:?}",
         off.unbuilt
     );
@@ -3203,7 +3137,7 @@ fn a_gap_past_the_allowance_is_refused_with_a_typed_error() {
     assert_eq!(why.kind(), scx_num::error::ErrorKind::Refused);
     assert_eq!(why.name(), "not_solid");
     let off = imported(&ex, &ReadOptions::default());
-    assert!(matches!(off.unbuilt[0].why, BuildError::Unfinished { .. }));
+    assert!(matches!(off.unbuilt[0].why, BuildError::Unfinished(_)));
 }
 
 /// A solid that closes as written is built exactly as without the option: no stitch runs.
@@ -3261,370 +3195,6 @@ fn a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps() {
     assert!(s.body.edges().all(|e| e.fins().len() == 2));
     assert!(s.stitch.as_ref().unwrap().left.is_empty());
     assert!((sheet_area(s) - 2200.0).abs() <= 0.1);
-}
-
-const SEAM_UUID: &str = "27bb1c4d-94f1-5061-89d7-17cc190c7210";
-const SEW_LIMIT: f64 = 0.001;
-
-/// Two independent rectangles in one surface model. The first right edge carries
-/// the UUID. A third face on the same side as the second offers another partner.
-fn sheets_at_gap(gap: f64, inch: bool, third: bool) -> (Exchange, [u64; 2]) {
-    let unit = if inch { 25.4 } else { 1.0 };
-    let mut w = W::default();
-    let mut faces = Vec::new();
-    let mut polygon = |points: &[[f64; 2]]| {
-        let vs: Vec<_> = points
-            .iter()
-            .map(|&[x, y]| {
-                let p = [x / unit, y / unit, 0.0];
-                (w.vertex(p), p)
-            })
-            .collect();
-        let mut uses = Vec::new();
-        let mut edges = Vec::new();
-        for i in 0..vs.len() {
-            let edge = w.line_edge(vs[i], vs[(i + 1) % vs.len()], true);
-            edges.push(edge);
-            uses.push(w.oe(edge, true));
-        }
-        let bound = w.bound(&uses, true, true);
-        let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        faces.push(w.face(&[bound], plane, true));
-        edges
-    };
-    let left = polygon(&[[0., 0.], [10., 0.], [10., 5.], [0., 5.]])[1];
-    let x = 10.0 + gap;
-    let right = polygon(&[[x, 0.], [20., 0.], [20., 5.], [x, 5.]])[3];
-    if third {
-        let x = 10.0 + gap / 2.0;
-        polygon(&[[x, 0.], [15., 2.5], [x, 5.]]);
-    }
-    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
-    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-    w.add(format!(
-        "V5_UUID_ATTRIBUTE('{SEAM_UUID}',UUID_SET_ITEM((#{left})))"
-    ));
-    (w.file_in(&[model], SEW_LIMIT / unit, inch), [left, right])
-}
-
-/// Resolve the reference from the file again, without relying on stable file or body ids.
-fn seam_reference(ex: &Exchange, bodies: &[Built]) -> scx_brep::EdgeId {
-    use scx_step::ids;
-    use scx_step::pmi::{Item, On};
-    let read = ids::read(ex);
-    let [id] = read.identifiers.as_slice() else {
-        panic!("{read:?}")
-    };
-    assert_eq!(id.uuid, SEAM_UUID);
-    let targets = ids::on_bodies(&read.identifiers, bodies).of(id);
-    let [
-        On {
-            body: 0,
-            item: Item::Edge(edge),
-        },
-    ] = targets.as_slice()
-    else {
-        panic!("{targets:?}");
-    };
-    *edge
-}
-
-#[test]
-fn sewing_keeps_the_edge_reference_and_bounds_drift_from_the_original() {
-    use scx_step::ids::Version;
-    use scx_step::pmi::{Item, On};
-    use scx_step::write::{Body, Identifier, Ids, Target, WriteOptions, write_bodies};
-    use scx_step::{EdgeReference, RepairStage, edge_deviation};
-
-    let gap = 0.0009;
-    for inch in [false, true] {
-        let (ex, sources) = sheets_at_gap(gap, inch, false);
-        let original = try_built(&ex).unwrap();
-        let inputs = sources.map(|entity| {
-            let &(_, edge) = original.edges.iter().find(|&&(k, _)| k == entity).unwrap();
-            original.body.edge(edge).unwrap()
-        });
-        assert_eq!(
-            seam_reference(&ex, std::slice::from_ref(&original)),
-            inputs[0].id()
-        );
-        let mut current = imported(&ex, &ReadOptions::default().closing_gaps());
-        assert!(current.unbuilt.is_empty(), "{:?}", current.unbuilt);
-        let mut seam = seam_reference(&ex, &current.built);
-        let sewn = &current.built[0];
-        let report = sewn.stitch.as_ref().unwrap();
-        assert_eq!(report.joined.len(), 1);
-        assert_eq!(report.joined[0].edge, seam);
-        for (i, entity) in sources.into_iter().enumerate() {
-            let rows: Vec<_> = sewn
-                .edge_repairs
-                .iter()
-                .filter(|r| r.stage == RepairStage::Sew && r.entity == entity)
-                .collect();
-            let [row] = rows.as_slice() else {
-                panic!("{rows:?}")
-            };
-            assert_eq!(row.result, Some(seam));
-            assert_eq!(
-                row.reference,
-                [EdgeReference::Kept, EdgeReference::Replaced][i]
-            );
-            assert_eq!(row.before, original.body.resolution().zone());
-            let edge = sewn.body.edge(seam).unwrap();
-            assert_eq!(
-                row.after.unwrap().mm(),
-                scx_brep::need::reach(edge.accuracy(), sewn.body.resolution())
-            );
-            let want = [0.0, gap][i];
-            assert!(
-                (row.deviation.unwrap().mm() - want).abs() < 1e-10,
-                "{row:?}"
-            );
-        }
-
-        let mut plain = scx_brep::op::PlainCx::new();
-        let doc = Document::default();
-        let mut cx = plain.cx(&doc);
-        let mut history = Vec::new();
-        for pass in 0..=10 {
-            let [b] = current.built.as_slice() else {
-                panic!("pass {pass}")
-            };
-            let edge = b.body.edge(seam).unwrap();
-            let uses: Vec<_> = edge.uses().map(|u| u.sense()).collect();
-            assert_eq!(uses.len(), 2);
-            assert_ne!(uses[0], uses[1]);
-            assert_eq!(b.body.edges().len(), 7);
-            let boundary = scx_stitch::open_edges(&b.body).len();
-            // The kept line is at x = 10. Its two distances to the original
-            // parallel lines are 0 and gap, including after a change of units.
-            let [kept, replaced] = inputs.map(|input| edge_deviation(input, edge).unwrap().mm());
-            let maximum = kept.max(replaced);
-            history.push((pass, maximum, boundary, seam));
-            assert_eq!(boundary, 6, "{history:?}");
-            assert!(
-                maximum <= SEW_LIMIT && kept < 1e-10 && (replaced - gap).abs() < 1e-10,
-                "{history:?}"
-            );
-            if pass == 10 {
-                break;
-            }
-            let ids = Ids {
-                identifiers: vec![Identifier {
-                    uuid: SEAM_UUID.into(),
-                    version: Version::V5,
-                    on: vec![Target::Item {
-                        part: 0,
-                        on: On {
-                            body: 0,
-                            item: Item::Edge(seam),
-                        },
-                    }],
-                }],
-                relationships: vec![],
-            };
-            let opts = WriteOptions::default()
-                .without_validation()
-                .identifying(ids);
-            let written =
-                write_bodies("part", &[Body::new("sheet", &b.body)], &opts, &mut cx).unwrap();
-            assert!(written.omitted.is_empty(), "{:?}", written.omitted);
-            let back = parse(&written.into_parts().0.text).unwrap().exchange;
-            current = imported(&back, &ReadOptions::default());
-            assert!(current.unbuilt.is_empty(), "{:?}", current.unbuilt);
-            seam = seam_reference(&back, &current.built);
-        }
-    }
-}
-
-#[test]
-fn sewing_leaves_the_reference_on_its_open_edge_past_the_limit_or_between_two_partners() {
-    use scx_step::{EdgeReference, RepairStage};
-    for inch in [false, true] {
-        for (gap, third) in [(0.0011, false), (0.0009, true)] {
-            let (ex, [entity, other]) = sheets_at_gap(gap, inch, third);
-            let read = imported(&ex, &ReadOptions::default().closing_gaps());
-            assert!(read.unbuilt.is_empty(), "{:?}", read.unbuilt);
-            let seam = seam_reference(&ex, &read.built);
-            let b = &read.built[0];
-            let report = b.stitch.as_ref().unwrap();
-            let row = b
-                .edge_repairs
-                .iter()
-                .find(|r| r.stage == RepairStage::Sew && r.entity == entity)
-                .unwrap();
-            assert_eq!(row.result, Some(seam));
-            assert_eq!(row.input, seam);
-            assert_eq!(row.deviation, Some(Length::ZERO));
-            assert_eq!(b.body.edge(seam).unwrap().fins().len(), 1);
-            assert!(!b.edges.contains(&(other, seam)));
-            if third {
-                assert_eq!(row.reference, EdgeReference::Ambiguous);
-                assert!(report.left.iter().any(|l| matches!(l,
-                    scx_stitch::Left::Ambiguous { edge, partners } if *edge == seam && partners.len() == 2
-                )), "{report:?}");
-            } else {
-                assert_eq!(row.reference, EdgeReference::Kept);
-                assert!(report.joined.is_empty());
-                assert_eq!(scx_stitch::open_edges(&b.body).len(), 8);
-            }
-        }
-    }
-}
-
-/// A half disc of radius 1 in the notch of radius 1.001 of a plate: the two arcs are the file's
-/// whole allowance apart, so on a small budget the stitch leaves the pair open and undecided. Both
-/// edges say so, each beside how far its ends were moved.
-#[test]
-fn an_undecided_join_names_both_edges_and_says_how_far_they_moved() {
-    use scx_step::{EdgeReference, RepairStage};
-    let mut w = W::default();
-    let arc = |r: f64, w: &mut W| {
-        let ends = [[r, 0.0, 0.0], [-r, 0.0, 0.0]].map(|p| (w.vertex(p), p));
-        let c = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
-        let e = w.add(format!(
-            "EDGE_CURVE('',#{},#{},#{c},.T.)",
-            ends[0].0, ends[1].0
-        ));
-        (e, ends)
-    };
-    let (inner, [a, b]) = arc(1.0, &mut w);
-    let (outer, [c, d]) = arc(1.001, &mut w);
-    let base = w.line_edge(b, a, true);
-    let disc = vec![w.oe(inner, true), w.oe(base, true)];
-    let corners = [
-        [2.0, 0.0, 0.0],
-        [2.0, 2.0, 0.0],
-        [-2.0, 2.0, 0.0],
-        [-2.0, 0.0, 0.0],
-    ];
-    let mut path = vec![c];
-    path.extend(corners.map(|p| (w.vertex(p), p)));
-    path.push(d);
-    let mut plate = vec![w.oe(outer, false)];
-    for pair in path.windows(2) {
-        let e = w.line_edge(pair[0], pair[1], true);
-        plate.push(w.oe(e, true));
-    }
-    let faces = [disc, plate].map(|uses| {
-        let bound = w.bound(&uses, true, true);
-        let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        w.face(&[bound], plane, true)
-    });
-    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
-    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-    let ex = w.file_in(&[model], SEW_LIMIT, false);
-    let doc = Document::default();
-    let (settings, stop) = (Settings::new().with_budget(1000), Stop::new());
-    let mut scratch = Scratch::default();
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let read = import(&ex, &ReadOptions::default().closing_gaps(), &mut cx).unwrap();
-    assert!(read.unbuilt.is_empty(), "{:?}", read.unbuilt);
-    let [b] = read.built.as_slice() else {
-        panic!("{}", read.built.len());
-    };
-    let report = b.stitch.as_ref().unwrap();
-    assert!(report.joined.is_empty());
-    assert_eq!(report.undecided(), 1);
-    let moved = 0.001;
-    for entity in [inner, outer] {
-        let rows: Vec<_> = b
-            .edge_repairs
-            .iter()
-            .filter(|r| r.stage == RepairStage::Sew && r.entity == entity)
-            .collect();
-        let [row] = rows.as_slice() else {
-            panic!("{rows:?}")
-        };
-        assert_eq!(row.reference, EdgeReference::Undecided);
-        let edge = b.body.edge(row.result.unwrap()).unwrap();
-        assert_eq!(edge.fins().len(), 1);
-        // the ends of the two arcs are joined, so each arc has moved at an end
-        assert!(
-            (row.deviation.unwrap().mm() - moved).abs() < 1e-9,
-            "{row:?}"
-        );
-    }
-}
-
-/// Two sheets 0.0009 mm apart along one line or arc, in a plane turned in space and up to
-/// 10 m from the origin, in millimetres and in inches. The bound stated for each edge is no
-/// less than its ends moved, worked out here from the two edges' end points; the arc the
-/// other one replaces has none.
-#[test]
-fn a_stated_displacement_is_never_below_the_distance_the_ends_moved() {
-    use scx_step::EdgeReference;
-    let gap = 0.0009;
-    let ux = [2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0];
-    let uy = [-2.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0];
-    let uz = [1.0 / 3.0, -2.0 / 3.0, 2.0 / 3.0];
-    for (arc, inch, far) in [
-        (false, false, 0.0),
-        (false, true, 1.0e4),
-        (true, false, 1.0e4),
-        (true, true, 0.0),
-    ] {
-        let unit = if inch { 25.4 } else { 1.0 };
-        let at = |x: f64, y: f64| -> V {
-            std::array::from_fn(|i| (far * [1.0, -0.7, 0.3][i] + x * ux[i] + y * uy[i]) / unit)
-        };
-        let mut w = W::default();
-        let mut seams = Vec::new();
-        let mut faces = Vec::new();
-        for (x0, x1, shared, off) in [(0.0, 10.0, 1, 0.0), (10.0 + gap, 20.0, 3, gap)] {
-            let vs = [at(x0, 0.0), at(x1, 0.0), at(x1, 5.0), at(x0, 5.0)].map(|p| (w.vertex(p), p));
-            let mut uses = Vec::new();
-            for i in 0..4 {
-                let (a, b) = (vs[i], vs[(i + 1) % 4]);
-                // Both arcs run up, about a centre 4 mm behind their ends.
-                let (edge, along) = if arc && i == shared {
-                    let c = w.circle(at(6.0 + off, 2.5), uz, ux, 22.25_f64.sqrt() / unit);
-                    let (a, b, up) = if i == 1 { (a, b, true) } else { (b, a, false) };
-                    let e = w.add(format!("EDGE_CURVE('',#{},#{},#{c},.T.)", a.0, b.0));
-                    (e, up)
-                } else {
-                    (w.line_edge(a, b, true), true)
-                };
-                if i == shared {
-                    seams.push(edge);
-                }
-                uses.push(w.oe(edge, along));
-            }
-            let bound = w.bound(&uses, true, true);
-            let plane = w.plane(at(0.0, 0.0), uz, ux);
-            faces.push(w.face(&[bound], plane, true));
-        }
-        let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
-        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-        let ex = w.file_in(&[model], SEW_LIMIT / unit, inch);
-        let first = imported(&ex, &ReadOptions::default());
-        let sewn = imported(&ex, &ReadOptions::default().closing_gaps());
-        let b = &sewn.built[0];
-        assert_eq!(b.stitch.as_ref().unwrap().joined.len(), 1);
-        assert_eq!(b.edge_repairs.len(), 8);
-        let mut most = 0.0_f64;
-        for row in &b.edge_repairs {
-            let old = first.built.iter().find_map(|x| {
-                let &(_, e) = x.edges.iter().find(|e| e.0 == row.entity)?;
-                x.body.edge(e)
-            });
-            let ends = |e: scx_brep::Edge<'_>| [e.start().point(), e.end().point()];
-            let [p, q] = ends(old.unwrap());
-            let [r, s] = ends(b.body.edge(row.result.unwrap()).unwrap());
-            let far = |a: Point3, b: Point3| (a - b).length();
-            let own = far(p, r).max(far(q, s)).min(far(p, s).max(far(q, r)));
-            most = most.max(own);
-            if arc && row.reference == EdgeReference::Replaced {
-                assert_eq!((row.entity, row.deviation), (seams[1], None));
-                continue;
-            }
-            // `own` may be rounded up by its last place.
-            let stated = row.deviation.unwrap().mm();
-            assert!(stated >= own.next_down(), "{own}: {row:?}");
-            assert!(stated - own < 1e-10, "{own}: {row:?}");
-        }
-        assert!((most - gap).abs() < 1e-10, "{most}");
-    }
 }
 
 /// The cube whose first edge starts at a twin of its first corner: as written the loops
@@ -4013,81 +3583,6 @@ fn a_closed_spline_ellipsoid_slit_on_another_meridian_is_whole_and_off_every_mer
         ),
         "{e:?}"
     );
-}
-
-/// The ellipsoid of [`a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole`]
-/// cut flat at x = -3.5, its seam from pole to pole written as a bound of its own, out and back,
-/// beside the rim (a circle of radius 4 that goes round no pole). Whichever of the spline's
-/// parameters goes round, whichever bound is marked outer, and with the seam on the spline's
-/// first column or a quarter turn from it, the solid is the ellipsoid less the cap (row PF8147):
-/// `a b c pi (4 / 3 - (1 - h)^2 (2 + h) / 3)` with `h = 0.6`. The pin reads the cap cut off
-/// instead where `v` goes round (docs/12 `spline-seam-loop-round-v-read-as-slit`).
-#[test]
-fn a_cut_spline_ellipsoid_with_its_seam_as_a_bound_of_its_own_is_the_large_side() {
-    let (a, r, h) = (7.5, 5.0, 0.6);
-    let f = Frame::new(
-        Point3::new(1.0, 2.0, 0.0),
-        Vec3::new(0.0, 0.0, 1.0),
-        Vec3::new(1.0, 0.0, 0.0),
-    )
-    .unwrap();
-    let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap());
-    let n = ball
-        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
-        .unwrap();
-    let want = a * r * r * PI * (4.0 / 3.0 - (1.0 - h) * (1.0 - h) * (2.0 + h) / 3.0);
-    // The exchanged net's normal is turned.
-    for (round, net, same_sense) in [("u", n.clone(), true), ("v", n.swapped(), false)] {
-        for on_column in [true, false] {
-            for seam_outer in [false, true] {
-                let what = format!("round {round}, column {on_column}, seam outer {seam_outer}");
-                let mut w = W::default();
-                let ellipsoid = stretched_rational(&mut w, &net, a / r);
-                let ends = [-r, r].map(|z| w.vertex([1.0, 2.0, z]));
-                let k = if on_column {
-                    // In the plane y = 2, on the side of +x.
-                    let ax = w.axis([1.0, 2.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-                    w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(r)))
-                } else {
-                    // In the plane x = 1, on the side of +y.
-                    w.circle([1.0, 2.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], r)
-                };
-                let seam = w.add(format!("EDGE_CURVE('',#{},#{},#{k},.T.)", ends[0], ends[1]));
-                let cut = [1.0 - a * h, 2.0, 0.0];
-                let k = w.circle(cut, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.8 * r);
-                let v = w.vertex([cut[0], 2.0 + 0.8 * r, 0.0]);
-                let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
-                let (o, out, back) = (w.oe(rim, true), w.oe(seam, true), w.oe(seam, false));
-                let mut bounds = [
-                    w.bound(&[o], !seam_outer, true),
-                    w.bound(&[out, back], seam_outer, true),
-                ];
-                if seam_outer {
-                    bounds.reverse();
-                }
-                let side = w.face(&bounds, ellipsoid, same_sense);
-                let o = w.oe(rim, false);
-                let bound = w.bound(&[o], true, true);
-                let plane = w.plane(cut, [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-                let flat = w.face(&[bound], plane, true);
-                let shell = closed_shell(&mut w, &[side, flat]);
-                let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
-                let s = try_built(&w.file(&[solid]))
-                    .unwrap_or_else(|e| panic!("{what}: {e} ({})", e.name()));
-                assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
-                assert_eq!(s.faces.len(), 2, "{what}");
-                assert!(
-                    !s.notes
-                        .iter()
-                        .any(|n| matches!(n, Note::SlitDropped { .. })),
-                    "{what}: {:?}",
-                    s.notes
-                );
-                let v = vol(&s);
-                assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} vs {want}");
-            }
-        }
-    }
 }
 
 /// A patch of the elliptic tube of [`stretched_rational`] (semi-axes 7.5 along x and 5 along
@@ -4508,10 +4003,9 @@ fn an_edge_past_a_patch_side_collapsed_to_a_point_is_refused() {
         matches!(
             past,
             Err(BuildError::PastPatch { .. }
-                | BuildError::Unfinished {
-                    cause: FinishCause::Geometry(GeometryCause::UseEndOffVertex { .. }),
-                    ..
-                })
+                | BuildError::Unfinished(FinishCause::Geometry(
+                    GeometryCause::UseEndOffVertex { .. }
+                )))
         ),
         "{:?}",
         past.as_ref().map(|b| (&b.notes, &b.findings))
@@ -5205,10 +4699,9 @@ fn a_shell_in_pieces_not_touching_along_a_line_is_refused_as_not_connected() {
         assert!(
             matches!(
                 r,
-                Err(BuildError::Unfinished {
-                    cause: FinishCause::Structure(StructureCause::ShellNotConnected { .. }),
-                    ..
-                })
+                Err(BuildError::Unfinished(FinishCause::Structure(
+                    StructureCause::ShellNotConnected { .. }
+                )))
             ),
             "{name}: {:?}",
             r.map(|b| counts(&b))
@@ -5248,35 +4741,6 @@ fn square_face(w: &mut W, size: f64) -> u64 {
     let bound = w.bound(&oes, true, true);
     let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     w.face(&[bound], plane, true)
-}
-
-/// A scan that a representation lists says nothing of the body beside it that none lists: the body
-/// is read as in the file without the scan, and the scan too. So it is whether the part's own
-/// shape lists the scan or no part has it.
-#[test]
-fn a_scan_beside_a_body_no_representation_lists_leaves_it_to_be_read() {
-    for of_part in [false, true] {
-        let mut w = W::default();
-        let face = square_face(&mut w, 10.0);
-        w.add(format!("OPEN_SHELL('',(#{face}))"));
-        let context = w.context(1e-7, false);
-        let cloud = w.add("POINT_CLOUD_DATASET('',((1.,2.,3.),(4.,5.,6.)))");
-        let scan = w.add(format!(
-            "SCAN_DATA_SHAPE_REPRESENTATION('',(#{cloud}),#{context})"
-        ));
-        if of_part {
-            let product = w.add("PRODUCT('p','p','',())");
-            let formation = w.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
-            let part = w.add(format!("PRODUCT_DEFINITION('design','',#{formation},$)"));
-            let shape = w.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{part})"));
-            w.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{scan})"));
-        }
-        let ex = exchange(&w.s);
-        let r = read(&ex, &ReadOptions::default()).unwrap();
-        assert_eq!(r.bodies.len(), 1, "{of_part}: {:?}", r.report);
-        assert_eq!(r.meshes.len(), 1, "{of_part}: {:?}", r.report);
-        near(sheet_area(&built(&ex)), 100.0);
-    }
 }
 
 /// PF3017 (SolidCraft gate 748 item 14, case 2): an `OPEN_SHELL` that no representation lists

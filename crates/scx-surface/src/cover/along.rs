@@ -21,7 +21,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -92,26 +91,6 @@ impl Surface {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<ContinuedAlong>, SurfaceError> {
-        self.continued_facing(other, region, Sense::Forward, within, budget, stop)
-    }
-
-    /// [`Surface::continued_along`] for an `other` that faces the way `facing` says: with
-    /// [`Sense::Reversed`] the two are proved to have opposite sides out over the region, as the
-    /// faces of two bodies have that bound one side of the material from surfaces turned against
-    /// each other.
-    ///
-    /// # Errors
-    ///
-    /// As [`Surface::continued_along`].
-    pub fn continued_facing(
-        &self,
-        other: &Self,
-        region: &Extent2d,
-        facing: Sense,
-        within: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<ContinuedAlong>, SurfaceError> {
         let open = |s: &Self| match s {
             Self::Plane(_) => true,
             Self::Nurbs(_) => s.reach().is_some_and(|r| r.iter().all(|(_, grows)| *grows)),
@@ -162,7 +141,7 @@ impl Surface {
             self.clone()
         };
         Ok(surface
-            .apart_along(other, region, &map, (within, facing), budget, stop)?
+            .apart_along(other, region, &map, within, budget, stop)?
             .map(|apart| ContinuedAlong { surface, apart }))
     }
 
@@ -206,14 +185,13 @@ impl Surface {
     }
 
     /// A bound of `|other(p) - self(map(p))|` over `region`, where it is within `within` and the
-    /// normals of the two are proved to point one way, or opposite ways where `facing` is
-    /// reversed ([module](self)).
+    /// normals of the two are proved to point one way ([module](self)).
     fn apart_along(
         &self,
         other: &Self,
         region: &Extent2d,
         map: &Map,
-        (within, facing): (f64, Sense),
+        within: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, SurfaceError> {
@@ -240,11 +218,7 @@ impl Surface {
             let bound = jet(other, box_)
                 .zip(jet(self, map.over(box_)))
                 .and_then(|(h, s)| {
-                    let normals = h.su.cross(h.sv).dot(s.su.cross(s.sv));
-                    let alike = match facing {
-                        Sense::Forward => normals.lo > 0.0,
-                        Sense::Reversed => normals.hi < 0.0,
-                    };
+                    let alike = h.su.cross(h.sv).dot(s.su.cross(s.sv)).lo > 0.0;
                     let off = |d: Vec3<Ivl>, by: [f64; 2]| {
                         upper(d - s.su * Ivl::from(by[0]) - s.sv * Ivl::from(by[1]))
                     };

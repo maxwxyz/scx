@@ -1,8 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The constructors' bodies for tests, a port of `scx-make`'s primitives and extrusion kept here
 //! so a layer below `scx-make` (layers.txt: tess, bodyq, check, boolean) can build its test
-//! bodies without depending on it (research 74 §16). Same API and same bodies, except [`bored_cone`]
-//! (a body of one cone, for its mass) and three
+//! bodies without depending on it (research 74 §16). Same API and same bodies, except three
 //! test bodies of its own, seats for `flush_contact`'s closed-form truths: [`bowl`] (a
 //! hemispherical seat, research 74 §48b), [`countersink`] (a conical one) and [`torus_seat`]
 //! (a half-toroidal one, both §48c).
@@ -36,7 +35,6 @@
 
 mod assembly;
 mod block;
-mod bored_cone;
 mod bowl;
 mod cone;
 mod countersink;
@@ -54,7 +52,6 @@ mod torus_seat;
 mod wire;
 
 pub use block::{BlockFaces, block};
-pub use bored_cone::bored_cone;
 pub use bowl::{BowlFaces, bowl};
 pub use cone::{ConeFaces, cone};
 pub use countersink::{CountersinkFaces, countersink};

@@ -19,7 +19,6 @@
 //! | `simplify_lines`: run vertices met within the join tolerance | joints are exact after [`join`]; a run goes on only through a shared point |
 //! | a work budget that keeps an over-long run as drawn, noted as a warning | the same budget, as [`Simplified::complete`] |
 
-use core::convert::Infallible;
 use core::fmt;
 use std::collections::BTreeMap;
 
@@ -30,7 +29,6 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 
 use crate::Segment;
-use crate::region::scan;
 
 /// Which end of a piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -182,23 +180,9 @@ struct Endpoint {
 ///
 /// [`JoinError::NotFinite`] for a piece with a NaN or infinite coordinate.
 pub fn join(pieces: &[Segment], res: Resolution) -> Result<Joined, JoinError> {
-    match join_until(pieces, res, |_| Ok::<(), Infallible>(())) {
-        Ok(joined) => joined,
-        Err(never) => match never {},
-    }
-}
-
-/// [`join`], given up where `go_on` fails: it is asked for the units of work of each group of ends
-/// that an end is held against, before that, and for one more before each pair within the gap is
-/// kept.
-pub(crate) fn join_until<E>(
-    pieces: &[Segment],
-    res: Resolution,
-    mut go_on: impl FnMut(u64) -> Result<(), E>,
-) -> Result<Result<Joined, JoinError>, E> {
     for (i, s) in pieces.iter().enumerate() {
         if !s.coordinates().iter().all(|c| c.is_finite()) {
-            return Ok(Err(JoinError::NotFinite { piece: i }));
+            return Err(JoinError::NotFinite { piece: i });
         }
     }
     let gap = res.zone().mm();
@@ -233,15 +217,10 @@ pub(crate) fn join_until<E>(
         for dx in -1..=1_i64 {
             for dy in -1..=1_i64 {
                 let key = (cx.saturating_add(dx), cy.saturating_add(dy));
-                let Some(there) = grid.get(&key) else {
-                    continue;
-                };
-                go_on(scan(there.len()))?;
-                for &b in there {
+                for &b in grid.get(&key).into_iter().flatten() {
                     if b.id > a.id && a.id / 2 != b.id / 2 {
                         let d = fmath::hypot(b.at.x - a.at.x, b.at.y - a.at.y);
                         if d <= gap {
-                            go_on(1)?;
                             pairs.push((d, a, b));
                         }
                     }
@@ -353,7 +332,7 @@ pub(crate) fn join_until<E>(
         });
     }
     chains.sort_by_key(|c| c.members.iter().map(|m| m.piece).min());
-    Ok(Ok(Joined { chains, joins }))
+    Ok(Joined { chains, joins })
 }
 
 /// What [`simplify`] made.

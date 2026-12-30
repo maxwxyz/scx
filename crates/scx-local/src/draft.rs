@@ -79,12 +79,6 @@
 //! 17 points per edge of every face; the work here is one surface intersection per pair whose
 //! boxes meet plus one curve-surface intersection per edge of the two faces.
 //!
-//! **Walls that meet in a point.** Where the draft turns every round wall round a flat cap into
-//! a cone whose pole stands on the cap, to within the resolution, no curve is left for
-//! [`replace_faces`] to find: a post is made a cone, a slot shape a ridge, a hole is closed at
-//! one end, and the round corners of a block end in points (`apex`). The break-through check
-//! reads the result as any other.
-//!
 //! **A wall passed.** Where [`replace_faces`] does not close the gap (or make a section) at a
 //! drafted face and a kept cylinder or cone, such as a notch's wall through the rim, and the
 //! new surface is proved, in interval arithmetic, to pass the wall at their corner (no common
@@ -99,10 +93,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, WarningKind};
-use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, FirstUses, RegionId, UvSide, VertexId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -124,12 +117,11 @@ use scx_surface::{
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::motion::TANGENT_ANGLE;
 use crate::replace::{
-    Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, loops_hold_read,
-    replace_open,
+    Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, is_analytic,
+    loops_hold_read, replace_open,
 };
-use crate::roof::{Roof, roof_draft, solid_behind};
+use crate::roof::{Roof, roof_draft};
 
-mod apex;
 pub(crate) mod contract;
 mod covered;
 mod rim;
@@ -205,7 +197,7 @@ pub const AXIS_ALONG_PULL: f64 = 1e-9;
 /// The widest relative enclosure of `m . N` that proves a hinge: `2^-20`.
 pub const HINGE_CONDITION: f64 = 1.0 / 1_048_576.0;
 
-/// The result kind of [`draft_faces`].
+/// The result kind of [`draft_faces`]: its report has nothing besides its work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drafted {}
 
@@ -294,8 +286,8 @@ pub enum DraftRefusal {
         face: FaceId,
     },
     /// The swept face's drafted wall has no net the wall's shape allows: a row with no proved
-    /// fit (too many spans, or not proved within the aim) or one turning tighter than an edge may
-    /// (just short of the wall's fold), or a generator tangent along the pull. The cause is the
+    /// fit (its offset within [`scx_curve::offset_hermite::MIN_SPEED_RATIO`] of a fold, a fit
+    /// not proved within the aim), or a generator tangent along the pull. The cause is the
     /// wall's own, of kind `Refused` (row `PF2645`).
     WallNet {
         /// The face.
@@ -447,14 +439,8 @@ pub enum DraftUnsupported {
 /// drafts across an edge with no point proved a crease (module docs, "A face with no draft
 /// among others", row `PF3130`).
 ///
-/// One end of a right prism drafted until it reaches the other end is made as the prism clipped
-/// by the drafted plane, as [`move_faces`](crate::move_faces) makes a turned one (#741): a
-/// [`WarningKind::FaceUsedUp`] warning names each run of walls used up.
-///
-/// The work in the report is the clip's, or the reading of round walls that may meet in a point at
-/// their cap (one unit a wall and an edge use, more where they do; `apex` module docs), the roof's
-/// reading, [`replace_faces`]' and the break-through check's surface and curve-surface
-/// intersections.
+/// The work in the report is the roof's reading, [`replace_faces`]' and the break-through check's
+/// surface and curve-surface intersections.
 ///
 /// # Errors
 ///
@@ -604,9 +590,9 @@ fn draft_made(
     draft: &Pull,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
+    let (with, moves, leans, fits) = made;
     if angle == 0.0
-        && !made
-            .1
+        && !moves
             .iter()
             .any(|(_, mv)| matches!(mv, Move::Tilted { .. }))
     {
@@ -616,101 +602,11 @@ fn draft_made(
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
-    let mut budget = cx.budget();
-    if angle != 0.0
-        && let Some(done) = crate::motion::closing_end(body, &made.0, cx, &mut budget)?
-    {
-        return Ok(done
-            .say_used_up(body, faces, || {
-                cx.stop.check().map_err(|_| LocalError::Stopped)
-            })?
-            .kind());
-    }
-    let read = budget.used();
-    if read == 0 {
-        return draft_around(body, faces, made, (neutral, pull, angle), draft, cx);
-    }
-    // What the reading cost comes off the next method's budget and goes into its report.
-    let mut drafted = cx.metered(&mut budget, |cx| {
-        draft_around(body, faces, made, (neutral, pull, angle), draft, cx)
-    });
-    if let Ok(done) = &mut drafted {
-        done.report.work = done.report.work.saturating_add(read);
-    } else {
-        cx.scratch.note_unreported(read);
-    }
-    drafted
-}
-
-/// [`draft_made`] of a draft that ends no prism on its other end.
-fn draft_around(
-    body: &Brep,
-    faces: &[FaceId],
-    made: Made,
-    (neutral, pull, angle): (&Plane, UnitVec3, f64),
-    draft: &Pull,
-    cx: &mut Cx<'_>,
-) -> Result<Done<Drafted>, LocalError> {
-    let (with, moves, leans, fits) = made;
     // A flat on a round bar drafted past the bar's far rim: the bar made whole and cut by the
     // drafted plane (`rim`).
     if let Some(r) = rim::choose(body, &with)? {
         return rim::build(body, &r, cx);
     }
-    // Round walls that meet in a point at their cap (`apex`). The reading is charged whether or
-    // not they do, and what is built is built on what it left.
-    let mut budget = cx.budget();
-    let mut read = apex::Reading {
-        budget: &mut budget,
-        stop: cx.stop,
-    };
-    let end = apex::closing(body, &with, draft, &mut read);
-    let spent = budget.used();
-    cx.scratch.note_charged(spent);
-    let made = (with, moves, leans, fits);
-    let done = end.and_then(|end| {
-        cx.metered(&mut budget, |cx| match end {
-            Some(end) => draft_closed(body, &end, cx),
-            None => draft_open(body, faces, made, (neutral, pull, angle), draft, cx),
-        })
-    });
-    if done.is_err() {
-        cx.scratch.note_unreported(spent);
-    }
-    let mut done = done?;
-    done.report.work = done.report.work.saturating_add(spent);
-    Ok(done)
-}
-
-/// The body closed as `end` says. On the way the walls may sweep over a face they do not touch: a
-/// pin in the hole they close, a void or a blind hole in the post.
-fn draft_closed(
-    body: &Brep,
-    end: &apex::Closing,
-    cx: &mut Cx<'_>,
-) -> Result<Done<Drafted>, LocalError> {
-    let mut done = end.build(body, cx)?;
-    let checked = break_through(
-        body,
-        &done.body,
-        &end.moves,
-        end.angle,
-        (&[], end.met()),
-        cx,
-    )?;
-    done.report.work = done.report.work.saturating_add(checked);
-    Ok(done)
-}
-
-/// [`draft_made`] where the walls do not close the body at a cap.
-fn draft_open(
-    body: &Brep,
-    faces: &[FaceId],
-    (with, moves, leans, fits): Made,
-    (neutral, pull, angle): (&Plane, UnitVec3, f64),
-    draft: &Pull,
-    cx: &mut Cx<'_>,
-) -> Result<Done<Drafted>, LocalError> {
     // A whole round wall contracting: the body less its radial sweep (`contract`).
     if let Some(c) = contract::choose(body, &with)? {
         return contract::build(body, &c, cx);
@@ -724,44 +620,13 @@ fn draft_open(
         });
     }
     // The sides of a right prism may meet and consume its top: the roof route (`roof` module
-    // docs), decided from the drafted planes, each lump's sides by themselves. The roofs are
-    // built first and the lumps whose tops stay are drafted on the body they leave.
+    // docs), decided from the drafted planes.
     // perf: every draft of a prism whose top stays pays one reading of the front, each corner
-    // against its neighbours and each reflex corner against every side; beside a lump that
-    // is roofed it is read once more.
-    let mut looked = 0;
-    let mut roofed: Option<Done<Drafted>> = None;
-    let mut under: BTreeSet<FaceId> = BTreeSet::new();
-    for sides in by_lump(body, &with).values() {
-        let on = roofed.as_ref().map_or(body, |done| &done.body);
-        match roof_draft(on, sides, neutral, pull, cx)? {
-            Roof::Built(roof) => {
-                under.extend(sides.iter().map(|w| w.0));
-                roofed = Some(match roofed.take() {
-                    Some(done) => done.then(*roof),
-                    None => *roof,
-                });
-            }
-            Roof::No { work } => looked += work,
-        }
-    }
-    if let Some(done) = roofed {
-        let left = |f: FaceId| !under.contains(&f);
-        let rest: Vec<FaceId> = faces.iter().copied().filter(|&f| left(f)).collect();
-        if rest.is_empty() {
-            return Ok(done);
-        }
-        let made = (
-            with.into_iter().filter(|w| left(w.0)).collect(),
-            moves.into_iter().filter(|m| left(m.0)).collect(),
-            leans.into_iter().filter(|l| left(l.0)).collect(),
-            fits.into_iter().filter(|f| left(f.0)).collect(),
-        );
-        let next = draft_made(&done.body, &rest, made, (neutral, pull, angle), draft, cx)?;
-        let mut done = done.then(next);
-        done.report.work = done.report.work.saturating_add(looked);
-        return Ok(done);
-    }
+    // against its neighbours and each reflex corner against every side.
+    let looked = match roof_draft(body, &with, neutral, pull, cx)? {
+        Roof::Built(roof) => return Ok(*roof),
+        Roof::No { work } => work,
+    };
     // Drafted faces sharing a smooth ruling have no transverse section there: give
     // the common line (`wall`).
     let known = Known {
@@ -770,16 +635,12 @@ fn draft_open(
         records: BTreeMap::new(),
         fits,
         images: BTreeMap::new(),
-        moves: crate::replace::Moves::default(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
-        passing: false,
-        stage: crate::replace::Stage::Final,
         reaches: BTreeMap::new(),
         pinches: crate::replace::Pinches::Part,
         definitions: Vec::new(),
-        keep_pieces: false,
     };
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
         Err(e) => {
@@ -820,31 +681,15 @@ fn draft_open(
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
     let (replaced, found) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
-    // It reads boxes in uv before `loops_hold` below judges the loops: a flat face with none, having
-    // lost its outer loop, is named as that here.
-    let checked = break_through(body, &replaced.body, &moves, angle, (&caps, None), cx)
-        .map_err(|e| crate::replace::no_box(body, &replaced.body, e, cx.stop))?;
+    let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold_read(body, &replaced.body, &touched, &found.read, cx.stop)?;
+    loops_hold_read(&replaced.body, &touched, &found.read)?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,
         Report::empty(looked + replaced.report.work + checked),
     ))
-}
-
-/// `with` by the lump each face bounds, those of no one lump together.
-fn by_lump(
-    body: &Brep,
-    with: &[(FaceId, Surface)],
-) -> BTreeMap<Option<RegionId>, Vec<(FaceId, Surface)>> {
-    let mut lumps: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for (f, s) in with {
-        let lump = solid_behind(body, *f);
-        lumps.entry(lump).or_default().push((*f, s.clone()));
-    }
-    lumps
 }
 
 /// The drafted faces' new surfaces, their moves for the break-through bound, the leans of the
@@ -1155,16 +1000,6 @@ struct Pull {
     tol: f64,
 }
 
-impl Pull {
-    /// How far `p` is above the neutral plane, along its normal: the exact sum of the exact
-    /// products of the stored numbers, rounded once. Where the plane's own point lies along the
-    /// plane is no part of it: subtracted and multiplied in doubles, a point 2^40 mm along would
-    /// put a hinge 4.7e-5 mm off the plane (row `PF10840`).
-    fn above(&self, p: Point3) -> f64 {
-        dot3(&difference3(p, self.origin), &vec3(self.normal)).quotient(&Expansion::of(1.0))
-    }
-}
-
 /// A cylinder (half-angle 0) or cone.
 struct Axial {
     frame: Frame,
@@ -1265,7 +1100,7 @@ fn plane_draft(
     let axis = n.cross(big_n).normalized().ok_or(parallel)?.as_vec() * lean;
     let mf = big_n - n * n.dot(big_n);
     let o = plane.frame().origin();
-    let hinge = o - mf * (d.above(o) / mf.dot(big_n));
+    let hinge = o + mf * ((d.origin - o).dot(big_n) / mf.dot(big_n));
     if !hinge.is_finite() {
         return Err(parallel);
     }
@@ -1326,7 +1161,7 @@ fn cone_draft(
         return Err(DraftRefusal::AxisInNeutralPlane { face });
     }
     let o = c.frame.origin();
-    let v0 = -d.above(o) / zn;
+    let v0 = (d.origin - o).dot(d.normal) / zn;
     let k = if c.half == 0.0 {
         0.0
     } else {
@@ -1670,14 +1505,13 @@ pub fn missed_wall(
     Ok(None)
 }
 
-/// The break-through check on the replaced body `new` (module docs): the work done. `met` is a
-/// face the drafted ones meet in a point no vertex of it stands at: a closed hole's cap.
+/// The break-through check on the replaced body `new` (module docs): the work done.
 fn break_through(
     old: &Brep,
     new: &Brep,
     moves: &[(FaceId, Move)],
     angle: f64,
-    (caps, met): (&[Surface], Option<FaceId>),
+    caps: &[Surface],
     cx: &mut Cx<'_>,
 ) -> Result<u64, LocalError> {
     let res = new.resolution();
@@ -1690,18 +1524,13 @@ fn break_through(
         budget: &mut budget,
         stop: cx.stop,
         calls: 0,
-        balls: BTreeMap::new(),
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),
-        touching: BTreeMap::new(),
-        moves: crate::replace::Moves::default(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
-        traced: Vec::new(),
         feet: crate::feet::Feet::default(),
-        first: FirstUses::default(),
         sampled: None,
         fits: BTreeMap::new(),
         definitions: Vec::new(),
@@ -1709,16 +1538,11 @@ fn break_through(
         proposed: None,
         grown: None,
         riding: BTreeMap::new(),
-        rounds: BTreeMap::new(),
         noded: Vec::new(),
-        turns: BTreeMap::new(),
         node_runs: Vec::new(),
-        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,
-        passing: false,
-        stage: crate::replace::Stage::Final,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
     };
@@ -1740,9 +1564,9 @@ fn break_through(
         // The band test at a vertex depends on d and the point, not on
         // which incident face supplied it. Reuse a negative answer only
         // where every inversion is closed form and charges no budget.
-        let seen = if old_surface.is_analytic()
-            && df.surface().is_analytic()
-            && caps.iter().all(Surface::is_analytic)
+        let seen = if is_analytic(&old_surface)
+            && is_analytic(df.surface())
+            && caps.iter().all(is_analytic)
         {
             last.as_mut_slice()
         } else {
@@ -1751,7 +1575,7 @@ fn break_through(
         for (g, vertices, bounds) in &mut others {
             let gid = g.id();
             // a pair of drafted faces is checked once
-            if gid == d || Some(gid) == met || (drafted.contains(&gid) && gid < d) {
+            if gid == d || (drafted.contains(&gid) && gid < d) {
                 continue;
             }
             let verts = vertices.get_or_insert_with(|| face_vertices(new, gid));
@@ -1870,7 +1694,7 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
     );
     let nurbs =
         matches!(gf.surface(), Surface::Nurbs(_)) || matches!(df.surface(), Surface::Nurbs(_));
-    if !nurbs && !gf.surface().is_analytic() {
+    if !nurbs && !is_analytic(gf.surface()) {
         return Err(DraftUnsupported::NotAnalytic { face: g }.into());
     }
     let ed = df.uv_box().ok_or(LocalCause::NoUvBox(d))?;
@@ -1971,16 +1795,15 @@ fn edge_cuts(
     let near = 16.0 * work.tol;
     let mut cuts = Vec::new();
     for e in edges {
-        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-        // A cone's tip cuts nothing, and only the one face is at it.
-        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
-            continue;
-        };
         let [a, b] = work.fins(e)?;
         let other = if a == f { b } else { a };
         if other == f {
             continue;
         }
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            continue;
+        };
         let of = body.face(other).ok_or(LocalRefusal::NoFace(other))?;
         let se = of.uv_box().ok_or(LocalCause::NoUvBox(other))?;
         work.calls += 1;

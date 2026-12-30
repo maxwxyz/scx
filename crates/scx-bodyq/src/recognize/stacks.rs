@@ -28,7 +28,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
-use scx_base::union_find;
 use scx_brep::Brep;
 
 use super::bores::{Bore, Slot, bores, parallel};
@@ -289,7 +288,7 @@ pub fn stack_bores(
                             if axes_parallel(a, b, o.axis_tolerance)
                                 && apart(a, b) <= o.axis_tolerance
                             {
-                                union_find::join(&mut parent, i, j);
+                                join(&mut parent, i, j);
                             }
                         }
                     }
@@ -348,7 +347,7 @@ pub fn stack_bores(
             if let (Some(a), Some(b)) = (bore(i), bore(j))
                 && same_slot_line(a, b, o.axis_tolerance)
             {
-                union_find::join(&mut parent, i, j);
+                join(&mut parent, i, j);
             }
         }
     }
@@ -554,11 +553,29 @@ fn bucket(x: f64, cell: f64) -> i64 {
     (x / cell).floor() as i64
 }
 
+/// Union-find root.
+fn find(p: &[usize], mut i: usize) -> usize {
+    for _ in 0..p.len() {
+        match p.get(i) {
+            Some(up) if *up != i => i = *up,
+            _ => break,
+        }
+    }
+    i
+}
+
+fn join(p: &mut [usize], i: usize, j: usize) {
+    let (ri, rj) = (find(p, i), find(p, j));
+    if let Some(x) = p.get_mut(ri.max(rj)) {
+        *x = ri.min(rj);
+    }
+}
+
 /// The groups of a union-find, each with its members in id order, the groups in root order.
 fn groups(parent: &mut [usize], ids: &[usize]) -> Vec<Vec<usize>> {
     let mut by_root: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for &i in ids {
-        let root = union_find::root(parent, i);
+        let root = find(parent, i);
         by_root.entry(root).or_default().push(i);
     }
     by_root.into_values().collect()

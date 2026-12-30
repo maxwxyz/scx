@@ -33,10 +33,7 @@
 // `knot_spec` are the pin's. A refusal met through a curve, surface, pcurve, placement,
 // axis or vector names it in `P21Error::Within` (the pin named only the innermost
 // instance): `read_placement`, `read_axis1`, `read_vector` and `read_pcurve` (new) are the
-// bodies of `placement_in`, `axis1`, `vector_in` and `pcurve_in`, which wrap them. An end knot
-// written degree + 2 times is read without the control point it leaves unused (the pin's
-// #30642, written anew in `super::end_knots`): `knots` and `implied_knots` give the points
-// used too (`Knots`, new), and `Reader::unused_points` (new) says what was left out.
+// bodies of `placement_in`, `axis1`, `vector_in` and `pcurve_in`, which wrap them.
 //! ISO 10303-42 geometry entities read into the plain data of [`super::geom`], from a parsed
 //! [`Exchange`] in one representation context's [`Units`].
 //!
@@ -59,16 +56,12 @@
 //! Where the file is outside ISO 10303-42 in a way that has one meaning, it is read: a
 //! negative torus major radius (a spindle torus, which some writers emit), a negative cone
 //! semi angle (its size is checked), an enumeration value the schema does not list (read as
-//! the type's unspecified value), an end knot written once more than the degree + 1 times
-//! allowed (the control point that leaves unused is left out, and
-//! [`Reader::unused_points`] says so).
+//! the type's unspecified value).
 
 use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
-use std::ops::Range;
 use std::sync::Arc;
 
-use super::end_knots::{in_use, kept, kept_net, may_repeat};
 use super::geom::{
     Associated, Axis1, BSplineCurve, BSplineSurface, Curve, CurveForm, KnotSpec, Logical, P3,
     Pcurve, Placement, PreferredRep, Surface, SurfaceCurveKind, SurfaceForm, Trim, TrimPreference,
@@ -77,8 +70,6 @@ use super::geom::{
 use crate::error::{Counted, EntityCause, InvalidValue, Limit, P21Error, Unsupported};
 use crate::exchange::{Exchange, Instance, Param};
 use crate::units::Units;
-
-mod solid;
 
 /// A result whose error is a [`P21Error`].
 type Result<T> = core::result::Result<T, P21Error>;
@@ -167,7 +158,6 @@ pub struct Reader<'a> {
     curves: BTreeMap<u64, Arc<Curve>>,
     curves_2d: BTreeMap<(u64, [u64; 2]), Arc<Curve>>,
     surfaces: BTreeMap<u64, Arc<Surface>>,
-    unused_points: BTreeMap<u64, usize>,
 }
 
 /// `cause`, at `#id`.
@@ -366,17 +356,16 @@ fn knot_spec(p: Option<&Param>) -> KnotSpec {
     }
 }
 
-/// What a B-spline's multiplicities have to be (one more at an end is read, see [`in_use`]).
-const MULTIPLICITIES: &str = "knot multiplicities from 1 to the degree + 1";
-
-/// Distinct knots, multiplicities and the control points they use.
-type Knots = (Vec<f64>, Vec<usize>, Range<usize>);
-
 /// Distinct knots and multiplicities from positions `mi` and `ki` of `f`, checked against
 /// `n_ctrl` points of `degree` before anything is expanded (a file can claim multiplicities
-/// that would need gigabytes), and which of those points they use: all but the outermost one
-/// at an end whose knot is written degree + 2 times ([`in_use`]).
-fn knots(f: Fields<'_>, mi: usize, ki: usize, n_ctrl: usize, degree: usize) -> Result<Knots> {
+/// that would need gigabytes).
+fn knots(
+    f: Fields<'_>,
+    mi: usize,
+    ki: usize,
+    n_ctrl: usize,
+    degree: usize,
+) -> Result<(Vec<f64>, Vec<usize>)> {
     let listed = f.list(mi, "a list of knot multiplicities")?;
     let values = f.list(ki, "a list of knots")?;
     // Every multiplicity is at least 1, so no valid list is longer than the knot count: a
@@ -387,30 +376,22 @@ fn knots(f: Fields<'_>, mi: usize, ki: usize, n_ctrl: usize, degree: usize) -> R
     }
     let m: Vec<usize> = listed
         .iter()
-        .enumerate()
-        .map(|(i, x)| {
+        .map(|x| {
             // Narrowed only after the range check: `as usize` wraps a huge count to a small
             // one on a 32-bit target (the pin's #32070).
             x.as_i64()
                 .and_then(|v| usize::try_from(v).ok())
-                .filter(|v| may_repeat(*v, i, listed.len(), degree))
-                .ok_or_else(|| f.bad(mi, MULTIPLICITIES))
+                .filter(|v| *v >= 1 && *v <= degree + 1)
+                .ok_or_else(|| f.bad(mi, "knot multiplicities from 1 to the degree + 1"))
         })
         .collect::<Result<_>>()?;
-    let too_many = |m: &[usize]| m.iter().any(|v| *v > degree + 1);
-    // One more than degree + 1 at an end has a meaning only in knots that are right otherwise.
-    let refused = if too_many(&m) {
-        |f: Fields<'_>, mi, _| Err(f.bad(mi, MULTIPLICITIES))
-    } else {
-        |f: Fields<'_>, _, cause| invalid(f.id, cause)
-    };
     let at = f.slot(ki).unwrap_or(0);
     let raw: Vec<f64> = values
         .iter()
         .map(|x| number(f.id, at, Some(x)))
         .collect::<Result<_>>()?;
     if m.len() != raw.len() || raw.windows(2).any(|w| w.first() > w.get(1)) {
-        return refused(f, mi, InvalidValue::KnotsDecrease);
+        return invalid(f.id, InvalidValue::KnotsDecrease);
     }
     // Some writers list a knot twice; that is one knot with both multiplicities.
     let (mut k, mut mm): (Vec<f64>, Vec<usize>) = (Vec::new(), Vec::new());
@@ -423,32 +404,29 @@ fn knots(f: Fields<'_>, mi: usize, ki: usize, n_ctrl: usize, degree: usize) -> R
             }
         }
     }
-    let mut m = mm;
-    let allowed = |(i, v): (usize, &usize)| may_repeat(*v, i, m.len(), degree);
-    let fits = m.iter().try_fold(0usize, |a, v| a.checked_add(*v)) == Some(n_ctrl + degree + 1);
-    if k.len() < 2 || !m.iter().enumerate().all(allowed) || (!fits && too_many(&m)) {
-        return refused(f, mi, InvalidValue::KnotVector);
+    let m = mm;
+    if k.len() < 2 || m.iter().any(|v| *v > degree + 1) {
+        return invalid(f.id, InvalidValue::KnotVector);
     }
-    if !fits {
-        return refused(f, mi, InvalidValue::KnotCount);
+    if m.iter().try_fold(0usize, |a, v| a.checked_add(*v)) != Some(n_ctrl + degree + 1) {
+        return invalid(f.id, InvalidValue::KnotCount);
     }
-    let used = in_use(&mut m, n_ctrl, degree);
-    // What is left without an unused point has to be a spline still: more points than its degree.
-    if used.len() < n_ctrl && used.len() <= degree {
-        return refused(f, mi, InvalidValue::KnotVector);
-    }
-    Ok((k, m, used))
+    Ok((k, m))
 }
 
 /// Knots of a B-spline given by its type alone (`BEZIER_`, `UNIFORM_`, `QUASI_UNIFORM_CURVE`
 /// and their surfaces), `#id`: the knot values are whole numbers and the multiplicities
 /// counts, laid out from the number of control points and the degree (integer arithmetic
-/// only), as ISO 10303-42 defines each knot type. They use every control point.
-fn implied_knots(id: u64, spec: KnotSpec, n_ctrl: usize, degree: usize) -> Result<Knots> {
+/// only), as ISO 10303-42 defines each knot type.
+fn implied_knots(
+    id: u64,
+    spec: KnotSpec,
+    n_ctrl: usize,
+    degree: usize,
+) -> Result<(Vec<f64>, Vec<usize>)> {
     if n_ctrl <= degree {
         return invalid(id, InvalidValue::TooFewControlPoints);
     }
-    let all = 0..n_ctrl;
     match spec {
         KnotSpec::PiecewiseBezierKnots => {
             // Segments of `degree`, full interior multiplicity.
@@ -464,13 +442,13 @@ fn implied_knots(id: u64, spec: KnotSpec, n_ctrl: usize, degree: usize) -> Resul
             if let Some(l) = m.last_mut() {
                 *l = degree + 1;
             }
-            Ok((k, m, all))
+            Ok((k, m))
         }
         KnotSpec::UniformKnots => {
             let n = n_ctrl + degree + 1;
             // n ≤ MAX_CTRL + MAX_DEGREE + 1, so the counts fit in i64 and convert exactly.
             let k = (0..n).map(|i| (i as i64 - degree as i64) as f64).collect();
-            Ok((k, vec![1; n], all))
+            Ok((k, vec![1; n]))
         }
         KnotSpec::QuasiUniformKnots | KnotSpec::Unspecified => {
             // Quasi-uniform: clamped ends, uniform interior.
@@ -483,7 +461,7 @@ fn implied_knots(id: u64, spec: KnotSpec, n_ctrl: usize, degree: usize) -> Resul
             if let Some(l) = m.last_mut() {
                 *l = degree + 1;
             }
-            Ok((k, m, all))
+            Ok((k, m))
         }
     }
 }
@@ -605,16 +583,7 @@ impl<'a> Reader<'a> {
             curves: BTreeMap::new(),
             curves_2d: BTreeMap::new(),
             surfaces: BTreeMap::new(),
-            unused_points: BTreeMap::new(),
         }
-    }
-
-    /// The B-splines read so far (entity ids) that list control points nothing uses, each with
-    /// how many it left out: the outermost point (a surface's outermost row) at an end whose
-    /// knot has the multiplicity degree + 2, one more than ISO 10303-42 allows. The curve or
-    /// surface is the same without them.
-    pub fn unused_points(&self) -> &BTreeMap<u64, usize> {
-        &self.unused_points
     }
 
     /// The units the reader converts from.
@@ -675,24 +644,6 @@ impl<'a> Reader<'a> {
     /// A `CARTESIAN_POINT` in millimetres.
     pub fn point(&self, id: u64) -> Result<P3> {
         self.point_in(id, Space::model(self.units.len, Dim::Three))
-    }
-
-    /// A `CARTESIAN_POINT` of a drawing in the plane, of one or two coordinates: in millimetres,
-    /// at z = 0.
-    ///
-    /// # Errors
-    /// The point's fault.
-    pub fn plane_point(&self, id: u64) -> Result<P3> {
-        self.point_in(id, Space::model(self.units.len, Dim::Two))
-    }
-
-    /// The curve `#id` of a drawing in the plane, its points and placements of two coordinates:
-    /// in millimetres, at z = 0. A reader that reads one so should read no `PCURVE`.
-    ///
-    /// # Errors
-    /// The curve's fault.
-    pub fn plane_curve(&mut self, id: u64) -> Result<Arc<Curve>> {
-        self.curve_at(id, Space::model(self.units.len, Dim::Two), 0)
     }
 
     /// The ratios of a `DIRECTION`, each times `s`. Refused when every ratio is exactly zero:
@@ -1155,18 +1106,7 @@ impl<'a> Reader<'a> {
     }
 
     fn associated(&mut self, id: u64, depth: usize) -> Result<Associated> {
-        let e = entity(self.ex, id)?;
-        let on = if e.name() == "PCURVE" {
-            entity(self.ex, Fields::of(id, e).reference(1)?)?
-        } else {
-            e
-        };
-        if on.has("LOCALLY_REFINED_SPLINE_SURFACE")
-            || on.has("RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE")
-        {
-            return Ok(Associated::Unread(id));
-        }
-        if e.name() == "PCURVE" {
+        if entity(self.ex, id)?.name() == "PCURVE" {
             Ok(Associated::Pcurve(self.pcurve_in(id, depth)?))
         } else {
             Ok(Associated::Surface(self.surface_in(id, depth)?))
@@ -1219,22 +1159,21 @@ impl<'a> Reader<'a> {
                 self.point_in(r, sp)
             })
             .collect::<Result<_>>()?;
-        let ((knots, multiplicities, used), knot_spec) = if let Some(k) = with_knots {
-            (knots(k, 0, 1, points.len(), degree)?, knot_spec(k.get(2)))
+        let (knots, multiplicities, knot_spec) = if let Some(k) = with_knots {
+            let (kv, m) = knots(k, 0, 1, points.len(), degree)?;
+            (kv, m, knot_spec(k.get(2)))
         } else {
             let spec = spec_of_type(e);
-            (implied_knots(id, spec, points.len(), degree)?, spec)
+            let (kv, m) = implied_knots(id, spec, points.len(), degree)?;
+            (kv, m, spec)
         };
         let weights = match e.record("RATIONAL_B_SPLINE_CURVE") {
-            Some(r) => Some(kept(weights(id, 0, r.first(), points.len())?, &used)),
+            Some(r) => Some(weights(id, 0, r.first(), points.len())?),
             None => None,
         };
-        if used.len() < points.len() {
-            self.unused_points.insert(id, points.len() - used.len());
-        }
         Ok(Curve::BSpline(Box::new(BSplineCurve {
             degree,
-            points: kept(points, &used),
+            points,
             weights,
             knots,
             multiplicities,
@@ -1287,7 +1226,7 @@ impl<'a> Reader<'a> {
                 // ISO 10303-42 rules only the cone's radius (>= 0): a zero or tiny semi-angle
                 // is the cylinder the same formula gives, or a cone a rounding error from it,
                 // read as written; the build reads one within its accuracy of its cylinder as
-                // that cylinder (`scx_step::geom::round_cone::cylinder`, #33979).
+                // that cylinder (`scx_step::geom::cone_cylinder`, #33979).
                 if radius < 0.0 || !semi_angle.is_finite() || semi_angle.abs() >= MAX_SEMI_ANGLE {
                     return invalid(id, InvalidValue::ConeShape);
                 }
@@ -1415,22 +1354,21 @@ impl<'a> Reader<'a> {
         if nu == 0 || nv == 0 || points.iter().any(|r| r.len() != nv) {
             return invalid(id, InvalidValue::ControlNet);
         }
-        let (u, v, knot_spec) = if let Some(k) = with_knots {
-            (
-                knots(k, 0, 2, nu, u_degree)?,
-                knots(k, 1, 3, nv, v_degree)?,
-                knot_spec(k.get(4)),
-            )
-        } else {
-            let spec = spec_of_type(e);
-            (
-                implied_knots(id, spec, nu, u_degree)?,
-                implied_knots(id, spec, nv, v_degree)?,
-                spec,
-            )
-        };
-        let (u_knots, u_multiplicities, u_used) = u;
-        let (v_knots, v_multiplicities, v_used) = v;
+        let ((u_knots, u_multiplicities), (v_knots, v_multiplicities), knot_spec) =
+            if let Some(k) = with_knots {
+                (
+                    knots(k, 0, 2, nu, u_degree)?,
+                    knots(k, 1, 3, nv, v_degree)?,
+                    knot_spec(k.get(4)),
+                )
+            } else {
+                let spec = spec_of_type(e);
+                (
+                    implied_knots(id, spec, nu, u_degree)?,
+                    implied_knots(id, spec, nv, v_degree)?,
+                    spec,
+                )
+            };
         let weights = match e.record("RATIONAL_B_SPLINE_SURFACE") {
             Some(r) => {
                 let Some(w) = r.first().and_then(Param::as_list) else {
@@ -1453,15 +1391,11 @@ impl<'a> Reader<'a> {
             }
             None => None,
         };
-        let unused = nu * nv - u_used.len() * v_used.len();
-        if unused > 0 {
-            self.unused_points.insert(id, unused);
-        }
         Ok(Surface::BSpline(Box::new(BSplineSurface {
             u_degree,
             v_degree,
-            points: kept_net(points, &u_used, &v_used),
-            weights: weights.map(|w| kept_net(w, &u_used, &v_used)),
+            points,
+            weights,
             u_knots,
             u_multiplicities,
             v_knots,

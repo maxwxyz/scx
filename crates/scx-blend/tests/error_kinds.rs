@@ -35,7 +35,6 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
         (TraceError::NoEdge { edge: e }, ErrorKind::Refused),
         (TraceError::Repeated { edge: e }, ErrorKind::Refused),
         (TraceError::Gap { edge: e }, ErrorKind::Refused),
-        (TraceError::SeveralEdges { edge: e }, ErrorKind::Refused),
         (TraceError::NotSmooth { vertex: v }, ErrorKind::Refused),
         (
             TraceError::Size {
@@ -72,7 +71,6 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
                 fits: 2.0,
                 below: None,
                 sampled: None,
-                bend: None,
             },
             ErrorKind::Refused,
         ),
@@ -123,7 +121,6 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
                 edge: e,
                 face: Some(f),
                 t: 0.5,
-                fits: None,
             },
             ErrorKind::Refused,
         ),
@@ -210,17 +207,6 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
         ),
         (
             TraceError::Folds { edge: e, t: 0.5 },
-            ErrorKind::Unsupported,
-        ),
-        (
-            TraceError::Rim {
-                edge: e,
-                cause: scx_surface::blend::RimError::Strays { by: 0.5 },
-            },
-            ErrorKind::Unsupported,
-        ),
-        (
-            TraceError::EndBall { edge: e, t: 0.5 },
             ErrorKind::Unsupported,
         ),
         (
@@ -330,13 +316,6 @@ fn the_plan_s_own_causes_keep_their_names() {
         (PlanError::NoEdges { ask: 0 }, "plan_no_edges"),
         (PlanError::Twice { edge: e }, "plan_twice"),
         (PlanError::NoBend { edge: e }, "plan_no_bend"),
-        (
-            PlanError::HoldUndecided {
-                face: face(),
-                edge: e,
-            },
-            "plan_hold_undecided",
-        ),
         (PlanError::Stopped, "plan_stopped"),
     ] {
         assert_eq!(plan.name(), name);

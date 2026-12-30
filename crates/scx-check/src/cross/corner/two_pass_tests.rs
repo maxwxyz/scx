@@ -184,7 +184,6 @@ fn balls(body: &Brep, v: VertexId) -> Vec<Local> {
         .into_iter()
         .map(|claim| {
             local(
-                &mut KeptCorners::default(),
                 body,
                 [a, b],
                 [a.surface(), b.surface()],
@@ -194,7 +193,7 @@ fn balls(body: &Brep, v: VertexId) -> Vec<Local> {
                 1e-5,
                 claim,
                 0.,
-                &Trims::default(),
+                &[],
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )

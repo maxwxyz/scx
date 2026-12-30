@@ -153,8 +153,14 @@ fn half(x: Ivl) -> f64 {
     (x.hi - x.lo) / 2.0
 }
 
+/// The meet of two enclosures of one quantity (the first where rounding leaves them apart).
+fn meet(a: Ivl, b: Ivl) -> Ivl {
+    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+    if lo <= hi { Ivl::new(lo, hi) } else { a }
+}
+
 fn meet3(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
-    Vec3::new(a.x.narrowed(b.x), a.y.narrowed(b.y), a.z.narrowed(b.z))
+    Vec3::new(meet(a.x, b.x), meet(a.y, b.y), meet(a.z, b.z))
 }
 
 fn hull3(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
@@ -289,11 +295,11 @@ impl Frame {
         }
         let rest = Ivl::from(1.0) - square(n.x) - square(n.y);
         if rest.lo > 0.0 {
-            self.normal.z = n.z.narrowed(rest.sqrt());
+            self.normal.z = meet(n.z, rest.sqrt());
         }
         let n = self.normal;
         for t in &mut self.turns {
-            t.z = t.z.narrowed(Ivl::from(0.0) - (n.x * t.x + n.y * t.y) / n.z);
+            t.z = meet(t.z, Ivl::from(0.0) - (n.x * t.x + n.y * t.y) / n.z);
         }
         self
     }
@@ -622,7 +628,7 @@ impl Sweep<'_> {
                     let boxed = along(d, f.normal);
                     let leans = c.up.map_or(boxed, |n| {
                         let [tu, tv] = f.turns;
-                        boxed.narrowed(along(d, n) + along(d, tu) * u + along(d, tv) * v)
+                        meet(boxed, along(d, n) + along(d, tu) * u + along(d, tv) * v)
                     });
                     let wide =
                         along(d, c.at) + along(d, p) * u + along(d, q) * v + leans * self.heights;
@@ -639,7 +645,7 @@ impl Sweep<'_> {
                             + (along(d, p) + along(d, tu).times_point(s)) * u
                             + (along(d, q) + along(d, tv).times_point(s)) * v
                     };
-                    wide.narrowed(at(self.heights.lo).hull(at(self.heights.hi)))
+                    meet(wide, at(self.heights.lo).hull(at(self.heights.hi)))
                 };
                 apart(reach(a, &f), reach(b, &g))
             })
@@ -996,10 +1002,10 @@ mod tests {
 
     #[test]
     fn meet_of_enclosures_is_their_overlap() {
-        let m = Ivl::new(0.0, 2.0).narrowed(Ivl::new(1.0, 3.0));
+        let m = meet(Ivl::new(0.0, 2.0), Ivl::new(1.0, 3.0));
         assert_eq!((m.lo, m.hi), (1.0, 2.0));
         // apart by rounding only: the first is kept
-        let m = Ivl::new(0.0, 1.0).narrowed(Ivl::new(1.5, 2.0));
+        let m = meet(Ivl::new(0.0, 1.0), Ivl::new(1.5, 2.0));
         assert_eq!((m.lo, m.hi), (0.0, 1.0));
     }
 

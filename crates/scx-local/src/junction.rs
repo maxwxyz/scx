@@ -19,9 +19,8 @@
 //! ring closure ([`delete_faces`](crate::delete_faces), PF1112), and refuses typed where it
 //! does not close.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_base::union_find::Sets;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId, VertexId};
 
@@ -115,7 +114,19 @@ fn joined_from(
 /// chains joined at their vertices. An edge inside the group (a seam, or between two of its
 /// faces) is not on the boundary.
 fn boundary_loops(body: &Brep, group: &BTreeSet<FaceId>) -> Result<usize, LocalError> {
-    let mut sets: Sets<VertexId> = Sets::default();
+    fn root(parent: &mut BTreeMap<VertexId, VertexId>, v: VertexId) -> VertexId {
+        let mut r = v;
+        while let Some(&p) = parent.get(&r) {
+            if p == r {
+                break;
+            }
+            r = p;
+        }
+        parent.insert(v, r);
+        r
+    }
+    // Union-find over the boundary edges' vertices.
+    let mut parent: BTreeMap<VertexId, VertexId> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for &f in group {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
@@ -129,8 +140,15 @@ fn boundary_loops(body: &Brep, group: &BTreeSet<FaceId>) -> Result<usize, LocalE
                 continue;
             }
             let [a, b] = edge.ends();
-            sets.join(a, b);
+            parent.entry(a).or_insert(a);
+            parent.entry(b).or_insert(b);
+            let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+            if ra != rb {
+                parent.insert(ra.max(rb), ra.min(rb));
+            }
         }
     }
-    Ok(sets.keys().filter(|&v| sets.root(v) == v).count())
+    let vertices: Vec<VertexId> = parent.keys().copied().collect();
+    let roots: BTreeSet<VertexId> = vertices.into_iter().map(|v| root(&mut parent, v)).collect();
+    Ok(roots.len())
 }

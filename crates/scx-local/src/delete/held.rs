@@ -24,10 +24,8 @@ use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Face, FaceId, Finished};
 use scx_curve::Curve;
-use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::frame::AXIS_TOLERANCE;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -60,56 +58,10 @@ fn shared(frames: Vec<[Vec3; 3]>, dirs: &[Vec3]) -> Option<[Vec3; 3]> {
         .find(|axes| dirs.iter().all(|d| axes.iter().any(|a| parallel(a, d))))
 }
 
-/// The frame of a net that is a revolution ([`scx_surface::net_revolution`]) or flat, as the
-/// surface it stands for has one, and whether it turns about its `z` (row PF7739: a ring of
-/// bores in a drum, every face a net): `z` its axis or its normal, `x` along the net. Only the choice of
-/// frame rests on it, so a net read a rounding off its surface costs tightness, never a
-/// certificate.
-fn net_axes(n: &NurbsSurface<3>) -> Option<([Vec3; 3], bool)> {
-    let points: Vec<Point3> = n
-        .points()
-        .points()
-        .iter()
-        .map(|p| Point3::from_array(*p))
-        .collect();
-    let square = |v: Vec3, z: Vec3| (v - z * v.dot(z)).normalized().map(|u| *u);
-    let farthest = |from: Point3, z: Vec3| {
-        let off = |p: &Point3| (*p - from) - z * (*p - from).dot(z);
-        let far = points
-            .iter()
-            .max_by(|a, b| off(a).length_squared().total_cmp(&off(b).length_squared()))?;
-        square(off(far), z)
-    };
-    if let Some(r) = scx_surface::net_revolution(n) {
-        let z = r.axis.normalized().map(|z| *z)?;
-        let x = farthest(r.centre, z)?;
-        return Some(([x, z.cross(x), z], true));
-    }
-    let o = *points.first()?;
-    // along the first row of the net where it has a length (a side, on a net of four)
-    let row = n
-        .points()
-        .ncols()
-        .checked_sub(1)
-        .and_then(|k| points.get(k));
-    let x = row
-        .and_then(|p| (*p - o).normalized().map(|u| *u))
-        .or_else(|| farthest(o, Vec3::ZERO))?;
-    let y = farthest(o, x)?;
-    let z = x.cross(y);
-    let size = points.iter().map(|p| (*p - o).length()).fold(0.0, f64::max);
-    points
-        .iter()
-        .all(|p| (*p - o).dot(z).abs() <= ALONG_AXES * size)
-        .then_some(([x, y, z], false))
-}
-
 /// The direction of a surface's own frame that fixes it: a plane's normal, a cylinder's,
-/// cone's or torus's axis, and the same of a net that stands for one ([`net_axes`]); none
-/// for a sphere, any other NURBS or a procedural surface.
+/// cone's or torus's axis; none for a sphere, a NURBS or procedural surface.
 fn direction(s: &Surface) -> Option<Vec3> {
     match s {
-        Surface::Nurbs(n) => net_axes(n).map(|([_, _, z], _)| z),
         Surface::Plane(s) => Some(*s.frame().z()),
         Surface::Cylinder(s) => Some(*s.frame().z()),
         Surface::Cone(s) => Some(*s.frame().z()),
@@ -245,8 +197,7 @@ impl Held {
     /// The frame of the piece whose deleted faces are `faces`, decided from all of them: the
     /// first of their surfaces' frames (a plane, cylinder, cone, sphere or torus), turned about
     /// the origin, along whose axes every face's own direction lies (a plane's normal, a
-    /// cylinder's, cone's or torus's axis, those of a net that stands for one ([`net_axes`]);
-    /// a sphere, any other NURBS or a procedural surface has none).
+    /// cylinder's, cone's or torus's axis; a sphere, a NURBS or procedural surface has none).
     /// A surface of revolution is the same turned about its axis, so its frame's other axes
     /// are not its own: they are taken from another deleted face's direction square to the
     /// axis where one is, else from the kept faces nearest the piece ([`body_square`]: a hole
@@ -267,13 +218,6 @@ impl Held {
         let mut made = Vec::with_capacity(faces.len());
         let mut dirs = Vec::with_capacity(faces.len());
         for f in faces.iter().filter_map(|&f| body.face(f)) {
-            if let Surface::Nurbs(n) = f.surface() {
-                if let Some((axes, round)) = net_axes(n) {
-                    made.push((axes, round));
-                    dirs.push(axes[2]);
-                }
-                continue;
-            }
             let (frame, dir, round) = match f.surface() {
                 Surface::Plane(s) => (s.frame(), Some(*s.frame().z()), false),
                 Surface::Cylinder(s) => (s.frame(), Some(*s.frame().z()), true),
@@ -388,66 +332,6 @@ impl Held {
         self.into.map_or(p, |t| t.back.apply(p))
     }
 
-    /// An allowance for how far a box of the frame, as this type and [`Extent3d::expanded`] make
-    /// it in plain doubles, can stand inside the box that exact arithmetic on the same frame
-    /// gives; `reach` is at least the sum of the magnitudes of any world point the box is made
-    /// of, plus twice that of the origin of what it bounds. It counts the rounding of places
-    /// only: how far round its axis a parameter stands is not in `reach`, and [`Held::surface`]
-    /// encloses what the turn does to it.
-    ///
-    /// Counted by reading, not proved in intervals. In world coordinates the enclosures are
-    /// rounded outward already and only the growing of a box is not, twice at most, by half a
-    /// unit in the last place each. A turned origin or control point is off by at most four
-    /// roundings of the sum of its magnitudes. A turned frame's axes are each unit and square to
-    /// [`AXIS_TOLERANCE`] and its lengths scaled within 16 roundings, so a point `d` from the
-    /// origin is off by at most `48 EPSILON d` more, and `d` is no more than the point's
-    /// magnitudes and the origin's.
-    pub(crate) fn drift(&self, reach: f64) -> f64 {
-        let roundings = if self.is_world() { 4.0 } else { 64.0 };
-        roundings * f64::EPSILON * reach
-    }
-
-    /// A box in the frame holding every point within `grow` of `s` over `uv`, proved: `s` is
-    /// enclosed on its own parameters and never turned. In a turned frame each side is the range
-    /// of `s` along that axis of the frame, taken as it stands ([`Surface::along_form`]), rounded
-    /// outward, so neither the turn's rounding nor a parameter many turns round loses a point.
-    /// `None` where `s` has no enclosure or `grow` is no finite length.
-    pub(crate) fn surface_grown(&self, s: &Surface, uv: Extent2d, grow: f64) -> Option<Extent3d> {
-        if !(grow >= 0.0 && grow.is_finite()) {
-            return None;
-        }
-        let ([x, y, z], grow) = if let Some(t) = self.into {
-            let form = s.along_form(uv)?;
-            let along = |axis| form.range_along(axis);
-            // An axis is a unit vector to its tolerance, so a step of `grow` may count as a
-            // rounding more along it.
-            (
-                [
-                    along(t.back.x_axis())?,
-                    along(t.back.y_axis())?,
-                    along(t.back.z_axis())?,
-                ],
-                (Ivl::from(grow) * Ivl::from(1.0 + AXIS_TOLERANCE)).hi,
-            )
-        } else {
-            let b = s.box_over(uv)?;
-            let side = |i: Extent1d| Ivl::new(i.min(), i.max());
-            (
-                [
-                    side(b.x_interval()),
-                    side(b.y_interval()),
-                    side(b.z_interval()),
-                ],
-                grow,
-            )
-        };
-        let side = |i: Ivl| {
-            let i = i + Ivl::new(-grow, grow);
-            Extent1d::new(i.lo, i.hi)
-        };
-        Some(Extent3d::from_intervals(side(x)?, side(y)?, side(z)?))
-    }
-
     /// The box in the frame of the world points `points`.
     pub(crate) fn hull(&self, points: impl IntoIterator<Item = Point3>) -> Option<Extent3d> {
         Extent3d::hull(points.into_iter().map(|p| self.point(p)))
@@ -498,25 +382,14 @@ impl Held {
     }
 
     /// The box in the frame of `c` over `[a, b]`: the curve turned into the frame, enclosed
-    /// over the turned range. A conic's parameter is an angle and a turn keeps it to the bit; where
-    /// a spline's control points were moved past the turn's own rounding, the box is grown by as
-    /// much.
+    /// over the turned range.
     pub(crate) fn curve(&self, c: &Curve, a: f64, b: f64) -> Result<Extent3d, LocalError> {
         let Some(t) = self.into else {
             return enclose(c, a, b);
         };
-        let (turned, shift, moved) = c
-            .transformed_within(&t.into)
-            .map_err(|_| LocalDefect::NoBox)?;
+        let (turned, shift) = c.transformed(&t.into).map_err(|_| LocalDefect::NoBox)?;
         let (s, e) = (shift.apply(a), shift.apply(b));
-        let turned = enclose(&turned, s.min(e), s.max(e))?;
-        if moved == 0.0 {
-            return Ok(turned);
-        }
-        (moved > 0.0)
-            .then(|| turned.expanded(moved))
-            .flatten()
-            .ok_or_else(|| LocalDefect::NoBox.into())
+        enclose(&turned, s.min(e), s.max(e))
     }
 
     /// [`Held::curve`] where `world` is the world box of `c` over `[a, b]` already: that box
@@ -535,11 +408,6 @@ impl Held {
     }
 
     /// The box in the frame of `s` over the uv box `uv`.
-    ///
-    /// A cylinder's `u` is a length, scaled with its radius by the turn's own rounding. Many turns
-    /// out, the scaled `u` over the scaled period, each rounded once, is another angle: at
-    /// `u = 2^40` on a radius of 10 mm by 1.4e-4 mm of arc. So `u` is carried over by the ratio of
-    /// the two cylinders' own arcs, rounded outward: the same place on the same arc.
     pub(crate) fn surface(&self, s: &Surface, uv: Extent2d) -> Option<Extent3d> {
         let Some(t) = self.into else {
             return s.box_over(uv);
@@ -552,12 +420,7 @@ impl Held {
             scx_num::vector2d::Point2::new(lo.x, hi.y),
             scx_num::vector2d::Point2::new(hi.x, lo.y),
         ];
-        let mut over = Extent2d::hull(corners.map(|p| map.apply(p)))?;
-        if let (Surface::Cylinder(was), Surface::Cylinder(is)) = (s, &turned) {
-            let arcs = Ivl::from(is.arcs().span()) / Ivl::from(was.arcs().span());
-            let u = Ivl::new(lo.x, hi.x) * arcs;
-            over = Extent2d::from_bounds(u.lo, over.min().y, u.hi, over.max().y)?;
-        }
+        let over = Extent2d::hull(corners.map(|p| map.apply(p)))?;
         turned.box_over(over)
     }
 

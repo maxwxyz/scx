@@ -49,7 +49,6 @@
 
 use core::fmt;
 
-use scx_base::union_find;
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
@@ -414,6 +413,31 @@ pub fn constraint_residual(
     worst(c, values).map_err(ResidualQueryError::Residual)
 }
 
+fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while let Some(&p) = parent.get(i) {
+        if p == i {
+            break;
+        }
+        let gp = parent.get(p).copied().unwrap_or(p);
+        if let Some(e) = parent.get_mut(i) {
+            *e = gp;
+        }
+        i = gp;
+    }
+    i
+}
+
+/// Joins `a`'s and `b`'s sets; the lower root wins, so the structure does not depend on the
+/// order of the unions' arguments.
+fn join(parent: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (find(parent, a), find(parent, b));
+    if ra != rb
+        && let Some(e) = parent.get_mut(ra.max(rb))
+    {
+        *e = ra.min(rb);
+    }
+}
+
 /// The structural components ([`System::parts`]) as constraint and variable indices.
 pub(crate) fn components(system: &System) -> Vec<(Vec<usize>, Vec<usize>)> {
     system
@@ -460,7 +484,7 @@ fn blocks(system: &System, red: &Reduction) -> Vec<Block> {
             for &(col, _) in terms(red, v.index()) {
                 match first {
                     None => first = Some(col),
-                    Some(f) => union_find::join(&mut parent, f, col),
+                    Some(f) => join(&mut parent, f, col),
                 }
             }
         }
@@ -468,7 +492,7 @@ fn blocks(system: &System, red: &Reduction) -> Vec<Block> {
     for v in 0..red.maps.len() {
         if let [(first, _), rest @ ..] = terms(red, v) {
             for &(col, _) in rest {
-                union_find::join(&mut parent, *first, col);
+                join(&mut parent, *first, col);
             }
         }
     }
@@ -486,7 +510,7 @@ fn blocks(system: &System, red: &Reduction) -> Vec<Block> {
         else {
             continue;
         };
-        let root = union_find::root(&mut parent, col);
+        let root = find(&mut parent, col);
         let at = match index_of_root.get_mut(root) {
             Some(Some(at)) => *at,
             Some(s) => {
@@ -505,7 +529,7 @@ fn blocks(system: &System, red: &Reduction) -> Vec<Block> {
         }
     }
     for col in 0..m {
-        let root = union_find::root(&mut parent, col);
+        let root = find(&mut parent, col);
         if let Some(Some(at)) = index_of_root.get(root)
             && let Some(part) = out.get_mut(*at)
         {
@@ -516,7 +540,7 @@ fn blocks(system: &System, red: &Reduction) -> Vec<Block> {
         let Some(&(col, _)) = terms(red, v).first() else {
             continue;
         };
-        let root = union_find::root(&mut parent, col);
+        let root = find(&mut parent, col);
         if let Some(Some(at)) = index_of_root.get(root)
             && let Some(part) = out.get_mut(*at)
         {

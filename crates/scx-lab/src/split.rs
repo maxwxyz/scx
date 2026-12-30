@@ -438,9 +438,10 @@ pub fn compare_shape_within(
                 .map(|(_, (t, _))| Unpaired {
                     edge: t.id,
                     span: t.span().map_or([0.0; 2], |(_, lo, hi)| [lo, hi]),
-                    distance: t
-                        .sampled_nearest(to.iter().map(|(o, _)| o))
-                        .map_or(f64::INFINITY, |(_, d)| d),
+                    distance: to
+                        .iter()
+                        .map(|(o, _)| t.sampled_gap(o))
+                        .fold(f64::INFINITY, f64::min),
                 })
                 .collect::<Vec<_>>()
         };

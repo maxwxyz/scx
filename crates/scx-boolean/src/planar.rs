@@ -31,7 +31,6 @@
 use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 
-use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord,
@@ -701,6 +700,15 @@ fn segment_key(s: &Segment) -> Option<Vec<u64>> {
 /// For each built region, the least index of the regions it is joined to through shared
 /// segments (one shell each).
 fn components(built: &[Built]) -> Vec<usize> {
+    fn root(parent: &[usize], mut i: usize) -> usize {
+        while let Some(&p) = parent.get(i) {
+            if p == i {
+                break;
+            }
+            i = p;
+        }
+        i
+    }
     let mut parent: Vec<usize> = (0..built.len()).collect();
     let mut first: BTreeMap<Vec<u64>, usize> = BTreeMap::new();
     for (i, b) in built.iter().enumerate() {
@@ -709,7 +717,11 @@ fn components(built: &[Built]) -> Vec<usize> {
             let Some(k) = segment_key(s) else { continue };
             match first.get(&k) {
                 Some(&j) => {
-                    union_find::join(&mut parent, i, j);
+                    let (ri, rj) = (root(&parent, i), root(&parent, j));
+                    let (lo, hi) = (ri.min(rj), ri.max(rj));
+                    if let Some(p) = parent.get_mut(hi) {
+                        *p = lo;
+                    }
                 }
                 None => {
                     first.insert(k, i);
@@ -717,9 +729,7 @@ fn components(built: &[Built]) -> Vec<usize> {
             }
         }
     }
-    (0..built.len())
-        .map(|i| union_find::root(&mut parent, i))
-        .collect()
+    (0..built.len()).map(|i| root(&parent, i)).collect()
 }
 
 /// An operand's free-form edge read as a cubic: its curve, its interval, and the cubic's

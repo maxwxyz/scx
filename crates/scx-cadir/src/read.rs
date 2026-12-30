@@ -391,7 +391,24 @@ impl<'m> Reader<'m> {
     }
 
     fn root(&mut self, v: usize) -> usize {
-        scx_base::union_find::root(&mut self.parent, v)
+        let mut r = v;
+        while let Some(&p) = self.parent.get(r) {
+            if p == r {
+                break;
+            }
+            r = p;
+        }
+        // Path compression: every vertex on the way points at the root.
+        let mut at = v;
+        while let Some(p) = self.parent.get_mut(at) {
+            if *p == r {
+                break;
+            }
+            let next = *p;
+            *p = r;
+            at = next;
+        }
+        r
     }
 
     fn vertex(&mut self, i: usize) -> Result<[f64; 3], Cause> {
@@ -537,13 +554,6 @@ impl<'m> Reader<'m> {
                 }
                 if !first(&mut self.listed.coedges, ci) {
                     return Err(twice(Kind::Coedge, cid));
-                }
-                if matches!(c.pcurve, Some(Pcurve::NurbsWeighted(_))) {
-                    return Err(Cause::Unsupported {
-                        kind: Kind::Coedge,
-                        id: cid.clone(),
-                        name: "NURBS pcurve of weighted points".to_owned(),
-                    });
                 }
                 let ei = self.ids.get(Kind::Edge, &c.edge)?;
                 match self.edge(ei)? {
@@ -700,7 +710,6 @@ impl<'m> Reader<'m> {
         for (fid, k, fi) in listed {
             let mut rec = Recognize {
                 accuracy,
-                hull: None,
                 budget: &mut budget,
                 stop: cx.stop,
             };
@@ -751,9 +760,8 @@ impl<'m> Reader<'m> {
         let close = gaps == Gaps::Closing
             && match &built {
                 Err(
-                    BuildError::Unfinished { .. }
+                    BuildError::Unfinished(_)
                     | BuildError::NotOrientable { .. }
-                    | BuildError::Unfitted { .. }
                     | BuildError::Pending {
                         waits: Waits::PcurveFit,
                         ..
@@ -1157,9 +1165,7 @@ const MAX_LEFT_OUT_ROUNDS: usize = 8;
 fn named_plan(plans: &[Plan], why: &BuildError) -> Option<usize> {
     let e = match *why {
         BuildError::Pending { entity, .. } | BuildError::Geometry { entity, .. } => entity,
-        BuildError::Pcurve { face, .. }
-        | BuildError::Unfitted { face, .. }
-        | BuildError::PastPatch { face, .. } => face,
+        BuildError::Pcurve { face, .. } | BuildError::PastPatch { face, .. } => face,
         _ => return None,
     };
     plans
@@ -1217,7 +1223,5 @@ fn pcurve2(p: &Pcurve) -> Option<MadeCurve2> {
             let c = scx_nurbs::NurbsCurve::new(kv, n.points.clone(), n.weights.clone()).ok()?;
             MadeCurve2::Nurbs(std::sync::Arc::new(c))
         }
-        // Refused by name where the coedge is read.
-        Pcurve::NurbsWeighted(_) => return None,
     })
 }

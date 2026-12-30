@@ -53,17 +53,11 @@
 //!   [`CREASE_TOL`] by the Hermite remainder, or the bead is refused.
 //! - [`tear_slit`] is the cut a tear relief makes along a zone's end; [`same_circle`] whether two
 //!   circles are one hole.
-//! - [`drill_path`] is what a drill along a panel meets, and how far it has to go to come out of a
-//!   slanted or a round rim with its whole width.
 //! - [`hole_masses`] and [`flat_hole_masses`] are what a perforation field's holes take out of
 //!   the part, bent with its bends; [`cut_holes`] which holes go through the solid.
 //! - [`overlap_across`], [`shared_edge_ways`], [`zones_cross`] and [`zone_middle`] are how a
 //!   flange laid out in a hole meets the pieces round it.
 //! - [`JunctionLine`] is where two bends of a split edge meet: its slit and its relief notch.
-//! - [`flat_beside`] and [`BendTangent::overruns`] tell that a bend or a hem would run into the bend
-//!   beside it; [`slab_depths`], [`band_beside`] and [`cell_middles`] measure panels that lie on
-//!   each other and what a cut takes of them.
-//! - [`panel_cut`] and [`square_cut`] part a sheet by a plane into two sheets.
 //!
 //! [`certify_flat`] is the certified class of a development (the pin's `develop/flat.rs`): a
 //! B-spline surface proved to lie flat on its knot cells, its Gaussian curvature's numerator
@@ -104,14 +98,11 @@ mod junction;
 mod laid;
 mod meet;
 mod outline;
-mod panel_drill;
 mod perforation;
-mod plane_cut;
 mod refusal;
 mod relief;
 mod rigid;
 mod rip;
-mod room;
 mod rule;
 mod seg;
 mod segment;
@@ -165,19 +156,14 @@ pub use meet::{
     MeetRefusal, Overrun, SharedEdges, overlap_across, shared_edge_ways, zone_middle, zones_cross,
 };
 pub use outline::{Outline, OutlineError, OutlineFault};
-pub use panel_drill::{
-    DrillEnd, DrillMeets, DrillPath, DrillStretch, NoDrillPath, PanelDrill, drill_path,
-};
 pub use perforation::{
     CutHole, FieldCut, FieldHole, HOLE_WORK, HoleBend, HoleMass, HoleRefusal, TOUCH, Tensor3,
     cut_holes, flat_hole_masses, hole_masses,
 };
-pub use plane_cut::{PanelCut, SquareCut, panel_cut, square_cut};
 pub use refusal::{
     JointRefusal, PanelRefusal, Refusal, RuleRefusal, SheetCause, SheetDefect, SheetError,
 };
 pub use rigid::{FRAME_TOL, Rigid2, Rigid3};
-pub use room::{BendTangent, band_beside, cell_middles, flat_beside, slab_depths};
 pub use rule::{BendRule, RollNeutral};
 pub use seg::{
     ARC_RADIUS_TOL, MAX_BEZIER_DEGREE, Measure, Seg, SegFault, SegMeasure, check_segment,

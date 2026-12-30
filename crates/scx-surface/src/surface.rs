@@ -29,7 +29,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use scx_curve::{Chart, ChartKind, Curve};
+use scx_curve::{Chart, ChartKind};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::domain::UvDomain;
@@ -38,7 +38,6 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::jet::{CurveJet, SurfaceJet};
-use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -49,8 +48,8 @@ use crate::error::SurfaceError;
 use crate::invert::Inversion;
 use crate::nurbs_invert;
 use crate::procedural::{TurnAt, WallLine};
-use crate::to_nurbs::{ABOUT, Enclosed, restrict, restrict_about};
-use crate::{Cone, Cylinder, Definition, Plane, Procedural, Sphere, Torus};
+use crate::to_nurbs::restrict;
+use crate::{Cone, Cylinder, Plane, Procedural, Sphere, Torus};
 use crate::{cone, sphere, torus};
 
 /// A surface in space: one of the kinds.
@@ -301,17 +300,6 @@ pub(crate) fn nurbs_normal(
     su.cross(sv).normalized()
 }
 
-/// The principal curvatures about the unit normal `n`, the larger first, from the first and
-/// second partials; `None` where they are degenerate or not finite.
-fn principal_pair([su, sv]: [Vec3; 2], [suu, suv, svv]: [Vec3; 3], n: Vec3) -> Option<[f64; 2]> {
-    let (mean, gap) = principal_mean_and_gap(
-        [su.dot(su), su.dot(sv), sv.dot(sv)],
-        [suu.dot(n), suv.dot(n), svv.dot(n)],
-    )?;
-    let k = [mean + gap, mean - gap];
-    k.iter().all(|k| k.is_finite()).then_some(k)
-}
-
 /// The mean of the principal curvatures and half the gap between them, from the first
 /// fundamental form `[E, F, G]` and the second `[L, M, N]`: the eigenvalues of the shape operator
 /// `I^-1 II`, their half gap read off its entries, not as `sqrt(H^2 - K)`, which cancels to
@@ -363,63 +351,6 @@ impl Surface {
         }
     }
 
-    /// The NURBS surface whose points this surface's are (exactly for a NURBS surface, or a
-    /// procedural surface's net within its [`Procedural::bound`](crate::Procedural::bound)).
-    /// `None` for any of the five analytic kinds. The net is the surface's own, whole and
-    /// borrowed: a face's trim does not cut it.
-    #[inline]
-    #[must_use]
-    pub fn net(&self) -> Option<&NurbsSurface<3>> {
-        match self {
-            Self::Nurbs(n) => Some(n),
-            Self::Procedural(p) => Some(p.net()),
-            Self::Plane(_)
-            | Self::Cylinder(_)
-            | Self::Cone(_)
-            | Self::Sphere(_)
-            | Self::Torus(_) => None,
-        }
-    }
-
-    /// The NURBS surface whose points this surface's are exactly, at the same uv: a NURBS
-    /// surface itself, or a procedural one's exact net
-    /// ([`Procedural::exact_net`](crate::Procedural::exact_net)). `None` for any other,
-    /// one of the analytic kinds or a procedural surface whose net is a fit. The net is the
-    /// surface's own, whole and borrowed: a face's trim does not cut it.
-    #[inline]
-    #[must_use]
-    pub fn exact_net(&self) -> Option<&NurbsSurface<3>> {
-        match self {
-            Self::Nurbs(n) => Some(n),
-            Self::Procedural(p) => p.exact_net(),
-            Self::Plane(_)
-            | Self::Cylinder(_)
-            | Self::Cone(_)
-            | Self::Sphere(_)
-            | Self::Torus(_) => None,
-        }
-    }
-
-    /// Whether it is held as one of the five analytic kinds: a plane, cylinder, cone, sphere or
-    /// torus.
-    ///
-    /// It asks how the surface is held, not what shape it has: a NURBS or procedural surface is
-    /// not analytic here even where its points are a cylinder's exactly, and `false` is no cause
-    /// to [`recognize`](crate::recognize) it as one. What an operation builds must not depend on
-    /// such a reading.
-    #[inline]
-    #[must_use]
-    pub const fn is_analytic(&self) -> bool {
-        match self {
-            Self::Plane(_)
-            | Self::Cylinder(_)
-            | Self::Cone(_)
-            | Self::Sphere(_)
-            | Self::Torus(_) => true,
-            Self::Nurbs(_) | Self::Procedural(_) => false,
-        }
-    }
-
     /// The closed-form inverse of the kind's uv (63 D13), as a [`Chart`]: `None` for a
     /// NURBS surface, which has none.
     #[must_use]
@@ -460,7 +391,7 @@ impl Surface {
             Self::Cone(k) => [Some(k.pole()), None],
             Self::Torus(k) => [k.pole(), None],
             Self::Procedural(p) => match p.definition() {
-                Definition::Revolution(r) => {
+                crate::Definition::Revolution(r) => {
                     let poles = r.poles();
                     [poles.first().copied(), poles.get(1).copied()]
                 }
@@ -495,35 +426,6 @@ impl Surface {
         dispatch!(self, k => k.to_nurbs(over), n => restrict(n, over), p => p.to_nurbs(over))
     }
 
-    /// [`Surface::to_nurbs`] over `over`, the box enclosing a trimmed region that itself
-    /// reaches only `held` (a face's `uv_box` and `uv_extent`). Where an end of `over` passes
-    /// a joint of the surface's net by a rounding and the region stops at the joint, the image
-    /// has no span of that rounding: the span beside it runs on to the end of `over` (PF7771).
-    /// No point then moves, at the same uv, by more than `within` or by more than the rounding
-    /// of its own coordinates; an end where one would is cut as [`Surface::to_nurbs`] cuts it,
-    /// and so is an end of the net's own domain. An analytic kind's
-    /// arcs run on past their breaks to such an end wherever they are the surface at the same uv
-    /// to a rounding (PF8396).
-    ///
-    /// # Errors
-    ///
-    /// As [`Surface::to_nurbs`].
-    pub fn to_nurbs_about(
-        &self,
-        over: &Extent2d,
-        held: &Extent2d,
-        within: f64,
-    ) -> Result<NurbsSurface<3>, SurfaceError> {
-        let trim = Enclosed {
-            held: *held,
-            within,
-        };
-        dispatch!(self,
-            k => k.image_about(over, ABOUT),
-            n => restrict_about(n, over, &trim),
-            p => p.to_nurbs_about(over, &trim))
-    }
-
     /// Whether a procedural surface is affine in `v` at each `u`: an extrusion `G(u) + v d`
     /// and a drafted wall `place(G(u) + v (k + t n(u)))` for any generator; and a line
     /// generator `G(v)` carried by a motion that places the profile by an affine map at each
@@ -540,11 +442,11 @@ impl Surface {
             return false;
         };
         match p.definition() {
-            Definition::Extrusion(_) | Definition::DraftWall(_) => true,
-            Definition::Revolution(r) => {
+            crate::Definition::Extrusion(_) | crate::Definition::DraftWall(_) => true,
+            crate::Definition::Revolution(r) => {
                 matches!(r.generator(), crate::Generator::Line { .. })
             }
-            Definition::Sweep(s) => {
+            crate::Definition::Sweep(s) => {
                 matches!(s.generator(), crate::Generator::Line { .. })
                     && match s.motion() {
                         crate::Motion::Path(_) => true,
@@ -621,7 +523,7 @@ impl Surface {
     #[must_use]
     pub fn curvature_jet(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, 2> {
         if let Self::Procedural(p) = self
-            && let Definition::Blend(b) = p.definition()
+            && let crate::Definition::Blend(b) = p.definition()
         {
             return b
                 .definition_jet(uv, side)
@@ -639,63 +541,24 @@ impl Surface {
     #[must_use]
     pub fn principal_curvatures(&self, uv: Point2, side: [Approach; 2]) -> Option<[f64; 2]> {
         let n = self.normal(uv, side)?.as_vec();
-        // a ball bends alike everywhere, at its poles too, where its chart's partials do not say
-        // so (row PF7490)
-        if let Self::Sphere(s) = self {
-            return Some([s.curvature(uv); 2]);
-        }
         let jet = self.curvature_jet(uv, side);
         let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
         let (suu, suv, svv) = (jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?);
         // a blend's definition's normal, on the net's side: within the net's bound of its
         // normal, but the tangential parts of the second partials read a tilted normal's error
         let n = match self {
-            Self::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
+            Self::Procedural(p) if matches!(p.definition(), crate::Definition::Blend(_)) => {
                 let own = su.cross(sv).normalized()?.as_vec();
                 if own.dot(n) < 0.0 { -own } else { own }
             }
             _ => n,
         };
-        principal_pair([su, sv], [suu, suv, svv], n)
-    }
-
-    /// The principal curvatures of the surface as it is drawn, as
-    /// [`Surface::principal_curvatures`] gives them: a blend face's are its net's
-    /// ([`Surface::jet`]), not its definition's. For what is itself read off the net, its points
-    /// and normals, as an offset of it is.
-    ///
-    /// With them, an **estimate** of how far a blend's net bends from its definition there, 0 for
-    /// every other surface. It is no bound: a net states how far it stands from its definition
-    /// ([`BlendSurface::bound`]), which bounds no curvature. It is `32 bound / h^2`, `h` the
-    /// shorter way across the net's span at `uv`: a cubic that meets a curve's ends and tangents
-    /// over a length `h` stands off it by at most `h^4 M / 384` and off its second derivative by
-    /// at most `h^2 M / 12`, `M` the fourth derivative's size. Infinite where the net's bound is.
-    ///
-    /// [`BlendSurface::bound`]: crate::BlendSurface::bound
-    #[must_use]
-    pub fn drawn_curvatures(&self, uv: Point2, side: [Approach; 2]) -> Option<([f64; 2], f64)> {
-        use scx_nurbs_surface::ParamAxis;
-        let n = self.normal(uv, side)?.as_vec();
-        let jet = self.jet::<2>(uv, side);
-        let first = [jet.get(1, 0)?, jet.get(0, 1)?];
-        let second = [jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?];
-        let k = principal_pair(first, second, n)?;
-        let Self::Procedural(p) = self else {
-            return Some((k, 0.0));
-        };
-        let Definition::Blend(b) = p.definition() else {
-            return Some((k, 0.0));
-        };
-        let across = |axis: ParamAxis, t: f64, side: Approach, rate: Vec3| {
-            let on = b.net().row_span(axis, t, side)?;
-            let knots = b.net().knots(axis);
-            Some((knots.get(on.span + 1)? - knots.get(on.span)?) * rate.length())
-        };
-        let [su, sv] = first;
-        let h =
-            across(ParamAxis::U, uv.x, side[0], su)?.min(across(ParamAxis::V, uv.y, side[1], sv)?);
-        let off = 32.0 * b.bound() / (h * h);
-        Some((k, if off.is_nan() { f64::INFINITY } else { off }))
+        let (mean, gap) = principal_mean_and_gap(
+            [su.dot(su), su.dot(sv), sv.dot(sv)],
+            [suu.dot(n), suv.dot(n), svv.dot(n)],
+        )?;
+        let k = [mean + gap, mean - gap];
+        k.iter().all(|k| k.is_finite()).then_some(k)
     }
 
     /// The normal curvature at `uv` along the tangent direction `d` (a vector in the
@@ -705,23 +568,10 @@ impl Surface {
     /// From the first and second fundamental forms of the jet, so exact for the analytic
     /// kinds up to rounding.
     ///
-    /// `None` where there is no normal, the partials are degenerate (not on a sphere, read from
-    /// its radius), or `d` has no part in the tangent plane.
+    /// `None` where there is no normal, the partials are degenerate, or `d` has no part in
+    /// the tangent plane.
     #[must_use]
     pub fn normal_curvature(&self, uv: Point2, side: [Approach; 2], d: Vec3) -> Option<NormalBend> {
-        if let Self::Sphere(k) = self {
-            // a sphere bends alike every way, by its radius about its centre: read so, as the
-            // fundamental forms have no inverse at its poles (row PF1992: a held chamfer's
-            // wedge read where its edge ends at a pole)
-            let n = k.normal(uv).as_vec();
-            let r = k.radius().mm();
-            let along = -n.dot(k.point(uv) - k.frame().origin()) / (r * r);
-            let tangent = d - n * n.dot(d);
-            return (tangent.length() > 0.0 && along.is_finite()).then_some(NormalBend {
-                along,
-                largest: 1.0 / r,
-            });
-        }
         let n = self.normal(uv, side)?.as_vec();
         let jet = self.jet::<2>(uv, side);
         let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
@@ -812,21 +662,10 @@ impl Surface {
     ///
     /// An analytic kind's foot is its closed form (each kind's `invert`), which takes no
     /// budget and cannot fail. A NURBS surface's is a certified search over its Bezier
-    /// patches ([`crate::nurbs_invert`]): the nearest of the points at floating point `uv`s,
-    /// to a gap of `1e-12` of the control net's size plus the distance, or to the rounding of
-    /// the net's own coefficients where that is more; charged to `budget` and polled against
-    /// `stop`. `near` is a warm start for it (the analytic arms ignore it). It changes the work, and
-    /// may change which of several feet as near to within that gap is found: the guarantee is of
-    /// the foot's distance, and says nothing of how far those feet are from one another.
-    ///
-    /// The gap is not one of the continuous surface: over a knot span with no floating point
-    /// value inside, the surface between the span's two edges is at no `uv` this could return,
-    /// and may be nearer than the foot by any amount. A caller that needs a lower bound of the
-    /// distance to all of the surface asks [`Self::invert_gapped`], whose gap holds those
-    /// points too, or [`Self::all_farther_than`], which then proves nothing.
-    ///
-    /// A foot outside `domain` is given as the domain's own point, inside, only where that is
-    /// as near to within the `1e-12` above, or is proved the same point (a side that is one).
+    /// patches ([`crate::nurbs_invert`]): the global nearest to a gap of `1e-12` of the
+    /// control net's size, charged to `budget` and polled against `stop`; `near` is a warm
+    /// start for it (the analytic arms ignore it), which changes only the work, not the
+    /// foot's place beyond that gap.
     ///
     /// # Errors
     ///
@@ -847,65 +686,6 @@ impl Surface {
             n => nurbs_invert::invert(n, p, near, domain, budget, stop),
             q => q.invert(p, near, domain, budget, stop)
         )
-    }
-
-    /// Where `p`, a point on this surface within `tol`, lies on the part of it that holds `uv`: a
-    /// net that turns back over itself passes `p` twice, and [`Self::invert`] finds either
-    /// place. The foot is walked to from `uv` by steps each proved to cross no line the surface
-    /// turns back at (`part_foot`); no step is retried another way. `None` where that part is not
-    /// proved to pass `p` within `tol`, and for a kind with a closed form, which has no such part:
-    /// theirs is [`Self::invert`]'s.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::invert`].
-    pub fn known_foot(
-        &self,
-        p: Point3,
-        (uv, tol): (Point2, Length),
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<Point2>, SurfaceError> {
-        if !matches!(self, Self::Nurbs(_) | Self::Procedural(_)) {
-            return Ok(None);
-        }
-        let foot = crate::part_foot::part_foot(self, p, uv, budget, stop)?;
-        Ok(foot.filter(|(_, off)| *off <= tol.mm()).map(|(at, _)| at))
-    }
-
-    /// The foot of `p` on the part of this surface that holds `uv`, to read the surface's side or
-    /// normal at: `uv` says which part and no more, as a pcurve lies off its edge by up to its
-    /// recorded bound, and a normal read there is off by that over the radius.
-    ///
-    /// A net's, and a procedural surface's that is exactly its net, is [`Self::known_foot`]'s, and `None` where that has none: its nearest point may
-    /// be on a part that faces the other way, so it is not taken instead. A kind with a closed form
-    /// has [`Self::invert`]'s. So has any other procedural surface whose normals have no enclosure at
-    /// `uv` ([`Self::normal_direction_over`]): an exception, with no promise of the side.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::invert`].
-    pub fn foot_by(
-        &self,
-        p: Point3,
-        (uv, tol): (Point2, Length),
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<Point2>, SurfaceError> {
-        let walked = match self {
-            Self::Nurbs(_) => true,
-            Self::Procedural(p) => {
-                p.exact_net().is_some()
-                    || Extent2d::from_point(uv)
-                        .and_then(|r| self.normal_direction_over(r))
-                        .is_some()
-            }
-            _ => false,
-        };
-        if walked {
-            return self.known_foot(p, (uv, tol), budget, stop);
-        }
-        Ok(Some(self.invert(p, None, None, budget, stop)?.foot().at))
     }
 
     /// [`Self::invert`] in a decision site's sampled arm (research 105; the licence is the
@@ -960,13 +740,10 @@ impl Surface {
     }
 
     /// [`Self::invert`] of a NURBS surface with the gap its search certified: no point of the
-    /// surface, at a floating point `uv` or between two, is nearer to `p` than the foot less
-    /// the gap. It is [`crate::nurbs_invert`]'s `eps`, `1e-12` of the control net's diagonal
-    /// plus the distance, or wider: by a rounding where a piece closed at its own, and by up
-    /// to the whole distance where a knot span with no floating point value inside may pass
-    /// nearer. A caller that needs the distance to a given width compares the gap with it: a
-    /// wider one says the search could not give that. `None` for every other kind, whose foot
-    /// carries no certified gap here.
+    /// surface is nearer to `p` than the foot less the gap ([`crate::nurbs_invert`]'s `eps`,
+    /// `1e-12` of the control net's diagonal plus the distance, or wider where a piece closed
+    /// at its rounding). `None` for every other kind, whose foot carries no certified gap
+    /// here.
     ///
     /// # Errors
     ///
@@ -987,72 +764,11 @@ impl Surface {
         }
     }
 
-    /// What the surface's definition rests on without proof ([`Procedural::rests_on`]).
-    #[must_use]
-    pub fn rests_on(&self) -> Option<scx_num::cert::Owed> {
-        match self {
-            Self::Procedural(p) => p.rests_on(),
-            _ => None,
-        }
-    }
-
-    /// The unit normal's limit at a smooth pole, on the side of [`Surface::normal`]'s beside it, for a
-    /// `uv` on a side of a net's domain that is one point; `None` on any other side, at a cone's apex,
-    /// and on a surface that is neither a net, a placed blend nor an offset of one. There
-    /// [`Surface::normal`] has no normal to give, or reads one off the roundings of the side's points.
-    ///
-    /// What is read off a pole known only by estimate rests on [`Self::offset_rests_on`].
-    ///
-    /// # Errors
-    ///
-    /// [`ProceduralError::PoleUnstated`](crate::ProceduralError::PoleUnstated) where the side is one
-    /// point to rounding and nothing says whether it is a point.
-    pub fn pole_normal(&self, uv: Point2) -> Result<Option<UnitVec3>, crate::ProceduralError> {
-        crate::procedural::offset::pole_normal(self, uv)
-    }
-
-    /// Whether a whole side of the domain is a smooth pole: one where [`Self::pole_normal`] has a limit.
-    /// Asked of the side itself, so no parameter on it has to be told from its corners.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::pole_normal`].
-    pub fn is_smooth_pole(&self, side: Boundary) -> Result<bool, crate::ProceduralError> {
-        crate::procedural::offset::is_smooth_pole(self, side)
-    }
-
-    /// What an offset of the surface may rest on without proof: what it rests on itself, or
-    /// `Owed::LegacyPole` where the net an offset reads the surface's poles on, its own or a blend's
-    /// placed one, has a smooth pole by estimate alone ([`scx_nurbs_surface::SmoothPole::Estimated`],
-    /// row `PF7215`). A blend whose offset is the blend of its supports' offsets rests on theirs.
-    ///
-    /// Asked of the surface offset, not of the result: an offset replaced by a surface fitted to it, or
-    /// tried and dropped, leaves none to ask [`Self::rests_on`] of.
-    #[must_use]
-    pub fn offset_rests_on(&self) -> Option<scx_num::cert::Owed> {
-        if let Some(owed) = self.rests_on() {
-            return Some(owed);
-        }
-        if crate::procedural::offset::has_estimated_pole(self) {
-            return Some(scx_num::cert::Owed::LegacyPole);
-        }
-        let Self::Procedural(p) = self else {
-            return None;
-        };
-        match p.definition() {
-            Definition::Blend(b) => {
-                (b.base().blend().supports().iter()).find_map(|s| s.surface().offset_rests_on())
-            }
-            _ => None,
-        }
-    }
-
     /// Whether every point of the surface is proved farther than `d` from `p`, without looking
     /// for the nearest: for a caller that needs the foot only where it is within `d`. On a
     /// NURBS surface the certified search of [`Self::invert`] bounded by `d`; on a procedural
     /// one its net's, `d` widened by the net's certified distance from the surface. `false`
-    /// proves nothing: on every other kind the foot is a closed form and costs no more. Of the
-    /// surface as defined: whether that rests on an estimate is [`Self::rests_on`].
+    /// proves nothing: on every other kind the foot is a closed form and costs no more.
     ///
     /// # Errors
     ///
@@ -1075,28 +791,6 @@ impl Surface {
             },
             _ => Ok(false),
         }
-    }
-
-    /// Whether the point of `curve` at `t` is proved farther than `d` from every point of the
-    /// surface: [`Self::all_farther_than`] of the point as evaluated, `d` widened by how far off the
-    /// curve's own point that may be. `false` proves nothing.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::invert`].
-    pub fn curve_point_farther_than(
-        &self,
-        curve: &Curve,
-        t: f64,
-        d: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, SurfaceError> {
-        let Some((p, off)) = nurbs_invert::enclosed_point(curve, t) else {
-            return Ok(false);
-        };
-        let d = (Ivl::from(d) + Ivl::from(off)).hi;
-        self.all_farther_than(p, d, budget, stop)
     }
 
     /// Enclosures of the foot's `u` and `v` that [`Self::invert`] gives for every point
@@ -1192,11 +886,8 @@ impl Surface {
     /// A foot of `p` on the surface near `start`, the foot of a nearby point: on a NURBS
     /// surface found by Newton from `start` alone, the global search ([`Self::invert`]) run
     /// only where that finds none, as [`Self::distances_along`] does; on any other kind the
-    /// nearest point, as [`Self::invert`]. On a procedural surface whose foot is its net's the
-    /// global search is left out where the foot Newton comes to is proved the whole surface's only
-    /// nearest one ([`Self::invert_along`], row PF7284: a round's ball marched along a spindle
-    /// searched all of it at every step, two thirds of the build).
-    /// On a NURBS surface Newton can settle on a farther foot than the nearest, the one that continues `start`'s:
+    /// nearest point, as [`Self::invert`].
+    /// Newton can settle on a farther foot than the nearest, the one that continues `start`'s:
     /// for a caller following a point along the surface (a march), not for one that needs the
     /// nearest.
     ///
@@ -1213,14 +904,6 @@ impl Surface {
     ) -> Result<Point2, SurfaceError> {
         if let Self::Nurbs(n) = self
             && let Some((uv, _)) = nurbs_invert::local_foot(n, p, start, budget, stop)?
-        {
-            return Ok(uv);
-        }
-        if let Self::Procedural(q) = self
-            // One question, the nearest point, and one answer to it: a foot proved to be it needs no
-            // search, and nothing is told of the search's answer from one that is not.
-            && q.foot_is_nets()
-            && let Some(uv) = nurbs_invert::proved_foot(q.net(), p, start, budget, stop)?
         {
             return Ok(uv);
         }
@@ -1455,8 +1138,8 @@ impl From<NurbsSurface<3>> for Surface {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use scx_base::hash::Rng;
     use scx_num::frame::{Frame, Sense};
+    use scx_num::hash::Rng;
     use scx_num::units::Length;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, ParamAxis};
@@ -1758,15 +1441,6 @@ pub(crate) mod tests {
         assert_eq!(Surface::from(co), Surface::Cone(co));
         assert_eq!(Surface::from(sp), Surface::Sphere(sp));
         assert_eq!(Surface::from(to), Surface::Torus(to));
-        for s in [
-            pl.into(),
-            cy.into(),
-            co.into(),
-            sp.into(),
-            Surface::from(to),
-        ] {
-            assert!(s.is_analytic() && s.exact_net().is_none(), "{s:?}");
-        }
         let Surface::Nurbs(n) = nurbs(&mut Rng::new(34)).remove(0) else {
             unreachable!()
         };
@@ -1777,52 +1451,7 @@ pub(crate) mod tests {
             unreachable!()
         };
         assert!(Arc::ptr_eq(m, &n));
-        assert!(!shared.is_analytic());
-        assert!(std::ptr::eq(shared.exact_net().unwrap(), &raw const *n));
-        assert!(std::ptr::eq(shared.net().unwrap(), &raw const *n));
         assert_ne!(Surface::from(cy), Surface::from(sp));
-    }
-
-    #[test]
-    fn surface_net_returns_nurbs_and_procedural_nets_only() {
-        let f = Frame::WORLD;
-        let analytics: [Surface; 5] = [
-            Plane::new(f).into(),
-            Cylinder::new(f, Length::from_mm(2.0), Sense::Forward)
-                .unwrap()
-                .into(),
-            Cone::new(f, Length::from_mm(2.0), 0.3, Sense::Forward)
-                .unwrap()
-                .into(),
-            Sphere::new(f, Length::from_mm(3.0), Sense::Forward)
-                .unwrap()
-                .into(),
-            Torus::new(
-                f,
-                Length::from_mm(4.0),
-                Length::from_mm(1.0),
-                Sense::Forward,
-            )
-            .unwrap()
-            .into(),
-        ];
-        for s in analytics {
-            assert!(s.net().is_none(), "{s:?}");
-        }
-
-        let Surface::Nurbs(n) = nurbs(&mut Rng::new(35)).remove(0) else {
-            unreachable!()
-        };
-        let nurbs_surface = Surface::from(Arc::clone(&n));
-        assert!(std::ptr::eq(nurbs_surface.net().unwrap(), &raw const *n));
-
-        let line = Curve::Line(scx_curve::Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap());
-        let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
-        let proc = Arc::new(
-            Procedural::new(crate::Extrusion::new(&line, unit, Vec3::Z, unit).unwrap()).unwrap(),
-        );
-        let proc_surface = Surface::from(Arc::clone(&proc));
-        assert!(std::ptr::eq(proc_surface.net().unwrap(), proc.net()));
     }
 
     /// A C0 knot line: the normal differs by side, and the enum follows `side`.
@@ -1892,40 +1521,6 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(k1, k2, "({u}, {v})");
             assert!((k1.abs() * 4.0 - 1.0).abs() <= 1e-12, "({u}, {v}): {k1}");
-        }
-    }
-
-    /// Row `PF7490`: a ball's curvatures at its poles are those beside them, on either side of it.
-    #[test]
-    fn a_balls_poles_bend_as_the_rest_of_it() {
-        for (sense, k) in [(Sense::Forward, -0.25), (Sense::Reversed, 0.25)] {
-            let ball = Sphere::new(Frame::WORLD, Length::from_mm(4.0), sense).unwrap();
-            let s = Surface::from(ball);
-            for v in [0.0, 0.1, 0.5, 0.999, 1.0] {
-                let got = s.principal_curvatures(Point2::new(0.3, v), [Approach::Above; 2]);
-                assert_eq!(got, Some([k, k]), "{sense:?}, v {v}");
-            }
-        }
-    }
-
-    /// Row `PF7490`: a small ball so far out that its placed points round to its centre bends as it
-    /// does at home, at its equator, at its poles and past one, where its chart's normal turns.
-    #[test]
-    fn a_ball_far_out_bends_as_at_home() {
-        let far = Point3::new(17_592_186_044_416.0, 0.0, 0.0); // 2^44
-        let frame = Frame::new(far, Vec3::Z, Vec3::X).unwrap();
-        for (sense, k) in [(Sense::Forward, -1024.0), (Sense::Reversed, 1024.0)] {
-            let ball = Sphere::new(frame, Length::from_mm(1.0 / 1024.0), sense).unwrap();
-            assert_eq!(
-                ball.point(Point2::new(0.0, 0.5)),
-                far,
-                "rounded to the centre"
-            );
-            let s = Surface::from(ball);
-            for (v, k) in [(0.5, k), (0.0, k), (1.0, k), (1.1, -k), (-0.1, -k)] {
-                let got = s.principal_curvatures(Point2::new(0.0, v), [Approach::Above; 2]);
-                assert_eq!(got, Some([k, k]), "{sense:?}, v {v}");
-            }
         }
     }
 

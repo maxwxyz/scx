@@ -98,16 +98,6 @@ pub trait Ranged: Ring + Neg<Output = Self> {
         let _ = x;
         None
     }
-
-    /// The constant enclosed by `x`, its derivatives zero, where the ring's values are
-    /// enclosures ([`Ivl`] and every ring over it); `None` where they are single numbers (`f64`
-    /// and every ring over it, the default). A routine takes a coefficient it only has enclosed
-    /// through it, and the nearest double otherwise.
-    #[must_use]
-    fn constant_in(x: Ivl) -> Option<Self> {
-        let _ = x;
-        None
-    }
 }
 
 impl Ranged for f64 {
@@ -160,10 +150,6 @@ impl Ranged for Ivl {
     }
     #[inline]
     fn from_ivl(x: Ivl) -> Option<Self> {
-        Some(x)
-    }
-    #[inline]
-    fn constant_in(x: Ivl) -> Option<Self> {
         Some(x)
     }
     #[inline]
@@ -397,7 +383,7 @@ impl Trig for Ivl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_base::hash::Rng;
+    use crate::hash::Rng;
 
     fn holds(i: Ivl, x: f64) -> bool {
         i.lo <= x && x <= i.hi

@@ -21,14 +21,11 @@
 //! - **Revolution** of a straight generator (row `PF1766`): the cone or cylinder read from its
 //!   definition ([`scx_surface::recognize_revolution`]), its axis the revolution's own.
 //!
-//! - **Blend** (row `PF8757`): a round's face is the net it carries, recognised as a NURBS one is,
-//!   where the operation promotes geometry (row `PF6194`); with promotion disabled it has no entry.
-//!
 //! A NURBS face proved a plane has no entry either: the flat pass puts it on its plane
 //! (`crate::flat`, rows BL60 and PF835).
 //!
 //! Every other face (an analytic one, which is its own quadric, a procedural one other than
-//! an offset, a revolved line or a blend) has no entry.
+//! an offset or a revolved line) has no entry.
 //!
 //! [`Blend::exact`]: scx_surface::blend::Blend::exact
 
@@ -39,7 +36,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Accuracy;
-use scx_surface::{Definition, StandIn, Surface, SurfaceError};
+use scx_surface::{StandIn, Surface, SurfaceError};
 
 use crate::PlanError;
 use crate::retried::Retried;
@@ -54,7 +51,6 @@ use crate::retried::Retried;
 pub(crate) fn of_edges(
     body: &Brep,
     edges: &[EdgeId],
-    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<BTreeMap<FaceId, StandIn>>, PlanError> {
@@ -76,12 +72,6 @@ pub(crate) fn of_edges(
             let Some(face) = body.face(fin.face) else {
                 continue;
             };
-            // the reading would choose the next round's geometry (row PF8757)
-            let blend = matches!(face.surface(), Surface::Procedural(p)
-                if matches!(p.definition(), Definition::Blend(_)));
-            if blend && !promotes {
-                continue;
-            }
             let read = stands_for(&face, acc, budget, stop)?;
             retried = retried.or(read.retried);
             match read.value {
@@ -106,7 +96,7 @@ pub(crate) fn of_edges(
 
 /// The analytic surface `face` stands for, where its surface is NURBS or an offset (module
 /// docs): read over the face's uv box, clipped to the surface's own domain.
-pub(crate) fn stands_for(
+fn stands_for(
     face: &Face<'_>,
     acc: Accuracy,
     budget: &mut Budget,
@@ -130,40 +120,6 @@ pub(crate) fn stands_for(
         Some(over) => surface_stands_for(s, &over, acc, budget, stop),
         None => Ok(Retried::clean(None)),
     }
-}
-
-/// [`stands_for`] of the whole face: `None` too where the proof leaves out a part the face uses,
-/// past the cut of a closed net ([`Face::uv_cover`], row `PF7782`) or at a pole its scope was drawn
-/// in from.
-pub(crate) fn stands_for_whole(
-    face: &Face<'_>,
-    acc: Accuracy,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Retried<Option<StandIn>>, PlanError> {
-    let s = face.surface();
-    let mut found = stands_for(face, acc, budget, stop)?;
-    let Some(cover) = face.uv_cover() else {
-        return Ok(Retried::clean(None));
-    };
-    if found.value.is_some() && face.uv_box() != Some(cover) {
-        found = surface_stands_for(s, &cover, acc, budget, stop)?;
-    }
-    // past a bounded end there is no surface: only the loops' rounding is there
-    let dom = s.domain();
-    let ends = |lo: f64, hi: f64, d: ParamDomain| match d {
-        ParamDomain::Bounded(e) => [lo.max(e.min()), hi.min(e.max())],
-        _ => [lo, hi],
-    };
-    let ([u0, u1], [v0, v1]) = (
-        ends(cover.x_min(), cover.x_max(), dom.u),
-        ends(cover.y_min(), cover.y_max(), dom.v),
-    );
-    found.value = found.value.filter(|x| {
-        let on = x.over();
-        on.x_min() <= u0 && on.x_max() >= u1 && on.y_min() <= v0 && on.y_max() >= v1
-    });
-    Ok(found)
 }
 
 /// What `s` stands for over `over` ([`StandIn::of`]), or `None` where none is proved. A
@@ -337,29 +293,5 @@ mod tests {
             surface_stands_for(&s, &past, acc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
         assert_eq!(found.value, None);
         assert_eq!(found.retried, Some(scx_num::cert::Owed::PinRetry));
-    }
-
-    /// A face that passes the cut of its closed net stands for no plane where what lies past the cut is
-    /// bowed, though all the box cut there is flat (row `PF7782`).
-    #[test]
-    fn a_face_past_its_net_s_cut_stands_for_nothing_the_part_past_it_is_not() {
-        for base in [0.0, scx_num::fmath::powi(2.0, 34)] {
-            let whole = |bow| {
-                let (body, f) = crate::own_plane::tests::passing(
-                    [8.0; 3],
-                    scx_nurbs_surface::ParamAxis::U,
-                    base,
-                    1.0 / 128.0,
-                    bow,
-                );
-                let face = body.face(f).unwrap();
-                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                stands_for_whole(&face, acc(), &mut budget, &stop)
-                    .unwrap()
-                    .value
-            };
-            assert!(whole(1e-3).is_none(), "{base}");
-            assert!(whole(0.0).is_some(), "{base}");
-        }
     }
 }

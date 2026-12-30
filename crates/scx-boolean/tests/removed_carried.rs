@@ -41,7 +41,6 @@ fn record(area: f64) -> Removed {
         how: Removal::Closed,
         area,
         bound: area * 1e-5,
-        owed: None,
     }
 }
 

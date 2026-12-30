@@ -9,7 +9,6 @@
 //! itself (task PF1635). [`loft_sheet_planar_g1`] is the sheet through two closed sections that
 //! leaves one tangent to the step between them (task PF1636).
 
-mod apart;
 mod build;
 mod centerline;
 mod connect;
@@ -25,7 +24,6 @@ mod g1;
 mod grid;
 mod guide;
 mod handles;
-mod held;
 mod holes;
 mod hull;
 mod leave;
@@ -34,20 +32,16 @@ mod matching;
 mod mixed;
 mod nurbs;
 mod pair;
-mod passes;
 mod pierce;
 mod points;
 mod rails;
 mod reverse;
-mod rolled;
 mod runs;
-mod scale;
 mod section;
 mod sheet;
 mod slab;
 mod slices;
 mod space;
-mod space_points;
 mod spiral;
 mod stations;
 mod strip;
@@ -62,12 +56,12 @@ pub use build::{
     SQUARE_MOST_ORDER, loft, loft_piecewise, loft_to_point, loft_uncapped,
 };
 pub use centerline::{
-    Centerline, CenterlinePiece, CenterlinePlane, centerline_crossings, loft_centerline,
-    loft_centerline_sheet, rail_through_middles, straightened,
+    CenterlinePlane, centerline_crossings, loft_centerline, loft_centerline_sheet,
+    rail_through_middles, straightened,
 };
 pub use connect::{Connector, SectionPoint, loft_connectors};
 pub use dome::{dome_wall_net, loft_to_point_tangent};
-pub use error::{Apart, Crossed, DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
+pub use error::{Crossed, DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
 pub use frames::{EndFrame, ON_END, loft_end_frames, loft_sheet_end_frames};
 pub use g1::loft_sheet_planar_g1;
 pub use guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, loft_guided};
@@ -76,9 +70,7 @@ pub use handles::{
 };
 pub use holes::{HoledSection, MAX_HOLES, pair_holes};
 pub use hull::{ApexFaces, HullFaces, loft_hull, loft_hull_to_point};
-pub use leave::{
-    LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, LeaveRule, Leaves, LimitedSwell, Swell,
-};
+pub use leave::{LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, LimitedSwell, Swell};
 pub use matching::{MatchedSection, matched_sections};
 pub use mixed::{OpenSection, SpaceSection, loft_open_space, open_space_curves};
 pub use pair::{
@@ -97,9 +89,6 @@ pub use sheet::{
 pub use space::{
     CurveSection, SegmentsNearest, SpaceEnds, SpaceLoft, SpaceSkin, loft_rails_space,
     segment_nearest,
-};
-pub use space_points::{
-    loft_open_space_paired_points, space_profile_fraction, space_profile_point, space_section_point,
 };
 pub use spiral::{Spiral, loft_spirals};
 pub use stations::{MAX_STATIONS, StationEnds, StationFaces, sweep_stations};

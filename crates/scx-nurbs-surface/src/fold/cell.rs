@@ -113,10 +113,6 @@ pub(super) struct Cell {
     pub(super) p: Bounded3,
     pub(super) base: Point3,
     pub(super) w: Option<Bounded>,
-    /// For its side at the low and the high end of u, and of v, that lies on an end of the net
-    /// whose row is one point, whatever the forms' rounding: how far the stored row stands off
-    /// that point ([`super::curved`], `ends_at_one_point`).
-    pub(super) one_point: [[Option<f64>; 2]; 2],
 }
 
 impl Cell {
@@ -140,7 +136,6 @@ impl Cell {
             p,
             base,
             w,
-            one_point: [[None; 2]; 2],
         }
     }
 
@@ -151,28 +146,14 @@ impl Cell {
             None => [None, None],
             Some(w) => halves(w, axis).map(Some),
         };
-        // the side the halves share is none of the net's own
-        let ends = |high: bool| {
-            let [mut u, mut v] = self.one_point;
-            let [low_end, high_end] = match axis {
-                ParamAxis::U => &mut u,
-                ParamAxis::V => &mut v,
-            };
-            *(if high { low_end } else { high_end }) = None;
-            [u, v]
-        };
-        let part = |at, p, w, one_point| Self {
+        let part = |at, p, w| Self {
             at,
             patch: self.patch,
             p,
             base: self.base,
             w,
-            one_point,
         };
-        Some([
-            part(e0, p0, w0, ends(false)).centred()?,
-            part(e1, p1, w1, ends(true)).centred()?,
-        ])
+        Some([part(e0, p0, w0).centred()?, part(e1, p1, w1).centred()?])
     }
 
     /// The share of the patch along each parameter, a power of 2.

@@ -27,8 +27,7 @@
 use core::fmt;
 
 use crate::error::ErrorKind;
-use crate::interval::Ivl;
-use crate::math::{Affine, EFF_ZERO, square_range};
+use crate::math::Affine;
 use crate::vector2d::{Point2, UnitVec2, Vec2};
 use crate::vector3d::{Point3, UnitVec3, Vec3};
 
@@ -328,33 +327,6 @@ impl Frame {
         self.dir_to_local(p - self.origin).to_point()
     }
 
-    /// Enclose the local coordinates of `p` when the frame is a signed
-    /// permutation of the coordinate axes. A component equal to the point
-    /// interval zero then certifies equality in that coordinate, without
-    /// a rounded dot product. Returns `None` for a tilted frame or any
-    /// offset that has no finite enclosure.
-    #[must_use]
-    pub fn signed_axis_offsets(&self, p: Point3) -> Option<Vec3<Ivl>> {
-        let c = self.origin;
-        let component = |axis: UnitVec3| {
-            let d = match axis.as_vec().to_array() {
-                [1., 0., 0.] => Ivl::difference(p.x, c.x),
-                [-1., 0., 0.] => Ivl::difference(c.x, p.x),
-                [0., 1., 0.] => Ivl::difference(p.y, c.y),
-                [0., -1., 0.] => Ivl::difference(c.y, p.y),
-                [0., 0., 1.] => Ivl::difference(p.z, c.z),
-                [0., 0., -1.] => Ivl::difference(c.z, p.z),
-                _ => return None,
-            };
-            d.is_finite().then_some(d)
-        };
-        Some(Vec3::new(
-            component(self.x())?,
-            component(self.y())?,
-            component(self.z())?,
-        ))
-    }
-
     /// The frame components of the world vector `v`: its dot products with x, y and z.
     #[must_use]
     pub fn dir_to_local(&self, v: Vec3) -> Vec3 {
@@ -395,12 +367,7 @@ impl Frame {
     /// the plane, which the kind accounts for (research 63, 3.2).
     ///
     /// `None` when the image is not finite or `a` flattens the frame (its linear part is
-    /// singular on the frame's axes). While the images are normal numbers the scale of `a` does
-    /// not matter to their products: where these are too small or too large, the images over their
-    /// largest coordinate take their place. The images have to pass the tests for a direction as
-    /// well, and near those tests' floor the scale can decide whether there is a frame. Where the triple product of these is less than
-    /// [`EFF_ZERO`], `a` is almost singular: it has a frame only where the images as they are
-    /// give one, and the sense can follow the rounding.
+    /// singular on the frame's axes).
     ///
     /// Where the map keeps the axes square (a similarity, or any map whose image of z is
     /// square to the image plane), the axes are the images scaled back by their own stretch,
@@ -408,8 +375,7 @@ impl Frame {
     /// unit and square to 8 roundings. Under a map whose matrix is exact (a
     /// scale by a power of two, a mirror in a coordinate plane, a quarter turn about a
     /// coordinate axis) these are exact, so the map and its inverse give the frame back to the
-    /// bit. A scale by any positive number keeps the axes to the bit: its matrix is that number
-    /// times the identity, exactly. Otherwise z is made again from `A x × A y` and normalised.
+    /// bit. Otherwise z is made again from `A x × A y` and normalised.
     #[must_use]
     pub fn transformed(&self, a: &Affine) -> Option<(Self, Sense)> {
         let ax = a.apply_vec(*self.x);
@@ -418,13 +384,6 @@ impl Frame {
         let normal = ax.cross(ay);
         let origin = a.apply(self.origin);
         let side = az.dot(normal);
-        // The product of three images can leave the range of `f64` where the images do not,
-        // and its sign is then lost.
-        let side = if side.abs() > 1e-100 && side.abs() < 1e100 {
-            side
-        } else {
-            scaled_images(ax, ay, az).map_or(side, |(_, _, sense)| sense.sign())
-        };
         let sense = if side > 0.0 {
             Sense::Forward
         } else if side < 0.0 {
@@ -433,29 +392,10 @@ impl Frame {
             // z maps into the image plane (or the image is not finite).
             return None;
         };
-        // A positive multiple of the identity turns neither axis, and a matrix is one here only
-        // where every entry is exact. Dividing a scaled axis by its measured length can still
-        // change it by a rounding, enough to move a seam whose angle is carried only between
-        // equal frames.
-        let k = a.x_axis().x;
-        if k > 0.0
-            && a.x_axis() == Vec3::X * k
-            && a.y_axis() == Vec3::Y * k
-            && a.z_axis() == Vec3::Z * k
-            && origin.is_finite()
-        {
-            return Some((Self { origin, ..*self }, sense));
-        }
         if let Some(frame) = self.square_image(origin, ax, ay, az, sense) {
             return Some((frame, sense));
         }
-        if let Some(frame) = Self::new(origin, normal, ax) {
-            return Some((frame, sense));
-        }
-        // `new` takes no axis shorter than `EFF_ZERO`, and `normal` is as long as the square
-        // of the scale.
-        let (x, normal, sense) = scaled_images(ax, ay, az)?;
-        Some((Self::new(origin, normal, x)?, sense))
+        Some((Self::new(origin, normal, ax)?, sense))
     }
 
     /// [`Frame::transformed`]'s exact path: the images of x and z scaled back by their own
@@ -474,49 +414,18 @@ impl Frame {
         let x = ax * (self.x.length_any_order() / ax.length_any_order());
         let z = az * (sense.sign() * self.z.length_any_order() / az.length_any_order());
         let tol = IMAGE_SQUARE;
-        // An infinite length would let any z pass for square to `A y`: past the range of its
-        // square, `A y` is taken smaller.
-        let ay = if ay.length_squared().is_finite() {
-            ay
-        } else {
-            ay * square_range(&[ay])
-        };
-        let across = ay.length();
         let fits = origin.is_finite()
             && x.is_finite()
             && z.is_finite()
             && (x.length_squared() - 1.0).abs() <= tol
             && (z.length_squared() - 1.0).abs() <= tol
             && x.dot(z).abs() <= tol
-            && across.is_finite()
-            && ay.dot(z).abs() <= tol * across;
+            && ay.dot(z).abs() <= tol * ay.length();
         fits.then_some(Self {
             origin,
             x: UnitVec3::kept(x),
             z: UnitVec3::kept(z),
         })
-    }
-}
-
-/// The images of the axes over the largest coordinate of the three: that of x, its cross
-/// product with that of y, and the side of this product that the image of z is on. `None`
-/// where the triple product is less than [`EFF_ZERO`], or is NaN. One size for the three keeps
-/// an image that is only the rounding of the others small, so it gives no direction.
-#[cold]
-fn scaled_images(ax: Vec3, ay: Vec3, az: Vec3) -> Option<(Vec3, Vec3, Sense)> {
-    let size = ax
-        .max_dimension()
-        .max(ay.max_dimension())
-        .max(az.max_dimension());
-    let x = ax / size;
-    let normal = x.cross(ay / size);
-    let side = (az / size).dot(normal);
-    if side >= EFF_ZERO {
-        Some((x, normal, Sense::Forward))
-    } else if side <= -EFF_ZERO {
-        Some((x, normal, Sense::Reversed))
-    } else {
-        None
     }
 }
 
@@ -601,34 +510,9 @@ impl Frame2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_base::hash::Rng;
+    use crate::hash::Rng;
 
     const TIGHT: f64 = 8.0 * f64::EPSILON;
-
-    #[test]
-    fn signed_axis_offsets_distinguish_alignment_from_roundoff() {
-        let frame = Frame::from_axes(Point3::new(1.5, 1.5, 2.2), -Vec3::Z, -Vec3::Y).unwrap();
-        let p = Point3::new(1.5, 1.5, 2.125);
-        let d = frame.signed_axis_offsets(p).unwrap();
-        assert_eq!(d.x, Ivl::difference(2.2, 2.125));
-        assert_eq!(d.y, Ivl::from(0.));
-        assert_eq!(d.z, Ivl::from(0.));
-        let off = frame
-            .signed_axis_offsets(Point3::new(p.x.next_up(), p.y, p.z))
-            .unwrap();
-        assert!(off.y.lo > 0.);
-        let tilt = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(1., 1e-16, 0.)).unwrap();
-        assert!(tilt.signed_axis_offsets(p).is_none());
-        let far = Frame::from_axes(Point3::new(-f64::MAX, 0., 0.), Vec3::X, Vec3::Z).unwrap();
-        assert!(
-            far.signed_axis_offsets(Point3::new(f64::MAX, 0., 0.))
-                .is_none()
-        );
-        let tiny = Frame::WORLD
-            .signed_axis_offsets(Point3::new(f64::from_bits(1), 0., 0.))
-            .unwrap();
-        assert!(tiny.x.lo > 0.);
-    }
 
     #[test]
     fn to_world_and_to_local_undo_each_other() {
@@ -871,67 +755,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_positive_uniform_scale_keeps_the_directions_exact() {
-        let mut r = Rng::new(0xecee_0019);
-        for _ in 0..256 {
-            let f = random_frame(&mut r);
-            for k in [0.9875, 0.998, 1.002, 1.005, 3.0] {
-                let a = Affine::uniform_scaling(Point3::new(1., 2., 3.), k).unwrap();
-                let (g, sense) = f.transformed(&a).unwrap();
-                assert_eq!(sense, Sense::Forward);
-                assert_eq!(g.origin(), a.apply(f.origin()));
-                assert_eq!((g.x(), g.z()), (f.x(), f.z()));
-            }
-        }
-    }
-
-    /// A frame read back from a record keeps axes a few roundings off unit, and their scaled
-    /// images can be past what the square path takes: they are kept all the same. A matrix
-    /// one rounding from a scale is not one, and goes the general way.
-    #[test]
-    fn a_scale_keeps_axes_read_a_few_roundings_off_unit() {
-        let mut r = Rng::new(0xecee_0020);
-        let (mut read, mut off_square) = (0, 0);
-        for _ in 0..4096 {
-            let f = random_frame(&mut r);
-            let (x, z) = (f.x().as_vec(), f.z().as_vec());
-            let Ok(f) = Frame::from_axes(f.origin(), x * (1.0 + 3.0 * f64::EPSILON), z) else {
-                continue;
-            };
-            read += 1;
-            let a = Affine::uniform_scaling(Point3::ORIGIN, 1.002).unwrap();
-            let [ax, ay, az] = [f.x().as_vec(), f.y().as_vec(), f.z().as_vec()];
-            let [ax, ay, az] = [ax, ay, az].map(|v| a.apply_vec(v));
-            let square = f.square_image(a.apply(f.origin()), ax, ay, az, Sense::Forward);
-            off_square += u32::from(square.is_none());
-            let (g, _) = f.transformed(&a).unwrap();
-            assert_eq!((g.x(), g.z()), (f.x(), f.z()));
-        }
-        assert!(read > 1000 && off_square > 0, "{read} {off_square}");
-
-        let k = 1.002_f64;
-        let near = Affine::from_axes(
-            Vec3::X * k,
-            Vec3::Y * k.next_up(),
-            Vec3::Z * k,
-            Point3::ORIGIN,
-        );
-        let f = random_frame(&mut r);
-        let (g, _) = f.transformed(&near).unwrap();
-        let general = Frame::new(
-            near.apply(f.origin()),
-            near.apply_vec(f.x().as_vec())
-                .cross(near.apply_vec(f.y().as_vec())),
-            near.apply_vec(f.x().as_vec()),
-        );
-        let ax = near.apply_vec(f.x().as_vec());
-        let ay = near.apply_vec(f.y().as_vec());
-        let az = near.apply_vec(f.z().as_vec());
-        let square = f.square_image(near.apply(f.origin()), ax, ay, az, Sense::Forward);
-        assert_eq!(Some(g), square.or(general));
-    }
-
     /// Property (FU1): under a map whose matrix is exact (a power-of-two scale, a mirror in a
     /// coordinate plane, a quarter turn about a coordinate axis, through the origin) and its
     /// inverse, a frame on no world axis comes back to the bit, and each image is orthonormal.
@@ -983,116 +806,6 @@ mod tests {
         assert_eq!(f.transformed(&flat), None);
         let nan = Affine::translation(Vec3::new(f64::NAN, 0.0, 0.0));
         assert_eq!(f.transformed(&nan), None);
-    }
-
-    /// Scales at which the products of the images are too short for [`Frame::new`], are 0, or
-    /// are infinite.
-    const FAR_SCALES: [f64; 4] = [1e-7, 1e-9, 1e-200, 1e200];
-
-    /// The map with the columns `x`, `y` and `z` times `k`.
-    fn scaled_columns(x: Vec3, y: Vec3, z: Vec3, k: f64) -> Affine {
-        Affine::from_axes(x * k, y * k, z * k, Point3::ORIGIN)
-    }
-
-    /// Property: a turn, or a turn and a mirror, gives the same axes and the same sense at each
-    /// scale.
-    #[test]
-    fn the_scale_does_not_change_the_axes_or_the_sense() {
-        let mut r = Rng::new(0xf4a3_e009);
-        for _ in 0..500 {
-            let f = random_frame(&mut r);
-            // Two turns, so the columns are square only to a few roundings.
-            let [m, n] = [0.7, 1.1]
-                .map(|angle| Affine::rotation(Point3::ORIGIN, v(&mut r, 1.0), angle).unwrap());
-            let turn = m * n * m * n;
-            let (x, y, z) = (turn.x_axis(), turn.y_axis(), turn.z_axis());
-            let (g, _) = f.transformed(&turn).unwrap();
-            for k in FAR_SCALES {
-                let (h, sense) = f.transformed(&scaled_columns(x, y, z, k)).unwrap();
-                assert_eq!(sense, Sense::Forward, "{k:e}");
-                assert!(orthonormal(&h));
-                assert!(near(*h.x(), *g.x(), TIGHT) && near(*h.z(), *g.z(), TIGHT));
-
-                let (h, sense) = f.transformed(&scaled_columns(-x, -y, -z, k)).unwrap();
-                assert_eq!(sense, Sense::Reversed, "{k:e}");
-                assert!(orthonormal(&h));
-                assert!(near(*h.x(), -*g.x(), TIGHT) && near(*h.z(), *g.z(), TIGHT));
-            }
-        }
-    }
-
-    /// A shear keeps no axes square, so its frame is made again from the images.
-    #[test]
-    fn a_small_or_large_shear_has_a_frame() {
-        for k in FAR_SCALES.into_iter().chain([9e-7, 1.0]) {
-            for (z, expected) in [(Vec3::Z, Sense::Forward), (-Vec3::Z, Sense::Reversed)] {
-                let a = scaled_columns(Vec3::X, Vec3::Y, Vec3::X + z, k);
-                assert_eq!(Frame::WORLD.transformed(&a), Some((Frame::WORLD, expected)));
-            }
-        }
-    }
-
-    /// The square of the length of the image of y overflows here, and z is not square to it.
-    #[test]
-    fn a_very_long_image_of_y_keeps_z_the_normal() {
-        for (k, long) in [(1e153, 2e154), (1e150, 1e155), (1e150, 1e153), (1.0, 1e5)] {
-            for (sign, expected) in [(1.0, Sense::Forward), (-1.0, Sense::Reversed)] {
-                let z = Vec3::new(0.0, 0.6 * k, sign * 0.8 * k);
-                let a = Affine::from_axes(Vec3::X * k, Vec3::Y * long, z, Point3::ORIGIN);
-                assert_eq!(Frame::WORLD.transformed(&a), Some((Frame::WORLD, expected)));
-            }
-        }
-    }
-
-    /// A map that keeps the axes square has its frame however far apart its stretches are,
-    /// also where the square of the length of the image of y overflows.
-    #[test]
-    fn a_very_long_image_of_y_keeps_a_square_frame() {
-        for (x, y) in [(1e-13, 1e155), (1.0, 1e200), (1e-140, 1e300)] {
-            for (z, expected) in [(1.0, Sense::Forward), (-1.0, Sense::Reversed)] {
-                let a = Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN);
-                assert_eq!(Frame::WORLD.transformed(&a), Some((Frame::WORLD, expected)));
-            }
-        }
-    }
-
-    /// An image past the largest number is not an image, though the other two axes have theirs.
-    #[test]
-    fn an_image_of_y_past_the_range_has_no_frame() {
-        let half = core::f64::consts::FRAC_1_SQRT_2;
-        // y is (h, h, 0), and the map takes it to (0, h 3e308, 0) or so.
-        let x = Vec3::new(half, -half, 0.0);
-        let f = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
-        let (big, unit) = (Vec3::Y * 1.5e308, Vec3::X);
-        let a = Affine::from_axes(big + unit, big - unit, Vec3::Z, Point3::ORIGIN);
-        assert!(!a.apply_vec(*f.y()).is_finite() && a.apply_vec(*f.x()).is_finite());
-        assert_eq!(f.transformed(&a), None);
-    }
-
-    /// A singular map gives no frame at these scales, though the rounding of its images can
-    /// leave a triple product that is not 0. Where the map takes x to 0, the rounded image of x
-    /// is a short vector with any direction.
-    #[test]
-    fn a_small_or_large_singular_map_has_no_frame() {
-        let mut r = Rng::new(0xf4a3_e00a);
-        for _ in 0..500 {
-            let f = random_frame(&mut r);
-            let (x, y) = (v(&mut r, 1.0), v(&mut r, 1.0));
-            for k in FAR_SCALES {
-                for (y, z) in [
-                    (y, x + y),
-                    (y, Vec3::ZERO),
-                    (x, x),
-                    (Vec3::ZERO, Vec3::ZERO),
-                ] {
-                    assert_eq!(f.transformed(&scaled_columns(x, y, z, k)), None, "{k:e}");
-                }
-                let a = scaled_columns(x, y, x + y, k);
-                let null = Vec3::new(1.0, 1.0, -1.0);
-                let along = Frame::new(Point3::ORIGIN, null.cross(v(&mut r, 1.0)), null).unwrap();
-                assert_eq!(along.transformed(&a), None, "{k:e}");
-            }
-        }
     }
 
     #[test]

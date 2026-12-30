@@ -29,13 +29,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use scx_algo::box_tree::BoxTree;
-use scx_base::hash::FixedState;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::hash::FixedState;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
@@ -2185,8 +2185,6 @@ pub(crate) struct Vertices {
     /// Only looked up, never walked, so a hash map (the fixed hash) holds them.
     grid: HashMap<(i64, i64), Vec<usize>, FixedState>,
     apart: Vec<usize>,
-    /// The most vertices filed in one cell ([`Vertices::reads`]).
-    crowd: usize,
 }
 
 /// Up to this many vertices the scan in order is cheaper than the grid.
@@ -2203,20 +2201,7 @@ impl Vertices {
             tol,
             grid: HashMap::with_hasher(FixedState),
             apart: Vec::new(),
-            crowd: 0,
         }
-    }
-
-    /// At most how many vertices [`Vertices::find`] reads for `p`, and the cells it looks in:
-    /// all of them up to `SCAN_LIMIT` or off the grid.
-    pub(crate) fn reads(&self, p: Point2) -> u64 {
-        let all = self.reps.len();
-        let most = if all <= SCAN_LIMIT || self.cell(p).is_none() {
-            all
-        } else {
-            9 + (9 * self.crowd + self.apart.len()).min(all)
-        };
-        most as u64
     }
 
     /// The cell holding `p`, or `None` when `p` or the zone is outside the grid.
@@ -2233,11 +2218,7 @@ impl Vertices {
     /// Files vertex `id` at `p` in the grid, or apart.
     fn file(&mut self, id: usize, p: Point2) {
         match self.cell(p) {
-            Some(key) => {
-                let ids = self.grid.entry(key).or_default();
-                ids.push(id);
-                self.crowd = self.crowd.max(ids.len());
-            }
+            Some(key) => self.grid.entry(key).or_default().push(id),
             None => self.apart.push(id),
         }
     }
@@ -2281,11 +2262,9 @@ impl Vertices {
 
     /// The vertex at `p`: the earliest within `tol`, or a new one.
     pub(crate) fn of(&mut self, p: Point2) -> Vtx {
-        self.find(p).unwrap_or_else(|| self.add(p))
-    }
-
-    /// A new vertex at `p`, however near another.
-    pub(crate) fn add(&mut self, p: Point2) -> Vtx {
+        if let Some(v) = self.find(p) {
+            return v;
+        }
         let id = self.reps.len();
         self.reps.push(p);
         if id == SCAN_LIMIT {
@@ -3475,9 +3454,7 @@ fn pinch_ends(
             *s = c;
         }
     }
-    let Ok(_) = crate::curve_regions::pinch_vertices(&mut flat, &mut in_loop, zone, |_| {
-        Ok::<(), std::convert::Infallible>(())
-    });
+    crate::curve_regions::pinch_vertices(&mut flat, &mut in_loop, zone);
     let mut outer = Vec::new();
     let mut holes = vec![Vec::new(); count];
     for (s, k) in flat.into_iter().zip(in_loop) {

@@ -6,7 +6,6 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -15,10 +14,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 
-use super::{
-    HEADING_PIECES, ImageBound, ImageRefusal, STRETCH_SLIVER_ULPS, certify_heading, certify_image,
-    certify_stretch,
-};
+use super::{ImageBound, ImageRefusal, STRETCH_SLIVER_ULPS, certify_image, certify_stretch};
 use crate::{Plane, Sphere, Surface};
 
 /// The bilinear NURBS patch over the unit square spanning `x` by `y`.
@@ -558,135 +554,4 @@ fn bad_stretch_asks_are_refused() {
         certify_stretch(&rational, &unit, 0, 1e-4, 1e-3),
         Err(ImageRefusal::RationalTrim)
     );
-}
-
-/// Row `PF5973`: on a rod of radius 10 as a net over its turn, with its period, a circle round it
-/// has the radius 10 on whatever turn its trim is written, and where it runs on over the seam: it
-/// clears 9.9 and not 10.1. With no period the net ends at the turn and nothing past it clears.
-#[test]
-fn a_trim_past_the_turn_of_a_net_that_repeats_clears_as_on_it() {
-    use scx_num::extent2d::Extent2d;
-    use scx_nurbs_surface::ParamAxis;
-
-    let turn = 20.0 * PI;
-    let rod = crate::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
-    let open = rod
-        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, turn, 20.0).unwrap())
-        .unwrap();
-    let round = Surface::Nurbs(Arc::new(open.clone().with_period(ParamAxis::U).unwrap()));
-    let open = Surface::Nurbs(Arc::new(open));
-    for turns in [-2.0, -1.0, 0.0, 1.0, 3.0] {
-        // within a turn, and over the seam at its end
-        // (the last: over it by more than the knots' rounding, less than a parameter's step can part)
-        for (from, to) in [(3.0, 50.0), (50.0, turn + 9.0), (50.0, turn + 1e-11)] {
-            let at = |u: f64| [u + turns * turn, 7.0];
-            let trim = bezier(&[at(from), at(to)]);
-            let what = format!("{turns} turns, {from} to {to}");
-            assert!(radius(&trim, &round, 0.0, 1.0, 9.9), "{what}");
-            assert!(!radius(&trim, &round, 0.0, 1.0, 10.1), "{what}");
-            let on_it = turns == 0.0 && to < turn;
-            assert_eq!(radius(&trim, &open, 0.0, 1.0, 9.9), on_it, "{what}");
-        }
-    }
-}
-
-/// t2 1288T point 3: a trim along `u = 1/2` on a net of period 1/10 lies on the net's seam, where a
-/// reader takes it to the end of the turn or to its start by a rounding: both pieces are met, and
-/// the partials' bound holds the steeper one. Between seams one piece is, and within the net's own
-/// domain the domain's alone.
-#[test]
-fn a_trim_on_a_seam_told_by_a_rounding_meets_both_sides() {
-    use scx_num::interval::Ivl;
-    use scx_nurbs_surface::ParamAxis;
-
-    // a square walked in four legs, the last ten times as fast as the first
-    let knots = vec![0.0, 0.0, 0.04, 0.07, 0.096, 0.1, 0.1];
-    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
-    let points = corners
-        .iter()
-        .flat_map(|[x, y]| [0.0, 1.0].map(|z| [*x, *y, z]));
-    let net = NurbsSurface::new(
-        KnotVector::new(1, knots).unwrap(),
-        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-        Net::new(5, 2, points.collect()).unwrap(),
-        None,
-    )
-    .unwrap()
-    .with_period(ParamAxis::U)
-    .unwrap();
-    let spans = |lo: f64, hi: f64| {
-        super::pieces_met(&net, ParamAxis::U, Ivl::new(lo, hi))
-            .map(|met| met.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
-    };
-    assert_eq!(spans(0.5, 0.5), Some(vec![4, 1]));
-    assert_eq!(spans(-0.3, -0.3), Some(vec![4, 1]));
-    assert_eq!(spans(0.52, 0.52), Some(vec![1]));
-    assert_eq!(spans(0.0, 0.0), Some(vec![1]));
-    assert_eq!(spans(1e6, 1e6), None);
-    let speed = |u: f64| super::jacobian_over(&net, Ivl::from(u), Ivl::from(0.5)).unwrap();
-    assert!((speed(0.52) - scx_num::fmath::hypot(25.0, 1.0)).abs() < 1e-6);
-    assert!((speed(0.5) - scx_num::fmath::hypot(250.0, 1.0)).abs() < 1e-6);
-}
-
-/// Spans one and two ulps long round their middle onto a knot of the next span (PF11407): the piece is
-/// read on its own side of it. The trim goes back over `[a, b]` alone, between the rounded middles of
-/// either parity, and over a span long enough to have one.
-#[test]
-fn a_heading_is_read_on_the_pieces_own_span() {
-    use crate::one_to_one::Halted;
-    let e = f64::EPSILON;
-    let plane = Surface::Plane(Plane::new(Frame::WORLD));
-    let trim = |a: f64, b: f64, c: f64, there: f64| {
-        let knots = KnotVector::new(1, vec![0.0, 0.0, a, b, c, 2.0, 2.0]).unwrap();
-        let points = [0.0, 0.6, there, 0.8, 1.0].map(|x| [x, 0.5]).to_vec();
-        NurbsCurve::new(knots, points, None).unwrap()
-    };
-    let arms = [Vec3::X; 2];
-    for [a, b, c] in [
-        [1.0 + e, 1.0 + 2.0 * e, 1.0 + 4.0 * e],
-        [1.0 + 2.0 * e, 1.0 + 3.0 * e, 1.0 + 5.0 * e],
-        [1.0 + e, 1.25, 1.5],
-    ] {
-        for (there, held) in [(0.4, false), (0.7, true)] {
-            let trim = trim(a, b, c, there);
-            let ask = |budget: &mut Budget, stop: &Stop| {
-                certify_heading(&trim, &plane, [a, c], arms, 0.1, budget, stop)
-            };
-            let mut budget = Budget::unlimited();
-            let got = ask(&mut budget, &Stop::new()).unwrap();
-            assert_eq!(got.is_ok(), held, "{a} {b} {c} {there}: {got:?}");
-            // one unit short is a cut-off, not an answer
-            let used = budget.used();
-            assert_eq!(ask(&mut Budget::new(used), &Stop::new()), Ok(got));
-            let short = ask(&mut Budget::new(used - 1), &Stop::new());
-            assert!(matches!(short, Err(Halted::Exhausted(_))), "{short:?}");
-            let stop = Stop::new();
-            stop.set();
-            let stopped = ask(&mut Budget::unlimited(), &stop);
-            assert_eq!(stopped, Err(Halted::Stopped));
-        }
-    }
-}
-
-/// The cap counts the pieces that wait too: where none clears, half of them are enclosed when their
-/// halves would be more than it.
-#[test]
-fn pieces_that_wait_count_towards_the_cap() {
-    let plane = Surface::Plane(Plane::new(Frame::WORLD));
-    let trim = bezier(&[[0.0, 0.0], [1.0, 0.0]]);
-    let mut budget = Budget::unlimited();
-    // against the way it runs
-    let arms = [-Vec3::X; 2];
-    let got = certify_heading(
-        &trim,
-        &plane,
-        [0.0, 1.0],
-        arms,
-        0.1,
-        &mut budget,
-        &Stop::new(),
-    );
-    assert_eq!(got, Ok(Err(ImageRefusal::TooManyPieces)));
-    let points = 2;
-    assert_eq!(budget.used(), points + HEADING_PIECES as u64 / 2);
 }

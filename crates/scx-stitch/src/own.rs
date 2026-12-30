@@ -17,23 +17,21 @@
 //! [`StitchReport::joined`](crate::StitchReport)), not in the lineage, as a sliver is.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use scx_brep::op::{Raise, Warning};
 use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Operand, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Mark, Proofs, Recorded};
+use scx_num::cert::{Mark, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Accuracy;
 use scx_num::vector3d::Point3;
 
-use crate::edges::{joined_ends, met_seams};
 use crate::error::{StitchDefect, StitchError, StitchRefusal};
 use crate::points::{Group, Item, chained_own, identify_own};
 use crate::report::{Identified, Joined, Left};
-use crate::stitch::{Build, Index, Seam, group_of, sheet_items, short_ends};
+use crate::stitch::{Build, Index, group_of, measured, sheet_items, short_ends};
 
 /// Work charged per edge read.
 const UNIT: u64 = 1;
@@ -67,9 +65,9 @@ pub(crate) struct Own {
 }
 
 /// Sheet `s` (operand `operand`) after its own pass, or `None` when no two of its vertices
-/// lie within coincidence of each other (the sheet is used as it is). With `seams`
-/// (its own, each naming it twice) the two ends of its short edges are merged, the open edges
-/// are joined along those seams, and nothing else ([`crate::stitch_along`]).
+/// lie within coincidence of each other (the sheet is used as it is). With `squeeze_only` the
+/// two ends of its short edges are merged and nothing else: its open edges are not joined
+/// ([`crate::stitch_along`]).
 ///
 /// # Errors
 ///
@@ -80,7 +78,7 @@ pub(crate) struct Own {
 pub(crate) fn own(
     s: &Brep,
     operand: Operand,
-    (gap, seams): (Option<f64>, Option<&[Seam]>),
+    (gap, squeeze_only): (Option<f64>, bool),
     zone: f64,
     doc: Document,
     proofs: Proofs,
@@ -90,27 +88,7 @@ pub(crate) fn own(
     let at = Operand::from_raw(0);
     let items = sheet_items(s, at, gap, zone);
     let sheets = [s];
-    let met = match seams {
-        Some(seams) => {
-            let start = [0, items.len()];
-            let ix = Index {
-                items: &items,
-                start: &start,
-                group_of: Vec::new(),
-            };
-            let on = (&ix, gap, zone, proofs);
-            let (met, _) =
-                met_seams(&sheets, seams, on, budget, stop).map_err(|e| named(e, operand))?;
-            Some(met)
-        }
-        None => None,
-    };
-    let ends = met.as_deref().map(joined_ends);
-    let of = |i: usize, j: usize| {
-        ends.as_ref().is_none_or(|ends| {
-            ends.binary_search(&(i.min(j), i.max(j))).is_ok() || short_ends(&sheets, &items, i, j)
-        })
-    };
+    let of = |i, j| !squeeze_only || short_ends(&sheets, &items, i, j);
     let groups = identify_own(&items, of, budget, stop).map_err(|e| named(e, operand))?;
     if groups.is_empty() {
         return Ok(None);
@@ -133,10 +111,8 @@ pub(crate) fn own(
         edge_at: vec![BTreeMap::new()],
         edge_name: BTreeMap::new(),
         face_name: BTreeMap::new(),
-        region_at: BTreeMap::new(),
-        given_rims: Vec::new(),
         gap,
-        seams: met.as_deref(),
+        seams: squeeze_only.then_some([].as_slice()),
         own: true,
         proofs,
         marks: Vec::new(),
@@ -371,7 +347,7 @@ fn squeeze(
             .as_ref()
             .map_or(zone, |r| r.acc.length().mm().max(zone));
         if far > reach {
-            let after = Recorded::measured(Length::from_mm(far)).map(Arc::new);
+            let after = measured(far);
             let a = after.as_ref().map(|r| r.acc).ok_or_else(defect)?;
             let entity = Entity::Vertex(v);
             if let Some(r) = raised.iter_mut().find(|r| r.entity == entity) {

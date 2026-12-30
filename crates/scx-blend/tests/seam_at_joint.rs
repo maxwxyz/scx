@@ -3,9 +3,7 @@
 //! Row `PF2742`: a closed NURBS support's own cut meeting a chain at a joint is unrolled for a
 //! link only where the cut leans back along that link, so its rail meets the cut before the
 //! joint. A cut square to the chain at the joint is met by the rails at the joint's own
-//! section, and the support keeps its own surface (review btg-review-2's drum and roof). A chamfer
-//! whose two pieces run on across the cut is joined there afterwards, over the unrolled side
-//! (rows PF7705 and PF9123).
+//! section, and the support keeps its own surface (review btg-review-2's drum and roof).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -220,11 +218,6 @@ fn a_rim_chamfer_joined_on_its_sides_cut_keeps_the_side_whole() {
 /// A cylinder of radius 5 to z 12 under a ridge roof falling 0.6 each way from z 8 over
 /// y = 0, its side a NURBS face whose cut runs down from the ridge (seam at 90 degrees).
 fn roof() -> Brep {
-    nurbs_side(&plain_roof())
-}
-
-/// The roof with the cylinder itself for its side.
-fn plain_roof() -> Brep {
     let mut b = cyl(Point3::ORIGIN, 5.0, 12.0, 90.0);
     for sign in [1.0, -1.0] {
         let n = Vec3::new(0.0, sign * 0.6, 1.0)
@@ -236,7 +229,7 @@ fn plain_roof() -> Brep {
         let f = Frame::new(o, n, Vec3::X).unwrap();
         b = subtract(&b, &block_at(&f, [40.0, 40.0, 20.0]));
     }
-    b
+    nurbs_side(&b)
 }
 
 /// The roof's rim, both links.
@@ -262,59 +255,23 @@ fn a_rim_round_under_a_ridge_on_the_sides_cut_is_never_built_undecided() {
     }
 }
 
-/// The roof's rim chamfer of 1 goes on as one face past the side's cut under Prove too (row
-/// PF9123): 6 faces, Full clean, the volume of the roof whose side is the cylinder itself. Its
-/// rails are traced over the side unrolled across the cut, and it says so (`TraceAtSeam`) beside
-/// the `ChamferAlong` it owes with or without the cut.
+/// The roof's rim chamfer of 1 builds Full-clean with no rail traced across the side's cut
+/// (no `TraceAtSeam` record): the side keeps its own surface, as on main.
 #[test]
-fn a_rim_chamfer_under_a_ridge_goes_on_past_the_sides_cut() {
+fn a_rim_chamfer_under_a_ridge_traces_on_the_side_itself() {
+    let body = roof();
     let size = Size::Chamfer(Chamfer::Equal(mm(1.0)));
-    let made = |body: &Brep| {
-        blended(body, roof_rim(body), size.clone(), Section::Chord)
-            .unwrap()
-            .done
-            .body
-    };
-    let b = &made(&roof());
+    let made = blended(&body, roof_rim(&body), size, Section::Chord).unwrap();
+    let b = &made.done.body;
     assert!(full_clean(b));
-    assert_eq!(b.faces().count(), 6);
     let kinds: Vec<String> = sampled_warnings(b)
         .into_iter()
         .map(|w| format!("{:?}", w.kind))
         .collect();
-    for owed in ["TraceAtSeam", "ChamferAlong"] {
-        assert!(kinds.iter().any(|k| k.contains(owed)), "{owed}: {kinds:?}");
-    }
-    let (net, plain) = (vol(b), vol(&made(&plain_roof())));
-    assert!((net - plain).abs() < 5e-5, "{net} vs {plain}");
-}
-
-/// The same under Sample (row PF7705): the chamfer beside the cut is one face past it, 6 as for the
-/// proved body, and the solid is the same.
-#[test]
-fn a_sampled_rim_chamfer_goes_on_past_the_sides_cut() {
-    let body = roof();
-    let ask = BlendAsk {
-        edges: roof_rim(&body),
-        size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
-        section: Section::Chord,
-    };
-    let doc = Document::default();
-    let mut settings = scx_brep::op::Settings::new();
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut of = |proofs| {
-        settings.proofs = proofs;
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
-        blend(&body, std::slice::from_ref(&ask), &mut cx)
-            .unwrap()
-            .done
-            .body
-    };
-    let proved = of(scx_num::cert::Proofs::Prove);
-    let sampled = of(scx_num::cert::Proofs::Sample);
-    assert_eq!((proved.faces().count(), sampled.faces().count()), (6, 6));
-    assert!(full_clean(&sampled));
-    assert!((vol(&proved) - vol(&sampled)).abs() < 5e-5);
+    assert!(
+        !kinds.iter().any(|k| k.contains("TraceAtSeam")),
+        "{kinds:?}"
+    );
 }
 
 /// A cylinder of radius 5 to z 12 under a ridge roof over y = `y0`, z 8, falling `s1` for
@@ -409,13 +366,11 @@ fn a_turned_rim_round_whose_crossing_sits_on_a_knot_or_a_corner_seed_is_full_cle
 /// corner ring counts it and turns the same), so the turn is mitred across the ridge alone and
 /// the cut re-ends where the two rails meet on it. On the NURBS side it leans back along both
 /// links, so each rail is traced across it to the mitre (`TraceAtSeam`); on the periodic side
-/// nothing is unrolled. Each body is Full-clean, its volume the held
-/// chamfer's (the pin keeps one station's offsets, 501.910445313506) within 5e-8 on the periodic
-/// side, what its fitted nets are off (3.8e-8 measured), and the sampled trace's 1e-7.
+/// nothing is unrolled. Each body is Full-clean, its volume the pin's (501.910445313506, the
+/// seam-free body's) within the sampled trace's 1e-7.
 #[test]
 fn a_rim_chamfer_whose_sides_cut_is_at_the_ridges_end_mitres_across_the_ridge() {
-    // the roof rim's held volume, derived at `chain_wedge_per_run`'s `SEAM_FREE`
-    const HELD: f64 = 513.349_070_401;
+    const PIN: f64 = 501.910_445_313_506;
     let slopes = [0.6, 0.6];
     let rim = |b: &Brep| {
         let (x, y) = (-2.5, 5.0 * 0.75f64.sqrt());
@@ -423,8 +378,8 @@ fn a_rim_chamfer_whose_sides_cut_is_at_the_ridges_end_mitres_across_the_ridge() 
     };
     let size = || Size::Chamfer(Chamfer::Equal(mm(1.0)));
     for (seam, nurbs, within) in [
-        (0.0, false, 5e-8),
-        (180.0, false, 5e-8),
+        (0.0, false, 1e-9),
+        (180.0, false, 1e-9),
         (0.0, true, 1e-7),
         (180.0, true, 1e-7),
     ] {
@@ -435,8 +390,8 @@ fn a_rim_chamfer_whose_sides_cut_is_at_the_ridges_end_mitres_across_the_ridge() 
         assert!(full_clean(body), "seam {seam} nurbs {nurbs}");
         let v = vol(body);
         assert!(
-            ((v - HELD) / HELD).abs() < within,
-            "seam {seam} nurbs {nurbs}: {v} against {HELD}"
+            ((v - PIN) / PIN).abs() < within,
+            "seam {seam} nurbs {nurbs}: {v} against {PIN}"
         );
     }
 }

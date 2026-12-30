@@ -60,7 +60,6 @@
 //! section's first point is also its last, so one point counts twice: the last piece's start, the
 //! corner before the first one given, as in the pin.
 
-use core::convert::Infallible;
 use std::sync::Arc;
 
 use scx_num::budget::Stop;
@@ -79,7 +78,6 @@ use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::leave::sound;
-use super::scale::{Scale, scale};
 use super::slices::{Fault, apart, faulty, sinks};
 
 /// The angle (radians) below which two sections' planes are parallel: the pin's `EFF_ZERO_DEG`,
@@ -127,11 +125,7 @@ pub(super) fn skinned(
         .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
         .0;
     let chords = skin(&v)?;
-    // Whether the first section and the last are points.
-    let tips = planes.map_or([false; 2], |p| {
-        [p.first(), p.last()].map(|e| matches!(e, Some((_, None))))
-    });
-    let to_point = tips != [false; 2];
+    let to_point = planes.is_some_and(|p| matches!(p, [.., (_, None)]));
     let Some(slab) = planes.and_then(Slab::of) else {
         return Ok((v, chords, None));
     };
@@ -151,8 +145,7 @@ pub(super) fn skinned(
     }
     // Free ends whose chord-length net goes behind an end plane leave toward their neighbours
     // instead (the pin's #29644): the ends behind whose planes some interior control row lies.
-    // A point is no section to leave by a chord.
-    if let Some(leave) = chord_ends.filter(|_| !to_point) {
+    if let Some(leave) = chord_ends {
         let behind = slab.behind(&chords.surface);
         if behind != [false, false] {
             let left = leave(&v, behind)?;
@@ -163,25 +156,11 @@ pub(super) fn skinned(
         }
     }
     // Back down through itself on the way to a point: at the heights, however far out they reach.
-    // The two proofs read a skin toward its point, so one that starts at it is read back.
-    // perf: up to two copies of the skin, only for one that starts at a point and leaves the slab.
-    let toward = |s: &NurbsSurface<3>| {
-        let back = matches!(tips, [true, false]);
-        back.then(|| s.reversed(ParamAxis::V))
-    };
-    let turned = to_point.then(|| toward(&chords.surface)).flatten();
-    let down = turned.as_ref().unwrap_or(&chords.surface);
-    if to_point && sinks(down, (slab.origin, slab.n), zone) {
-        let turned = toward(&level.surface);
-        let owed = if apart(turned.as_ref().unwrap_or(&level.surface), slab.n) {
-            None
-        } else if let Some(Scale::Points { .. }) = scale(&level.surface, &slab.heights, tips, zone)
-        {
-            // Copies of one section, each at a height of its own, and one or more of them a point:
-            // the lobes between are embedded, and `super::crossing` puts a vertex there (PF7206).
+    if to_point && sinks(&chords.surface, (slab.origin, slab.n), zone) {
+        let owed = if apart(&level.surface, slab.n) {
             None
         } else if let Some(fault) = faulty(&level.surface, Some(slab.n), zone) {
-            // A neck of one point is refused where it is not proved to be one alone.
+            // A neck of one point is refused too: the writer has no vertex to put there yet.
             return Err(LoftError::Refused(match fault {
                 Fault::Pinched(pinch) => LoftRefusal::Pinched { at: pinch.at },
                 Fault::TurnsOver(at) => LoftRefusal::TurnsOver { at },
@@ -213,7 +192,7 @@ struct Slab {
     /// Each plane's height over the last's.
     heights: Vec<f64>,
     /// A point and the outward unit normal of each end plane, the first's and the last's own
-    /// (each within [`PARALLEL_PLANES`] of `n`; a section that is a point takes `n`).
+    /// (each within [`PARALLEL_PLANES`] of `n`; a last section that is a point takes `n`).
     ends: [(Point3, Vec3); 2],
 }
 
@@ -522,68 +501,32 @@ pub(super) fn inside(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64) -> bool {
 /// Whether the closed curve `c` goes round `p` ([`inside`]), where `p` is proved farther than
 /// `zone` from it; `None` where that is not proved.
 pub(super) fn around(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64) -> Option<bool> {
-    match around_for(c, p, n, zone, &mut |_| Ok::<(), Infallible>(())) {
-        Ok(within) => within,
-        Err(never) => match never {},
-    }
-}
-
-/// [`around`], telling `spend` how many control points it reads before it reads them: `c`'s own,
-/// then those of each half it goes on to. What `spend` refuses with ends the search and is
-/// returned.
-pub(super) fn around_for<E>(
-    c: &NurbsCurve<3>,
-    p: Point3,
-    n: Vec3,
-    zone: f64,
-    spend: &mut impl FnMut(usize) -> Result<(), E>,
-) -> Result<Option<bool>, E> {
-    if !p.is_finite() {
-        return Ok(None);
-    }
-    let turned = winding(c, p, n, zone, HALVINGS, spend)?;
-    Ok(turned.map(|t| t.abs() > core::f64::consts::PI))
+    let turned = p.is_finite().then(|| winding(c, p, n, zone, HALVINGS))??;
+    Some(turned.abs() > core::f64::consts::PI)
 }
 
 /// The angle `c` turns through about `p`. A piece whose control points are all farther than `zone`
 /// to one side of `p` turns through the angle between its ends; any other is halved, unless it
-/// starts within the zone. Each piece's control points are told to `spend` first.
-fn winding<E>(
-    c: &NurbsCurve<3>,
-    p: Point3,
-    n: Vec3,
-    zone: f64,
-    halvings: usize,
-    spend: &mut impl FnMut(usize) -> Result<(), E>,
-) -> Result<Option<f64>, E> {
-    spend(c.points().len())?;
+/// starts within the zone.
+fn winding(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64, halvings: usize) -> Option<f64> {
     let legs: Vec<Vec3> = c
         .points()
         .iter()
         .map(|&q| Point3::from_array(q) - p)
         .collect();
-    let (Some(&a), Some(&b)) = (legs.first(), legs.last()) else {
-        return Ok(None);
-    };
+    let (a, b) = (*legs.first()?, *legs.last()?);
     if let Some(side) = (a + b).normalized()
         && legs.iter().all(|&q| q.dot(side.into()) > zone)
     {
-        return Ok(Some(fmath::atan2(n.dot(a.cross(b)), a.dot(b))));
+        return Some(fmath::atan2(n.dot(a.cross(b)), a.dot(b)));
     }
     if a.length() <= zone {
-        return Ok(None);
+        return None;
     }
-    let Some(halvings) = halvings.checked_sub(1) else {
-        return Ok(None);
-    };
+    let halvings = halvings.checked_sub(1)?;
     let (lo, hi) = c.knot_vector().ends();
-    let Ok((c, d)) = c.split(f64::midpoint(lo, hi)) else {
-        return Ok(None);
-    };
-    let Some(first) = winding(&c, p, n, zone, halvings, spend)? else {
-        return Ok(None);
-    };
-    Ok(winding(&d, p, n, zone, halvings, spend)?.map(|second| first + second))
+    let (c, d) = c.split(f64::midpoint(lo, hi)).ok()?;
+    Some(winding(&c, p, n, zone, halvings)? + winding(&d, p, n, zone, halvings)?)
 }
 
 /// How far `x` is outside `[lo, hi]`, 0 within it.

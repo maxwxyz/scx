@@ -2,9 +2,8 @@
 //! Row `PF1258`, the pin's `BandCutsThePart` (fork #21937, `refuse_blends_cutting_the_part`):
 //! a convex round or chamfer that would take all of the part between its rails somewhere
 //! along its edge, cutting the part into pieces (a chamfer through the bridge over a slot),
-//! is normally refused before the build as [`InsertError::TooLarge`], naming the largest size that
-//! keeps the part whole less the fit margin. On a closed circular rim of a spherical
-//! pocket, the built boundary can instead establish connectivity ([`closed_mouth`]).
+//! is refused before the build as [`InsertError::TooLarge`], naming the largest size that
+//! keeps the part whole less the fit margin.
 //!
 //! **The sections.** At the middles of the pin's 32 equal steps of each asked convex edge
 //! ([`STEPS`]), the ball's section ([`crate::trace::sections_along`]: its centre and its feet
@@ -39,11 +38,8 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)] // `!(a > b)` is NaN-safe
 
 use scx_bodyq::PointClass;
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
-
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Fin, UvSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, UvSide, VertexId};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, DecisionSite, Licence, Owed};
@@ -57,7 +53,6 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::Boundary;
 use scx_surface::blend::{Blend, FeetNear, Section, Size as DefSize};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
 
@@ -66,304 +61,6 @@ use crate::trace::SectionNear;
 
 mod sampled;
 use crate::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError};
-
-/// A loss of material between two stations need not separate the part on a
-/// closed rim. The surviving arc can run through the parameter seam; even
-/// several arcs can be joined below the cut. For a single circular mouth
-/// on a plane, let the ordinary chamfer build settle that question.
-/// The rim, where the asks are such a chamfer.
-pub(crate) fn closed_mouth(body: &Brep, asks: &[BlendAsk]) -> Option<EdgeId> {
-    let [ask] = asks else { return None };
-    let [id] = ask.edges.as_slice() else {
-        return None;
-    };
-    if !matches!(ask.size, Size::Chamfer(Chamfer::Equal(_)))
-        || !matches!(ask.section, Section::Chord)
-        || !single_skin(body)
-    {
-        return None;
-    }
-    let edge = body.edge(*id)?;
-    let [a, b] = edge.ends();
-    if a != b
-        || !matches!(
-            edge.shape(),
-            EdgeShape::Curve {
-                curve: Curve::Circle(_),
-                ..
-            }
-        )
-    {
-        return None;
-    }
-    let mut uses = edge.uses();
-    let (Some(first), Some(second), None) = (uses.next(), uses.next(), uses.next()) else {
-        return None;
-    };
-    let cap = match (first.face().surface(), second.face().surface()) {
-        (Surface::Plane(_), Surface::Sphere(_)) => first,
-        (Surface::Sphere(_), Surface::Plane(_)) => second,
-        _ => return None,
-    };
-    (cap.lp().uses().len() == 1 && cap.lp().record().is_outer(cap.face().surface()) == Some(false))
-        .then_some(*id)
-}
-
-fn single_skin(body: &Brep) -> bool {
-    body.regions().len() == 2
-        && body.shells().len() == 2
-        && body.regions().filter(|r| r.is_solid()).count() == 1
-}
-
-/// The answer for the chamfer of [`closed_mouth`]'s `rim` on `given`: what was `built`, `cut` the
-/// sampled check's refusal, if it made one.
-///
-/// A lower rail that just reaches a wall leaves the boundary touching itself at a point. Where the
-/// stock joins the part elsewhere the body is what was asked for and stands ([`touches_said`] names
-/// the point), whether or not the sampled check called some other place a cut. Where the faces fall
-/// in more pieces than `given`'s, no edge joining one to the next ([`Pieces`]), the chamfer cuts the
-/// part: `cut`, or where the check saw none [`InsertError::RimPinch`] at the point that alone holds
-/// two of them together, or [`InsertError::TooLarge`] with no size named where no point does.
-///
-/// This reads the boundary returned. It does not show that nothing was cut off before that.
-pub(crate) fn whole_mouth(
-    given: &Brep,
-    rim: EdgeId,
-    built: Result<crate::Blended, InsertError>,
-    cut: Option<InsertError>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<crate::Blended, InsertError> {
-    stop.check().map_err(|_| InsertError::Stopped)?;
-    let blend = match built {
-        // A build that fails in any way leaves the sampled answer standing. Only a stop and
-        // a spent budget are answers of their own.
-        Err(e) if !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
-            return Err(cut.unwrap_or(e));
-        }
-        other => other?,
-    };
-    let body = &blend.done.body;
-    if let Some(refused) = cut {
-        if !single_skin(body)
-            || blend.made.is_empty()
-            || !whole_boundary(&blend, budget, stop)?
-            || parted(given, rim, body, budget, stop)?.is_some()
-        {
-            return Err(refused);
-        }
-        return Ok(blend);
-    }
-    match parted(given, rim, body, budget, stop)? {
-        Some(refused) => Err(refused),
-        None => Ok(blend),
-    }
-}
-
-/// The refusal of `body`, a chamfer of `given`'s `rim`, where its faces fall in more pieces than
-/// `given`'s; `None` where they do not, so a separation `given` had is not blamed on the chamfer.
-/// Read from the faces and edges, whatever the check would find.
-fn parted(
-    given: &Brep,
-    rim: EdgeId,
-    body: &Brep,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<InsertError>, InsertError> {
-    let mut charge = |n: usize| {
-        stop.check().map_err(|_| InsertError::Stopped)?;
-        budget.charge(n as u64).map_err(InsertError::Exhausted)
-    };
-    let now = Pieces::of(body, &mut charge)?;
-    if now.count <= 1 {
-        return Ok(None);
-    }
-    let had = Pieces::of(given, &mut charge)?;
-    if now.count <= had.count {
-        return Ok(None);
-    }
-    let old = had.held_at(given, &mut charge)?;
-    let zone = body.resolution().zone().mm();
-    'touch: for at in now.held_at(body, &mut charge)? {
-        for was in &old {
-            charge(1)?;
-            if was.distance(at) <= zone {
-                continue 'touch;
-            }
-        }
-        return Ok(Some(InsertError::RimPinch { edge: rim, at }));
-    }
-    Ok(Some(InsertError::too_large(rim, 0.0)))
-}
-
-/// `made`, the chamfer of [`closed_mouth`]'s rim on `given`, each point at which it touches itself
-/// and `given` did not said ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched)). Asked of
-/// the finished operation, as a route that edits the body first drops what its steps say. `spent` is
-/// the operation's work before this.
-pub(crate) fn touches_said(
-    given: &Brep,
-    asks: &[BlendAsk],
-    mut made: crate::Blended,
-    spent: u64,
-    cx: &mut Cx<'_>,
-) -> Result<crate::Blended, InsertError> {
-    if closed_mouth(given, asks).is_none() {
-        return Ok(made);
-    }
-    let mut budget = cx.budget();
-    budget.record(spent);
-    let stop = cx.stop;
-    let said = made.done.say_pinched_charged(&[given], |n| {
-        stop.check().map_err(|_| InsertError::Stopped)?;
-        budget.charge(n as u64).map_err(InsertError::Exhausted)
-    });
-    let work = budget.used().saturating_sub(spent);
-    cx.scratch.note_charged(work);
-    made.done = said?;
-    made.done.report.work += work;
-    Ok(made)
-}
-
-/// The faces of a body in the pieces its edges join them in. Two pieces hold together at points at
-/// most. A collapsed edge joins nothing: it is a point.
-struct Pieces {
-    /// The piece of each face.
-    of: BTreeMap<FaceId, usize>,
-    count: usize,
-}
-
-impl Pieces {
-    /// `charge` is asked for one before each edge of each face is read, and for the fins of an edge
-    /// of more than two as [`fan`] says.
-    fn of(
-        body: &Brep,
-        charge: &mut dyn FnMut(usize) -> Result<(), InsertError>,
-    ) -> Result<Self, InsertError> {
-        let mut of = BTreeMap::new();
-        let mut count = 0;
-        let mut expanded = BTreeSet::new();
-        for first in body.faces() {
-            charge(1)?;
-            if of.contains_key(&first.id()) {
-                continue;
-            }
-            of.insert(first.id(), count);
-            let mut left = vec![first];
-            while let Some(face) = left.pop() {
-                for u in face.uses() {
-                    charge(1)?;
-                    if matches!(u.edge().shape(), EdgeShape::Collapsed) {
-                        continue;
-                    }
-                    let edge = u.edge();
-                    fan(edge.id(), edge.fins(), &mut expanded, charge, |f| {
-                        if let Entry::Vacant(new) = of.entry(f) {
-                            new.insert(count);
-                            left.extend(body.face(f));
-                        }
-                    })?;
-                }
-            }
-            count += 1;
-        }
-        Ok(Self { of, count })
-    }
-
-    /// The points of `body` at which two of its pieces meet, in vertex order: a point loop inside a
-    /// face counts, as the face touches there.
-    fn held_at(
-        &self,
-        body: &Brep,
-        charge: &mut dyn FnMut(usize) -> Result<(), InsertError>,
-    ) -> Result<Vec<Point3>, InsertError> {
-        let mut first = BTreeMap::new();
-        let mut held = BTreeSet::new();
-        for face in body.faces() {
-            let Some(&piece) = self.of.get(&face.id()) else {
-                continue;
-            };
-            for u in face.uses() {
-                charge(1)?;
-                let v = u.start().id();
-                if *first.entry(v).or_insert(piece) != piece {
-                    held.insert(v);
-                }
-            }
-        }
-        let points = held.into_iter().filter_map(|v| body.vertex(v));
-        Ok(points.map(scx_brep::Vertex::point).collect())
-    }
-}
-
-/// The fins of one edge read between two askings of the allowance ([`fan`]).
-const FAN: usize = 64;
-
-/// `visit` on the face of each of `edge`'s `fins`, met at one of its uses. The two fins of an
-/// ordinary edge are read at each use, within the use's own unit. A longer list would be read once a
-/// fin, the square of its length: it is read at the first use only (`expanded` holds the edges done),
-/// `charge` asked for each block of [`FAN`] before that block is read.
-fn fan(
-    edge: EdgeId,
-    mut fins: impl ExactSizeIterator<Item = Fin>,
-    expanded: &mut BTreeSet<EdgeId>,
-    charge: &mut dyn FnMut(usize) -> Result<(), InsertError>,
-    mut visit: impl FnMut(FaceId),
-) -> Result<(), InsertError> {
-    let mut left = fins.len();
-    if left <= 2 {
-        fins.for_each(|fin| visit(fin.face));
-        return Ok(());
-    }
-    if !expanded.insert(edge) {
-        return Ok(());
-    }
-    while left > 0 {
-        let block = left.min(FAN);
-        charge(block)?;
-        fins.by_ref().take(block).for_each(|fin| visit(fin.face));
-        left -= block;
-    }
-    Ok(())
-}
-
-/// Each face bounds the solid on one side, each ordinary edge has two fins (a face on both sides of
-/// its own seam gives both) and each old face has an image.
-/// A trimmed support can get a fresh id when its seam moves: follow
-/// its recorded images before deciding a face was lost.
-fn whole_boundary(
-    blend: &crate::Blended,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, InsertError> {
-    use scx_brep::FaceSide;
-    let body = &blend.done.body;
-    let mut charge = |n: usize| {
-        stop.check().map_err(|_| InsertError::Stopped)?;
-        budget.charge(n as u64).map_err(InsertError::Exhausted)
-    };
-    for face in body.faces() {
-        charge(1)?;
-        let solid = |side| face.shell(side).region().is_solid();
-        if solid(FaceSide::Front) == solid(FaceSide::Back) {
-            return Ok(false);
-        }
-    }
-    for edge in body.edges() {
-        charge(1)?;
-        if edge.fins().len() != 2 && !matches!(edge.shape(), EdgeShape::Collapsed) {
-            return Ok(false);
-        }
-    }
-    let changes = &blend.done.changes.faces;
-    let images = changes.kept_index(&mut charge)?;
-    for &old in &changes.removed {
-        charge(1)?;
-        if images.of(old).next().is_none() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
 
 /// The pin's `STEPS`: the sections lie at the middles of this many equal steps of the edge.
 const STEPS: u32 = 32;
@@ -465,16 +162,9 @@ fn judge(
     // the band only.
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
-    let mut asked: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
-    for (a, ask) in asks.iter().enumerate() {
-        for &e in &ask.edges {
-            asked.entry(e).or_default().push(a);
-        }
-    }
     let mut j = Judge {
         body,
         asks,
-        asked,
         tolerance,
         stop: cx.stop,
         rims: crate::closed::Rims::new(body),
@@ -616,52 +306,34 @@ fn kept_across(body: &Brep, s: &Sections, all: &[Sections]) -> [Option<f64>; 2] 
     })
 }
 
-/// Whether a foot of `c` lies past a pole of its face's surface: past an end of the domain
-/// where that end's iso line collapses to a point ([`Surface::pole_lines`]: a sphere's
-/// poles, a cone's apex, a revolution's generator ends on its axis; on a NURBS surface any
-/// side of its net that is one point, [`Surface::collapsed_side`], row `PF7787`). Past a pole
-/// the parameters do not run on into an extension of the face. On a sphere or a revolution they
+/// Whether a foot of `c` lies past a pole of its face's surface: past an end of the `v`
+/// domain where that end's iso line collapses to a point ([`Surface::pole_lines`]: a sphere's
+/// poles, a cone's apex, a revolution's generator ends on its axis). Past a pole the
+/// parameters do not run on into an extension of the face. On a sphere or a revolution they
 /// run back over the surface from the far side of its axis, so the foot names a point the
 /// domain already names, reached as another root of the ball's equations (on the knife-tip
 /// loop, the ball on the sphere's far side, its centre `R + r` from the sphere's centre where
 /// the round's balls stand at `R - r`). On a cone they run past the apex onto the other
-/// nappe, a separate sheet the face never reaches. Either way the ball is not one of the face's.
-/// Of a net, that a side is one point does not say how its pieces run on past it, nor that the
-/// normal turns over there: a solve that ends past that side is unreliable evidence for a cut,
-/// and the section is left unjudged ([`Owed::BandCutSections`]). Ends that do not collapse (a
-/// NURBS patch's edge) are not read: past them the surface's continuation is a fair extension
-/// of the face, as T-4812's reach test reads it.
+/// nappe, a separate sheet the face never reaches. Either way the ball is not one of the
+/// face's. Ends that do not collapse (a NURBS patch's edge) are not read: past them the
+/// surface's continuation is a fair extension of the face, as T-4812's reach test reads it.
 fn foot_past_a_pole(body: &Brep, c: &Ball) -> bool {
     c.faces.iter().zip(c.uv).any(|(&f, uv)| {
-        body.face(f)
-            .is_some_and(|face| past_a_pole(face.surface(), uv))
+        body.face(f).is_some_and(|face| {
+            let surface = face.surface();
+            let (lo, hi) = match surface.domain().v {
+                ParamDomain::Bounded(r) => (Some(r.min()), Some(r.max())),
+                ParamDomain::AtLeast { from, .. } => (Some(from), None),
+                ParamDomain::AtMost { to, .. } => (None, Some(to)),
+                _ => (None, None),
+            };
+            surface
+                .pole_lines()
+                .into_iter()
+                .flatten()
+                .any(|p| (lo == Some(p.v) && uv.y < p.v) || (hi == Some(p.v) && uv.y > p.v))
+        })
     })
-}
-
-/// Whether `uv` lies past an end of `surface`'s domain that is one point ([`foot_past_a_pole`]).
-fn past_a_pole(surface: &Surface, uv: Point2) -> bool {
-    let ends = |over: ParamDomain| match over {
-        ParamDomain::Bounded(r) => (Some(r.min()), Some(r.max())),
-        ParamDomain::AtLeast { from, .. } => (Some(from), None),
-        ParamDomain::AtMost { to, .. } => (None, Some(to)),
-        _ => (None, None),
-    };
-    let domain = surface.domain();
-    if matches!(surface, Surface::Nurbs(_)) {
-        let past = |over: ParamDomain, x: f64, [low, high]: [Boundary; 2]| {
-            let (lo, hi) = ends(over);
-            (lo.is_some_and(|lo| x < lo) && surface.collapsed_side(low))
-                || (hi.is_some_and(|hi| x > hi) && surface.collapsed_side(high))
-        };
-        return past(domain.u, uv.x, [Boundary::UMin, Boundary::UMax])
-            || past(domain.v, uv.y, [Boundary::VMin, Boundary::VMax]);
-    }
-    let (lo, hi) = ends(domain.v);
-    surface
-        .pole_lines()
-        .into_iter()
-        .flatten()
-        .any(|p| (lo == Some(p.v) && uv.y < p.v) || (hi == Some(p.v) && uv.y > p.v))
 }
 
 /// The vertex at the start (`0`) or end (`1`) of edge `e`'s curve.
@@ -691,15 +363,6 @@ fn shrunk(blend: &Blend, f: f64) -> Option<Blend> {
         DefSize::Offsets(o) => DefSize::Offsets(o.map(times)),
         DefSize::Setbacks(o) => DefSize::Setbacks(o.map(times)),
         DefSize::Chords(o) => DefSize::Chords(o.map(times)),
-        DefSize::Angled {
-            distance,
-            angle,
-            on,
-        } => DefSize::Angled {
-            distance: times(distance),
-            angle,
-            on,
-        },
         _ => return None,
     };
     Blend::new(
@@ -709,7 +372,6 @@ fn shrunk(blend: &Blend, f: f64) -> Option<Blend> {
         blend.section(),
     )
     .ok()
-    .map(|b| b.narrowing_to(blend.narrows()))
 }
 
 /// The ball of `blend` at station `t` grown from the edge ([`Judge::edges_own_keeps`]), its feet
@@ -745,8 +407,6 @@ fn grown(
 struct Judge<'a, 'f, 's> {
     body: &'a Brep,
     asks: &'a [BlendAsk],
-    /// The asks naming each edge, one for each time it is named.
-    asked: BTreeMap<EdgeId, Vec<usize>>,
     tolerance: Length,
     stop: &'a Stop,
     rims: crate::closed::Rims<'a>,
@@ -768,30 +428,20 @@ struct Judge<'a, 'f, 's> {
 /// the feet's parameters on their surfaces, the feet and the ball's centre.
 #[derive(Debug, Clone, Copy)]
 struct Ball {
-    faces: [FaceId; 2],
+    faces: [scx_brep::FaceId; 2],
     uv: [Point2; 2],
     feet: [Point3; 2],
     centre: Point3,
 }
 
 impl Ball {
-    /// The trace's first station's section read without its proof (row `PF3811`), at the
-    /// edge's point `at`.
-    fn of(c: &SectionNear, at: Point3) -> Self {
-        Self::read(c.faces, &c.near, c.held, at)
-    }
-
-    /// The section `near` at the edge's point `at`. A chamfer `held` from its edge has no ball:
-    /// its centre is the edge's own point, whichever curve its feet are held from. The faces'
-    /// meeting that they are ([`crate::trace`], row `PF5548`) runs within the edge's accuracy of
-    /// the curve the edge carries, which the part's crossings here are read on, so its point
-    /// would put the edge itself to either side of the section's corner by rounding.
-    fn read(faces: [FaceId; 2], near: &FeetNear, held: bool, at: Point3) -> Self {
+    /// The trace's first station's section read without its proof (row `PF3811`).
+    fn of(c: &SectionNear) -> Self {
         Self {
-            faces,
-            uv: near.uv,
-            feet: near.feet,
-            centre: if held { at } else { near.centre },
+            faces: c.faces,
+            uv: c.near.uv,
+            feet: c.near.feet,
+            centre: c.near.centre,
         }
     }
 }
@@ -917,7 +567,7 @@ impl Judge<'_, '_, '_> {
         let contacts = self.contacts(&chain, e, &ask.size, ask.section, &at, budget)?;
         for (s, c) in stations.iter_mut().zip(contacts) {
             if let (Some(c), Some((at, _))) = (c, s.plane) {
-                let c = Ball::of(&c, at);
+                let c = Ball::of(&c);
                 s.reach = at.distance(c.centre);
                 // row PF2688: a foot past a pole of its surface is another root of the
                 // ball's equations, not a ball of this band (`foot_past_a_pole`): the section
@@ -1076,15 +726,9 @@ impl Judge<'_, '_, '_> {
                     }
                     Ok(_) | Err(_) => {}
                 }
-                scx_bodyq::classify_witness_sampled(licence, self.body, middle, budget, self.stop)
+                scx_bodyq::classify_point_sampled(licence, self.body, middle, budget, self.stop)
             }
-            None => scx_bodyq::classify_witness_under(
-                self.body,
-                middle,
-                scx_num::cert::Proofs::Prove,
-                budget,
-                self.stop,
-            ),
+            None => scx_bodyq::classify_point(self.body, middle, budget, self.stop),
         };
         match class {
             Ok(PointClass::In(r)) => {
@@ -1342,8 +986,12 @@ impl Judge<'_, '_, '_> {
         let Some(own) = grown(&blend, (t, at), near, self.tolerance.mm()) else {
             return Ok(false);
         };
-        let held = blend.size().from_edge();
-        let ball = Ball::read(faces, &own, held, at);
+        let ball = Ball {
+            faces,
+            uv: own.uv,
+            feet: own.feet,
+            centre: own.centre,
+        };
         if foot_past_a_pole(self.body, &ball) {
             return Ok(false);
         }
@@ -1456,10 +1104,7 @@ impl Judge<'_, '_, '_> {
         let (Some(Some(c)), Some(station)) = (c.into_iter().next(), s.stations.get_mut(m)) else {
             return Ok(false);
         };
-        let Some((at, _)) = station.plane else {
-            return Ok(false);
-        };
-        self.keeps(station, &Ball::of(&c, at), chord, budget)
+        self.keeps(station, &Ball::of(&c), chord, budget)
     }
 
     /// Whether the band of edge `e` runs on past its end at `at` onto material it keeps
@@ -1473,11 +1118,26 @@ impl Judge<'_, '_, '_> {
         at: VertexId,
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
-        let mut visited = BTreeSet::from([e]);
+        let asked: Vec<(usize, EdgeId)> = self
+            .asks
+            .iter()
+            .enumerate()
+            .flat_map(|(a, ask)| ask.edges.iter().map(move |&x| (a, x)))
+            .collect();
+        let mut visited = vec![e];
         let (mut edge, mut at) = (e, at);
-        // each turn visits an asked edge more
-        loop {
-            let Some((a, x)) = self.goes_on(edge, at, |x| visited.contains(&x), |_| true) else {
+        for _ in 0..asked.len() {
+            let mut next = None;
+            for &(a, x) in &asked {
+                if visited.contains(&x) || !self.runs_on(edge, x, at) {
+                    continue;
+                }
+                if next.is_some() {
+                    return Ok(false);
+                }
+                next = Some((a, x));
+            }
+            let Some((a, x)) = next else {
                 return Ok(false);
             };
             let Some(sections) = self.sections(a, x, budget)? else {
@@ -1486,7 +1146,7 @@ impl Judge<'_, '_, '_> {
             if sections.keeps_somewhere() {
                 return Ok(true);
             }
-            visited.insert(x);
+            visited.push(x);
             let Some(far) = self.body.edge(x).map(|x| {
                 if x.start().id() == at {
                     x.end().id()
@@ -1498,34 +1158,7 @@ impl Judge<'_, '_, '_> {
             };
             (edge, at) = (x, far);
         }
-    }
-
-    /// The one asked edge going on smoothly at `at` from `edge`, with its ask: of the asks
-    /// `of`, and no edge `had`. `None` where there is none, or more than one (an edge named
-    /// twice is two).
-    fn goes_on(
-        &self,
-        edge: EdgeId,
-        at: VertexId,
-        had: impl Fn(EdgeId) -> bool,
-        of: impl Fn(usize) -> bool,
-    ) -> Option<(usize, EdgeId)> {
-        let mut next = self
-            .body
-            .vertex(at)?
-            .edges()
-            .map(scx_brep::Edge::id)
-            .filter(|&x| self.asked.contains_key(&x) && !had(x) && self.runs_on(edge, x, at))
-            .flat_map(|x| {
-                self.asked
-                    .get(&x)
-                    .into_iter()
-                    .flatten()
-                    .map(move |&a| (a, x))
-            })
-            .filter(|&(a, _)| of(a));
-        let found = next.next()?;
-        next.next().is_none().then_some(found)
+        Ok(false)
     }
 
     /// The tangent chain of ask `a`'s edges that `e` lies on, in order (`e` alone where none
@@ -1533,15 +1166,21 @@ impl Judge<'_, '_, '_> {
     /// takes on every link (#21937). Walked with [`Judge::runs_on`], one edge at each
     /// vertex (none where two do), stopping where it closes.
     fn chain_of(&self, a: usize, e: EdgeId) -> Vec<EdgeId> {
+        let Some(ask) = self.asks.get(a) else {
+            return vec![e];
+        };
         let mut chain = std::collections::VecDeque::from([e]);
-        let mut held = BTreeSet::from([e]);
         for end in [1, 0] {
             let (mut edge, mut at) = (e, end_vertex(self.body, e, end));
             while let Some(v) = at {
-                let Some((_, x)) = self.goes_on(edge, v, |x| held.contains(&x), |b| b == a) else {
+                let mut next = ask
+                    .edges
+                    .iter()
+                    .copied()
+                    .filter(|&x| !chain.contains(&x) && self.runs_on(edge, x, v));
+                let (Some(x), None) = (next.next(), next.next()) else {
                     break;
                 };
-                held.insert(x);
                 if end == 1 {
                     chain.push_back(x);
                 } else {
@@ -1579,249 +1218,19 @@ impl Judge<'_, '_, '_> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
+    #![allow(clippy::unwrap_used)]
 
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::op::PlainCx;
-    use scx_brep::{Brep, Document, Fin};
     use scx_curve::{Circle, Circle2, Curve, Curve2, Line2};
-    use scx_num::extent2d::Extent2d;
     use scx_num::frame::{Frame, Frame2, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::blend::{Blend, Section, Side, Size, Support};
-    use scx_surface::{Cylinder, Plane, Sphere, Surface};
+    use scx_surface::{Cylinder, Plane, Surface};
 
-    use scx_num::budget::{Budget, Stop};
-    use scx_testkit::bodies::made;
-
-    use super::{FAN, Pieces, fan, foreign, grown, parted, past_a_pole, whole_mouth};
-    use crate::{BlendAsk, Chamfer, InsertError};
-
-    /// Row `PF7787`: a point past either pole of a sphere is told so on its exact NURBS net too,
-    /// whichever way the net runs; one inside, or past the net's own seam, is not. A cylinder's
-    /// net has no pole: past any side of it is a fair extension of the face.
-    #[test]
-    fn a_point_past_a_net_s_pole_is_past_the_sphere_s() {
-        let mm = Length::from_mm;
-        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-        let sphere = Surface::Sphere(Sphere::new(frame, mm(25.0), Sense::Forward).unwrap());
-        let whole = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(1.0, 1.0)).unwrap();
-        let net = sphere.to_nurbs(&whole).unwrap();
-        let turned = Surface::Nurbs(Arc::new(net.swapped()));
-        let net = Surface::Nurbs(Arc::new(net));
-        for (u, v, past) in [
-            (0.3, 0.5, false),
-            (0.3, 0.0, false),
-            (0.3, 1.0, false),
-            (0.3, -0.2, true),
-            (0.3, 1.2, true),
-            (-0.2, 0.5, false),
-            (1.2, 0.5, false),
-        ] {
-            assert_eq!(past_a_pole(&sphere, Point2::new(u, v)), past, "{u} {v}");
-            assert_eq!(past_a_pole(&net, Point2::new(u, v)), past, "net {u} {v}");
-            assert_eq!(
-                past_a_pole(&turned, Point2::new(v, u)),
-                past,
-                "turned {u} {v}"
-            );
-        }
-        let bar = Surface::Cylinder(Cylinder::new(frame, mm(15.0), Sense::Forward).unwrap());
-        let over = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(20.0, 60.0)).unwrap();
-        let bar = Surface::Nurbs(Arc::new(bar.to_nurbs(&over).unwrap()));
-        for (u, v) in [(-1.0, 30.0), (21.0, 30.0), (10.0, -1.0), (10.0, 61.0)] {
-            assert!(!past_a_pole(&bar, Point2::new(u, v)), "bar {u} {v}");
-        }
-    }
-
-    fn block(at: [f64; 3], side: f64) -> Brep {
-        let frame = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
-        made::block(&frame, [Length::from_mm(side); 3], &Document::default())
-            .unwrap()
-            .body
-    }
-
-    fn ball(at: [f64; 3]) -> Brep {
-        let frame = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
-        made::sphere(&frame, Length::from_mm(1.0), &Document::default())
-            .unwrap()
-            .body
-    }
-
-    fn union(a: &Brep, b: &Brep) -> Brep {
-        let doc = Document::default();
-        let cx = &mut PlainCx::new();
-        boolean(a, b, BooleanOp::Union, &mut cx.cx(&doc))
-            .unwrap()
-            .body
-    }
-
-    /// What [`whole_mouth`] answers for `body` as the chamfer of an edge of `given`, with a size
-    /// refused by the sampled check before (`cut`) or not. The refusal stands in for that check's.
-    fn answer(given: &Brep, body: &Brep, cut: bool) -> Result<(), InsertError> {
-        let one = block([0.0; 3], 2.0);
-        let rim = one.edges().next().unwrap().id();
-        let ask = BlendAsk {
-            edges: vec![rim],
-            size: crate::Size::Chamfer(Chamfer::Equal(Length::from_mm(0.5))),
-            section: Section::Chord,
-        };
-        let doc = Document::default();
-        let mut built = crate::blend(&one, &[ask], &mut PlainCx::new().cx(&doc)).unwrap();
-        built.done.body = body.clone();
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let cut = cut.then_some(InsertError::OtherDocument);
-        whole_mouth(given, rim, Ok(built), cut, &mut budget, &stop).map(|_| ())
-    }
-
-    /// The point a cut is named by with no size refused before; with one, that refusal stands.
-    fn parted_at(given: &Brep, body: &Brep) -> Option<Point3> {
-        assert!(matches!(
-            answer(given, body, true),
-            Err(InsertError::OtherDocument)
-        ));
-        match answer(given, body, false) {
-            Err(InsertError::RimPinch { at, .. }) => Some(at),
-            Err(InsertError::TooLarge { fits, .. }) => {
-                assert!(fits == 0.0, "{fits}");
-                None
-            }
-            other => panic!("one part: {other:?}"),
-        }
-    }
-
-    /// Two solids that share a corner of each, or a point inside a face of one, where the check of
-    /// the finished body finds nothing, are no part: a cut, named by that point.
-    #[test]
-    fn solids_that_share_a_point_are_not_one_part() {
-        let one = block([0.0; 3], 2.0);
-        for (other, x, y, z, found) in [
-            (block([2.0; 3], 2.0), 2.0, 2.0, 2.0, 1),
-            (ball([1.0, 3.0, 1.0]), 1.0, 2.0, 1.0, 0),
-            (ball([1.0, 1.0, 3.0]), 1.0, 1.0, 2.0, 0),
-        ] {
-            let two = union(&one, &other);
-            assert_eq!(scx_check::pinched(&two).len(), found);
-            let at = parted_at(&one, &two).unwrap();
-            assert!(at.distance(Point3::new(x, y, z)) < 1e-9, "{at:?}");
-        }
-        for cut in [false, true] {
-            answer(&one, &one, cut).unwrap();
-        }
-    }
-
-    /// Two solids that share nothing: a cut, with no point made up for it.
-    #[test]
-    fn solids_apart_are_a_cut_without_a_point() {
-        let one = block([0.0; 3], 2.0);
-        let two = union(&one, &block([5.0; 3], 2.0));
-        assert!(parted_at(&one, &two).is_none());
-    }
-
-    /// The body given holds together at a point already: that is not the chamfer's doing, and a
-    /// further separation is named by its own point, not by the first the body has.
-    #[test]
-    fn a_separation_the_body_had_is_not_blamed() {
-        let two = union(&block([0.0; 3], 2.0), &block([2.0; 3], 2.0));
-        assert!(answer(&two, &two, false).is_ok());
-        for at in [[1.0, 3.0, 1.0], [3.0, 5.0, 3.0]] {
-            let three = union(&two, &ball(at));
-            let named = parted_at(&two, &three).unwrap();
-            let want = Point3::new(at[0], at[1] - 1.0, at[2]);
-            assert!(named.distance(want) < 1e-9, "{named:?}");
-        }
-    }
-
-    /// An edge of a thousand fins is read once however many of its uses are met, no fin before its
-    /// block is paid for: a short grant or a stop ends it within the blocks paid. An ordinary edge's
-    /// two are read at each use, at no cost of their own.
-    #[test]
-    fn a_long_fan_is_read_once_and_paid_for_by_the_block() {
-        let one = block([0.0; 3], 2.0);
-        let edge = one.edges().next().unwrap().id();
-        let faces: Vec<_> = one.faces().map(scx_brep::Face::id).collect();
-        let fins = |n: usize| -> Vec<Fin> {
-            let around = faces.iter().cycle().take(n);
-            around.map(|&f| Fin::new(f, Sense::Forward)).collect()
-        };
-        // what was read and asked for over `uses` of the edge, ended at the first refusal
-        let run = |n: usize, uses: usize, grant: usize| {
-            let (mut seen, mut asked, mut calls) = (0, 0, 0);
-            let mut expanded = BTreeSet::new();
-            let mut done = true;
-            for _ in 0..uses {
-                let read = fan(
-                    edge,
-                    fins(n).into_iter(),
-                    &mut expanded,
-                    &mut |units| {
-                        assert!(units <= FAN);
-                        calls += 1;
-                        if asked + units > grant {
-                            return Err(InsertError::Stopped);
-                        }
-                        asked += units;
-                        Ok(())
-                    },
-                    |_| seen += 1,
-                );
-                if read.is_err() {
-                    done = false;
-                    break;
-                }
-            }
-            (done, seen, asked, calls)
-        };
-        assert_eq!(run(2, 2, 0), (true, 4, 0, 0));
-        assert_eq!(run(3, 3, 3), (true, 3, 3, 1));
-        assert_eq!(run(1000, 1000, 1000), (true, 1000, 1000, 16));
-        for grant in 0..1000 {
-            let whole = grant / FAN * FAN;
-            assert_eq!(run(1000, 1, grant), (false, whole, whole, grant / FAN + 1));
-        }
-    }
-
-    /// Two blocks along one edge are one piece by it. Its four fins are paid for once, besides one
-    /// for each face and each use.
-    #[test]
-    fn an_edge_of_four_fins_is_read_once_in_a_body() {
-        let two = union(&block([0.0; 3], 2.0), &block([2.0, 2.0, 0.0], 2.0));
-        let most = two.edges().map(|e| e.fins().len()).max();
-        assert_eq!(most, Some(4));
-        let mut asked = 0;
-        let pieces = Pieces::of(&two, &mut |units| {
-            asked += units;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(pieces.count, 1);
-        let uses: usize = two.faces().map(|f| f.uses().count()).sum();
-        assert_eq!(asked, two.faces().len() + uses + 4);
-    }
-
-    /// Every unit asked for is paid before the read it is for: short of the whole there is no answer.
-    #[test]
-    fn a_parted_body_is_read_within_the_allowance() {
-        let one = block([0.0; 3], 2.0);
-        let two = union(&one, &ball([1.0, 3.0, 1.0]));
-        let rim = one.edges().next().unwrap().id();
-        let stop = Stop::new();
-        let mut whole = Budget::unlimited();
-        assert!(
-            parted(&one, rim, &two, &mut whole, &stop)
-                .unwrap()
-                .is_some()
-        );
-        for grant in 0..whole.used() {
-            let read = parted(&one, rim, &two, &mut Budget::new(grant), &stop);
-            assert!(matches!(read, Err(InsertError::Exhausted(_))), "{grant}");
-        }
-    }
+    use super::{foreign, grown};
 
     /// Row `PF6158`: a post of radius 0.25 on a floor and a ball of 0.5 round its foot. The
     /// station's plane holds two such balls, one beside the edge's point and one across the

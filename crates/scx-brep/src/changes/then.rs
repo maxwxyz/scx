@@ -33,17 +33,7 @@ impl Changes {
     // Share the composition across callers with different renumbering closures.
     fn then_shared(self, next: Self, body: &Brep, operand: &dyn Fn(Operand) -> Operand) -> Self {
         let first = First::of(&self);
-        self.composed(next, body, &|o| first.resolve(o, operand), operand)
-    }
-
-    /// This edit and then `next`, whose origins `resolve` gives in the first body's terms.
-    pub(super) fn composed(
-        self,
-        next: Self,
-        body: &Brep,
-        resolve: &dyn Fn(Origin) -> Vec<Origin>,
-        operand: &dyn Fn(Operand) -> Operand,
-    ) -> Self {
+        let resolve = |o: Origin| first.resolve(o, operand);
         let mut faces = compose(self.faces, next.faces, &resolve, operand);
         let mut edges = compose(self.edges, next.edges, &resolve, operand);
         let mut vertices = compose(self.vertices, next.vertices, &resolve, operand);
@@ -129,11 +119,7 @@ impl First {
     }
 
     /// The next edit's `origin`, in the first body's terms.
-    pub(super) fn resolve(
-        &self,
-        origin: Origin,
-        operand: &dyn Fn(Operand) -> Operand,
-    ) -> Vec<Origin> {
+    fn resolve(&self, origin: Origin, operand: &dyn Fn(Operand) -> Operand) -> Vec<Origin> {
         match origin {
             Origin::Offset(e) => self
                 .own(e)

@@ -35,10 +35,6 @@ pub fn edge_length(
         return Ok(Estimate {
             value: 0.0,
             error: 0.0,
-            edges: 0.0,
-            gaps_proved: true,
-            rounding_estimated: false,
-            area_owed: None,
             owed: None,
         });
     };
@@ -69,7 +65,6 @@ pub fn edge_length(
                 accuracy: held,
                 floor: &floor,
                 within_rounding: false,
-                travel: None,
             };
             kronrod::integrate(
                 &[&K7],
@@ -116,13 +111,5 @@ pub fn edge_length(
             }
         }
     };
-    Ok(Estimate {
-        value,
-        error,
-        edges: 0.0,
-        gaps_proved: true,
-        rounding_estimated: false,
-        area_owed: None,
-        owed,
-    })
+    Ok(Estimate { value, error, owed })
 }

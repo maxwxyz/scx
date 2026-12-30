@@ -46,17 +46,14 @@
 //! | `iso_within`, `collapse_near`, `collapse_near_certified`, `onto_range`, `partial_bound`, `bezier_piece`, `rational_partial_bound`, `strip_shift_bound`, `pcurve_onto_knots` | the `near` module: [`NurbsSurface::iso_within`], [`NurbsSurface::collapse_near`], [`NurbsSurface::partial_bound`], [`NurbsSurface::strip_shift_bound`], [`NurbsSurface::pcurve_onto_knots`] |
 //! | `EvalError::Refused`, `Malformed`, `Degenerate` | [`CollapseCause`] under [`NurbsSurfaceError::Collapse`] |
 
-use scx_algo::bernstein::binomial;
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, above, gamma};
-use scx_num::eft::{fma, two_prod};
+use scx_num::eft::two_prod;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQ;
 use scx_nurbs::{Approach, MAX_DEGREE};
 
-use crate::{
-    About, Boundary, CollapseCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result,
-};
+use crate::{About, Boundary, CollapseCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
 /// The directions a surface is collapsed along at a parameter point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,26 +97,6 @@ pub struct PoleNormal {
     pub normal: [f64; 3],
     /// The order `k` of the first term `N_k` certified not to vanish: 0 off a pole.
     pub order: usize,
-    /// How far `normal` may be from the unit vector along `N_k`, as a length: the enclosure's
-    /// half diagonal over what is left of its middle, and the rounding. Infinite where the
-    /// enclosure is wider than its middle is long.
-    pub error: f64,
-}
-
-/// The least weight whose products with the errors here keep their digits, `2^-970`, about `1e-292`:
-/// the least normal number over the spacing of numbers at 1.
-const LIGHTEST: f64 = f64::MIN_POSITIVE / f64::EPSILON;
-
-/// What one level of a convex combination loses beside its part of the inputs: each of its two
-/// products under the normal range is rounded by up to half the least number, whatever its size. With
-/// `2^-1060` for a weight that is `6e-5` of a unit. Twice that here, for the rounding of the bound.
-/// Nothing at a coefficient of 0 or 1, where the combination is exact, nor of points all 0.
-fn sunk(levels: u32, most: f64) -> f64 {
-    if most > 0.0 {
-        f64::from(levels) * f64::from_bits(2)
-    } else {
-        0.0
-    }
 }
 
 /// A homogeneous point with certified bounds on the rounding of its coordinates (`ex` on
@@ -150,13 +127,7 @@ impl<const D: usize> Hom<D> {
         let len = norm(&p);
         // The numerator's and the weight's errors over the weight's floor, and the
         // division's own rounding.
-        let over = self.w - self.ew;
-        let e = if over < LIGHTEST {
-            // Divided first: the products would lose their digits.
-            root(D) * (self.ex / over) + len * (self.ew / over)
-        } else {
-            (root(D) * self.ex + len * self.ew) / over
-        } + 2.0 * UNIT * len;
+        let e = (root(D) * self.ex + len * self.ew) / (self.w - self.ew) + 2.0 * UNIT * len;
         (len.is_finite() && e.is_finite()).then_some((p, e))
     }
 }
@@ -171,13 +142,12 @@ fn norm<const D: usize>(p: &[f64; D]) -> f64 {
     p.iter().map(|c| c * c).sum::<f64>().sqrt()
 }
 
-/// The bounding box of an iso-line's control points, the largest of their rounding bounds, and the
-/// largest of the parts of those that go with the points' size: all but what is [`sunk`].
+/// The bounding box of an iso-line's control points and the largest of their rounding
+/// bounds.
 struct Row<const D: usize> {
     lo: [f64; D],
     hi: [f64; D],
     err: f64,
-    own: f64,
 }
 
 impl<const D: usize> Row<D> {
@@ -186,52 +156,34 @@ impl<const D: usize> Row<D> {
             lo: [f64::INFINITY; D],
             hi: [f64::NEG_INFINITY; D],
             err: 0.0,
-            own: 0.0,
         }
     }
 
-    fn push(&mut self, (p, e): ([f64; D], f64), own: f64) {
+    fn push(&mut self, (p, e): ([f64; D], f64)) {
         for ((lo, hi), c) in self.lo.iter_mut().zip(self.hi.iter_mut()).zip(p) {
             *lo = lo.min(c);
             *hi = hi.max(c);
         }
         self.err = self.err.max(e);
-        self.own = self.own.max(own);
     }
 
-    /// The box's diagonal, a certified bound on its error, and the same of the points' own rounding
-    /// alone: every point within `err`, so each extent within `2 err` and the diagonal within
-    /// `2 √D err`; the extents' differences, squares, sum and root rounded within `γ_(D+3)`.
-    fn diameter(&self) -> (f64, [f64; 2]) {
+    /// The box's diagonal and a certified bound on its error: every point within `err`, so
+    /// each extent within `2 err` and the diagonal within `2 √D err`; the extents'
+    /// differences, squares, sum and root rounded within `γ_(D+3)`.
+    fn diameter(&self) -> (f64, f64) {
         let mut d = [0.0; D];
         for ((x, lo), hi) in d.iter_mut().zip(self.lo).zip(self.hi) {
             *x = hi - lo;
         }
         let diag = norm(&d);
-        let off = |e: f64| 2.0 * root(D) * e + gamma(D + 3) * diag;
-        (diag, [off(self.err), off(self.own)])
+        (diag, 2.0 * root(D) * self.err + gamma(D + 3) * diag)
     }
 }
 
-/// Whether a line whose control points' box has diagonal `diameter`, within `err`, is one point to
-/// rounding, or within `reach`.
-///
-/// `own` is the part of `err` that goes with the points' size, and it alone can pass a gap for
-/// rounding. What is lost under the normal range is an amount of its own, `6e-5` at a weight of
-/// `2^-1060`: a gap within it may be one. Where it is the larger part, the line is a point only by
-/// `same`, which says that its points are made of the same numbers.
-fn decide(diameter: f64, [err, own]: [f64; 2], reach: f64, same: impl Fn() -> bool) -> bool {
-    (diameter <= own && (err <= 2.0 * own || same())) || (reach > 0.0 && diameter + err <= reach)
-}
-
-/// The first of the `p + 1` control points a B-spline of degree `p` on `knots` with `n` of them is
-/// made of at `t` (in the domain).
-fn first_read(p: usize, knots: &[f64], n: usize, t: f64) -> usize {
-    let mut k = p;
-    while k + 1 < n && knots.get(k + 1).is_some_and(|x| *x <= t) {
-        k += 1;
-    }
-    k - p
+/// Whether a line whose control points' box has diagonal `diameter` (within `err`) is one
+/// point to rounding, or within `reach`.
+fn decide(diameter: f64, err: f64, reach: f64) -> bool {
+    diameter <= err || (reach > 0.0 && diameter + err <= reach)
 }
 
 /// The control points' index span `[first, end]` of the iso-line of degree `p` on `knots`
@@ -269,8 +221,7 @@ fn indices(p: usize, knots: &[f64], n: usize, range: Option<[f64; 2]>) -> Option
 /// The point at `t` (in the domain) of the homogeneous B-spline of degree `p` on `knots`
 /// whose control points are `at(i)`, `i < n`, by de Boor's algorithm, with its rounding:
 /// the inputs' plus `γ_(12p+4)` of their largest coordinate (each of the `p` levels rounds
-/// its coefficient by three operations and its convex combination by four), and what is lost under
-/// the normal range ([`sunk`]). `None` for
+/// its coefficient by three operations and its convex combination by four). `None` for
 /// knots or points that do not fit.
 fn de_boor<const D: usize>(
     p: usize,
@@ -279,25 +230,15 @@ fn de_boor<const D: usize>(
     at: impl Fn(usize) -> Option<Hom<D>>,
     t: f64,
 ) -> Option<Hom<D>> {
-    let (mut q, [ex, ew]) = de_boor_apart(p, knots, n, at, t)?;
-    q.ex += ex;
-    q.ew += ew;
-    Some(q)
-}
-
-/// [`de_boor`] with what is lost under the normal range, on each coordinate and on the weight, apart
-/// from the point's own rounding.
-fn de_boor_apart<const D: usize>(
-    p: usize,
-    knots: &[f64],
-    n: usize,
-    at: impl Fn(usize) -> Option<Hom<D>>,
-    t: f64,
-) -> Option<(Hom<D>, [f64; 2])> {
     if p > MAX_DEGREE || n <= p {
         return None;
     }
-    let first = first_read(p, knots, n, t);
+    let last = n - 1;
+    let mut k = p;
+    while k < last && knots.get(k + 1).is_some_and(|x| *x <= t) {
+        k += 1;
+    }
+    let first = k - p;
     let mut d = [Hom::<D>::ZERO; MAX_DEGREE + 1];
     let (mut ex, mut ew, mut sx, mut sw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for (j, slot) in d.iter_mut().take(p + 1).enumerate() {
@@ -308,9 +249,7 @@ fn de_boor_apart<const D: usize>(
         sw = sw.max(q.w.abs());
         *slot = q;
     }
-    let mut levels = 0;
     for r in 1..=p {
-        let mut mixed = false;
         for j in (r..=p).rev() {
             let i = first + j;
             let lo = *knots.get(i)?;
@@ -319,7 +258,6 @@ fn de_boor_apart<const D: usize>(
                 return None;
             }
             let a = (t - lo) / span;
-            mixed |= a != 0.0 && a != 1.0;
             let prev = *d.get(j - 1)?;
             let cur = d.get_mut(j)?;
             for (c, q) in cur.x.iter_mut().zip(prev.x) {
@@ -327,13 +265,12 @@ fn de_boor_apart<const D: usize>(
             }
             cur.w = (1.0 - a) * prev.w + a * cur.w;
         }
-        levels += u32::from(mixed);
     }
     let g = gamma(12 * p + 4);
     let mut out = *d.get(p)?;
     out.ex = ex + g * sx;
     out.ew = ew + g * sw;
-    Some((out, [sunk(levels, sx), sunk(levels, sw)]))
+    Some(out)
 }
 
 const fn other(axis: ParamAxis) -> ParamAxis {
@@ -448,8 +385,8 @@ impl<const D: usize> NurbsSurface<D> {
         let rational = self.weights().is_some();
         let mut row = Row::<D>::new();
         for j in first..=end {
-            let (mut q, [ex, mut ew]) =
-                de_boor_apart(po, ko, no, |i| net(j, i), t0).ok_or(NurbsSurfaceError::Defect {
+            let mut q =
+                de_boor(po, ko, no, |i| net(j, i), t0).ok_or(NurbsSurfaceError::Defect {
                     why: "a valid surface's line does not fit its knots",
                 })?;
             if !rational {
@@ -457,30 +394,17 @@ impl<const D: usize> NurbsSurface<D> {
                 // basis.
                 q.w = 1.0;
                 q.ew = 0.0;
-                ew = 0.0;
             }
-            let bounded = |q: Hom<D>| {
-                let e = q.euclid();
-                e.ok_or_else(|| refused(CollapseCause::NotCertified { axis, uv }))
-            };
-            let (_, own) = bounded(q)?;
-            q.ex += ex;
-            q.ew += ew;
-            row.push(bounded(q)?, own);
+            let e = q
+                .euclid()
+                .ok_or_else(|| refused(CollapseCause::NotCertified { axis, uv }))?;
+            row.push(e);
         }
-        let (diag, errs) = row.diameter();
-        if !(diag.is_finite() && errs.iter().all(|e| e.is_finite())) {
+        let (diag, err) = row.diameter();
+        if !(diag.is_finite() && err.is_finite()) {
             return Err(refused(CollapseCause::NotCertified { axis, uv }));
         }
-        // Every line's points that are read at `t0`, equal to the bit to the first line's.
-        let from = first_read(po, ko, no, t0);
-        let same = || {
-            (from..=from + po).all(|i| {
-                let one = net(first, i).map(|h| (h.x, h.w));
-                (first..=end).all(|j| net(j, i).map(|h| (h.x, h.w)) == one)
-            })
-        };
-        Ok(decide(diag, errs, reach, same))
+        Ok(decide(diag, err, reach))
     }
 
     /// Which directions are collapsed at `uv` ([`Self::collapsed`] along u and along v, each
@@ -534,11 +458,33 @@ impl<const D: usize> NurbsSurface<D> {
     /// product leaves the range its error is exact in.
     #[must_use]
     pub fn one_point_exactly(&self, axis: ParamAxis, at: f64) -> bool {
-        let Some(row) = self.row_at(axis, at) else {
+        let across = self.knot_vector(other(axis));
+        let (p, n) = (across.degree(), across.point_count());
+        let k = across.knots();
+        // the row whose basis function is one at `at`, every other zero, on each nonempty span
+        // of the domain that ends there: `at` fills the row's inner knots, the span's own among them
+        #[allow(clippy::float_cmp)] // a row of the net is met at the knot itself
+        let row_of = |span: usize| -> Option<Option<usize>> {
+            let (lo, hi) = (*k.get(span)?, *k.get(span + 1)?);
+            if !(lo < hi && (lo == at || hi == at)) {
+                return None;
+            }
+            let row = if lo == at { span - p } else { span };
+            let inner = k.get(row + 1..=row + p)?;
+            Some((!inner.is_empty() && inner.iter().all(|&x| x == at)).then_some(row))
+        };
+        let mut rows = (p..n).filter_map(row_of);
+        let Some(Some(row)) = rows.next() else {
             return false;
         };
+        if rows.any(|r| r != Some(row)) {
+            return false;
+        }
         let homogeneous = |j: usize| -> Option<([f64; D], f64)> {
-            let (i, j) = along(axis, row, j);
+            let (i, j) = match axis {
+                ParamAxis::U => (j, row),
+                ParamAxis::V => (row, j),
+            };
             match self.weighted_points().zip(self.weights()) {
                 Some((wp, w)) => Some((*wp.get(i, j)?, *w.get(i, j)?)),
                 None => Some((*self.points().get(i, j)?, 1.0)),
@@ -556,198 +502,6 @@ impl<const D: usize> NurbsSurface<D> {
         })
     }
 
-    /// The row of the net along `axis` the iso-line at `at` across it is, where it is one
-    /// ([`Self::one_point_exactly`]).
-    fn row_at(&self, axis: ParamAxis, at: f64) -> Option<usize> {
-        let across = self.knot_vector(other(axis));
-        let (p, n) = (across.degree(), across.point_count());
-        let k = across.knots();
-        // the row whose basis function is one at `at`, every other zero, on each nonempty span
-        // of the domain that ends there: `at` fills the row's inner knots, the span's own among them
-        #[allow(clippy::float_cmp)] // a row of the net is met at the knot itself
-        let row_of = |span: usize| -> Option<Option<usize>> {
-            let (lo, hi) = (*k.get(span)?, *k.get(span + 1)?);
-            if !(lo < hi && (lo == at || hi == at)) {
-                return None;
-            }
-            let row = if lo == at { span - p } else { span };
-            let inner = k.get(row + 1..=row + p)?;
-            Some((!inner.is_empty() && inner.iter().all(|&x| x == at)).then_some(row))
-        };
-        let mut rows = (p..n).filter_map(row_of);
-        let row = rows.next()??;
-        rows.all(|r| r == Some(row)).then_some(row)
-    }
-
-    /// What rounding the products left on the rows the iso-lines along `axis` at `ats` are
-    /// ([`Self::one_point_exactly`] says which), where the stored homogeneous points `H` of each are one
-    /// point's products rounded (row `PF7505`): there is a `Q` with `H = fl(w Q)`, bit for bit, at every
-    /// control of the row. Each coordinate of `Q` is looked for alone, among the numbers within two of
-    /// the first control's quotient. It is read off the stored numbers and says nothing of how
-    /// the net was made; and nothing of the side of the stored surface, which may turn beside such a row.
-    ///
-    /// `None` for a net with no weights, where a line is no row, a row has no such `Q`, or a product
-    /// leaves the range its error is exact in.
-    #[must_use]
-    pub fn rows_rounding(&self, axis: ParamAxis, ats: &[f64]) -> Option<RowsRounding<D>> {
-        let (w, h) = (self.weights()?, self.weighted_points()?);
-        let count = self.knot_vector(axis).point_count();
-        let (nr, nc) = (h.nrows(), h.ncols());
-        let mut errors = vec![[0.0; D]; nr * nc];
-        let mut points = Vec::with_capacity(ats.len());
-        let mut by = 0.0_f64;
-        for &at in ats {
-            let row = self.row_at(axis, at)?;
-            let controls = (0..count)
-                .map(|j| {
-                    let (i, j) = along(axis, row, j);
-                    Some((i * nc + j, h.get(i, j)?, *w.get(i, j)?))
-                })
-                .collect::<Option<Vec<_>>>()?;
-            let &(_, first, w0) = controls.first()?;
-            let mut q = [0.0; D];
-            for (d, (q, h0)) in q.iter_mut().zip(first).enumerate() {
-                #[allow(clippy::float_cmp)] // the stored product itself, not one near it
-                let makes = |x: f64| {
-                    controls.iter().all(|&(_, h, w)| {
-                        product_and_error(x, w)
-                            .zip(h.get(d))
-                            .is_some_and(|((p, _), &h)| p == h)
-                    })
-                };
-                *q = near_quotient(h0 / w0).into_iter().find(|&x| makes(x))?;
-            }
-            for (k, _, w) in controls {
-                let e = errors.get_mut(k)?;
-                for (e, &q) in e.iter_mut().zip(&q) {
-                    // `H - w Q`, exactly: `w Q` is its rounded product `H` and that product's error
-                    *e = -product_and_error(q, w)?.1;
-                }
-                by = by.max(length_over(e, w));
-            }
-            points.push(q);
-        }
-        let net = Self::from_homogeneous(
-            self.knot_vector(ParamAxis::U).clone(),
-            self.knot_vector(ParamAxis::V).clone(),
-            Net::new(nr, nc, errors).ok()?,
-            w.clone(),
-        )
-        .ok()?
-        .with_periods_of(self.periods());
-        by.is_finite().then_some(RowsRounding { net, by, points })
-    }
-
-    /// How far the net's row along `axis` at the low or the `high` end across it stands off one point,
-    /// as [`Self::one_point_exactly`] and [`Self::rows_rounding`] find it: 0 where it is one as
-    /// numbers; where the stored products are one point's, rounded, an upper bound of how far any
-    /// point of the row is from that point, if it is under `within`. `None` for any other row, and
-    /// for an end that is not clamped.
-    ///
-    /// For a search with a budget (row PF10695): only the row is read and nothing is kept of it.
-    /// `pay` is called before every block of [`ROW_BLOCK`] controls or fewer, with how many it is, also
-    /// for a candidate that is not the point, and its error ends the reading.
-    ///
-    /// # Errors
-    ///
-    /// Those of `pay`.
-    pub(crate) fn end_row_stands(
-        &self,
-        (axis, high): (ParamAxis, bool),
-        within: f64,
-        pay: &mut dyn FnMut(usize) -> Result<()>,
-    ) -> Result<Option<f64>> {
-        let Some(row) = self.end_row(axis, high) else {
-            return Ok(None);
-        };
-        let count = self.knot_vector(axis).point_count();
-        let read = |j: usize| -> Option<([f64; D], f64)> {
-            let (i, j) = along(axis, row, j);
-            match self.weighted_points().zip(self.weights()) {
-                Some((h, w)) => Some((*h.get(i, j)?, *w.get(i, j)?)),
-                None => Some((*self.points().get(i, j)?, 1.0)),
-            }
-        };
-        // whether the row's controls from the one numbered `from` on all pass `holds`
-        let mut all = |from: usize, holds: &mut dyn FnMut([f64; D], f64) -> bool| -> Result<bool> {
-            for start in (from..count).step_by(ROW_BLOCK) {
-                let block = start..count.min(start + ROW_BLOCK);
-                pay(block.len())?;
-                for j in block {
-                    if !read(j).is_some_and(|(h, w)| holds(h, w)) {
-                        return Ok(false);
-                    }
-                }
-            }
-            Ok(true)
-        };
-        let Some((first, w0)) = read(0) else {
-            return Ok(None);
-        };
-        let mut one = |h: [f64; D], w: f64| {
-            let mut each = h.iter().zip(first);
-            each.all(|(&x, x0)| same_product([x, w0], [x0, w]))
-        };
-        if all(1, &mut one)? {
-            return Ok(Some(0.0));
-        }
-        if self.weights().is_none() {
-            return Ok(None);
-        }
-        let mut q = [0.0; D];
-        for (d, (q, h0)) in q.iter_mut().zip(first).enumerate() {
-            let mut found = None;
-            for x in near_quotient(h0 / w0) {
-                #[allow(clippy::float_cmp)] // the stored product itself, not one near it
-                let mut makes = |h: [f64; D], w: f64| {
-                    product_and_error(x, w)
-                        .zip(h.get(d))
-                        .is_some_and(|((p, _), &h)| p == h)
-                };
-                if all(0, &mut makes)? {
-                    found = Some(x);
-                    break;
-                }
-            }
-            let Some(x) = found else {
-                return Ok(None);
-            };
-            *q = x;
-        }
-        let mut by = 0.0_f64;
-        let near = all(0, &mut |_, w| {
-            let mut e = [0.0; D];
-            for (e, q) in e.iter_mut().zip(q) {
-                let Some((_, error)) = product_and_error(q, w) else {
-                    return false;
-                };
-                *e = error;
-            }
-            let far = length_over(&e, w);
-            by = by.max(far);
-            far < within
-        })?;
-        Ok(near.then_some(by))
-    }
-
-    /// The row of the net along `axis` at the low or the `high` end across it, `None` where that end
-    /// is not clamped: [`Self::row_at`] there, found by search in the sorted knots.
-    fn end_row(&self, axis: ParamAxis, high: bool) -> Option<usize> {
-        let across = self.knot_vector(other(axis));
-        if !across.is_clamped() {
-            return None;
-        }
-        let (k, (lo, hi)) = (across.knots(), across.ends());
-        if high {
-            // the last span ends at the first knot there, and its last point is the row
-            k.partition_point(|&x| x < hi).checked_sub(1)
-        } else {
-            // the first span starts at the last knot there, and its first point is the row
-            k.partition_point(|&x| x <= lo)
-                .checked_sub(across.degree() + 1)
-        }
-    }
-
     /// [`Self::boundary_collapsed`], worked out.
     fn side_collapsed(&self, side: Boundary, reach: f64) -> Result<bool> {
         let (lo, hi) = (self.domain().min(), self.domain().max());
@@ -760,82 +514,34 @@ impl<const D: usize> NurbsSurface<D> {
     }
 }
 
-/// What [`NurbsSurface::rows_rounding`] finds on a net's rows.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub struct RowsRounding<const D: usize> {
-    /// The net whose homogeneous points are the products' errors `H - w Q`, exact, on those rows and
-    /// zero elsewhere, on the same knots and weights. The surface less this one has the point `Q` on each
-    /// row, exactly, and every other homogeneous point as stored.
-    pub net: NurbsSurface<D>,
-    /// An upper bound of the length of any point of [`RowsRounding::net`]: each is a mean of the
-    /// quotients `(H - w Q) / w` by positive weights.
-    pub by: f64,
-    /// Each row's `Q`, in the order asked.
-    pub points: Vec<[f64; D]>,
-}
-
-/// The most controls of a row [`NurbsSurface::end_row_stands`] reads for one payment.
-pub(crate) const ROW_BLOCK: usize = 64;
-
-/// The numbers a stored product by a weight may be of, whose quotient by it is `x`: within two of
-/// it, the nearest first.
-const fn near_quotient(x: f64) -> [f64; 5] {
-    let (up, down) = (x.next_up(), x.next_down());
-    [x, up, down, up.next_up(), down.next_down()]
-}
-
-/// An upper bound of the length of `e / w`.
-fn length_over<const D: usize>(e: &[f64; D], w: f64) -> f64 {
-    let square = |&e: &f64| (Ivl::from(e) / Ivl::from(w)).square();
-    let sum = e.iter().map(square).fold(Ivl::from(0.0), |a, b| a + b);
-    sum.sqrt().hi
-}
-
-/// The index in the net of the `j`th point of its row `row` along `axis`.
-const fn along(axis: ParamAxis, row: usize, j: usize) -> (usize, usize) {
-    match axis {
-        ParamAxis::U => (j, row),
-        ParamAxis::V => (row, j),
-    }
-}
-
-/// `a b` as its rounded product and that product's error, exactly; `None` where the product is so
-/// large or so small that its error may not be a number of the format.
-pub(crate) fn product_and_error(a: f64, b: f64) -> Option<(f64, f64)> {
-    let (p, e) = two_prod(a, b);
-    let whole = a == 0.0 || b == 0.0 || (1e-280..=1e280).contains(&p.abs());
-    whole.then_some((p, e))
-}
-
-/// How far a side's homogeneous coordinate `x` of weight `w` is from the product `a w`, where that is
-/// `a` to the pin's `gamma(32)` (`detect_pole`); `None` where it is farther, or where the numbers
-/// cannot tell. What is allowed past the rounding is of the point `x / w`, never of `x` alone, which a
-/// small weight makes any distance: `f64::MIN_POSITIVE` of the point, and what a product
-/// loses under the least normal number, `2^-52` of the point at most. A weight that is not normal has no
-/// such bound, and a product past the range is near nothing.
-pub(crate) fn near_product(x: f64, a: f64, w: f64) -> Option<f64> {
-    if !w.is_normal() {
-        return None;
-    }
-    let least = f64::from_bits(1);
-    let allowed = gamma(32) * (x.abs() + a.abs() * w) + f64::MIN_POSITIVE * w + least;
-    let miss = fma(-a, w, x).abs();
-    (allowed.is_finite() && miss <= allowed).then_some(miss)
-}
-
 /// Whether `a b = c d` as real numbers. `false` where a product is so large or so small that its
 /// rounding error may not be a number of the format.
 #[allow(clippy::float_cmp)] // the two parts of an exact product are compared as numbers
-pub(crate) fn same_product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
+fn same_product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
+    let exact = |a: f64, b: f64| {
+        let (p, e) = two_prod(a, b);
+        let whole = a == 0.0 || b == 0.0 || (1e-280..=1e280).contains(&p.abs());
+        whole.then_some((p, e))
+    };
     // the rounded product and its error are one pair for one real number
-    product_and_error(a, b)
-        .zip(product_and_error(c, d))
+    exact(a, b)
+        .zip(exact(c, d))
         .is_some_and(|((p, e), (q, f))| p == q && e == f)
 }
 
 /// The highest order of partial the pole normal reads.
 const ORDER: usize = 4;
+
+/// `C(n, k)`, exact for the small orders used.
+fn binomial(n: usize, k: usize) -> f64 {
+    (1..=k).fold(1.0, |acc, i| {
+        let (num, den) = (
+            u32::try_from(n + 1 - i).map_or(f64::NAN, f64::from),
+            u32::try_from(i).map_or(f64::NAN, f64::from),
+        );
+        acc * num / den
+    })
+}
 
 /// `x^n` as a point interval's power, rounded outward.
 fn power(x: f64, n: usize) -> Ivl {
@@ -867,6 +573,10 @@ impl NurbsSurface<3> {
     /// higher order, or one this enclosure cannot separate from zero), and the errors of
     /// [`Self::collapse`] and [`Self::partials_over_piece`].
     pub fn pole_normal(&self, uv: [f64; 2], dir: [f64; 2], reach: f64) -> Result<PoleNormal> {
+        if !(dir.iter().all(|x| x.is_finite()) && dir.iter().any(|x| *x != 0.0)) {
+            return Err(refused(CollapseCause::Direction { dir }));
+        }
+        let verdict = self.collapse(uv, reach)?;
         let side = |x: f64| {
             if x < 0.0 {
                 Approach::Below
@@ -874,36 +584,14 @@ impl NurbsSurface<3> {
                 Approach::Above
             }
         };
-        self.pole_normal_on(uv, dir.map(side), dir, reach)
-    }
-
-    /// [`Self::pole_normal`] on the piece `sides` picks at a knot of each direction, for a `dir`
-    /// that does not say: one straight into the net from a pole's side runs along the knot line
-    /// it starts on, and the pieces to its two sides may have two limits.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::pole_normal`].
-    pub fn pole_normal_on(
-        &self,
-        uv: [f64; 2],
-        sides: [Approach; 2],
-        dir: [f64; 2],
-        reach: f64,
-    ) -> Result<PoleNormal> {
-        if !(dir.iter().all(|x| x.is_finite()) && dir.iter().any(|x| *x != 0.0)) {
-            return Err(refused(CollapseCause::Direction { dir }));
-        }
-        let verdict = self.collapse(uv, reach)?;
         let [u, v] = uv;
         let [a, b] = dir;
-        let span = |axis: ParamAxis, t: f64, side: Approach| {
+        let span = |axis: ParamAxis, t: f64, d: f64| {
             self.knot_vector(axis)
-                .span(t, side)
+                .span(t, side(d))
                 .map_err(|cause| NurbsSurfaceError::Basis { axis, cause })
         };
-        let [su, sv] = sides;
-        let spans = [span(ParamAxis::U, u, su)?, span(ParamAxis::V, v, sv)?];
+        let spans = [span(ParamAxis::U, u, a)?, span(ParamAxis::V, v, b)?];
         let mut jet =
             self.partials_over_piece::<ORDER>(spans, [Ivl::from(u), Ivl::from(v)], About::Middle)?;
         // The pure partials along a collapsed direction are identically zero.
@@ -951,55 +639,14 @@ impl NurbsSurface<3> {
                 let mid = n.map(Ivl::mid);
                 let len = norm(&mid);
                 if len > 0.0 && len.is_finite() {
-                    // two vectors within `off` of each other, the shorter at least `len - off`
-                    // long, have directions within `2 off / (len - off)` of each other
-                    let off = norm(&n.map(|x| 0.5 * (x.hi - x.lo)));
-                    let error = if off < len {
-                        2.0 * off / (len - off) * (1.0 + gamma(16)) + gamma(16)
-                    } else {
-                        f64::INFINITY
-                    };
                     return Ok(PoleNormal {
                         normal: mid.map(|x| x / len),
                         order: k,
-                        error,
                     });
                 }
             }
         }
         Err(refused(CollapseCause::HighOrderPole { uv, dir }))
-    }
-
-    /// `uv`, a point of a face's own chart, as the net's parameters: a parameter along a
-    /// direction the net repeats in ([`Self::period`]) that lies past the knots' range (a face
-    /// across a closed net's end runs on past it) is moved by whole periods onto the range, to
-    /// the end the way in `dir` leaves from where it lands on one. A parameter on the range is
-    /// kept as it is. The pin's `limit_normal` asks its evaluator at the same point of the net.
-    #[must_use]
-    #[allow(clippy::float_cmp)] // an end of the range is met at the knot itself
-    pub fn on_range(&self, uv: [f64; 2], dir: [f64; 2]) -> [f64; 2] {
-        let (lo, hi) = (self.domain().min(), self.domain().max());
-        let wrap = |x: f64, d: f64, (a, b): (f64, f64), axis: ParamAxis| {
-            let Some(period) = self.period(axis) else {
-                return x;
-            };
-            if (a..=b).contains(&x) || !(period > 0.0 && x.is_finite()) {
-                return x;
-            }
-            let y = (x - ((x - a) / period).floor() * period).clamp(a, b);
-            if y == a && d < 0.0 {
-                b
-            } else if y == b && d > 0.0 {
-                a
-            } else {
-                y
-            }
-        };
-        let ([u, v], [du, dv]) = (uv, dir);
-        [
-            wrap(u, du, (lo.x, hi.x), ParamAxis::U),
-            wrap(v, dv, (lo.y, hi.y), ParamAxis::V),
-        ]
     }
 }
 
@@ -1030,7 +677,7 @@ impl PoleNormalRead {
 
     /// What the normal rests on: `None` for the certified limit, the debt for the mean.
     #[must_use]
-    pub fn owed(&self) -> Option<Owed> {
+    pub const fn owed(&self) -> Option<Owed> {
         match self {
             Self::Limit(_) => None,
             Self::Mean { .. } => MEAN_BASIS.owed(),

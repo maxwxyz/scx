@@ -16,92 +16,32 @@
 //!   ([`HomeArc::moved`]).
 //! - **An interior knot line of a NURBS support**. Past it the home piece's polynomial is
 //!   another surface, so a box that leaves the piece is refused ([`leaves_piece`]) and the
-//!   crossing is a joint ([`super::RailJoint`]). Along a direction the net repeats in, each copy's
-//!   knots and the cut between two copies are such lines too ([`knots`]).
+//!   crossing is a joint ([`super::RailJoint`]).
 
 use scx_curve::arcs::HomeArc;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
-use scx_nurbs_surface::{KnotLine as KnotLineAt, NurbsSurface, ParamAxis};
+use scx_num::vector3d::Point3;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::ParamAxis;
 
 use super::spine::Spine;
-use super::walk::{Walk, whole};
 use super::{Blend, KnotLine, station};
 use crate::Surface;
 use crate::patch::Patch;
 use crate::procedural::base;
 
-/// The knot lines of `n` along `axis` strictly between `lo` and `hi`, increasing, each once: the
-/// interior knots, and along a direction with a period, where the range leaves the domain, those
-/// of each copy there with the cut between two copies ([`NurbsSurface::knot_lines`], row
-/// `PF7502`). The cut is where one end piece's polynomial ends and the other's begins, as an
-/// interior knot is: a net need not be smooth there, and its formula is another one past it.
-///
-/// A range that long that it holds two cuts ([`holds_cuts`]) is asked for no lines: it would
-/// list every copy's. `None` where the lines cannot be told ([`NurbsSurface::knot_lines`]): not
-/// the same as no line.
-pub(super) fn knots(
-    n: &NurbsSurface<3>,
-    axis: ParamAxis,
-    lo: f64,
-    hi: f64,
-) -> Option<impl DoubleEndedIterator<Item = f64>> {
-    let kv = n.knot_vector(axis);
+/// The interior knots of `kv` strictly between `lo` and `hi`, increasing, each once.
+pub(super) fn knots(kv: &KnotVector, lo: f64, hi: f64) -> impl DoubleEndedIterator<Item = f64> {
     let (d, knots) = (kv.domain(), kv.knots());
-    let copies = n.period(axis).is_some() && (lo < d.min() || hi > d.max());
-    let lines: Vec<f64> = if copies {
-        n.knot_lines(axis, lo, hi)?.map(|l| l.at).collect()
-    } else {
-        Vec::new()
-    };
     let from = knots.partition_point(|&k| k <= lo.max(d.min()));
     let to = knots.partition_point(|&k| k < hi.min(d.max())).max(from);
-    let inside = knots.get(from..to).filter(|_| !copies).unwrap_or(&[]);
-    Some(
-        inside
-            .iter()
-            .enumerate()
-            .filter(|&(i, k)| i == 0 || inside.get(i - 1) != Some(k))
-            .map(|(_, &k)| k)
-            .chain(lines),
-    )
-}
-
-/// Whether the range between `a` and `b` is two periods of `n` long along `axis` or longer, or has
-/// no length: it holds two cuts or more, and no piece.
-pub(super) fn holds_cuts(n: &NurbsSurface<3>, axis: ParamAxis, a: f64, b: f64) -> bool {
-    let long = (b - a).abs();
-    n.period(axis)
-        .is_some_and(|p| long.is_nan() || long >= 2.0 * p)
-}
-
-/// The knot lines of `n` along `axis` within the pin's margin of `x` ([`station::on_knot`]),
-/// increasing: the interior knots', and a copy's or a cut where the direction has a period. None
-/// where the lines cannot be told, which proves nothing: no span is found there either
-/// ([`NurbsSurface::copy_span`]), so every enclosure of the foot is refused.
-pub(super) fn lines_near(
-    n: &NurbsSurface<3>,
-    axis: ParamAxis,
-    x: f64,
-) -> impl Iterator<Item = KnotLineAt> {
-    let d = n.knot_vector(axis).domain();
-    let repeats = n.period(axis).is_some();
-    let inner = move |k: f64| repeats || (d.min() < k && k < d.max());
-    // twice the margin at `x` holds the margin of every line by it
-    let by = 2.0 * station::on_knot(x);
-    n.knot_lines(axis, x - by, x + by)
-        .into_iter()
-        .flatten()
-        .filter(move |l| inner(l.at) && (x - l.at).abs() <= station::on_knot(l.at))
-}
-
-/// The knot line of `n` that stands at `k` along `axis`, `k` one of its lines; `None` where it is
-/// none, or cannot be told.
-pub(super) fn line_at(n: &NurbsSurface<3>, axis: ParamAxis, k: f64) -> Option<KnotLineAt> {
-    n.knot_lines(axis, k.next_down(), k.next_up())?
-        .find(|l| l.at == k)
+    let inside = knots.get(from..to).unwrap_or(&[]);
+    inside
+        .iter()
+        .enumerate()
+        .filter(|&(i, k)| i == 0 || inside.get(i - 1) != Some(k))
+        .map(|(_, &k)| k)
 }
 
 /// The interior knots of `spine` strictly between `lo` and `hi`, increasing, each once; none
@@ -137,18 +77,6 @@ pub(super) fn leaves_piece(s: &Surface, from: Point2, to: Point2) -> bool {
 /// leaving the piece (a foot on a line, read on the side the pin's `sm_SidedSpan` takes,
 /// row PF4559); any other line still is.
 pub(super) fn leaves_piece_on(s: &Surface, from: Point2, to: Point2, on_line: [bool; 2]) -> bool {
-    leaves_piece_but(s, from, to, on_line, None)
-}
-
-/// [`leaves_piece_on`], the box's end on the line `beside` (an axis and its place) not taken as near
-/// it: for a caller that reads the pieces of both its sides over the whole box.
-pub(super) fn leaves_piece_but(
-    s: &Surface,
-    from: Point2,
-    to: Point2,
-    on_line: [bool; 2],
-    beside: Option<(ParamAxis, f64)>,
-) -> bool {
     let Surface::Nurbs(n) = s else {
         return false;
     };
@@ -159,67 +87,16 @@ pub(super) fn leaves_piece_but(
     ]
     .into_iter()
     .any(|(axis, a, b, on)| {
+        let kv = n.knot_vector(axis);
         let other = |k: &f64| !(on && *k == a);
         !a.is_finite()
             || b.is_nan()
-            || holds_cuts(n, axis, a, b)
             || if b < a {
-                knots(n, axis, b, a.next_up()).is_none_or(|mut ks| ks.any(|k| other(&k)))
+                knots(kv, b, a.next_up()).any(|k| other(&k))
             } else {
-                knots(n, axis, a, b).is_none_or(|mut ks| ks.any(|k| other(&k)))
+                knots(kv, a, b).any(|k| other(&k))
             }
-            || by_a_rounded_line(n, axis, [a.min(b), a.max(b)], |k| {
-                (on && k == a) || beside == Some((axis, k))
-            })
     })
-}
-
-/// Whether the box `[lo, hi]` of `n` along `axis` comes nearer a line it does not cross than the line
-/// is rounded by as written ([`NurbsSurface::line_off`], row `PF7502`): part of it may be the
-/// surface's next piece, though it stops short of the line. The lines `but` holds of are passed over,
-/// and a cut piece's two ends are none, past which it is read on. Only the copies of a net with a
-/// period have such lines.
-fn by_a_rounded_line(
-    n: &NurbsSurface<3>,
-    axis: ParamAxis,
-    [lo, hi]: [f64; 2],
-    but: impl Fn(f64) -> bool,
-) -> bool {
-    let of = n.formula();
-    if of.period(axis).is_none() {
-        return false;
-    }
-    let d = of.knot_vector(axis).domain();
-    let size = d.min().abs().max(d.max().abs()) + lo.abs().max(hi.abs());
-    // more than any line is off
-    let by = 16.0 * f64::EPSILON * size;
-    if n.period(axis).is_some() && d.min() < lo - by && hi + by < d.max() {
-        return false;
-    }
-    [lo, hi].iter().any(|&end| {
-        knots(n, axis, end - by, end + by).is_none_or(|ks| {
-            ks.filter(|&k| !but(k)).any(|k| match n.line_off(axis, k) {
-                Some(off) => off > 0.0 && k - off <= hi && lo <= k + off,
-                None => true,
-            })
-        })
-    })
-}
-
-/// How far the line at `k` that the unknown `q` (`u1, v1, u2, v2`) of `blend` crosses may be from
-/// where it is written ([`NurbsSurface::line_off`]); without bound where that is not known.
-pub(super) fn slip(blend: &Blend, q: usize, k: f64) -> f64 {
-    let axis = if q.is_multiple_of(2) {
-        ParamAxis::U
-    } else {
-        ParamAxis::V
-    };
-    match blend.supports().get(q / 2).map(super::Support::surface) {
-        Some(Surface::Nurbs(n)) if n.formula().period(axis).is_some() => {
-            n.line_off(axis, k).unwrap_or(f64::INFINITY)
-        }
-        _ => 0.0,
-    }
 }
 
 /// How many times as far from a knot line a foot must be after a step as before it to have
@@ -228,377 +105,94 @@ pub(super) fn slip(blend: &Blend, q: usize, k: f64) -> f64 {
 /// back no further than its own step, the foot goes half the distance it started at, or more.
 const LEAVES: f64 = 1.5;
 
-/// Whether from `a` to `b` the distance to a knot line of `n` along `axis` ([`knots`]) on `a`'s near side grows
+/// Whether from `a` to `b` the distance to an interior knot of `kv` on `a`'s near side grows
 /// by at least [`LEAVES`]: the knot last passed, the nearest behind the step.
-fn grows_from_a_knot(n: &NurbsSurface<3>, axis: ParamAxis, a: f64, b: f64) -> bool {
-    // along a direction with a period one lies within a period behind
-    let far = n.period(axis).unwrap_or(f64::INFINITY);
+fn grows_from_a_knot(kv: &KnotVector, a: f64, b: f64) -> bool {
     let behind = if b > a {
-        knots(n, axis, a - far, a.next_up()).and_then(|mut ks| ks.next_back())
+        knots(kv, f64::NEG_INFINITY, a.next_up()).next_back()
     } else if b < a {
-        knots(n, axis, a.next_down(), a + far).and_then(|mut ks| ks.next())
+        knots(kv, a.next_down(), f64::INFINITY).next()
     } else {
         None
     };
     behind.is_some_and(|k| (b - k).abs() >= LEAVES * (a - k).abs())
 }
 
-/// The part of the box `u x v` on the piece of `s` holding `from` ([`leaves_piece`]'s): the
-/// box itself for a kind with one parametrisation. `None` where none of it is there, or the lines
-/// by it cannot be told.
-pub(super) fn on_piece(s: &Surface, from: Point2, u: Ivl, v: Ivl) -> Option<[Ivl; 2]> {
-    let Surface::Nurbs(n) = s else {
-        return Some([u, v]);
-    };
-    let cut = |axis: ParamAxis, a: f64, x: Ivl| {
-        // the lines by `a` that the box reaches; along a direction with a period one lies within
-        // a period of `a`
-        let far = n.period(axis).unwrap_or(f64::INFINITY);
-        let lo = knots(n, axis, x.lo.max(a - far), a.next_up())?.next_back();
-        let hi = knots(n, axis, a, x.hi.min(a + far))?.next();
-        // short of a line that rounds by as much ([`by_a_rounded_line`])
-        let short = |k: f64| {
-            let off = n.formula().period(axis).and_then(|_| n.line_off(axis, k));
-            off.filter(|&off| off > 0.0 && k != a)
-        };
-        let lo = lo.map(|k| short(k).map_or(k, |off| (k + off).next_up().next_up()));
-        let hi = hi.map(|k| short(k).map_or(k, |off| (k - off).next_down().next_down()));
-        let (lo, hi) = (
-            x.lo.max(lo.unwrap_or(f64::NEG_INFINITY)),
-            x.hi.min(hi.unwrap_or(f64::INFINITY)),
-        );
-        (lo <= hi).then(|| Ivl::new(lo, hi))
-    };
-    Some([cut(ParamAxis::U, from.x, u)?, cut(ParamAxis::V, from.y, v)?])
-}
-
-/// The NURBS surface unknown `i` (`u1, v1, u2, v2`) runs on, and along which axis, where its
-/// support is one.
-fn knots_of(blend: &Blend, i: usize) -> Option<(&NurbsSurface<3>, ParamAxis)> {
-    let Surface::Nurbs(n) = blend.supports().get(i / 2)?.surface() else {
-        return None;
-    };
-    let axis = if i.is_multiple_of(2) {
-        ParamAxis::U
-    } else {
-        ParamAxis::V
-    };
-    Some((n, axis))
-}
-
-/// Whether a knot line of `n` along `axis`, `times` its knot's multiplicity, is one where the
-/// second partials may differ on the line's two sides: where it is at most `C1`,
-/// its multiplicity plus two above the degree. The round's centre is `S + r n`, and the
+/// Per unknown (`u1, v1, u2, v2`), with its support, the interior knots of a NURBS support
+/// where its second partials may differ on the line's two sides: where it is at most `C1`,
+/// its multiplicity plus two above its degree. The round's centre is `S + r n`, and the
 /// normal's derivative reads `S`'s second partials, so across such a line the feet's uv
 /// derivative along `t` may take two values though the rail runs on smoothly on the surface:
 /// a face's rim, past which its support runs on as its ruled extension, or a simple knot of a
-/// quadratic support (t2 1218zzBQ, row PF5616). The cut of a net with a period is one: nothing
-/// but the points is proved to agree there.
-fn creased(n: &NurbsSurface<3>, axis: ParamAxis, line: KnotLineAt) -> bool {
-    line.times + 2 > n.degree(axis)
+/// quadratic support (t2 1218zzBQ, row PF5616). Each knot's multiplicity is counted in one
+/// pass over the knot vector.
+fn creases(blend: &Blend) -> [(usize, Vec<f64>); 4] {
+    let lines = |s: usize, axis: ParamAxis| -> (usize, Vec<f64>) {
+        let Some(Surface::Nurbs(n)) = blend.supports().get(s).map(super::Support::surface) else {
+            return (s, Vec::new());
+        };
+        let kv = n.knot_vector(axis);
+        let (d, p) = (kv.domain(), kv.degree());
+        let out = kv
+            .knots()
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run.len() + 2 > p)
+            .filter_map(|run| run.first().copied())
+            .filter(|&k| k > d.min() && k < d.max())
+            .collect();
+        (s, out)
+    };
+    [
+        lines(0, ParamAxis::U),
+        lines(0, ParamAxis::V),
+        lines(1, ParamAxis::U),
+        lines(1, ParamAxis::V),
+    ]
 }
 
-/// Whether the partials to `order` of unknown `i`'s support differ on the two sides of its
-/// knot line `k`, `C^(p - multiplicity)` there.
-pub(super) fn breaks_to(blend: &Blend, i: usize, k: f64, order: usize) -> bool {
-    knots_of(blend, i).is_some_and(|(n, axis)| {
-        line_at(n, axis, k).is_some_and(|l| order + l.times > n.degree(axis))
-    })
-}
-
-/// The knot line of `n` along `axis` nearest `a` and the shorter of the two spans beside it: an
-/// interior knot, and along a direction with a period one of a copy's or a cut too, where one is
-/// by `a` ([`lines_near`]; row `PF7502`).
-fn nearest(n: &NurbsSurface<3>, axis: ParamAxis, a: f64) -> Option<(f64, f64)> {
-    if let Some(p) = n.period(axis) {
-        let k = lines_near(n, axis, a)
-            .map(|l| l.at)
-            .min_by(|p, q| (a - p).abs().total_cmp(&(a - q).abs()))?;
-        // the cut comes round within a period either way
-        let below = knots(n, axis, k - 1.5 * p, k)?.next_back()?;
-        let next = knots(n, axis, k, k + 1.5 * p)?.next()?;
-        return Some((k, (k - below).min(next - k)));
-    }
-    let kv = n.knot_vector(axis);
-    let (d, ks) = (kv.domain(), kv.knots());
-    let above = ks.partition_point(|&q| q < a);
-    let k = [above.checked_sub(1), Some(above)]
-        .into_iter()
-        .flatten()
-        .filter_map(|j| ks.get(j).copied())
-        .filter(|&k| d.min() < k && k < d.max())
-        .min_by(|p, q| (a - p).abs().total_cmp(&(a - q).abs()))?;
-    let low = ks.partition_point(|&q| q < k).checked_sub(1);
-    let below = ks.get(low?)?;
-    let next = ks.get(ks.partition_point(|&q| q <= k))?;
-    Some((k, (k - below).min(next - k)))
-}
-
-/// Per unknown (`u1, v1, u2, v2`), the knot line of its NURBS support ([`knots`]) on which the
-/// foot of the station `x` at `t` stands: the ONE answer to that question for the net's
-/// knots, a sampled rate, the end of a sampled step and the start of the next, so they name
-/// the same line (row PF6126, t2 1221zzXC).
-///
-/// It is the knot nearest the coordinate, where the two are apart by no more than
-/// - `1e-9` of the shorter span beside the knot: the pin's margin (`sm_FeetOnKnots`,
-///   `1e-9 (1 + |k|)`) in the line's own units, so it does not grow with the parameter's
-///   origin; or
-/// - how far the coordinate itself is uncertain ([`super::station::uncertainty`]), and less
-///   than half that span, so the foot stands by no other line;
-///
-/// and never by more than the pin's margin. The uncertainty is asked only between the two
-/// margins, a foot hard by a line or a parameter far from its origin.
-pub(super) fn lines_at(blend: &Blend, t: f64, x: [f64; 4]) -> [Option<f64>; 4] {
-    let mut unsure = None;
-    core::array::from_fn(|i| {
-        let a = at(x, i);
-        let (n, axis) = knots_of(blend, i)?;
-        let (k, span) = nearest(n, axis, a)?;
-        let apart = (a - k).abs();
-        let near = apart <= 1e-9 * span
-            || apart < 0.5 * span
-                && apart
-                    <= at(
-                        *unsure.get_or_insert_with(|| station::uncertainty(blend, t, x)),
-                        i,
-                    );
-        // (a coordinate that is no number stands on no line)
-        (near && apart <= station::on_knot(k)).then_some(k)
-    })
-}
-
-/// Per unknown of the station `x` at `t`, whether an interior knot line of its support lies
-/// between it and `next`, one it does not stand on ([`lines_at`]).
-pub(super) fn passes_lines(blend: &Blend, t: f64, x: [f64; 4], next: [f64; 4]) -> [bool; 4] {
-    let passed: [bool; 4] = core::array::from_fn(|i| {
-        let (a, b) = (at(x, i), at(next, i));
-        knots_of(blend, i).is_some_and(|(n, axis)| {
-            knots(n, axis, a.min(b), a.max(b)).is_some_and(|mut ks| ks.next().is_some())
-        })
-    });
-    if !passed.contains(&true) {
-        return passed;
-    }
-    let on = lines_at(blend, t, x);
-    core::array::from_fn(|i| {
-        passed.get(i).is_some_and(|p| *p) && on.get(i).is_some_and(Option::is_none)
-    })
-}
-
-/// [`lines_at`], each with whether its line is a crease ([`creased`]: the feet's derivative
-/// along `t` may take two values there, one per piece; row PF5616, t2 1218zzDV).
+/// Per unknown (`u1, v1, u2, v2`), the interior knot of its NURBS support nearest the
+/// foot's coordinate in `x` within the pin's margin ([`super::station::on_knot`], the pin's
+/// `sm_FeetOnKnots`), and whether its line is a crease ([`creases`]: the feet's derivative
+/// along `t` may take two values there, one per piece). A coordinate equal to a knot is
+/// within the margin. `None` where no knot is that near (row PF5616, t2 1218zzDV).
 ///
 /// Scope (t2 1218zzEV): ONE line per coordinate, the nearest; [`super::Blend::feet_sides`]
 /// classifies the foot against it alone, and an identified contact may name another line
-/// for its unknown in its place. Other knots near by are not classified: the enclosures still
-/// refuse a box that meets one of them ([`super::station::offsets_on`] reads each foot in its
-/// home span, past the classified line only), so they guard the home span rather than choose
-/// a piece.
-pub(super) fn knots_near(blend: &Blend, t: f64, x: [f64; 4]) -> [Option<(f64, bool)>; 4] {
-    let lines = lines_at(blend, t, x);
-    core::array::from_fn(|i| {
-        let k = lines.get(i).copied().flatten()?;
-        Some((k, is_crease(blend, i, k)))
-    })
-}
-
-/// [`super::Blend::crease_between`]: the first crease crossed from the station `from` at the
-/// start of the step to `to`, by the share of the way, but for the one line `from`'s foot stands on
-/// ([`lines_at`]). A line the support turns across at `from`'s foot is none of these: there
-/// the ball passes from one piece to the other at a joint of its own
-/// ([`super::Blend::rail_joint_sampled`], which asks the same test), looked for from a knot
-/// before the line.
-pub(super) fn crease_between(
-    blend: &Blend,
-    [t, _]: [f64; 2],
-    from: [f64; 4],
-    to: [f64; 4],
-    seen: Option<[f64; 4]>,
-    reach: f64,
-    tol: f64,
-) -> Option<(usize, f64)> {
-    let mut on = None;
-    let mut best: Option<(f64, (usize, f64))> = None;
-    for i in 0..4 {
-        let (a, b) = (at(from, i), at(to, i));
-        let Some((n, axis)) = knots_of(blend, i).filter(|_| a != b) else {
+/// for its unknown in its place. Other knots within the margin are not classified: the
+/// enclosures still refuse a box that meets one of them ([`super::station::offsets_on`]
+/// reads each foot in its home span, past the classified line only), so they guard the
+/// home span rather than choose a piece.
+pub(super) fn knots_near(blend: &Blend, x: [f64; 4]) -> [Option<(f64, bool)>; 4] {
+    let creased = creases(blend);
+    let mut out = [None; 4];
+    for (s, support) in blend.supports().iter().enumerate() {
+        let Surface::Nurbs(n) = support.surface() else {
             continue;
         };
-        let ks = creases_between(n, axis, a.min(b).next_down(), a.max(b).next_up());
-        let meets = |k: f64, on: &mut Option<[Option<f64>; 4]>| {
-            on.get_or_insert_with(|| lines_at(blend, t, from))
-                .get(i)
+        for (c, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
+            let i = 2 * s + c;
+            let a = at(x, i);
+            let kv = n.knot_vector(axis);
+            let dom = kv.domain();
+            let nearest = kv
+                .knots()
+                .iter()
                 .copied()
-                .flatten()
-                != Some(k)
-                && !turns_at(
-                    blend,
-                    i,
-                    k,
-                    (at(from, i ^ 1), swept(i ^ 1, from, to, seen)),
-                    reach,
-                    tol,
-                )
-        };
-        let first = if a < b {
-            ks.iter().copied().find(|&k| meets(k, &mut on))
-        } else {
-            ks.iter().rev().copied().find(|&k| meets(k, &mut on))
-        };
-        if let Some(k) = first {
-            let share = (k - a) / (b - a);
-            if best.is_none_or(|(s, _)| share < s) {
-                best = Some((share, (i, k)));
+                .filter(|&k| dom.min() < k && k < dom.max())
+                .filter(|&k| (a - k).abs() <= station::on_knot(k))
+                .min_by(|p, q| (a - p).abs().total_cmp(&(a - q).abs()));
+            if let (Some(k), Some(slot)) = (nearest, out.get_mut(i)) {
+                let crease = creased.get(i).is_some_and(|(_, ks)| ks.contains(&k));
+                *slot = Some((k, crease));
             }
         }
     }
-    best.map(|(_, line)| line)
+    out
 }
 
-/// The values unknown `i` takes at a step's start `from`, at its predicted end `to` and at
-/// `seen`, the end a try of the same step reached, where one did ([`Blend::unread_turn`]): the
-/// least and the most.
-pub(super) fn swept(i: usize, from: [f64; 4], to: [f64; 4], seen: Option<[f64; 4]>) -> [f64; 2] {
-    let (a, b) = (at(from, i), at(to, i));
-    let c = seen.map_or(a, |x| at(x, i));
-    [a.min(b).min(c), a.max(b).max(c)]
-}
-
-/// Whether unknown `i`'s support turns across its knot line `k` for a step whose foot's other
-/// coordinate starts at `other` and stays in `over` ([`swept`]), for a ball standing off it by at most `reach` on the step,
-/// traced to `tol` ([`super::Support::turns_across`]).
-fn turns_at(
-    blend: &Blend,
-    i: usize,
-    k: f64,
-    (other, over): (f64, [f64; 2]),
-    reach: f64,
-    tol: f64,
-) -> bool {
-    let axis = if i.is_multiple_of(2) {
-        ParamAxis::U
-    } else {
-        ParamAxis::V
-    };
-    blend
-        .supports()
-        .get(i / 2)
-        .is_some_and(|s| s.turns_across(axis, k, other, over, reach, tol))
-}
-
-/// Whether the knot line `k` of unknown `i`'s support is a crease ([`creased`]), or cannot be told
-/// not to be.
+/// Whether the knot `k` of unknown `i`'s support is one of its creases ([`creases`]).
 pub(super) fn is_crease(blend: &Blend, i: usize, k: f64) -> bool {
-    let Some(Surface::Nurbs(n)) = blend.supports().get(i / 2).map(super::Support::surface) else {
-        return false;
-    };
-    let axis = if i.is_multiple_of(2) {
-        ParamAxis::U
-    } else {
-        ParamAxis::V
-    };
-    match n.knot_lines(axis, k.next_down(), k.next_up()) {
-        Some(mut lines) => lines.any(|l| l.at == k && creased(n, axis, l)),
-        None => true,
-    }
-}
-
-/// The knot lines of `n` along `axis` strictly between `lo` and `hi` across which the surface is at
-/// most `C1` ([`creased`]), increasing, each once: inside the domain, and along a direction with a
-/// period on its copies and at the cuts too, as [`knots`] lists them. Where they cannot be told none
-/// is given: a caller places a cut by them, and a span over such a range is refused
-/// ([`leaves_piece_on`]).
-// perf: inside the domain found by halving, so a traced wall's many knots are not read for one span
-fn creases_between(n: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<f64> {
-    whole(creases_walked(n, axis, lo, hi, |_| Ok(())))
-}
-
-/// [`creases_between`], telling `poll` of the knots as they are read.
-fn creases_walked<E>(
-    n: &NurbsSurface<3>,
-    axis: ParamAxis,
-    lo: f64,
-    hi: f64,
-    poll: impl FnMut(usize) -> Result<(), E>,
-) -> Result<Vec<f64>, E> {
-    let kv = n.knot_vector(axis);
-    let (d, p, ks) = (kv.domain(), kv.degree(), kv.knots());
-    let mut walk = Walk::new(poll);
-    let mut out = Vec::new();
-    if n.period(axis).is_some() && (lo < d.min() || hi > d.max()) {
-        if !holds_cuts(n, axis, lo, hi) {
-            for step in n.knot_line_steps(axis, lo, hi).into_iter().flatten() {
-                #[cfg(test)]
-                super::walk::seen::one();
-                out.extend(step.filter(|&l| creased(n, axis, l)).map(|l| l.at));
-                walk.step(1)?;
-            }
-        }
-    } else {
-        let (lo, hi) = (lo.max(d.min()), hi.min(d.max()));
-        let inside = ks.get(ks.partition_point(|&k| k <= lo)..ks.partition_point(|&k| k < hi));
-        for run in inside.unwrap_or_default().chunk_by(|a, b| a == b) {
-            #[cfg(test)]
-            super::walk::seen::one();
-            if run.len() + 2 > p {
-                out.extend(run.first());
-            }
-            walk.step(run.len())?;
-        }
-    }
-    walk.end()?;
-    Ok(out)
-}
-
-/// The creases of the support of the feet's `i`th unknown (`u1, v1, u2, v2`) strictly between `lo` and
-/// `hi` ([`creases_between`]), telling `poll` of the knots as they are read; none on another kind.
-///
-/// # Errors
-///
-/// `poll`'s, which ends the walk.
-pub(super) fn creases_passed<E>(
-    blend: &Blend,
-    i: usize,
-    [lo, hi]: [f64; 2],
-    poll: impl FnMut(usize) -> Result<(), E>,
-) -> Result<Vec<f64>, E> {
-    let Some(Surface::Nurbs(n)) = blend.supports().get(i / 2).map(super::Support::surface) else {
-        return Ok(Vec::new());
-    };
-    let axis = if i.is_multiple_of(2) {
-        ParamAxis::U
-    } else {
-        ParamAxis::V
-    };
-    creases_walked(n, axis, lo, hi, poll)
-}
-
-/// The first unknown (`u1, v1, u2, v2`) that passes a crease of its NURBS support between the
-/// feet `a` and `b`, clear of it at both by the pin's margin ([`super::station::on_knot`]), with
-/// the crease's knot: the nearest to `a`, of those not in `known`.
-pub(super) fn crease_passed(
-    blend: &Blend,
-    a: [f64; 4],
-    b: [f64; 4],
-    known: &[(usize, f64)],
-) -> Option<(usize, f64)> {
-    let clear = |x: f64, k: f64| (x - k).abs() > station::on_knot(k);
-    (0..4).find_map(|i| {
-        let Surface::Nurbs(n) = blend.supports().get(i / 2)?.surface() else {
-            return None;
-        };
-        let axis = if i % 2 == 0 {
-            ParamAxis::U
-        } else {
-            ParamAxis::V
-        };
-        let (xa, xb) = (at(a, i), at(b, i));
-        creases_between(n, axis, xa.min(xb), xa.max(xb))
-            .into_iter()
-            .filter(|&k| clear(xa, k) && clear(xb, k) && !known.contains(&(i, k)))
-            .min_by(|p, q| (xa - p).abs().total_cmp(&(xa - q).abs()))
-            .map(|k| (i, k))
-    })
+    creases(blend).get(i).is_some_and(|(_, ks)| ks.contains(&k))
 }
 
 /// `x`'s `i`th value (`NaN` past its end).
@@ -649,42 +243,6 @@ pub(super) fn one_sided<T>(
         Some(f) => combine(&[(x, -3.0), (near, 4.0), (f, -1.0)], 2.0 * h),
         None => combine(&[(x, -1.0), (near, 1.0)], h),
     }
-}
-
-/// The part of the tolerance two breaks of a spine stand apart by at most to be one break: what
-/// a sampled row between them would be off by is less than that times the turn there.
-const ONE_BREAK: f64 = 0.01;
-
-/// Whether the breaks of the spine at `a` and `b` are one to a sampled trace or net: the whole of
-/// the spine between them is within [`ONE_BREAK`] of the tolerance long, by the largest speed it can
-/// have there, so it does not go out and come back beside its start. Nor may they stand apart by a
-/// part of the parameter a span could be shaped over: by `tolerance` of the spine's own domain at
-/// most, wherever that domain starts (of 1 where the spine has no ends).
-pub(super) fn one_break(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
-    if a == b {
-        return true;
-    }
-    let (lo, hi) = (a.min(b), a.max(b));
-    let domain = match spine.ends() {
-        [Some(from), Some(to)] => to - from,
-        _ => 1.0,
-    };
-    let short = ONE_BREAK * tolerance;
-    // perf: the two points first, as most breaks stand clear of each other
-    if hi - lo > tolerance * domain || (spine.point(a) - spine.point(b)).length() > short {
-        return false;
-    }
-    let [d] = spine.enclose_jet_over(lo, hi).d;
-    let speed = (d.x * d.x + d.y * d.y + d.z * d.z).hi.sqrt().next_up();
-    let run = (Ivl::from(hi) - Ivl::from(lo)) * Ivl::from(speed);
-    // the pieces a joint between them parts stand apart there
-    let mut parted = Ivl::from(0.0);
-    for (joint, gap) in spine.joints().into_iter().zip(spine.gaps()) {
-        if lo < joint && joint < hi {
-            parted = parted + Ivl::from(gap);
-        }
-    }
-    (run + parted).hi <= short
 }
 
 /// Whether the spine's second derivative is one value at `t`: at an interior knot of degree
@@ -745,68 +303,25 @@ pub struct EndOnLine {
     pub off: f64,
 }
 
-/// The sides a closing piece reads its end's coordinate `x` on, the piece the parabola from `a`
-/// with the middle control `m` ([`RailKnot::closing_control`]): the one side both controls are
-/// on. Both sides where it stands still at `x`, or runs on either side of it (review 1318A): a
-/// net's two pieces need not meet in a point where a knot is full or the net is cut.
-///
-/// [`RailKnot::closing_control`]: super::RailKnot::closing_control
-fn arriving(a: f64, m: f64, x: f64) -> &'static [Approach] {
-    if a <= x && m <= x && (a < x || m < x) {
-        &[Approach::Below]
-    } else if a >= x && m >= x && (a > x || m > x) {
-        &[Approach::Above]
-    } else {
-        &[Approach::Below, Approach::Above]
-    }
-}
-
-/// The point of `s` at `uv`, enclosed, on each piece the run `run` (its foot and its middle
-/// control) may read it on ([`arriving`]); `None` where one of them has no enclosure.
-fn enclosed(s: &Surface, run: [Point2; 2], uv: Point2) -> Option<Vec<Vec3<Ivl>>> {
-    let [a, m] = run;
-    let vs = arriving(a.y, m.y, uv.y);
-    arriving(a.x, m.x, uv.x)
-        .iter()
-        .flat_map(|&u| vs.iter().map(move |&v| [u, v]))
-        .map(|sides| {
-            let jet = Patch::at_from(s, uv, sides)?.jet1(Ivl::from(uv.x), Ivl::from(uv.y))?;
-            Some(jet.p)
-        })
-        .collect()
-}
-
-/// The farthest any point of the enclosures `points` lies from either of `ends`, rounded up;
-/// `None` where that is not finite.
-fn farthest(points: &[Vec3<Ivl>], ends: [Point3; 2]) -> Option<f64> {
-    points.iter().try_fold(0.0_f64, |most, &p| {
-        let [a, b] = ends.map(|e| station::reach(p, e));
-        (a.is_finite() && b.is_finite()).then_some(most.max(a).max(b))
-    })
-}
-
 impl Blend {
     /// The foot `foot` of a run's end on support `support`, read by inversion, on the interior
-    /// knot line the run arrives at; `None` where the foot is to be kept as it was read (row
-    /// PF6047). `run` is the closing piece's foot at its knot and its middle control
-    /// ([`RailKnot::closing_control`]), which tell the side the end is read on; where they do
-    /// not, a point is asked on both sides, and what is worse of the two decides.
+    /// knot line the run arrives at from the foot `from`; `None` where the foot is to be kept
+    /// as it was read (row PF6047).
     ///
     /// An end standing on a knot line is read on it only to the inversion's rounding, which
-    /// can put it a unit in the last place past the line, off the piece the run arrives on; and
-    /// a body made elsewhere has its vertex off the line by its own accuracy (row PF9556: 1.5e-6
-    /// mm past the point where two walls turn tangent, which lies on a wall's knot line). The
-    /// closing piece ([`Blend::tangent_close`]) is then refused for a crossing the run does not
-    /// make. The pin reads such a foot on the side it moves in (`sm_FeetOnKnots`, within `1e-9
-    /// (1 + |k|)` of the line) and moves nothing. Here the allowance decides, a length in space.
-    /// A coordinate is moved only where all of these name one line:
+    /// can put it a unit in the last place past the line, off the piece the run arrives on, and
+    /// the closing piece ([`Blend::tangent_close`]) is then refused for a crossing the run does
+    /// not make. The pin reads such a foot on the side it moves in (`sm_FeetOnKnots`) and moves
+    /// nothing; here its margin (`1e-9 (1 + |k|)`) only finds the lines the foot may stand on.
+    /// It is a length of the parameter, not of space: it can hold a whole patch. So a
+    /// coordinate is moved only where all of these name one line:
     ///
-    /// - the run crosses that line last on its way to the foot (a foot short of a line
+    /// - the run crosses that line and no other on its way to the foot (a foot short of a line
     ///   is on its piece already, and one past the domain's end is on the end piece, which runs
     ///   on there: neither is moved);
-    /// - no other line may be the end's too: the one crossed before it, or one at or past the
-    ///   foot, a domain's end included, within the pin's margin or no farther from the foot
-    ///   than the line crossed. One is ruled out only where it is proved farther than the allowance
+    /// - the line is within the margin;
+    /// - no other line within the margin at or past the foot, a domain's end included, may be
+    ///   the end's too. One is ruled out only where it is proved farther than the allowance
     ///   `within` from one of `ends` (a lower distance, [`station::clearance`]): one whose
     ///   enclosure straddles the allowance, or has no enclosure, leaves the foot as read. Where
     ///   the foot is past a line along both parameters each rival is asked with the other
@@ -814,13 +329,11 @@ impl Blend {
     ///   the foot as read may be near the end once the other parameter is placed;
     /// - the foot with every such coordinate moved stands, read on the piece the run arrives
     ///   on, less than `within` from each of `ends`, the points the end is meant to be at.
-    ///
-    /// [`RailKnot::closing_control`]: super::RailKnot::closing_control
     #[must_use]
     pub fn end_on_line(
         &self,
         support: usize,
-        run: [Point2; 2],
+        from: Point2,
         foot: Point2,
         ends: [Point3; 2],
         within: f64,
@@ -829,47 +342,48 @@ impl Blend {
         let Surface::Nurbs(n) = s else {
             return None;
         };
-        let [from, _] = run;
-        let points = |uv: Point2| enclosed(s, run, uv);
+        let side = |a: f64, x: f64| {
+            if x < a {
+                Approach::Above
+            } else {
+                Approach::Below
+            }
+        };
+        let sides = [side(from.x, foot.x), side(from.y, foot.y)];
+        let point = |uv: Point2| {
+            let jet = Patch::at_from(s, uv, sides)?.jet1(Ivl::from(uv.x), Ivl::from(uv.y))?;
+            Some(jet.p)
+        };
         // the end may stand at `uv`: not proved farther than the allowance from either point
         let may_be = |uv: Point2| {
-            points(uv).is_none_or(|ps| {
-                ps.iter()
-                    .any(|&p| !ends.iter().any(|&e| station::clearance(p, e) > within))
-            })
+            point(uv).is_none_or(|p| !ends.iter().any(|&e| station::clearance(p, e) > within))
+        };
+        let off = |uv: Point2| {
+            let p = point(uv)?;
+            let [a, b] = ends.map(|e| station::reach(p, e));
+            (a.is_finite() && b.is_finite()).then_some(a.max(b))
         };
         // the coordinate on the one line crossed, and that line's rivals; as read, with none,
         // where no line is crossed
         let line = |axis: ParamAxis, a: f64, x: f64| {
-            if holds_cuts(n, axis, a, x) {
-                return None;
-            }
-            let mut crossed = knots(n, axis, a.min(x), a.max(x))?;
-            let Some(mut k) = crossed.next() else {
+            let kv = n.knot_vector(axis);
+            let mut crossed = knots(kv, a.min(x), a.max(x));
+            let Some(k) = crossed.next() else {
                 return Some((x, Vec::new()));
             };
-            // of several, the line nearest the foot, and the one before it
-            let mut before = None;
-            for q in crossed {
-                if (x - q).abs() < (x - k).abs() {
-                    before = Some(k);
-                    k = q;
-                } else if before.is_none_or(|b| (x - q).abs() < (x - b).abs()) {
-                    before = Some(q);
-                }
+            let near = |q: f64| (x - q).abs() <= station::on_knot(q);
+            if crossed.next().is_some() || !near(k) {
+                return None;
             }
-            // a line past the foot is a rival within the margin, and as near it as the line
-            // crossed is
-            let near = |q: f64| (x - q).abs() <= station::on_knot(q).max((x - k).abs());
+            let d = kv.domain();
             let past = |q: f64| if x < a { q <= x } else { q >= x };
-            // twice the margin at the foot holds the margin of every line by it
-            let by = 2.0 * station::on_knot(x).max((x - k).abs());
-            let rivals: Vec<f64> = n
-                .knot_lines(axis, x - by, x + by)?
-                .map(|l| l.at)
-                .filter(|&q| past(q) && near(q))
-                .chain(before)
+            let mut rivals: Vec<f64> = kv
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&q| d.min() <= q && q <= d.max() && past(q) && near(q))
                 .collect();
+            rivals.dedup();
             Some((k, rivals))
         };
         let (u, past_u) = line(ParamAxis::U, from.x, foot.x)?;
@@ -889,74 +403,12 @@ impl Blend {
         if on == foot {
             return None;
         }
-        let off = farthest(&points(on)?, ends).filter(|&d| d < within)?;
-        Some(EndOnLine { foot: on, off })
-    }
-
-    /// The farthest the point of the foot `foot` on support `support` stands from `ends`, the
-    /// points the end is meant to be at, rounded up, read on the piece the run `run`
-    /// arrives on, or on both where it tells none, as [`Blend::end_on_line`] reads it: what that
-    /// reports of a foot it moves, for one that stays as read beside it (row PF9556). The distance is of the enclosed point: far from the
-    /// origin a rounded one loses it. `None` where it has no enclosure or is not proved less than
-    /// `within`.
-    #[must_use]
-    pub fn end_off(
-        &self,
-        support: usize,
-        run: [Point2; 2],
-        foot: Point2,
-        ends: [Point3; 2],
-        within: f64,
-    ) -> Option<f64> {
-        let s = self.supports().get(support)?.surface();
-        farthest(&enclosed(s, run, foot)?, ends).filter(|&d| d < within)
-    }
-
-    /// Whether a sampled step from `from` that ended at `to` crossed a line down a blend's net
-    /// (interior, [`Support::of_blend_net`]) that the support turns across for a trace to `tol`
-    /// on a span between the two feet, the turn test ([`Support::turns_across`]) as
-    /// [`Blend::crease_between`] and [`Blend::rail_joint_sampled`] ask it before the step, over
-    /// its predicted end. The step is then taken again with its end told to both (row PF6129).
-    /// A line `from` stands on was the step before's.
-    #[must_use]
-    pub fn unread_turn(&self, over: [f64; 2], from: [f64; 4], to: [f64; 4], tol: f64) -> bool {
-        let reach = self.reach(over);
-        let on = |t: f64, x: [f64; 4], i: usize, k: f64| {
-            at(lines_at(self, t, x).map(|l| l.unwrap_or(f64::NAN)), i) == k
-        };
-        let [t0, t1] = over;
-        [1, 3].into_iter().any(|i| {
-            let (a, b) = (at(from, i), at(to, i));
-            let net = self
-                .supports()
-                .get(i / 2)
-                .is_some_and(super::Support::is_blend_net);
-            let Some((n, axis)) = knots_of(self, i).filter(|_| net && a != b) else {
-                return false;
-            };
-            // lines that cannot be told are no turn read here: no span over them is kept
-            let Some(mut ks) = knots(n, axis, a.min(b).next_down(), a.max(b).next_up()) else {
-                return false;
-            };
-            ks.any(|k| {
-                let crossed = (a - k) * (b - k) < 0.0 || on(t1, to, i, k);
-                crossed
-                    && !on(t0, from, i, k)
-                    && turns_at(
-                        self,
-                        i,
-                        k,
-                        (at(from, i ^ 1), swept(i ^ 1, from, to, None)),
-                        reach,
-                        tol,
-                    )
-            })
-        })
+        let off = off(on)?;
+        (off < within).then_some(EndOnLine { foot: on, off })
     }
 
     /// The one interior knot line of a NURBS support that the feet cross from `from` to `to`
-    /// (each line between them, ends included); `None` for none, more than one, or where they cannot be
-    /// told.
+    /// (each line between them, ends included); `None` for none or more than one.
     #[must_use]
     pub fn crossed_line(&self, from: [Point2; 2], to: [Point2; 2]) -> Option<KnotLine> {
         let mut found = None;
@@ -966,10 +418,7 @@ impl Blend {
             };
             for (axis, p, q) in [(ParamAxis::U, a.x, b.x), (ParamAxis::V, a.y, b.y)] {
                 let (lo, hi) = (p.min(q).next_down(), p.max(q).next_up());
-                if holds_cuts(n, axis, lo, hi) {
-                    return None;
-                }
-                for knot in knots(n, axis, lo, hi)? {
+                for knot in knots(n.knot_vector(axis), lo, hi) {
                     if found.is_some() {
                         return None;
                     }
@@ -1009,7 +458,7 @@ impl Blend {
                 };
                 [(ParamAxis::U, a.x, b.x), (ParamAxis::V, a.y, b.y)]
                     .into_iter()
-                    .any(|(axis, a, b)| grows_from_a_knot(n, axis, a, b))
+                    .any(|(axis, a, b)| grows_from_a_knot(n.knot_vector(axis), a, b))
             })
     }
 
@@ -1038,28 +487,6 @@ impl Blend {
         } else {
             inside.next_back()
         }
-    }
-
-    /// [`Blend::turning_knot_between`], a knot that is one break with `from` passed over: a span
-    /// from it to the knot would be a sliver, its slopes the rounding of its feet (row `PF1992`).
-    #[must_use]
-    pub fn turning_knot_ahead(&self, from: f64, to: f64, tolerance: f64) -> Option<f64> {
-        let ahead = |k: &f64| {
-            !turns_smoothly(self.spine(), *k) && !one_break(self.spine(), from, *k, tolerance)
-        };
-        let mut inside = spine_knots(self.spine(), from.min(to), from.max(to));
-        if from <= to {
-            inside.find(ahead)
-        } else {
-            inside.rfind(ahead)
-        }
-    }
-
-    /// Whether the spine's points at `a` and `b` are one break to a sampled trace within
-    /// `tolerance`.
-    #[must_use]
-    pub fn one_spine_break(&self, a: f64, b: f64, tolerance: f64) -> bool {
-        one_break(self.spine(), a, b, tolerance)
     }
 
     /// Whether the feet's derivative along the spine is one value at `t`, so that a rail's
@@ -1118,103 +545,16 @@ impl Blend {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use scx_nurbs::KnotVector;
 
-    use scx_curve::Curve;
-    use scx_num::vector2d::Point2;
-    use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-
-    use super::{grows_from_a_knot, leaves_piece, leaves_piece_on, one_break};
-    use crate::Surface;
-    use crate::blend::Spine;
-
-    /// t2 1245A point 4: a line along `x` with, in a parameter span
-    /// of 1e-5, a peak of height `out` that comes back beside its start. Its ends are one break only where
-    /// the peak is no longer than a sliver, on a domain that starts at 0 and on one at 1000 alike.
-    #[test]
-    fn a_short_span_that_goes_out_and_back_is_no_sliver() {
-        let one = |from: f64, out: f64| {
-            let [a, b, c] = [1.0, 1.000_005, 1.000_01].map(|k| from + k);
-            let kv = KnotVector::new(1, vec![from, from, a, b, c, from + 2.0, from + 2.0]).unwrap();
-            let points = vec![
-                [0.0, 0.0, 0.0],
-                [10.0, 0.0, 0.0],
-                [10.0 + 5e-9, out, 0.0],
-                [10.0 + 1e-8, 0.0, 0.0],
-                [20.0, 0.0, 0.0],
-            ];
-            let curve = NurbsCurve::new(kv, points, None).unwrap();
-            let spine = Spine::from(Curve::Nurbs(Arc::new(curve)));
-            [one_break(&spine, a, c, 1e-5), one_break(&spine, c, a, 1e-5)]
-        };
-        for from in [0.0, 1000.0] {
-            assert_eq!(one(from, 0.0), [true; 2], "straight, from {from}");
-            assert_eq!(one(from, 1e-8), [true; 2], "a rounding out, from {from}");
-            assert_eq!(one(from, 1.0), [false; 2], "a millimetre out, from {from}");
-            assert_eq!(one(from, 1e-6), [false; 2], "1e-6 out, from {from}");
-        }
-    }
-
-    /// t2 1261K: the knot `1/4 + e` of a net of period `3/8 + 2e` stands at `-0.875 - 5e` on turn -3
-    /// and is written at `-0.875 - 8e`. A box from one float past the written line is partly before
-    /// the real one, so it is no one piece's; one clear of it is, and one read on from the line.
-    #[test]
-    fn a_box_by_a_line_that_rounds_is_not_one_pieces() {
-        let e = 0.25 * f64::EPSILON;
-        let (k, p) = (0.25 + e, 0.375 + 2.0 * e);
-        let heights = [0.0, 1.0, 1.0, 0.0];
-        let points = heights
-            .iter()
-            .flat_map(|&z| [0.0, 1.0].map(|y| [0.0, y, z]));
-        let n = NurbsSurface::new(
-            KnotVector::new(1, vec![0.0, 0.0, k, 0.3125, p, p]).unwrap(),
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            Net::new(4, 2, points.collect()).unwrap(),
-            None,
-        )
-        .unwrap()
-        .with_period(ParamAxis::U)
-        .unwrap();
-        let s = Surface::Nurbs(Arc::new(n));
-        let at = |u: f64| Point2::new(u, 0.5);
-        let line = k + -3.0 * p;
-        let near = line.next_up();
-        assert!(leaves_piece(&s, at(near), at(near.next_up())));
-        assert!(leaves_piece(&s, at(line + 0.01), at(near)));
-        assert!(leaves_piece(&s, at(line - 0.01), at(line)));
-        assert!(!leaves_piece(&s, at(line + 0.01), at(line + 0.02)));
-        assert!(!leaves_piece_on(
-            &s,
-            at(line),
-            at(line + 0.02),
-            [true, false]
-        ));
-        // the net's own knots do not round
-        assert!(!leaves_piece(&s, at(k), at(k.next_up())));
-        assert!(!leaves_piece(&s, at(0.2), at(k)));
-        // too many periods out to tell the lines: no box is known to be one piece's
-        for far in [(1_u64 << 53) as f64, -((1_u64 << 53) as f64), 1e300] {
-            assert!(leaves_piece(&s, at(far), at(far.next_up())), "{far}");
-            assert!(leaves_piece(&s, at(far), at(far)), "{far}");
-        }
-    }
+    use super::grows_from_a_knot;
 
     /// Row PF7460: a step leaves a knot behind where it ends 1.5 times as far from it, or
     /// starts on it; one toward a knot, along one or away from the domain's own end does not.
     #[test]
     fn a_step_leaves_the_knot_behind_it() {
         let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
-        let rows = [0.0, 1.0, 2.0, 3.0];
-        let points = rows.iter().flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
-        let n = NurbsSurface::new(
-            kv,
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            Net::new(4, 2, points.collect()).unwrap(),
-            None,
-        )
-        .unwrap();
-        let g = |a: f64, b: f64| grows_from_a_knot(&n, ParamAxis::U, a, b);
+        let g = |a: f64, b: f64| grows_from_a_knot(&kv, a, b);
         assert!(g(1.25, 1.375) && !g(1.25, 1.3125));
         assert!(g(0.75, 0.625) && !g(0.75, 0.6875));
         assert!(g(1.0, 1.0_f64.next_up()) && !g(1.0, 1.0));

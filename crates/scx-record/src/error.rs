@@ -130,13 +130,6 @@ pub enum ReadCause {
         /// The cap.
         limit: u32,
     },
-    /// A surface is read inside more others than the format's cap for it: an offset's base, a
-    /// blend's support or a face it rolled off, each of which may be another offset or blend.
-    /// [`ErrorKind::Exhausted`]: a level costs a byte on the wire and a frame each of the stack.
-    TooDeep {
-        /// The cap.
-        limit: u32,
-    },
     /// A frame's axes as read are not a frame ([`Frame::from_axes`]): its cause.
     ///
     /// [`Frame::from_axes`]: scx_num::frame::Frame::from_axes
@@ -199,11 +192,6 @@ pub enum ReadCause {
     /// Where the caller states the writer ([`WrittenBy`](crate::WrittenBy)), only a lead past
     /// the spine's start is. Refused, so a cache replays the operation. [`ErrorKind::Refused`].
     FirstLeadOnly,
-    /// A support's leads (`Support::leads`) spelled as format versions 21 to 31 wrote them, with
-    /// no side of the seam each face lies on (`RolledOff::fin`, row `PF5695`), read alone, with
-    /// no blend whose spine tells it (`Blend::with_lead_sides`): the length along a led section
-    /// is signed by that side. No body or blend is refused so. [`ErrorKind::Refused`].
-    UnsidedLead,
     /// A support is said to stand for an analytic surface it is not proved to be over the scope
     /// recorded, within the accuracy recorded and the one of the model read into (row
     /// `PF6347`): [`StandIn::proved`]'s cause. The blend's exact class would be read from the
@@ -257,7 +245,6 @@ impl ReadCause {
             | Self::BadInterval
             | Self::UnledChords
             | Self::FirstLeadOnly
-            | Self::UnsidedLead
             | Self::BadAccuracy
             | Self::BadRemoved
             | Self::BadReads { .. }
@@ -280,7 +267,7 @@ impl ReadCause {
                     ErrorKind::Unsupported
                 }
             }
-            Self::TooMany { .. } | Self::TooDeep { .. } => ErrorKind::Exhausted,
+            Self::TooMany { .. } => ErrorKind::Exhausted,
         }
     }
 
@@ -298,7 +285,6 @@ impl ReadCause {
             Self::NonFinite => "non_finite",
             Self::BadRun => "bad_run",
             Self::TooMany { .. } => "too_many",
-            Self::TooDeep { .. } => "too_deep",
             Self::Frame(_) => "bad_frame",
             Self::Curve(_) => "bad_curve",
             Self::Surface(_) => "bad_surface",
@@ -312,7 +298,6 @@ impl ReadCause {
             Self::BadInterval => "bad_interval",
             Self::UnledChords => "unled_chords",
             Self::FirstLeadOnly => "first_lead_only",
-            Self::UnsidedLead => "unsided_lead",
             Self::StandIn(_) => "bad_stand_in",
             Self::BadAccuracy => "bad_accuracy",
             Self::BadRemoved => "bad_removed",
@@ -340,9 +325,6 @@ impl fmt::Display for ReadCause {
             Self::TooMany { count, limit } => {
                 write!(f, "a table claims {count} slots, over the limit of {limit}")
             }
-            Self::TooDeep { limit } => {
-                write!(f, "a surface lies inside others over the limit of {limit} deep")
-            }
             Self::Frame(_) => f.write_str("a frame record is no frame"),
             Self::Curve(_) => f.write_str("a curve record does not build"),
             Self::Surface(_) => f.write_str("a surface record does not build"),
@@ -366,9 +348,6 @@ impl fmt::Display for ReadCause {
             ),
             Self::FirstLeadOnly => {
                 f.write_str("a led support of format version 23 recorded its first lead alone")
-            }
-            Self::UnsidedLead => {
-                f.write_str("a support read with no spine recorded no side of its lead's seam")
             }
             Self::BadAccuracy => f.write_str("a recorded accuracy is negative"),
             Self::BadRemoved => f.write_str(
@@ -470,21 +449,6 @@ pub enum WriteCause {
         /// The enum ([`Tag::RECORD`](crate::Tag::RECORD) of its kinds).
         record: &'static str,
     },
-    /// A list past the format's own cap for it, which a reader refuses
-    /// ([`ReadCause::TooMany`]): written, the record could not be read back (row `PF5695`, a
-    /// support's chain of leads past `limit`). [`ErrorKind::Exhausted`], as the reader's.
-    TooMany {
-        /// The entries.
-        count: usize,
-        /// The cap.
-        limit: u32,
-    },
-    /// A surface inside more others than the format's cap for it, which a reader refuses
-    /// ([`ReadCause::TooDeep`]). [`ErrorKind::Exhausted`], as the reader's.
-    TooDeep {
-        /// The cap.
-        limit: u32,
-    },
 }
 
 impl WriteCause {
@@ -493,9 +457,7 @@ impl WriteCause {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::NonFinite => ErrorKind::Refused,
-            Self::TooLong { .. } | Self::TooMany { .. } | Self::TooDeep { .. } => {
-                ErrorKind::Exhausted
-            }
+            Self::TooLong { .. } => ErrorKind::Exhausted,
             Self::MixedRational { .. } => ErrorKind::Defect,
             Self::NoRecord { .. } => ErrorKind::Unsupported,
         }
@@ -509,8 +471,6 @@ impl WriteCause {
             Self::TooLong { .. } => "too_long",
             Self::MixedRational { .. } => "mixed_rational",
             Self::NoRecord { .. } => "no_record",
-            Self::TooMany { .. } => "too_many",
-            Self::TooDeep { .. } => "too_deep",
         }
     }
 }
@@ -525,15 +485,6 @@ impl fmt::Display for WriteCause {
                 "a rational {record} keeps neither its points nor its homogeneous points exactly"
             ),
             Self::NoRecord { record } => write!(f, "this {record} kind has no record"),
-            Self::TooMany { count, limit } => {
-                write!(f, "{count} entries are over the format's cap of {limit}")
-            }
-            Self::TooDeep { limit } => {
-                write!(
-                    f,
-                    "a surface lies inside others over the format's cap of {limit} deep"
-                )
-            }
         }
     }
 }
@@ -554,7 +505,6 @@ impl scx_brep::Located for ReadCause {
             | Self::NonFinite
             | Self::BadRun
             | Self::TooMany { .. }
-            | Self::TooDeep { .. }
             | Self::Frame(..)
             | Self::Curve(..)
             | Self::Surface(..)
@@ -566,7 +516,6 @@ impl scx_brep::Located for ReadCause {
             | Self::BadInterval
             | Self::UnledChords
             | Self::FirstLeadOnly
-            | Self::UnsidedLead
             | Self::StandIn(..)
             | Self::BadAccuracy
             | Self::BadRemoved

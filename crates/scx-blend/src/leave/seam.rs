@@ -37,7 +37,7 @@ pub(super) struct Seam<'a> {
 /// none where the support is not the face's own NURBS surface.
 pub(super) fn sharp<'a>(
     body: &'a Brep,
-    own: &crate::pieces::EdgePieces,
+    own: scx_brep::EdgeId,
     face: FaceId,
     support: &Surface,
 ) -> Vec<Seam<'a>> {
@@ -57,7 +57,7 @@ pub(super) fn sharp<'a>(
         for u in lp.uses() {
             let edge = u.edge();
             let id = edge.id();
-            if own.covers(id)
+            if id == own
                 || out.iter().any(|s| s.candidate.edge == id)
                 || edge.fins().any(|fin| fin.face != face)
             {

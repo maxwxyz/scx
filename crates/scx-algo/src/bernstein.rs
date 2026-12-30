@@ -79,13 +79,12 @@
 //! which moves it only where it is more exact (the header above). A root on a split point is
 //! reported once, in order, where the pin repeated it once per halving level.
 
-pub use scx_num::binomial::binomial;
-use scx_num::binomial::binomials;
 use scx_num::certified::gamma;
 use scx_num::error::Invalid;
 use scx_num::vector3d::Vec3;
 use scx_num::{NumError, Result};
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 /// The operation the refusals report (solidcore's `offset::construction::bernstein`).
 pub const OP: &str = "offset::construction::bernstein";
@@ -106,13 +105,69 @@ pub const MAX_DEGREE: usize = 128;
 /// are of degree up to 184 on a patch of a curve's highest degree (scx-make `patch::join`).
 pub const MAX_WIDE_DEGREE: usize = 512;
 
-const _: () = assert!(
-    2 * MAX_DEGREE <= scx_num::binomial::COMMON_MAX_ROW
-        && 2 * MAX_WIDE_DEGREE <= scx_num::binomial::MAX_ROW
-);
-
 const fn invalid(reason: Invalid) -> NumError {
     NumError::invalid_input(OP, reason)
+}
+
+/// Pascal's triangle from row `from` up to row `to`, each row from the one before.
+fn pascal_rows(from: &[f64], count: usize) -> Vec<Vec<f64>> {
+    let mut rows: Vec<Vec<f64>> = Vec::with_capacity(count);
+    let mut row = from.to_vec();
+    for _ in 0..count {
+        let next: Vec<f64> = core::iter::once(1.0)
+            .chain(row.windows(2).map(|w| match *w {
+                [a, b] => a + b,
+                _ => 0.0,
+            }))
+            .chain(core::iter::once(1.0))
+            .collect();
+        rows.push(row);
+        row = next;
+    }
+    rows
+}
+
+/// Pascal's triangle up to row `2 * MAX_DEGREE`, built once.
+fn pascal() -> &'static [Vec<f64>] {
+    static ROWS: OnceLock<Vec<Vec<f64>>> = OnceLock::new();
+    ROWS.get_or_init(|| pascal_rows(&[1.0], 2 * MAX_DEGREE + 1))
+}
+
+/// Its rows past `2 * MAX_DEGREE` up to `2 * MAX_WIDE_DEGREE`, built once on the first wide
+/// binomial (only the wide products read them; the common table stays as small as before).
+fn pascal_wide() -> &'static [Vec<f64>] {
+    static ROWS: OnceLock<Vec<Vec<f64>>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        let last = pascal().last().map_or(&[1.0][..], Vec::as_slice);
+        let mut rows = pascal_rows(last, 2 * (MAX_WIDE_DEGREE - MAX_DEGREE) + 1);
+        // the first is the common table's last
+        rows.remove(0);
+        rows
+    })
+}
+
+/// `C(n, k)` as `f64` (Pascal's sums, rounded past `2^53`), for `n <= 2 * MAX_WIDE_DEGREE`;
+/// zero for `k > n` or a larger `n`.
+#[must_use]
+pub fn binomial(n: usize, k: usize) -> f64 {
+    let common = pascal();
+    let row = match common.get(n) {
+        Some(row) => Some(row),
+        None => pascal_wide().get(n - common.len()),
+    };
+    row.and_then(|r| r.get(k)).copied().unwrap_or(0.0)
+}
+
+/// Row `n` of Pascal's triangle, `C(n, k)` for `k = 0..=n`, as [`binomial`] gives each: read
+/// once by a loop over the row, not looked up per term (row SD157). Empty past the table.
+fn binomials(n: usize) -> &'static [f64] {
+    let common = pascal();
+    match common.get(n) {
+        Some(row) => row,
+        None => pascal_wide()
+            .get(n - common.len())
+            .map_or(&[][..], Vec::as_slice),
+    }
 }
 
 /// [`Bernstein2::mul_within`] of two bicubics scaled by their binomials
@@ -520,10 +575,6 @@ impl Bernstein2 {
         }
         if du == self.du && dv == self.dv {
             return Ok(self.clone());
-        }
-        // Before the ones are counted: their number can be too large for a `usize`.
-        if du > bound || dv > bound {
-            return Err(invalid(Invalid::Unrepresentable));
         }
         let ones = Self::new_within(
             du - self.du,
@@ -1565,15 +1616,10 @@ pub struct Roots {
     /// The roots, each once, in increasing order from `lo` toward `hi`. Where `isolated` is
     /// false, the ends of each piece left undecided stand for the roots it holds.
     pub places: Vec<f64>,
-    /// False where the limits ran out on a piece and left it in [`Self::undecided`]: it can
-    /// hold a root of even multiplicity, or roots closer than the depth resolves. True does
-    /// not prove that [`Self::places`] is right: rounding can hide two very close roots, and
-    /// coefficients that are not finite, or whose sums overflow, can give wrong places. Where
-    /// every coefficient is zero, the two ends are the only places.
+    /// Whether every root was isolated: false when the limits ran out on a piece whose
+    /// coefficients change sign more than once (a root of even multiplicity, or roots
+    /// closer than the depth resolves).
     pub isolated: bool,
-    /// The pieces left undecided, in increasing order: the two ends of each are in
-    /// [`Self::places`], and stand for one group of roots together.
-    pub undecided: Vec<[f64; 2]>,
 }
 
 /// The roots in `[lo, hi]` of the polynomial with Bernstein coefficients `c` there: none
@@ -1594,21 +1640,16 @@ pub struct Roots {
 /// and a place shared by two such pieces is reported once.
 #[must_use]
 pub fn bernstein_roots(c: &[f64], lo: f64, hi: f64, limits: RootLimits) -> Roots {
-    let mut found = Roots {
-        places: Vec::new(),
-        isolated: true,
-        undecided: Vec::new(),
-    };
+    let mut places = Vec::new();
     let mut work = limits.subdivisions;
     if c.first() == Some(&0.0) {
-        push_new(&mut found.places, lo);
+        push_new(&mut places, lo);
     }
-    roots_in(c, [lo, hi], limits.depth, &mut work, &mut found);
+    let isolated = roots_in(c, [lo, hi], limits.depth, &mut work, &mut places);
     if c.last() == Some(&0.0) {
-        push_new(&mut found.places, hi);
+        push_new(&mut places, hi);
     }
-    found.isolated = found.undecided.is_empty();
-    found
+    Roots { places, isolated }
 }
 
 /// Appends `x` unless it is the place just appended: the places are in increasing order, so a
@@ -1624,9 +1665,15 @@ fn push_new(out: &mut Vec<f64>, x: f64) {
 /// to `out`. A root at an end of the piece is not reported here: an end of the whole
 /// interval is the caller's, and a split point is reported once, by the piece that was
 /// split, between its halves' roots.
-fn roots_in(c: &[f64], [lo, hi]: [f64; 2], depth: u32, work: &mut usize, out: &mut Roots) {
+fn roots_in(
+    c: &[f64],
+    [lo, hi]: [f64; 2],
+    depth: u32,
+    work: &mut usize,
+    out: &mut Vec<f64>,
+) -> bool {
     let (Some(&first), Some(&last)) = (c.first(), c.last()) else {
-        return;
+        return true;
     };
     let signs: Vec<bool> = c.iter().filter(|x| **x != 0.0).map(|x| *x > 0.0).collect();
     let changes = signs
@@ -1634,26 +1681,26 @@ fn roots_in(c: &[f64], [lo, hi]: [f64; 2], depth: u32, work: &mut usize, out: &m
         .filter(|w| matches!(w, [x, y] if x != y))
         .count();
     if changes == 0 {
-        return;
+        return true;
     }
     if changes == 1 && first != 0.0 && last != 0.0 {
-        push_new(&mut out.places, lo + (hi - lo) * simple_root(c, first));
-        return;
+        push_new(out, lo + (hi - lo) * simple_root(c, first));
+        return true;
     }
     if depth == 0 || *work == 0 {
-        push_new(&mut out.places, lo);
-        push_new(&mut out.places, hi);
-        out.undecided.push([lo, hi]);
-        return;
+        push_new(out, lo);
+        push_new(out, hi);
+        return false;
     }
     *work -= 1;
     let mid = 0.5 * (lo + hi);
     let (l, r) = bernstein_halves(c);
-    roots_in(&l, [lo, mid], depth - 1, work, out);
+    let left = roots_in(&l, [lo, mid], depth - 1, work, out);
     if l.last() == Some(&0.0) {
-        push_new(&mut out.places, mid);
+        push_new(out, mid);
     }
-    roots_in(&r, [mid, hi], depth - 1, work, out);
+    let right = roots_in(&r, [mid, hi], depth - 1, work, out);
+    left && right
 }
 
 /// The most steps [`newton_root`] takes before it gives the root up to bisection.
@@ -1714,15 +1761,12 @@ fn newton_root(c: &[f64], first: f64) -> Option<f64> {
     if c.len() > 2 * MAX_DEGREE + 1 || !c.iter().all(|x| x.is_finite()) {
         return None;
     }
-    // perf: the two rows are read once, not at every step.
-    let n = c.len().checked_sub(1)?;
-    let rows = [binomials(n), binomials(n.checked_sub(1)?)];
     let side = |v: f64| (v > 0.0) == (first > 0.0);
     let (mut a, mut b) = (0.0_f64, 1.0_f64);
     let mut x = polygon_crossing(c, first).unwrap_or(0.5);
     let mut step_before = 1.0_f64;
     for _ in 0..NEWTON_STEPS {
-        let (v, d) = value_and_slope(c, rows, x);
+        let (v, d) = value_and_slope(c, x);
         if v == 0.0 {
             return Some(x);
         }
@@ -1769,14 +1813,18 @@ fn polygon_crossing(c: &[f64], first: f64) -> Option<f64> {
 }
 
 /// The value and the derivative at `t` in `[0, 1]` of the Bernstein coefficients `c` (at
-/// least two), `rows` the binomials of its degree `n` and of `n - 1`, in O(n): Horner's rule on the scaled
+/// least two, degree within the binomial table) in O(n): Horner's rule on the scaled
 /// basis, `v_k = v_(k-1) (1 - t) + C(n, k) t^k c_k`, which sums `C(n, k) t^k (1 - t)^(n-k)
 /// c_k` without a division (Schumaker and Volk 1986, CAGD 3(2)); the derivative the same
 /// over `n (c_(k+1) - c_k)` at degree `n - 1`. Every term is a product of non-negative
 /// factors and a coefficient, so the rounding is of de Casteljau's order.
-fn value_and_slope(c: &[f64], [row, row_d]: [&[f64]; 2], t: f64) -> (f64, f64) {
+fn value_and_slope(c: &[f64], t: f64) -> (f64, f64) {
     let n = c.len() - 1;
     let s = 1.0 - t;
+    let rows = pascal();
+    let (Some(row), Some(row_d)) = (rows.get(n), n.checked_sub(1).and_then(|m| rows.get(m))) else {
+        return (f64::NAN, f64::NAN);
+    };
     let mut v = c.first().copied().unwrap_or(0.0);
     let mut d = 0.0;
     let mut tk = 1.0;

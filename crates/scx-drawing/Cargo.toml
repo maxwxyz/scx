@@ -1,21 +1,19 @@
 # Written for solidcorex.
 [package]
 name = "scx-drawing"
-description = "Drawing features: hatch line families, paper strokes cut around crossings, broken views, dimensions and their snaps"
+description = "Drawing features: hatch line families, paper strokes cut around crossings, broken views, dimensions and their snaps (research 89, 107)"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish = ["crates-io"]
-repository = "https://github.com/tangency-labs/scx"
-include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
+publish.workspace = true
 
 [dependencies]
 # The validated regions a line family is clipped to.
-scx-planar = { path = "../scx-planar", version = "=0.3.0" }
+scx-planar = { path = "../scx-planar" }
 # The loose strokes a dimension is laid over and the loose segments of a drawn stroke.
-scx-profile = { path = "../scx-profile", version = "=0.3.0" }
-scx-num = { path = "../scx-num", version = "=0.3.0" }
+scx-profile = { path = "../scx-profile" }
+scx-num = { path = "../scx-num" }
 
 [lints]
 workspace = true

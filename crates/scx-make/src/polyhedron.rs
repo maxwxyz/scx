@@ -20,9 +20,7 @@ use core::fmt;
 use scx_brep::op::Cx;
 use std::collections::BTreeMap;
 
-use scx_base::union_find;
 use scx_brep::FaceId;
-use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
@@ -162,14 +160,29 @@ const fn refuse(fault: PolyhedronFault) -> MakeError {
     MakeError::Refused(Refusal::Polyhedron(fault))
 }
 
+/// The class of `i` in the union-find `rep`.
+fn find(rep: &mut [usize], mut i: usize) -> usize {
+    while let Some(&up) = rep.get(i) {
+        if up == i {
+            break;
+        }
+        // Halve the path as it climbs.
+        let grand = rep.get(up).copied().unwrap_or(up);
+        if let Some(slot) = rep.get_mut(i) {
+            *slot = grand;
+        }
+        i = grand;
+    }
+    i
+}
+
 /// The polyhedron with `corners` as its vertices and `rings` as its faces: each ring the
 /// indices of its corners in order, counter-clockwise seen from outside, so that its normal
 /// by the right-hand rule is outward.
 ///
 /// Built with its topology known: one vertex per corner, one edge per pair of corners a
-/// face runs, each shared by exactly two faces, and one plane face per ring, on the plane its
-/// corners are held to: pcurves exact, or where an edge stands off it by more than half the
-/// resolution its projection's with the gap recorded; the solid and outside regions decided.
+/// face runs, each shared by exactly two faces, and one plane face per ring with exact
+/// pcurves, the solid and outside regions decided.
 ///
 /// # Errors
 ///
@@ -249,17 +262,14 @@ pub(crate) fn polyhedron_edged<R: AsRef<[usize]>>(
         let Some(&other) = run.get(&(to, from)) else {
             return Err(refuse(PolyhedronFault::Open { from, to }));
         };
-        let (a, b) = (
-            union_find::root(&mut parts, face),
-            union_find::root(&mut parts, other),
-        );
+        let (a, b) = (find(&mut parts, face), find(&mut parts, other));
         if let Some(slot) = parts.get_mut(a) {
             *slot = b;
         }
     }
-    let first = union_find::root(&mut parts, 0);
+    let first = find(&mut parts, 0);
     for face in 1..rings.len() {
-        if union_find::root(&mut parts, face) != first {
+        if find(&mut parts, face) != first {
             return Err(refuse(PolyhedronFault::Disconnected));
         }
     }
@@ -274,7 +284,7 @@ pub(crate) fn polyhedron_edged<R: AsRef<[usize]>>(
         });
         Point3::new(sum[0] / n, sum[1] / n, sum[2] / n)
     };
-    let mut frames = Vec::with_capacity(rings.len());
+    let mut normals = Vec::with_capacity(rings.len());
     let mut six_volume = 0.0;
     for (face, ring) in rings.iter().enumerate() {
         let ring = ring.as_ref();
@@ -296,33 +306,16 @@ pub(crate) fn polyhedron_edged<R: AsRef<[usize]>>(
             return Err(refuse(PolyhedronFault::Degenerate { face }));
         }
         let normal = Vec3::from(unit);
-        let (&i0, &i1) = (
-            ring.first().ok_or(MakeError::Defect(Defect::Interval))?,
-            ring.get(1).ok_or(MakeError::Defect(Defect::Interval))?,
-        );
-        // The face's plane, the one its corners are held to: along the area vector through the
-        // first corner's foot on the plane through the ring's centre. Taken from the first
-        // corner, so corners all at its height leave the origin on it.
-        let first = at(i0);
-        let height = ring
-            .iter()
-            .map(|&i| (at(i) - first).dot(normal))
-            .sum::<f64>()
-            / k;
-        let origin = first + normal * height;
         let off = ring
             .iter()
-            .map(|&i| (at(i) - origin).dot(normal).abs())
+            .map(|&i| (at(i) - mean - c).dot(normal).abs())
             .fold(0.0, f64::max);
         if off > zone {
             return Err(refuse(PolyhedronFault::NotPlanar { face, off }));
         }
         // Six times the volume of the cone from the mean corner over the face.
         six_volume += area2 * c.dot(normal);
-        frames.push(
-            Frame::new(origin, normal, at(i1) - first)
-                .ok_or(MakeError::Defect(Defect::PlaneFrame))?,
-        );
+        normals.push(normal);
     }
     let volume = six_volume / 6.0;
     if volume.is_nan() || volume <= zone * zone * zone {
@@ -342,34 +335,22 @@ pub(crate) fn polyhedron_edged<R: AsRef<[usize]>>(
     for &[a, b] in edges {
         asm.line_along(vertex(a)?, vertex(b)?)?;
     }
-    let mut budget = cx.budget();
-    let written = rings.iter().zip(frames).try_fold(
-        Vec::with_capacity(rings.len()),
-        |mut faces, (ring, frame)| {
-            let ids: Vec<_> = ring
-                .as_ref()
-                .iter()
-                .map(|&i| vertex(i))
-                .collect::<Result<_, _>>()?;
-            let mut uses = Vec::with_capacity(ids.len());
-            for (&a, &b) in ids.iter().zip(ids.iter().cycle().skip(1)) {
-                uses.push(asm.line(a, b)?);
-            }
-            // An edge up to the zone off the plane (more than half of it has no exact pcurve)
-            // takes its projection's, its gap recorded on the use.
-            faces.push(asm.face_fitted(
-                Surface::Plane(Plane::new(frame)),
-                &[uses],
-                &[],
-                Proofs::Prove,
-                &mut budget,
-                cx.stop,
-            )?);
-            Ok::<_, MakeError>(faces)
-        },
-    );
-    cx.scratch.note_charged(budget.used());
-    let faces = written?;
+    let mut faces = Vec::with_capacity(rings.len());
+    for (ring, &normal) in rings.iter().zip(&normals) {
+        let ring = ring.as_ref();
+        let ids: Vec<_> = ring.iter().map(|&i| vertex(i)).collect::<Result<_, _>>()?;
+        let mut uses = Vec::with_capacity(ids.len());
+        for (&a, &b) in ids.iter().zip(ids.iter().cycle().skip(1)) {
+            uses.push(asm.line(a, b)?);
+        }
+        let (&i0, &i1) = (
+            ring.first().ok_or(MakeError::Defect(Defect::Interval))?,
+            ring.get(1).ok_or(MakeError::Defect(Defect::Interval))?,
+        );
+        let frame = Frame::new(at(i0), normal, at(i1) - at(i0))
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        faces.push(asm.face(Surface::Plane(Plane::new(frame)), &[uses])?);
+    }
     Ok(Made {
         body: asm.finish()?,
         faces: PolyhedronFaces { faces },

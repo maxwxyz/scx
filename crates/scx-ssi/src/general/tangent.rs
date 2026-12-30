@@ -48,7 +48,7 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Owed, Proofs};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -64,7 +64,7 @@ use super::march::{Rule, Through, hermite_branch, span_length};
 use super::rim_curves::{CurveBoxes, on_branch, runs_near};
 use super::rims::Cut;
 use super::traced::{Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Traced};
-use super::{before, surveyed};
+use super::{key, surveyed};
 use crate::error::SsiError;
 
 /// A traced curve (the pin's `NewCurve`).
@@ -80,7 +80,7 @@ pub(super) struct Run {
 }
 
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from the tangent curve pass first (module
-/// docs), asked under `proofs`. `None` where this gives no answer. Either order of the operands gives the same bits.
+/// docs). `None` where this gives no answer. Either order of the operands gives the same bits.
 ///
 /// # Errors
 ///
@@ -90,18 +90,17 @@ pub(super) fn trace(
     [ae, be]: [&Extent2d; 2],
     acc: [Accuracy; 2],
     res: Resolution,
-    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Traced, Owed)>, SsiError> {
-    let swap = before(b, be, a, ae);
+    let swap = key(b, be) < key(a, ae);
     let [acc_a, acc_b] = acc;
     let (s, e, acc) = if swap {
         ([b, a], [be, ae], [acc_b, acc_a])
     } else {
         ([a, b], [ae, be], acc)
     };
-    match answer(s, e, acc, res, (swap, proofs), budget, stop) {
+    match answer(s, e, acc, res, swap, budget, stop) {
         Ok(t) => Ok(Some((t, Owed::TangentTrace))),
         Err(Cut::Undecided) => Ok(None),
         Err(Cut::End(e)) => Err(e),
@@ -122,7 +121,7 @@ fn answer(
     e: [&Extent2d; 2],
     acc: [Accuracy; 2],
     res: Resolution,
-    (swap, proofs): (bool, Proofs),
+    swap: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, Cut> {
@@ -197,7 +196,6 @@ fn answer(
             point: c.p,
             uv: if swap { [q, p] } else { [p, q] },
             kind,
-            owed: None,
         }
     };
     let mut out = Traced {
@@ -268,10 +266,10 @@ fn answer(
         be,
         &survey,
         swap,
-        super::Near::default(),
+        &[],
         None,
         None,
-        Rule::CERTIFIED.under(proofs),
+        Rule::CERTIFIED,
         budget,
         stop,
     )
@@ -282,9 +280,6 @@ fn answer(
         if on_branch(mid, &out.branches, tol, budget, stop)? {
             return Err(Cut::Undecided);
         }
-    }
-    for kind in rest.debts() {
-        out.owe(kind);
     }
     let mut touches = Vec::with_capacity(rest.touches.len());
     for t in rest.touches {
@@ -307,7 +302,7 @@ fn answer(
     out.nodes.extend(rest.nodes);
     out.touches = touches;
     out.coincident = rest.coincident;
-    out.by_fits |= rest.by_fits;
+    out.owed = out.owed.or(rest.owed);
     Ok(out)
 }
 
@@ -857,9 +852,6 @@ fn branch(
         definitions: None,
         walls: None,
         read: None,
-        displaced: false,
-        at_cut: false,
-        stretch: None,
     };
     let b = hermite_branch(&pts, ends, r.closed, certificate, swap).map_err(cut)?;
     debug_assert_eq!(r.closed, b.ends == Ends::Closed);

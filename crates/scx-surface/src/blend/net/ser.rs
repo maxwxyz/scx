@@ -20,7 +20,7 @@
 
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
-use scx_num::interval::{Ivl, cmax, cmin};
+use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 
@@ -117,11 +117,11 @@ impl Ser {
     /// `1 / self`: whole where the value may hold zero.
     fn recip(self) -> Self {
         let r = Ivl::from(1.0) / self.value();
-        let mut f = [r; K];
+        let mut f = [zero(); K];
         let mut g = r;
-        for fk in f.iter_mut().take(self.n).skip(1) {
-            g = -(g * r);
+        for fk in &mut f {
             *fk = g;
+            g = -(g * r);
         }
         self.compose(f)
     }
@@ -134,12 +134,12 @@ impl Ser {
             return Self::undefined();
         }
         let r = a.sqrt();
-        let mut f = [r; K];
+        let mut f = [zero(); K];
         let mut g = r;
-        for (k, fk) in f.iter_mut().take(self.n).skip(1).enumerate() {
+        for (k, fk) in f.iter_mut().enumerate() {
+            *fk = g;
             // binom(1/2, k + 1) / binom(1/2, k) = (1/2 - k) / (k + 1)
             g = g * (Ivl::from(0.5 - k as f64) / Ivl::from((k + 1) as f64)) / a;
-            *fk = g;
         }
         let mut out = self.compose(f);
         out.c[0] = r;
@@ -149,14 +149,12 @@ impl Ser {
     /// Multiply by a constant interval, skipping exact zeros as in the Cauchy product.
     /// A known constant (e.g. a Taylor coefficient) needs no series of its own.
     pub(super) fn scaled(mut self, d: Ivl) -> Self {
-        if is_zero(d) {
-            return Self {
-                c: [zero(); K],
-                n: self.n,
-            };
-        }
         for x in self.c.iter_mut().take(self.n) {
-            *x = if is_zero(*x) { zero() } else { *x * d };
+            *x = if is_zero(*x) || is_zero(d) {
+                zero()
+            } else {
+                *x * d
+            };
         }
         self
     }
@@ -178,18 +176,6 @@ impl Ser {
         } else {
             self + o
         }
-    }
-
-    /// The part common to `self` and `o`, two enclosures of one series, coefficient by
-    /// coefficient; `None` where some two stand apart. An end that is not a number bounds nothing.
-    pub(super) fn common(mut self, o: Self) -> Option<Self> {
-        for (x, y) in self.c.iter_mut().zip(o.c).take(self.n.min(o.n)) {
-            if x.hi < y.lo || y.hi < x.lo {
-                return None;
-            }
-            *x = x.narrowed(y);
-        }
-        Some(self)
     }
 
     /// Every coefficient finite.
@@ -346,10 +332,8 @@ fn fused(a: &[Ivl; K], b: &[Ivl; K], fa: &Factor, fb: &Factor, k: usize) -> Ivl 
             continue;
         }
         let (p0, p1, p2, p3) = (x.lo * y.lo, x.lo * y.hi, x.hi * y.lo, x.hi * y.hi);
-        // Factor::of proved the ends finite. No product is NaN, even on
-        // overflow. Equal zeros of either sign add alike to the sums.
-        let pl = cmin(cmin(p0, p1), cmin(p2, p3));
-        let ph = cmax(cmax(p0, p1), cmax(p2, p3));
+        let pl = p0.min(p1).min(p2.min(p3));
+        let ph = p0.max(p1).max(p2.max(p3));
         lo += pl;
         hi += ph;
         size += pl.abs() + ph.abs();
@@ -459,10 +443,6 @@ impl Trig for Ser {
 }
 
 impl Ranged for Ser {
-    fn constant_in(x: Ivl) -> Option<Self> {
-        Some(Self::constant(x))
-    }
-
     fn ends(self) -> (f64, f64) {
         self.value().ends()
     }
@@ -599,14 +579,6 @@ impl<T: Ring> Ring for D1<T> {
 }
 
 impl<T: Ranged> Ranged for D1<T> {
-    fn constant_in(x: Ivl) -> Option<Self> {
-        Some(Self {
-            f: T::constant_in(x)?,
-            u: T::lift(0.0),
-            v: T::lift(0.0),
-        })
-    }
-
     fn ends(self) -> (f64, f64) {
         self.f.ends()
     }
@@ -654,59 +626,6 @@ impl<T: Ranged> Ranged for D1<T> {
 mod tests {
     use super::*;
     use scx_num::expansion::Expansion;
-
-    /// Every retained order must use the same Taylor factors, including
-    /// where the last input coefficient is still unknown in the feet solve.
-    #[test]
-    fn short_series_use_the_same_factors() {
-        let a = Ivl::new(1.75, 2.25);
-        let r = Ivl::from(1.0) / a;
-        let mut inv = [r; K];
-        let mut root = [a.sqrt(); K];
-        for k in 1..K {
-            inv[k] = -(inv[k - 1] * r);
-            root[k] = root[k - 1] * (Ivl::from(1.5 - k as f64) / Ivl::from(k as f64)) / a;
-        }
-        for n in 1..=K {
-            let x =
-                Ser::of([a, Ivl::from(-0.5), zero(), Ivl::from(0.25), zero(), zero()]).to_order(n);
-            assert_eq!(x.recip(), x.compose(inv));
-            let mut expected = x.compose(root);
-            expected.c[0] = a.sqrt();
-            assert_eq!(x.sqrt(), expected);
-            assert_eq!(x.scaled(zero()), Ser::constant(zero()).to_order(n));
-        }
-    }
-
-    /// Two enclosures of one series meet term by term over the orders both hold, the rest the
-    /// first's; where one term of theirs has no value in common, the series have none.
-    #[test]
-    fn the_common_part_of_two_series_is_term_by_term() {
-        let x = |lo: f64, hi: f64| Ivl::new(lo, hi);
-        let a = Ser::of([
-            x(0.0, 2.0),
-            x(1.0, 3.0),
-            x(-1.0, 1.0),
-            zero(),
-            zero(),
-            zero(),
-        ]);
-        let b = Ser::of([
-            x(1.0, 4.0),
-            x(0.0, 1.0),
-            x(2.0, 3.0),
-            zero(),
-            zero(),
-            zero(),
-        ]);
-        let c = a.common(b.to_order(2)).unwrap();
-        assert_eq!(
-            [c.c[0], c.c[1], c.c[2]],
-            [x(1.0, 2.0), x(1.0, 1.0), x(-1.0, 1.0)]
-        );
-        assert!(a.common(b).is_none(), "the third terms stand apart");
-        assert!(b.common(a).is_none());
-    }
 
     /// `sqrt(1 + s)` and `1 / (2 + s)` against their closed series at a point.
     #[test]

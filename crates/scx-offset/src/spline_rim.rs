@@ -36,7 +36,7 @@ use crate::net::certified_offset_net;
 
 mod image;
 
-pub(crate) use image::{Fitted, also_holds, image};
+pub(crate) use image::{Fitted, image};
 
 /// Whether a face on `s` is offset onto a net (module docs): a NURBS surface, or a
 /// procedural one that is not a blend (its offset is a blend).

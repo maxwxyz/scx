@@ -445,24 +445,12 @@ impl Path {
     /// (radians): an arc's angle, a helix's `angle a / sqrt(a^2 + b^2)`, a line's 0.
     #[must_use]
     pub fn tangent_turn(&self) -> f64 {
-        self.tangent_turn_to(1.0)
-    }
-
-    /// The angle the unit tangent turns through over the first `f` of the length, as
-    /// [`Path::tangent_turn`]: it turns evenly along each piece.
-    #[must_use]
-    pub fn tangent_turn_to(&self, f: f64) -> f64 {
         self.pieces
             .iter()
-            .filter_map(|m| Some((m, m.piece.screw()?)))
-            .map(|(m, s)| {
+            .filter_map(|m| m.piece.screw())
+            .map(|s| {
                 let a = s.radial.length();
-                let share = if f < 1.0 {
-                    ((f * self.total - m.start) / m.piece.length()).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                share * (s.angle * a / fmath::hypot(a, s.rise))
+                s.angle * a / fmath::hypot(a, s.rise)
             })
             .sum()
     }
@@ -763,18 +751,10 @@ pub struct Station {
 /// [`FrameError::Fraction`] for a fraction outside `[0, 1]` or not a number;
 /// [`FrameError::NoCorner`] for a corner the path does not have.
 pub fn frames(path: &Path, stops: &[Stop]) -> Result<Vec<Station>, FrameError> {
-    // perf: stops that ascend are read in one walk along the path, not one each from its start
-    let mut walked = (0, Rotation::IDENTITY);
-    stops
-        .iter()
-        .map(|&s| locate(path, s, &mut walked))
-        .collect()
+    stops.iter().map(|&s| locate(path, s)).collect()
 }
 
-/// The station of `path` at `stop`. `walked` is a piece the walk along the path has come to and
-/// the transport there: a stop on it or past it is walked to from there, any other from the
-/// path's start, and either way by the same rotations in the same order.
-fn locate(path: &Path, stop: Stop, walked: &mut (usize, Rotation)) -> Result<Station, FrameError> {
+fn locate(path: &Path, stop: Stop) -> Result<Station, FrameError> {
     let (u, corner) = match stop {
         Stop::At(u) if (0.0..=1.0).contains(&u) => (u, None),
         Stop::At(u) => return Err(FrameError::Fraction(u)),
@@ -791,18 +771,9 @@ fn locate(path: &Path, stop: Stop, walked: &mut (usize, Rotation)) -> Result<Sta
             (path.fraction_of_start(i).unwrap_or(0.0), Some(i))
         }
     };
-    let ahead = match corner {
-        Some(i) => walked.0 <= i,
-        None => path.fraction_of_start(walked.0).is_some_and(|at| at <= u),
-    };
-    let (first, mut transport) = if ahead {
-        *walked
-    } else {
-        (0, Rotation::IDENTITY)
-    };
+    let mut transport = Rotation::IDENTITY;
     let count = path.pieces.len();
-    for (i, m) in path.pieces.iter().enumerate().skip(first) {
-        *walked = (i, transport);
+    for (i, m) in path.pieces.iter().enumerate() {
         let before = m.turn.after(&transport);
         if corner == Some(i) {
             let (p, t1, _) = m.piece.at(0.0).ok_or(FrameError::NoCorner(i))?;

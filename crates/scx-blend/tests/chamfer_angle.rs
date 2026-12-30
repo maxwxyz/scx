@@ -42,7 +42,6 @@ use scx_check::{Class, Contacts, Scope};
 use scx_make::{Span, cone, cylinder, extrude, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -479,13 +478,14 @@ fn a_chamfer_of_a_rim_through_a_sphere_s_poles_is_measured_along_the_sphere() {
     }
 }
 
-/// The held chamfer's added volume against its quadrature, relative: its run is sampled
-/// (`Owed::ChamferAlong`) and its nets fitted, as `held_every_station`'s rims (1.9e-5 over on
-/// the slanted rim); 1.1e-5 under here at 0.5 (3.3132742).
-const TAPER_REL: f64 = 2e-5;
-
-/// Two pipes of radius 10 crossing square, about z and about x, 40 long, joined.
-fn crossing_pipes() -> Brep {
+/// The pin's `a_chamfer_whose_faces_turn_tangent_at_its_ends_builds`: two pipes of radius 10
+/// crossing square (about z and about x, 40 long, joined) meet in the ellipses in the planes
+/// `z = x` and `z = -x`, which cross at `(0, ±10, 0)`, where the wedge closes to nothing. The
+/// pipes share no turn or slide, so the chamfer of the concave edges in `z = x`, `x > 0`, is
+/// measured on the straight section; it builds, and what it adds goes as the square of the
+/// size: `(2 / 3) r rho²` for each half ellipse, `rho` in proportion to the size.
+#[test]
+fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
     let r = 10.0;
     let doc = Document::default();
     let z_pipe = cylinder(
@@ -505,95 +505,22 @@ fn crossing_pipes() -> Brep {
     let x_pipe = cylinder(&along_x, mm(r), mm(40.0), &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
-    op(&z_pipe, &x_pipe, BooleanOp::Union)
-}
-
-/// The pin's `a_chamfer_whose_faces_turn_tangent_at_its_ends_builds`: two pipes of radius 10
-/// crossing square (about z and about x, 40 long, joined) meet in the ellipses in the planes
-/// `z = x` and `z = -x`, which cross at `(0, ±10, 0)`, where the wedge closes to nothing. The
-/// chamfer of the concave edges in `z = x`, `x > 0` (row PF5703, Brett's ruling D75) holds its
-/// distance along each pipe's section square to the edge (D59/D70), limited by the wedge where
-/// the pipes turn tangent, closing at `(0, ±10, 0)`. Locally the elbow's inner half
-/// (`elbow_halves`, mirrored in `z`): what it adds is that half's, by quadrature independent of
-/// the kernel (`elbow_halves::TAPERED_HALF` for the method; 400 and 800 steps a
-/// section agree to 1.2e-7 at 0.5). The pin keeps the offsets read at the middle, whose added
-/// volume goes as the square of the size; the taper starts nearer the middle the larger the
-/// size (at `phi` 1.5354, 1.5001, 1.4298 of the edge's angle from its middle for 0.5, 1, 2).
-#[test]
-fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
-    let body = crossing_pipes();
+    let body = op(&z_pipe, &x_pipe, BooleanOp::Union);
     let before = vol(&body);
     let edges = edges(&body, |q| (q.x - q.z).abs() < 1e-9 && q.x > -1e-9);
     assert!(!edges.is_empty());
-    for (d, want) in [(0.5, 3.313_311_6), (1.0, 13.175_069_1), (2.0, 52.098_135_0)] {
-        let v = vol(&built(&body, &equal(edges.clone(), d))) - before;
-        assert!(
-            (v - want).abs() <= TAPER_REL * want,
-            "{d}: {v} against {want}"
-        );
-    }
-}
-
-/// Row `PF7444`: the rails of that chamfer stand within the bound each of their spans states. Where
-/// the pipes turn tangent a station is known to its rounding over the angle left between them, some
-/// 3e-10 at 1e-5 of it. The last spans before the end are 1e-7 long and their fit is far better than
-/// that, so three stations read a miss of 1e-11 and the span said so, with the rail 5e-10 off.
-#[test]
-fn a_chamfers_rails_stand_within_their_bound_up_to_a_tangent_end() {
-    let whole = crossing_pipes();
-    let on = |q: Point3| (q.x - q.z).abs() < 1e-9 && q.x > -1e-9;
-    // cut where the chamfer starts to narrow, as the blend cuts it: this far from the edge's middle
-    for (d, phi) in [(0.5, 1.5354), (1.0, 1.5001), (2.0, 1.4298)] {
-        let mut draft = whole.clone().into_draft();
-        for e in edges(&whole, on) {
-            let EdgeShape::Curve { curve, interval } = whole.edge(e).unwrap().shape() else {
-                panic!("{e:?}")
-            };
-            let [a, b] = [interval.min(), interval.max()];
-            let middle = |t: f64| curve.point(t).y.abs() < 1e-7;
-            draft
-                .split_edge(e, if middle(a) { a + phi } else { b - phi })
-                .unwrap();
-        }
-        let (body, _) = draft.finish(&Document::default()).unwrap();
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            let ask = equal(edges(&body, on), d);
-            let (read, past) = crate::roll_on::held_spans_past_their_bound(&body, &ask, proofs);
-            assert!(read > 0, "{d} {proofs:?}");
-            assert!(
-                past.is_empty(),
-                "{d} {proofs:?}: {} of {read}\n{}",
-                past.len(),
-                past.join("\n")
-            );
-        }
-    }
-}
-
-/// The same chamfer asked of the edge's half on one side of the pipe's seam (row `PF1992`): it
-/// runs on over the seam into the other half, whose far end is tangent too, so it is cut where it
-/// starts to narrow there as well and neither half keeps the crease inside a face. It is the
-/// chamfer of both halves, by the same quadrature.
-#[test]
-fn a_chamfer_that_runs_on_into_a_tangent_end_keeps_no_crease_in_a_face() {
-    let body = crossing_pipes();
-    let before = vol(&body);
-    let half = edges(&body, |q| {
-        (q.x - q.z).abs() < 1e-9 && q.x > -1e-9 && q.y > -1e-9
-    });
-    assert_eq!(half.len(), 1, "the seam at y = 0 cuts the edge in two");
-    for (d, want) in [(0.5, 3.313_311_6), (2.0, 52.098_135_0)] {
-        let made = built(&body, &equal(half.clone(), d));
-        let v = vol(&made) - before;
-        assert!(
-            (v - want).abs() <= TAPER_REL * want,
-            "{d}: {v} against {want}"
-        );
-        let doc = Document::default();
-        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let found = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
-        assert!(found.list.is_empty(), "{d}: {:?}", found.list);
+    let added: Vec<(f64, f64)> = [0.5, 1.0, 2.0]
+        .into_iter()
+        .map(|d| (d, vol(&built(&body, &equal(edges.clone(), d))) - before))
+        .collect();
+    let (d0, v0) = added[0];
+    assert!(v0 > 0.0, "{added:?}");
+    // each added volume is the difference of two volumes integrated to 1e-12 of the body's,
+    // so it is good to 2e-12 of the body's on top of the pin's 1e-9 of itself
+    for &(d, v) in &added[1..] {
+        let want = v0 * (d / d0) * (d / d0);
+        let slack = 1e-9 * want + 2e-12 * before * (1.0 + (d / d0) * (d / d0));
+        assert!((v - want).abs() <= slack, "{d}: {v} against {want}");
     }
 }
 
@@ -970,63 +897,4 @@ fn a_hemisphere_s_rim_chamfered_to_its_centre_is_a_cone_to_its_apex() {
         let _ = built(&body, &asks);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// A rod of radius 1 half sunk in the side of a drum of radius 100, the edge between them
-/// chamfered 4 back along the rod: that is more than half way round the rod, so it is the rod the
-/// chamfer does not fit on, and the refusal names it, not the drum.
-#[test]
-fn a_distance_past_half_the_rod_is_refused_as_the_rod_s() {
-    let doc = Document::default();
-    let round = |x, r| {
-        cylinder(
-            &at(x, 0.0, 0.0),
-            mm(r),
-            mm(10.0),
-            &mut PlainCx::new().cx(&doc),
-        )
-        .unwrap()
-        .body
-    };
-    let b = op(&round(0.0, 100.0), &round(100.0, 1.0), BooleanOp::Union);
-    let of = |r: f64| {
-        b.faces()
-            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(r)))
-            .unwrap()
-            .id()
-    };
-    let (rod, drum) = (of(1.0), of(100.0));
-    let edge = b
-        .edges()
-        .find(|e| {
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                return false;
-            };
-            let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
-            let far = |x: f64| fmath::hypot(p.x - x, p.y);
-            (p.z - q.z).abs() > 5.0
-                && p.y > 0.0
-                && (far(0.0) - 100.0).abs() < 1e-6
-                && (far(100.0) - 1.0).abs() < 1e-6
-        })
-        .unwrap()
-        .id();
-    let ask = BlendAsk {
-        edges: vec![edge],
-        size: Size::Chamfer(Chamfer::DistanceAngle {
-            distance: mm(4.0),
-            angle: PI / 4.0,
-            along: rod,
-        }),
-        section: Section::Chord,
-    };
-    let options = BlendOptions::default();
-    let refused = blend_with(&b, &[ask], &options, &mut PlainCx::new().cx(&doc)).unwrap_err();
-    let said = format!("{refused:?}");
-    assert!(
-        said.contains(&format!(
-            "ChamferThroughFace {{ edge: {edge:?}, face: {rod:?}"
-        )),
-        "{said} (the drum is {drum:?})"
-    );
 }

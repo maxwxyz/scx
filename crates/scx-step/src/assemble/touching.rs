@@ -23,7 +23,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_base::union_find;
 use scx_brep::{EdgeId, FaceRecord, LoopRecord, ShellId, UseGeom, VertexId};
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
@@ -42,6 +41,21 @@ pub(super) struct Joins<V> {
     pub(super) gone: Vec<bool>,
     /// The vertices at which loops touch and are left as written, in ascending order.
     pub(super) left: Vec<V>,
+}
+
+/// The root of `l`'s set, halving the path to it.
+fn find(parent: &mut [usize], mut l: usize) -> usize {
+    loop {
+        let Some(&p) = parent.get(l) else { return l };
+        if p == l {
+            return l;
+        }
+        let up = parent.get(p).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(l) {
+            *slot = up;
+        }
+        l = up;
+    }
 }
 
 /// The face's loops that touch at one vertex, joined into one loop through it (see the
@@ -88,12 +102,10 @@ pub(super) fn join<V: Ord + Copy>(
             _ => None,
         };
         // A touch between two loops already joined another way closes a ring of loops.
-        let ring = pair.is_some_and(|(a, b)| {
-            union_find::root(&mut parent, a.0) == union_find::root(&mut parent, b.0)
-        });
-        let root = union_find::root(&mut parent, first);
+        let ring = pair.is_some_and(|(a, b)| find(&mut parent, a.0) == find(&mut parent, b.0));
+        let root = find(&mut parent, first);
         for &(l, _) in at {
-            let other = union_find::root(&mut parent, l);
+            let other = find(&mut parent, l);
             if other != root {
                 let was = blocked.get(other).copied().unwrap_or(false);
                 if let Some(slot) = parent.get_mut(other) {
@@ -120,7 +132,7 @@ pub(super) fn join<V: Ord + Copy>(
         return joins;
     }
     for (v, l) in touches {
-        let root = union_find::root(&mut parent, l);
+        let root = find(&mut parent, l);
         if blocked.get(root).copied().unwrap_or(false) {
             joins.left.push(v);
         }
@@ -130,7 +142,7 @@ pub(super) fn join<V: Ord + Copy>(
     // that one touches, likewise) before the use itself.
     let mut stays: BTreeMap<usize, usize> = BTreeMap::new();
     for l in 0..count {
-        let root = union_find::root(&mut parent, l);
+        let root = find(&mut parent, l);
         if blocked.get(root).copied().unwrap_or(false) {
             continue;
         }

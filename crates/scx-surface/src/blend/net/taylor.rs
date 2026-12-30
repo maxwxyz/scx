@@ -18,7 +18,6 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 use super::super::corrected::Off;
 use super::ser::{D1, Ser};
-use crate::patch::OnCopy;
 
 /// The point of `n`'s piece holding `home` (its knot spans taken from `sides` where `home`
 /// lies on a knot line, as [`crate::patch::Patch::at_from`] takes them) at the series `(u, v)`, with its first partials,
@@ -51,19 +50,14 @@ pub(super) fn point(
     // keeps the homogeneous coordinates small
     let c = n.point([home.x, home.y], sides).ok()?;
     let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
-    // on the net's own copy, where the piece's formula is (row PF7502)
-    let piece = OnCopy::of(n, home, sides)?;
-    let (mut u, mut v) = (u, v);
-    let [u0, v0] = piece.own(n, [u.value(), v.value()]);
-    let ([cu, ..], [cv, ..]) = (&mut u.c, &mut v.c);
-    (*cu, *cv) = (u0, v0);
-    let home = piece.home(n, home);
+    let [side_u, side_v] = sides;
+    let su = ku.span(home.x, side_u).ok()?;
+    let sv = kv.span(home.y, side_v).ok()?;
     let (p, q) = (ku.degree(), kv.degree());
     let at = [Ivl::from(home.x), Ivl::from(home.y)];
     // a point box holds the orders to `N` only: to the degree, every order there is
     let ex = n
-        .formula()
-        .expansion::<{ scx_nurbs::MAX_ORDER }>(piece.spans, at, About::Point(c))
+        .expansion::<{ scx_nurbs::MAX_ORDER }>([su, sv], at, About::Point(c))
         .ok()?;
     let du = u - Ser::lift(home.x);
     let dv = v - Ser::lift(home.y);

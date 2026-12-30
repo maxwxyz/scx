@@ -343,9 +343,6 @@ fn compact(
         // the branch still runs through the strip (`Branch::contact`, PF3776).
         walls: cert.walls.as_ref().map(|_| WallSpans::from(Vec::new())),
         read,
-        displaced: cert.displaced,
-        at_cut: cert.at_cut,
-        stretch: cert.stretch,
     };
     let Curve::Nurbs(curve) = curve else {
         return None;
@@ -527,9 +524,6 @@ mod tests {
                 definitions: None,
                 walls: None,
                 read: None,
-                displaced: false,
-                at_cut: false,
-                stretch: None,
             },
         }
     }
@@ -653,9 +647,6 @@ mod tests {
                 definitions: None,
                 walls: None,
                 read: None,
-                displaced: false,
-                at_cut: false,
-                stretch: None,
             },
         }
     }

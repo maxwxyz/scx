@@ -39,7 +39,7 @@ fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
-pub(crate) fn bx(lo: [f64; 3], size: [f64; 3]) -> Brep {
+fn bx(lo: [f64; 3], size: [f64; 3]) -> Brep {
     let doc = Document::default();
     let [x, y, z] = lo;
     let [a, b, c] = size;
@@ -56,14 +56,14 @@ pub(crate) fn bx(lo: [f64; 3], size: [f64; 3]) -> Brep {
         .body
 }
 
-pub(crate) fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     boolean(a, b, o, &mut cx).unwrap().body
 }
 
-pub(crate) fn boss() -> Brep {
+fn boss() -> Brep {
     op(
         &bx([0.0; 3], [40.0, 30.0, 10.0]),
         &bx([15.0, 10.0, 10.0], [10.0, 10.0, 5.0]),
@@ -97,7 +97,7 @@ fn edges_at(body: &Brep, at: &[[f64; 3]]) -> Vec<EdgeId> {
         .collect()
 }
 
-pub(crate) const BASE: [[f64; 3]; 4] = [
+const BASE: [[f64; 3]; 4] = [
     [20.0, 10.0, 10.0],
     [25.0, 15.0, 10.0],
     [20.0, 20.0, 10.0],
@@ -566,10 +566,8 @@ fn a_d_boss_base_beside_an_elliptic_or_spline_wall_mitres() {
             .iter()
             .map(|w| format!("{w:?}"))
             .collect();
-        // which ball a run ends on is owed where it was grown from the edge (row PF7410)
         for w in &owed {
-            let known = ["RibTangentEnd", "ScxRetry", "EndBallGrown"];
-            assert!(known.iter().any(|k| w.contains(k)), "{w}");
+            assert!(w.contains("RibTangentEnd") || w.contains("ScxRetry"), "{w}");
         }
         assert!(owed.iter().any(|w| w.contains("ScxRetry")), "{owed:?}");
     }

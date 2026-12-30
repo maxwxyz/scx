@@ -12,13 +12,11 @@
 //! | `torus(frame, R, r)` | `make_torus([0; 3], R, r)` then the frame |
 //! | `box(frame, size)` | `make_box([0; 3], size)` then the frame |
 //! | `loft(frame_a, profile_a, frame_b, profile_b, #{ leave, strength })` | `crate::loft::make`: the sections matched by `sweep::match_loft_section_runs`, lofted by `sweep::loft_leaving` (or `sweep::loft` with both ends free), degree 1, capped |
-//! | `union` / `subtract` / `intersect` | [`crate::booleans::boolean`]: `boolean::boolean` inside the application's wrapper (`session::settling_contacts_held`, `settling_latitudes`), because the bare call can give a body SolidCraft refuses or builds otherwise (an empty result is not made, `Empty`; a wrong one the wrapper refuses is `RefutedAtDip` or `UnionLostMaterial`) |
+//! | `union` / `subtract` / `intersect` | `boolean::boolean` (an empty result is not made, `Empty`) |
 //! | `revolved(frame, profile)` | `crate::revolved::make`: `sweep::join_profile_arcs`, then `sweep::revolve` by a full turn |
 //! | `extruded(frame, profile, height)` / `raised(shape, point, normal, height)` | `crate::extruded::make`: each spline's spans one curve by `sweep::join_profile_pieces`, `sweep::extrude`, capped |
 //! | `chord_round` / `curvature_round` | `blend_ordered` with `Blend::Chord` / `Blend::Curvature` |
 //! | `turned(shape, point, axis, deg)` | `Body::transform` of a copy by the turn, the matrix scx takes |
-//! | `push(shape, face, d)` | `offset::transform_face`, a move of `d` along the face's normal, no turn (one face) |
-//! | `offset_faces(shape, faces, d)` | `offset::offset_faces` |
 //! | `sheet(frame, path, width)` | `crate::sheet::make`: `sweep::extrude` of the path's curve, no caps |
 //! | `trim(sheet, tool, points)` | `trim::trim_sheet` |
 //! | `split(body, tool, point)` | `crate::sheet::split`: `trim::split_sheet` for a sheet, `split::split_body_by_sheet` for a solid, the piece at the point |
@@ -26,9 +24,7 @@
 //! | `loft_seams(a)` | the record edges from a corner of the loft's first profile to a point off its plane (the same rule as scx's) |
 //! | options `#{ overflow: "keep_edges" / "roll_past" }` | `BlendOptions::edge_overflow`, `EdgeOverflow::KeepEdges` / `RollPast` (the default `KeepEdges`, as scx's) |
 //! | option `#{ wall_foot: "stop" / "cut_under" }` | none: the pin's rounds stop at a wall's foot and its chamfers cut under, whatever is asked |
-//! | option `#{ one_plane: true }` | none: the pin builds the ridge, whatever is asked |
 //! | option `#{ setback: d }` | a `SetBack` of `d` at every vertex three or more of the edges share |
-//! | option `#{ corner: "setback" }` | a `SetBack` of 1.5 times the size (scx's default) at every vertex just two of them share |
 //! | the NURBS switch (`nurbs` = `on`, PF5895) | `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`) on each input of the final operation, just before it |
 //!
 //! The frame is scx's own ([`scx_lab::run::frame`]): the matrix's rows are its x, y and z axes and
@@ -45,12 +41,6 @@
 //! `in_plane` picks the record edges of the record's plane faces (`Plane`, `PlaneThrough`)
 //! descended from its shape that lie in its plane ([`scx_lab::case::same_plane`], as on scx).
 //!
-//! **Every operand is read back** from the record of the body before (`as_read`), its origins
-//! kept, as SolidCraft imports the input of each operation from its record. **A NURBS twin is
-//! not on that route**: none of its bodies is read back, first operation to last. The import
-//! takes a NURBS cylinder for a cylinder again, so a net read back is no net; and it gives a line
-//! no ends, so what is built from a body read back gets nets kilometres long, trimmed to its edges.
-//!
 //! **The NURBS switch** converts with the pin's own `turn_to_nurbs`, which rewrites surfaces
 //! and edge curves in place (face and edge numbers, and so the origins, kept). What it does to
 //! each face is read from the record before and after ([`scx_lab::nurbs`]): a plane, cylinder,
@@ -65,6 +55,7 @@
 //! record written as an `SCBREP05` file and read into scx ([`scx_import_sc::read`], then
 //! [`scx_import_sc::open`] under [`Trust::Exact`](scx_import_sc::Trust::Exact)): the body the lab
 //! compares with scx's.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Once;
 
@@ -75,7 +66,6 @@ use scx_lab::case::{
     same_plane,
 };
 use scx_lab::nurbs::{Conversion, Converted};
-use scx_lab::push::{Pushed, Way};
 use scx_lab::run::{NotMade, Outcome};
 use solidcore_ops as ops;
 use solidcore_ops::Order;
@@ -87,7 +77,6 @@ use solidcore_ops::{Body, make_box, make_cylinder, make_sphere, make_torus};
 use solidcore_record::brep::{Brep as Record, Curve, Loop, Surface};
 use solidcore_record::native::{Runtime, Saved, encode};
 
-use crate::booleans::Refusal;
 use crate::view::{Asks, OpenedIds, PinFace, PinLine, PinMesh, pin_lines, pin_mesh};
 
 /// The relative accuracy the pin's volume and area are integrated to (the lab's scx ones').
@@ -114,7 +103,7 @@ pub enum Read {
 /// The pin's result at a point.
 #[derive(Debug, Clone)]
 pub struct PinRun {
-    /// 4 valid, 2 differs (valid, two shapes not standing as the script says), 1 invalid (the pin's check failed a test, or could not run), 0 not made.
+    /// 4 valid, 1 invalid (the pin's check failed a test, or could not run), 0 not made.
     pub outcome: Outcome,
     /// The first shape not made, by the pin's error name.
     pub not_made: Option<NotMade>,
@@ -122,9 +111,6 @@ pub struct PinRun {
     pub validity: Option<Validity>,
     /// The check's error name, where it did not run.
     pub check_error: Option<String>,
-    /// How two shapes stand where that is not as the script says ([`scx_lab::apart`]): the only
-    /// expectations asked of the pin.
-    pub unmet: Vec<String>,
     /// The shown body's volume, or the pin's error name.
     pub volume: Option<Result<f64, String>>,
     /// The shown body's boundary area, or the pin's error name.
@@ -233,21 +219,6 @@ fn pin_error(node: usize, e: &ops::Error) -> NotMade {
         kind: "pin".to_string(),
         name: variant_name(&format!("{e:?}")),
         // the pin's error names no scx entity
-        entities: Vec::new(),
-    }
-}
-
-/// The application's refusal of a boolean, the pin's own error where it has one.
-fn boolean_refusal(node: usize, e: &Refusal) -> NotMade {
-    let name = match e {
-        Refusal::Pin(e) => return pin_error(node, e),
-        Refusal::Refuted => "RefutedAtDip",
-        Refusal::LostMaterial => "UnionLostMaterial",
-    };
-    NotMade {
-        node,
-        kind: "pin".to_string(),
-        name: name.to_string(),
         entities: Vec::new(),
     }
 }
@@ -453,21 +424,6 @@ fn selected(
             return bent(m, record, order, &case.picked(Pick::Shape(of)), bend)
                 .map_err(|e| pin_error(i, &e))?
                 .map_err(|name| lab_refusal(i, name));
-        }
-        Edges::At { ref points } => {
-            let opened = open(record.clone()).map_err(|_| lab_refusal(i, "lab_pick_unread"))?;
-            let picked = scx_lab::hollow::edges_at(&opened.body, points)
-                .map_err(|name| lab_refusal(i, name))?;
-            // the record's edges by the ids they opened as
-            return Ok((0..record.edges.len())
-                .filter(|&e| {
-                    opened
-                        .index
-                        .edges
-                        .get(e)
-                        .is_some_and(|x| picked.contains(x))
-                })
-                .collect());
         }
         Edges::LoftSeams { of } => loft_seams(case, m, record, order, of),
         Edges::Swept { of, part, at } => {
@@ -782,13 +738,12 @@ type Built = Vec<Option<Result<Body, NotMade>>>;
 
 /// Node `i` built; with the NURBS switch on and `i` the final operation, its inputs (copies)
 /// converted first and the conversion written to `conversion` (a failed one: the node is not
-/// made, `lab_nurbs_unconverted`). `handed` sees each converted input as the operation gets it.
+/// made, `lab_nurbs_unconverted`).
 fn build(
     case: &Case,
     i: usize,
     built: &Built,
     conversion: &mut Option<Conversion>,
-    handed: &mut dyn FnMut(&Body),
 ) -> Result<Body, NotMade> {
     let convert = case.nurbs() && case.final_operation().is_some_and(|(n, _)| n == i);
     if convert {
@@ -799,33 +754,27 @@ fn build(
             ..Conversion::default()
         });
     }
-    // each use reads its own body back, so a shape used twice is the same shape both times
+    // each use takes a copy, so a shape used twice is the same shape both times
     let mut get = |j: usize| -> Result<Body, NotMade> {
         let b = match built.get(j) {
-            Some(Some(Ok(b))) => b,
+            Some(Some(Ok(b))) => b.copy().map_err(|e| pin_error(i, &e))?,
             Some(Some(Err(e))) => return Err(e.clone()),
             _ => return Err(lab_refusal(i, "lab_operand_unbuilt")),
         };
-        if !case.nurbs() {
-            return as_read(b).map_err(|e| pin_error(i, &e));
-        }
-        let b = b.copy().map_err(|e| pin_error(i, &e))?;
-        if !convert {
-            return Ok(b);
-        }
-        let Some(c) = conversion.as_mut() else {
-            return Err(lab_refusal(i, "lab_nurbs_unconverted"));
-        };
-        match to_nurbs(&b, j) {
-            // one report per input, however many times it is used
-            Ok(r) if !c.inputs.iter().any(|x| x.node == j) => c.inputs.push(r),
-            Ok(_) => {}
-            Err(e) => {
-                c.error = Some(format!("node {j}: {e}"));
+        if convert {
+            let Some(c) = conversion.as_mut() else {
                 return Err(lab_refusal(i, "lab_nurbs_unconverted"));
+            };
+            match to_nurbs(&b, j) {
+                // one report per input, however many times it is used
+                Ok(r) if !c.inputs.iter().any(|x| x.node == j) => c.inputs.push(r),
+                Ok(_) => {}
+                Err(e) => {
+                    c.error = Some(format!("node {j}: {e}"));
+                    return Err(lab_refusal(i, "lab_nurbs_unconverted"));
+                }
             }
         }
-        handed(&b);
         Ok(b)
     };
     match case.nodes.get(i) {
@@ -846,7 +795,6 @@ fn build(
         Some(Node::Tapered(t)) => primitive(i, &t.at, Names::None, || crate::taper::make(t)),
         // built in world coordinates: placed by the identity
         Some(Node::Loft(l)) => primitive(i, &IDENTITY, Names::None, || crate::loft::make(l)),
-        Some(Node::Railed(l)) => primitive(i, &IDENTITY, Names::None, || crate::railed::make(l)),
         Some(Node::Swept(s)) => primitive(i, &IDENTITY, Names::None, || crate::swept::make(s)),
         Some(Node::Revolved(r)) => {
             primitive(i, &IDENTITY, Names::None, || crate::revolved::make(r))
@@ -879,32 +827,7 @@ fn build(
             body.transform(&m).map_err(|e| pin_error(i, &e))?;
             Ok(body)
         }
-        Some(Node::Moved(m)) => {
-            let body = get(m.body)?;
-            let m = crate::moved::matrix(m).ok_or_else(|| lab_refusal(i, "lab_move_degenerate"))?;
-            body.transform(&m).map_err(|e| pin_error(i, &e))?;
-            Ok(body)
-        }
-        Some(Node::Threaded(t)) => primitive(i, &IDENTITY, Names::None, || crate::moved::screw(t)),
-        Some(Node::Bodies(all)) => {
-            let parts = all.iter().map(|&j| get(j)).collect::<Result<Vec<_>, _>>()?;
-            crate::moved::bodies(&parts).map_err(|e| pin_error(i, &e))
-        }
-        Some(Node::Pushed(p)) => {
-            let m = get(p.body)?;
-            pushed(case, i, p, &m)?;
-            Ok(m)
-        }
         Some(Node::Sheet(s)) => primitive(i, &IDENTITY, Names::None, || crate::sheet::make(s)),
-        Some(Node::Stitched(all)) => {
-            let parts = all.iter().map(|&j| get(j)).collect::<Result<Vec<_>, _>>()?;
-            crate::sheet::stitched(&parts).map_err(|e| pin_error(i, &e))
-        }
-        Some(Node::Thickened(t)) => {
-            let m = get(t.body)?;
-            crate::sheet::thickened(t, &m).map_err(|e| pin_error(i, &e))?;
-            Ok(m)
-        }
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
             ops::trim::trim_sheet(&a, &b, keep).map_err(|e| pin_error(i, &e))
@@ -932,8 +855,8 @@ fn build(
                 Op::Subtract => BooleanOp::Subtract,
                 Op::Intersect | Op::Imprint => BooleanOp::Intersect,
             };
-            crate::booleans::boolean(&a, &b, op)
-                .map_err(|e| boolean_refusal(i, &e))?
+            ops::boolean::boolean(a, b, op)
+                .map_err(|e| pin_error(i, &e))?
                 .ok_or_else(|| pin_error(i, &ops::Error::Empty))
         }
         Some(Node::Blend {
@@ -941,16 +864,11 @@ fn build(
             from,
             kind,
             size,
-            sizes,
             overflow,
             // scx's choice alone: the pin's rounds stop at a wall's foot, its chamfers cut under
             wall_foot: _,
-            // the pin has one law: the face carried on
-            extension: _,
-            one_plane: _,
             law,
             setback,
-            turns_set_back,
         }) => {
             if from
                 .iter()
@@ -961,23 +879,15 @@ fn build(
             let m = get(*body)?;
             let (record, order) = m.to_record().map_err(|e| pin_error(i, &e))?;
             // every selection's edges, in record order, once each; a selection with none refused
-            // with its size: the first's to pick it
-            let mut all = BTreeMap::new();
-            for (k, sel) in from.iter().enumerate() {
+            let mut all = BTreeSet::new();
+            for sel in from {
                 let edges = selected(case, i, &m, &record, &order, sel)?;
                 if edges.is_empty() {
                     return Err(lab_refusal(i, "lab_no_edges"));
                 }
-                let own = *sizes.get(k).unwrap_or(size);
-                for e in edges {
-                    all.entry(e).or_insert(own);
-                }
+                all.extend(edges);
             }
-            let (edges, mut each): (Vec<usize>, Vec<f64>) = all.into_iter().unzip();
-            if sizes.is_empty() {
-                // one size for all, as the pin is asked it
-                each.truncate(1);
-            }
+            let edges: Vec<usize> = all.into_iter().collect();
             let kind = match kind {
                 BlendKind::Round => Blend::Round,
                 BlendKind::Chamfer => Blend::Chamfer,
@@ -989,12 +899,15 @@ fn build(
                 // SolidCraft's variable fillet on the pin (PF6354): one edge from its end
                 // nearest the start, or one law along a tangent chain from its end nearest it.
                 // The pin has no call for one law round sharp corners (`along`): its chain call
-                // is asked, and answers for itself.
-                let law = if law.each {
-                    one_chain_law(case, i, &m, &record, &order, from, &edges, law)?
-                } else {
-                    law
-                };
+                // is asked, and answers for itself. Nor for a law on each of several edges
+                // (`each`): its chain call would run one law on through them, another round, so
+                // it is not asked.
+                if law.each && edges.len() > 1 {
+                    return Err(NotMade {
+                        kind: "unsupported".to_string(),
+                        ..lab_refusal(i, "lab_law_on_each_edge")
+                    });
+                }
                 let s = law.spline();
                 match edges.as_slice() {
                     [e] => ops::fillet_variable_ordered(
@@ -1015,16 +928,8 @@ fn build(
                 &order,
                 kind,
                 &edges,
-                &each,
-                &{
-                    let mut backs =
-                        setback.map_or_else(Vec::new, |d| set_back(&record, &edges, d, |n| n >= 3));
-                    if *turns_set_back {
-                        // scx's default setback, 1.5 times the radius
-                        backs.extend(set_back(&record, &edges, 1.5 * size, |n| n == 2));
-                    }
-                    backs
-                },
+                &[*size],
+                &setback.map_or_else(Vec::new, |d| set_back(&record, &edges, d)),
                 Corners::Filled,
                 BlendOptions {
                     edge_overflow: match overflow {
@@ -1039,58 +944,12 @@ fn build(
             joined_origins(&m, &pairs).map_err(|e| pin_error(i, &e))?;
             Ok(m)
         }
-        Some(Node::Shell(s)) => {
-            let m = get(s.body)?;
-            let (order, open) = faces_at(&m, i, &s.open)?;
-            // the wall inward: the pin's negative thickness, as scx's
-            ops::offset::shell(&m, &order, &open, -s.wall).map_err(|e| pin_error(i, &e))?;
-            Ok(m)
-        }
-        Some(Node::Draft(d)) => {
-            let m = get(d.body)?;
-            let f =
-                scx_lab::run::frame(&d.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
-            let (order, faces) = faces_at(&m, i, &d.faces)?;
-            let up = f.z().as_vec().to_array();
-            let angle = d.angle.to_radians();
-            ops::offset::draft(&m, &order, &faces, d.at.origin, up, up, angle)
-                .map_err(|e| pin_error(i, &e))?;
-            Ok(m)
-        }
         None => Err(lab_refusal(i, "lab_no_node")),
     }
 }
 
-/// The record order of `body` and its faces at `points`, by the lab's one rule
-/// ([`scx_lab::hollow::faces_at`]) on the record opened into scx; none for no points.
-fn faces_at(body: &Body, i: usize, points: &[[f64; 3]]) -> Result<(Order, Vec<usize>), NotMade> {
-    let (record, order) = body.to_record().map_err(|e| pin_error(i, &e))?;
-    if points.is_empty() {
-        return Ok((order, Vec::new()));
-    }
-    let count = record.faces.len();
-    let opened = open(record).map_err(|_| lab_refusal(i, "lab_pick_unread"))?;
-    let picked =
-        scx_lab::hollow::faces_at(&opened.body, points).map_err(|name| lab_refusal(i, name))?;
-    let faces = (0..count)
-        .filter(|&f| {
-            opened
-                .index
-                .faces
-                .get(f)
-                .is_some_and(|x| picked.contains(x))
-        })
-        .collect();
-    Ok((order, faces))
-}
-
-/// Every corner of `record` where a number of `edges` that `takes` says meet, set `d` back.
-fn set_back(
-    record: &Record,
-    edges: &[usize],
-    d: f64,
-    takes: impl Fn(usize) -> bool,
-) -> Vec<SetBack> {
+/// Every corner of `record` where three or more of `edges` meet, set `d` back.
+fn set_back(record: &Record, edges: &[usize], d: f64) -> Vec<SetBack> {
     let mut met: BTreeMap<usize, usize> = BTreeMap::new();
     for e in edges.iter().filter_map(|&e| record.edges.get(e)) {
         for v in BTreeSet::from(e.vertices.map(|v| v as usize)) {
@@ -1098,53 +957,12 @@ fn set_back(
         }
     }
     met.into_iter()
-        .filter(|&(_, n)| takes(n))
+        .filter(|&(_, n)| n >= 3)
         .map(|(vertex, _)| SetBack {
             vertex,
             distance: d,
         })
         .collect()
-}
-
-/// The law of a round whose tangent chains each take one ([`scx_lab::law::Law::each`]), where
-/// its `edges` are one chain: the pin's calls take one law and one start, for one edge or one
-/// chain. Several chains it is not asked for (`lab_no_call_law_on_each_chain`, PF8126): no call
-/// of the application operations takes a law for each, and the chain call would run one law on
-/// through them, another round. That is the lab's refusal and says nothing of what the pin's
-/// kernel would build. The chains and their laws are those of scx's side
-/// ([`scx_lab::run::law_chains`]), read on the record opened into scx.
-#[allow(clippy::too_many_arguments)]
-fn one_chain_law<'a>(
-    case: &Case,
-    i: usize,
-    m: &Body,
-    record: &Record,
-    order: &Order,
-    from: &[Edges],
-    edges: &[usize],
-    law: &'a scx_lab::law::Law,
-) -> Result<&'a scx_lab::law::Law, NotMade> {
-    let unread = || lab_refusal(i, "lab_chain_unread");
-    let opened = open(record.clone()).map_err(|_| unread())?;
-    let ids = |edges: &[usize]| {
-        edges
-            .iter()
-            .map(|&e| opened.index.edges.get(e).copied().ok_or_else(unread))
-            .collect::<Result<Vec<_>, NotMade>>()
-    };
-    let picks = from
-        .iter()
-        .map(|sel| ids(&selected(case, i, m, record, order, sel)?))
-        .collect::<Result<Vec<_>, NotMade>>()?;
-    let chains = scx_lab::run::law_chains(&opened.body, &ids(edges)?, &picks, law)
-        .map_err(|name| lab_refusal(i, name))?;
-    match chains.as_slice() {
-        [(_, law)] => Ok(law),
-        _ => Err(NotMade {
-            kind: "unsupported".to_string(),
-            ..lab_refusal(i, "lab_no_call_law_on_each_chain")
-        }),
-    }
 }
 
 /// The positions in `body`'s native edge list of the record edges `edges` (through `order`),
@@ -1189,23 +1007,6 @@ fn neighbours(record: &Record) -> Vec<BTreeSet<usize>> {
         }
     }
     out
-}
-
-/// `body` read back from its record, its faces' origins kept: what SolidCraft gives every
-/// operation. It keeps a body as its record and imports it from that (its kernel's
-/// `Body::smlib`), and the native body can give another answer (`tests/booleans.rs`).
-fn as_read(body: &Body) -> ops::Result<Body> {
-    let (record, order) = body.to_record()?;
-    let carried = body.carried::<Origins>(&order)?;
-    let (read, order) = Body::from_record_unchecked(&record, true, &body.unchecked_faces()?)?;
-    let tags = carried
-        .faces
-        .into_iter()
-        .enumerate()
-        .filter_map(|(f, o)| Some((Carrier::Face(f), o?)))
-        .collect();
-    read.attach(&order, tags)?;
-    Ok(read)
 }
 
 /// The origins of the two faces of each of the record edges `edges` of `body` (`record` and
@@ -1281,66 +1082,14 @@ fn joined_origins(body: &Body, pairs: &[(Origins, Origins)]) -> ops::Result<()> 
     body.attach(&order, made)
 }
 
-/// Moves the faces `p` picks of `m` ([`scx_lab::push`]): the pin's `offset_faces`, or for a
-/// direct move its `transform_face`, which takes one face.
-fn pushed(case: &Case, i: usize, p: &Pushed, m: &Body) -> Result<(), NotMade> {
-    let (record, order) = m.to_record().map_err(|e| pin_error(i, &e))?;
-    let carried = m.carried::<Origins>(&order).map_err(|e| pin_error(i, &e))?;
-    let mut faces = BTreeSet::new();
-    for &pick in &p.faces {
-        let set = case.picked(pick);
-        let of = 0..record.faces.len();
-        let taken: Vec<usize> = of.filter(|&f| picked_face(&carried, f, &set)).collect();
-        if taken.is_empty() {
-            return Err(lab_refusal(i, "lab_no_faces"));
-        }
-        faces.extend(taken);
-    }
-    let faces: Vec<usize> = faces.into_iter().collect();
-    match p.way {
-        Way::Offset => {
-            ops::offset::offset_faces(m, &order, &faces, p.by).map_err(|e| pin_error(i, &e))
-        }
-        Way::Push => {
-            let ([face], [pick]) = (faces.as_slice(), p.faces.as_slice()) else {
-                return Err(NotMade {
-                    kind: "unsupported".to_string(),
-                    ..lab_refusal(i, "lab_pin_moves_one_face")
-                });
-            };
-            let n = outward(case, *pick).ok_or_else(|| lab_refusal(i, "lab_face_has_no_normal"))?;
-            let by = n.map(|c| c * p.by);
-            ops::offset::transform_face(m, &order, *face, by, [0.0; 3], [0.0, 0.0, 1.0], 0.0)
-                .map(|_| ())
-                .map_err(|e| pin_error(i, &e))
-        }
-    }
-}
-
-/// The outward normal of a primitive's named plane face.
-fn outward(case: &Case, pick: Pick) -> Option<[f64; 3]> {
-    let Pick::Face(node, name) = pick else {
-        return None;
-    };
-    let (Node::Block { at, .. } | Node::Cylinder { at, .. }) = case.nodes.get(node)? else {
-        return None;
-    };
-    let f = scx_lab::run::frame(at)?;
-    let n = match name {
-        FaceName::PlusX => f.x().as_vec(),
-        FaceName::MinusX => -f.x().as_vec(),
-        FaceName::PlusY => f.y().as_vec(),
-        FaceName::MinusY => -f.y().as_vec(),
-        FaceName::PlusZ => f.z().as_vec(),
-        FaceName::MinusZ => -f.z().as_vec(),
-        FaceName::Side => return None,
-    };
-    Some(n.to_array())
-}
-
 /// The nodes the pin must build: the shown one and every expectation's, with their operands.
 fn needed(case: &Case) -> BTreeSet<usize> {
-    let mut todo: Vec<usize> = case.expected().chain(case.shown()).collect();
+    let mut todo: Vec<usize> = case
+        .expects
+        .iter()
+        .map(|e| e.node)
+        .chain(case.shown())
+        .collect();
     let mut need = BTreeSet::new();
     while let Some(n) = todo.pop() {
         if !need.insert(n) {
@@ -1353,13 +1102,7 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             }
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
-            Some(Node::Moved(m)) => todo.push(m.body),
-            Some(Node::Bodies(all) | Node::Stitched(all)) => todo.extend(all),
-            Some(Node::Thickened(t)) => todo.push(t.body),
             Some(Node::Raised(r)) => todo.push(r.body),
-            Some(Node::Shell(s)) => todo.push(s.body),
-            Some(Node::Draft(d)) => todo.push(d.body),
-            Some(Node::Pushed(p)) => todo.push(p.body),
             _ => {}
         }
     }
@@ -1453,28 +1196,18 @@ pub fn run_asked(case: &Case, asks: Asks, certify: bool, clock: &dyn Fn() -> f64
     out
 }
 
-/// The nodes the shown shape needs, built in order ([`build`]).
-fn build_all(
-    case: &Case,
-    conversion: &mut Option<Conversion>,
-    handed: &mut dyn FnMut(&Body),
-) -> Built {
-    let need = needed(case);
-    let mut built: Built = Vec::new();
-    for i in 0..case.nodes.len() {
-        let r = need
-            .contains(&i)
-            .then(|| build(case, i, &built, conversion, handed));
-        built.push(r);
-    }
-    built
-}
-
 fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
     let start = clock();
     fixes();
+    let need = needed(case);
+    let mut built: Built = Vec::new();
     let mut nurbs = None;
-    let built = build_all(case, &mut nurbs, &mut |_| {});
+    for i in 0..case.nodes.len() {
+        let r = need
+            .contains(&i)
+            .then(|| build(case, i, &built, &mut nurbs));
+        built.push(r);
+    }
     let mut out = PinRun {
         outcome: Outcome {
             rank: 4,
@@ -1493,7 +1226,6 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
             }),
         validity: None,
         check_error: None,
-        unmet: Vec::new(),
         volume: None,
         area: None,
         counts: None,
@@ -1526,37 +1258,15 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
     out.unchecked = body.unchecked_faces().unwrap_or_default();
     let at = clock();
     let mut report = String::new();
-    // bodies side by side are checked one by one, as on scx; the lines the check names are then
-    // a part's own and are left out
-    let parts: Vec<&Body> = case.side_by_side().map_or_else(
-        || vec![body],
-        |all| {
-            all.iter()
-                .filter_map(|&j| built.get(j)?.as_ref()?.as_ref().ok())
-                .collect()
-        },
-    );
-    let mut validity = Validity {
-        failures: 0,
-        tests: Vec::new(),
-    };
-    for part in &parts {
-        match part.check(CheckLevel::All) {
-            Ok(r) => {
-                validity.failures += r.failures;
-                validity.tests.extend(r.failed_tests());
-                if parts.len() == 1 {
-                    report = r.text;
-                }
-            }
-            Err(e) => {
-                out.check_error
-                    .get_or_insert_with(|| variant_name(&format!("{e:?}")));
-            }
+    match body.check(CheckLevel::All) {
+        Ok(r) => {
+            out.validity = Some(Validity {
+                failures: r.failures,
+                tests: r.failed_tests(),
+            });
+            report = r.text;
         }
-    }
-    if out.check_error.is_none() {
-        out.validity = Some(validity);
+        Err(e) => out.check_error = Some(variant_name(&format!("{e:?}"))),
     }
     out.timing.check = clock() - at;
     let at = clock();
@@ -1613,122 +1323,11 @@ fn run_certifying(case: &Case, asks: Asks, clock: &dyn Fn() -> f64) -> PinRun {
             out.timing.record = clock() - at;
         }
     }
-    let made = |n: usize| built.get(n).and_then(|b| b.as_ref()?.as_ref().ok());
-    let mut contrary = false;
-    for e in &case.expects {
-        if let Some(a) = &e.apart
-            && let (Some(x), Some(y)) = (made(e.node), made(a.to))
-        {
-            let seen = crate::apart::seen(x, y, &a.stand);
-            contrary |= scx_lab::apart::contrary(&a.stand, &seen);
-            if let Some(why) = scx_lab::apart::unmet(&a.stand, &seen) {
-                out.unmet.push(format!("{} and {}: {why}", e.node, a.to));
-            }
-        }
-    }
     if out.validity.as_ref().is_none_or(|v| v.failures > 0) {
         out.outcome = Outcome {
             rank: 1,
             name: "invalid".to_string(),
         };
-    } else if !out.unmet.is_empty() {
-        out.outcome = Outcome {
-            rank: 2,
-            name: if contrary {
-                scx_lab::apart::CONTRARY
-            } else {
-                "differs"
-            }
-            .to_string(),
-        };
     }
     out
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
-mod tests {
-    use super::*;
-    use scx_lab::case::Value;
-
-    /// What a twin's last operation is given: every face and edge a spline, and no straight
-    /// edge's net longer than the edge by more than twice its tolerance. A boolean last (its
-    /// cylinders came back analytic when they were read back after the switch), a round on a box, and a
-    /// round on what an earlier boolean left.
-    #[test]
-    fn a_twins_operands_are_nets_no_longer_than_their_edges() {
-        let made = "describe(\"t\", \"t\");
-            let z = [0.0, 0.0, 1.0];
-            let x = [1.0, 0.0, 0.0];
-            let b = box(frame([0.0, 0.0, 0.0], z, x), 40.0, 20.0, 10.0);
-            let c = cylinder(frame([10.0, 10.0, -1.0], z, x), 4.0, 12.0);
-            let d = cylinder(frame([28.0, 10.0, -1.0], z, x), 4.0, 12.0);";
-        fixes();
-        let mut wrong = Vec::new();
-        for (what, last, operands) in [
-            ("boolean", "show(subtract(b, c));", 2),
-            (
-                "round",
-                "show(round(b, between(face(b, \"+z\"), face(b, \"-y\")), 1.0));",
-                1,
-            ),
-            (
-                "boolean on a boolean",
-                "show(subtract(subtract(b, c), d));",
-                2,
-            ),
-            (
-                "round on a boolean",
-                "show(round(subtract(b, c), between(face(b, \"+z\"), face(b, \"-y\")), 1.0));",
-                1,
-            ),
-        ] {
-            let on = Value::Text("on".to_string());
-            let point = [(scx_lab::case::NURBS.to_string(), on)]
-                .into_iter()
-                .collect();
-            let case = scx_lab::load(&format!("{made}{last}"), &point).unwrap();
-            let mut handed = Vec::new();
-            let built = build_all(&case, &mut None, &mut |b| {
-                handed.push(b.to_record().unwrap().0);
-            });
-            let last = built[case.shown().unwrap()].as_ref().unwrap();
-            assert!(last.is_ok(), "{what}: {:?}", last.as_ref().err());
-            assert_eq!(handed.len(), operands, "{what}");
-            for record in handed {
-                let net = |s: &Surface| {
-                    matches!(s, Surface::Spline { .. } | Surface::RationalSpline { .. })
-                };
-                assert!(
-                    record.faces.iter().all(|f| net(&f.surface)),
-                    "{what}: a face is no net"
-                );
-                for e in &record.edges {
-                    let points = match &e.curve {
-                        Curve::Spline { points, .. } => points,
-                        Curve::RationalSpline { .. } => continue,
-                        c => panic!("{what}: an edge is no spline: {c:?}"),
-                    };
-                    let far = |a: [f64; 3], b: [f64; 3]| {
-                        a.iter()
-                            .zip(b)
-                            .map(|(a, b)| (a - b) * (a - b))
-                            .sum::<f64>()
-                            .sqrt()
-                    };
-                    if let [a, b] = points[..] {
-                        let [u, v] = e.vertices.map(|v| record.vertices[v as usize].point);
-                        if far(a, b) > far(u, v) + 2.0 * e.tolerance {
-                            wrong.push(format!(
-                                "{what}: a net {} long on an edge {} long",
-                                far(a, b),
-                                far(u, v)
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
 }

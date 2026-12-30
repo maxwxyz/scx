@@ -648,7 +648,7 @@ impl Work<'_, '_, '_> {
                 };
                 put.push(self.on(&surface, to, sense)?);
             }
-            if !crate::insert::fit_loop(&mut put, 0, &surface) {
+            if !crate::insert::fit_loop(&mut put, 0, &surface.domain()) {
                 return Err(bad());
             }
             l.uses = put;
@@ -936,7 +936,7 @@ impl Work<'_, '_, '_> {
                     (t.surface.clone(), *face, true)
                 }
             };
-            if pole && !crate::insert::pole_loop(&mut uses, 0, &surface) {
+            if pole && !crate::insert::pole_loop(&mut uses, 0, &surface.domain()) {
                 return Err(bad());
             }
             // smooth to the sphere along the first piece of its foot

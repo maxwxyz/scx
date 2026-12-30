@@ -334,11 +334,13 @@ impl Assembler<'_> {
                 vec![walk]
             };
             let natural = p.wall.natural_forward == (s == Sense::Forward);
+            let bounded = matches!(p.wall.surface, Surface::Plane(_));
             self.faces.push(FaceIn {
                 entity,
                 shell,
                 surface: p.wall.surface,
                 natural,
+                bounded,
                 marked: false,
                 loops,
                 points: Vec::new(),

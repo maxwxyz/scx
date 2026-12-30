@@ -72,8 +72,8 @@ use scx_num::units::Length;
 
 use crate::UvMap;
 use crate::procedural::{
-    Coarser, Definition, FaceRegion, Fold, Offset, Procedural, ProceduralError, Revolution,
-    RevolvedError, ScrewedError, WholeBox, revolution_offset,
+    Definition, FaceRegion, Fold, Offset, Procedural, ProceduralError, Revolution, RevolvedError,
+    ScrewedError, WholeBox, revolution_offset,
 };
 use crate::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
@@ -402,7 +402,7 @@ impl Surface {
                     self,
                     d,
                     ([over, over], &WholeBox),
-                    (aim, Coarser::none(aim), Proofs::Prove),
+                    (aim, aim, Proofs::Prove),
                     budget,
                     stop,
                 ),
@@ -411,7 +411,7 @@ impl Surface {
                 self,
                 d,
                 ([over, over], &WholeBox),
-                (aim, Coarser::none(aim), Proofs::Prove),
+                (aim, aim, Proofs::Prove),
                 budget,
                 stop,
             ),
@@ -443,19 +443,12 @@ impl Surface {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Self, UvMap), OffsetError> {
-        self.offset_regular_within(
-            d,
-            over_regular,
-            region,
-            (aim, Coarser::none(aim), proofs),
-            budget,
-            stop,
-        )
+        self.offset_regular_within(d, over_regular, region, (aim, aim, proofs), budget, stop)
     }
 
     /// [`Surface::offset_regular_on`] for an operation that allows a coarser fit: a net whose
-    /// fit at `aim` is given up is fitted again as `coarser` says
-    /// ([`Offset::regular_within`], the pin's retry; [`Coarser::none`] keeps the aim).
+    /// fit at `aim` runs past its knot budget is fitted again within `coarsest`
+    /// ([`Offset::regular_within`], the pin's retry; `coarsest` = `aim` keeps the aim).
     ///
     /// # Errors
     ///
@@ -465,7 +458,7 @@ impl Surface {
         d: Length,
         [over, regular]: [Extent2d; 2],
         region: &dyn FaceRegion,
-        (aim, coarser, proofs): (f64, Coarser, Proofs),
+        (aim, coarsest, proofs): (f64, f64, Proofs),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Self, UvMap), OffsetError> {
@@ -474,7 +467,7 @@ impl Surface {
                 self,
                 d,
                 ([over, regular], region),
-                (aim, coarser, proofs),
+                (aim, coarsest, proofs),
                 budget,
                 stop,
             ),
@@ -482,7 +475,7 @@ impl Surface {
                 self,
                 d,
                 ([over, regular], region),
-                (aim, coarser, proofs),
+                (aim, coarsest, proofs),
                 budget,
                 stop,
             ),
@@ -516,7 +509,7 @@ fn revolved(
     }
     // `Surface::offset` holds no operation's context: proved (row PF2826 defers through
     // `offset_revolved` only where a caller notes the deferral).
-    let made = revolution_offset(r, dd, (aim, None), Proofs::Prove, budget, stop)
+    let made = revolution_offset(r, dd, aim, Proofs::Prove, budget, stop)
         .map_err(OffsetError::Revolved)?;
     Ok((made.surface, UvMap::IDENTITY))
 }
@@ -528,7 +521,7 @@ fn defined(
     s: &Surface,
     d: Length,
     ([over, regular], region): ([Extent2d; 2], &dyn FaceRegion),
-    aim: (f64, Coarser, Proofs),
+    aim: (f64, f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Surface, UvMap), OffsetError> {

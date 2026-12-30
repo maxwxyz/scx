@@ -35,23 +35,17 @@ impl Ask {
     /// Whether `a` and `b`, a triangle side or segment, are longer than the field asks at
     /// their middle (within `slack`, a relative room).
     pub(crate) fn exceeded_by(&self, a: Point3, b: Point3, slack: f64) -> bool {
-        self.excess(a, b, slack).is_some()
-    }
-
-    fn excess(&self, a: Point3, b: Point3, slack: f64) -> Option<(f64, f64)> {
         let d = b - a;
-        let limit = self.at(a + d * 0.5)?;
-        let length = d.length();
-        (length > limit * (1.0 + slack)).then_some((length, limit))
+        self.at(a + d * 0.5)
+            .is_some_and(|ask| d.length() > ask * (1.0 + slack))
     }
 
-    /// The side length and local limit of the largest relative field violation: of equal ones
-    /// the longer side's, whichever corner the triangle starts at.
-    pub(crate) fn long_corners(&self, [a, b, c]: [Point3; 3], slack: f64) -> Option<(f64, f64)> {
+    /// Whether a side of the triangle `t` is longer than the field asks at its middle.
+    pub(crate) fn long_corners(&self, t: [Point3; 3], slack: f64) -> bool {
+        let [a, b, c] = t;
         [(a, b), (b, c), (c, a)]
-            .into_iter()
-            .filter_map(|(p, q)| self.excess(p, q, slack))
-            .max_by(|&(a, x), &(b, y)| (a / x).total_cmp(&(b / y)).then(a.total_cmp(&b)))
+            .iter()
+            .any(|&(p, q)| self.exceeded_by(p, q, slack))
     }
 
     /// Whether a field is set.

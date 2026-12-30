@@ -15,11 +15,9 @@
 mod arc_fit;
 mod bend;
 mod chord_step;
-mod crease;
 mod error;
 mod fold;
 mod helix;
-mod kink;
 mod lean_wall;
 mod path_shape;
 mod path_sweep;

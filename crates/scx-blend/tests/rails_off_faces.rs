@@ -444,8 +444,8 @@ fn swept(body: &Brep, x: f64, y: f64) -> EdgeId {
 /// The pin's WR-631 choice: a convex round over a cliff is built (the cliff overflow), a
 /// round of 2 fits, and a chamfer whose leg runs past the step's foot under the wall is built
 /// taking off its whole `d^2 / 2` (`chamfer_past_wall_foot_trimmed`). Each volume is the pin's
-/// closed form (`wr631_cliff_overflow_construction`), but the chamfer's: by default it ends at
-/// the wall's foot (row PF7858, Brett D134), the cut under the wall's foot being
+/// closed form (`wr631_cliff_overflow_construction`), but the chamfer's: by default it stops on
+/// the wall carried down (row PF5612, Brett D69), the pin's cut under the wall's foot being
 /// [`scx_blend::WallFoot::CutUnder`]'s.
 ///
 /// The round of 4 at (10, 5), whose rail on the 3 wide step runs on into the wall beyond the
@@ -481,9 +481,10 @@ fn the_stepped_bar_overflows_as_the_pin_builds() {
             false,
             1700.0 - 20.0 * removed_area(4.0, 3.0, 5.0),
         ),
-        // the riser's foot, 3 in, is kept (row PF7858): `20 * 3 * 4 / 2` goes, as on the pin's
-        // main since its #35133; rolled past it, it is stopped on the riser (`wall_foot_setting`)
-        (10.0, 5.0, 4.0, true, 1700.0 - 120.0),
+        // stopped on the riser carried down (row PF5612, the default wall foot): the
+        // triangle past x = 7 under it kept, `20 (d - 3)^2 / 2`; the pin's 1540 cuts under it
+        // (`wall_foot_setting`)
+        (10.0, 5.0, 4.0, true, 1700.0 - 20.0 * 8.0 + 10.0),
     ] {
         let e = swept(&body, x, y);
         let got = if chamfered {
@@ -605,9 +606,7 @@ fn a_concave_round_crossing_a_finite_wall_is_trimmed_at_its_creases() {
 
 /// The pin's WR-631: the same concave round beside an unrelated convex overflow (the edge at
 /// (20, 0), round 3 over its 1 high side) is refused in either order
-/// (`OverflowWithConcaveBlend`), and so it is where the convex round rolls past. By default that
-/// one keeps the side's far edge, whatever else is picked (PF7336, Brett D123), and nothing
-/// overflows: the body is the two rounds each made alone.
+/// (`OverflowWithConcaveBlend`).
 #[test]
 fn a_concave_crash_does_not_allow_an_unrelated_convex_overflow() {
     let body = finite_concave_crash_bar(true);
@@ -622,23 +621,12 @@ fn a_concave_crash_does_not_allow_an_unrelated_convex_overflow() {
             size: Size::Radius(mm(3.0)),
             section: Section::Circle,
         };
-        let past = BlendOptions {
-            edge_overflow: EdgeOverflow::RollPast,
-            ..BlendOptions::default()
-        };
-        let got = with_cx(|cx| blend_with(&body, core::slice::from_ref(&ask), &past, cx));
-        assert!(got.is_err(), "reverse {reverse}");
-        let got = with_cx(|cx| blend(&body, &[ask], cx)).unwrap();
-        assert!(solid(&got.done.body), "reverse {reverse}");
-        // the 10 x 1 x 20 side added to the bar of the test above, less its round's section
-        let full = 9.0 * (1.0 - PI / 4.0);
-        let clipped = 6.0 - 9.0 * PI / 4.0 + 2.0_f64.sqrt() + 4.5 * fmath::asin(1.0 / 3.0);
-        let want = 1750.0 + 10.0 * (full + clipped) - 20.0 * lost_keeping_the_edge(1.0, 3.0);
-        let v = vol(&got.done.body);
-        assert!(
-            (v - want).abs() < 1e-8 * want,
-            "reverse {reverse}: {v} vs {want}"
+        let got = with_cx(|cx| blend(&body, &[ask], cx));
+        eprintln!(
+            "concave crash + cliff, reverse {reverse}: {:?}",
+            got.as_ref().map(|_| ())
         );
+        assert!(got.is_err(), "reverse {reverse}");
     }
 }
 

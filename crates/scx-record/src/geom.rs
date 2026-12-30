@@ -28,7 +28,6 @@
 //!   one spelling; a value that passes neither is not written
 //!   ([`WriteCause::MixedRational`]): no constructor or edit builds one.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use scx_curve::arcs::Arcs;
@@ -43,7 +42,7 @@ use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin, SpineMap};
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SpineMap};
 use scx_surface::{
     Cone, Cylinder, Definition, Motion, Plane, Sphere, Surface, SurfaceError, Torus,
 };
@@ -340,39 +339,6 @@ fn rational_form<const D: usize>(p: &[[f64; D]], w: &[f64], wp: &[[f64; D]]) -> 
     }
 }
 
-/// The control points of `n` as [`rational_form`] reads them: where they are not all what the
-/// homogeneous points are products of, those of a side stated to be a point ([`SideOrigin::Point`]) are the
-/// quotients, as [`NurbsSurface::with_stated_sides`] gives the point back.
-fn as_quotients<'n>(
-    n: &'n NurbsSurface<3>,
-    rational: Option<(&[f64], &[[f64; 3]])>,
-) -> Cow<'n, [[f64; 3]]> {
-    let points = n.points();
-    let all = Cow::Borrowed(points.points());
-    let Some((weights, weighted)) = rational else {
-        return all;
-    };
-    let on = n.side_origins().map(|s| s.point().is_some());
-    if on == [false; 4] || products(&all, weights, weighted) {
-        return all;
-    }
-    let (rows, cols) = (points.nrows(), points.ncols());
-    let mut out = all.into_owned();
-    for (k, ((p, &w), h)) in out.iter_mut().zip(weights).zip(weighted).enumerate() {
-        let (i, j) = (k.checked_div(cols), k.checked_rem(cols));
-        let ends = [
-            i == Some(0),
-            i == rows.checked_sub(1),
-            j == Some(0),
-            j == cols.checked_sub(1),
-        ];
-        if ends.into_iter().zip(on).any(|(end, on)| end && on) {
-            *p = h.map(|x| x / w);
-        }
-    }
-    Cow::Owned(out)
-}
-
 /// The form, then the points or homogeneous points, then the weights of a rational value.
 fn put_control<S: Sink, const D: usize>(
     w: &mut S,
@@ -500,40 +466,15 @@ tags! {
         PeriodicV = 4, "periodic_v";
         PeriodicUv = 5, "periodic_uv";
         Canal = 6, "canal";
-        PolePoints = 7, "pole_points";
     }
 }
-
-tags! {
-    /// What a net states of one of its sides beside its numbers ([`SideOrigin`], format 36, row
-    /// PF7215).
-    enum SideStated: "nurbs_side" {
-        /// Nothing.
-        Unstated = 0, "unstated";
-        /// The side is the point that follows.
-        Point = 1, "point";
-        /// The side is a point to rounding in a net first saved before format 36.
-        Older = 2, "older";
-    }
-}
-
-/// The first format version that states which sides of a net are points.
-const POLE_POINTS_SINCE: u16 = 36;
 
 /// The u degree and knots, the v degree and knots, the canal it was proved on if any (the
 /// `canal` head, then the spine, the map's `a`, `b` and `along_v`, and the radius: format
-/// 19, row PF4452), what is known of its sides if anything (the `pole_points` head, then for each of
-/// `u` min, `u` max, `v` min, `v` max a [`SideStated`] and a point's coordinates: format 36, row PF7215), the
-/// directions it repeats in if any, the form, then the net row by row
+/// 19, row PF4452), the directions it repeats in if any, the form, then the net row by row
 /// (u index major) and its weights. A canal is never taken on the record's word: it is
 /// proved again on read ([`NurbsSurface::with_proved_canal`]), its bound with it, and a
 /// canal the proof refuses is dropped, the net kept.
-///
-/// That a side is a point is the writer's word and part of the geometry: a very short edge can have the
-/// same numbers. What the numbers contradict is dropped, the net kept as it stands
-/// ([`NurbsSurface::with_stated_points`]). A net of a record before format 36 states nothing: its
-/// sides that are points to rounding are marked so ([`NurbsSurface::with_older_sides`]) and written so
-/// again, never as a point. A net of format 36 that states nothing is not guessed at.
 impl Record for NurbsSurface<3> {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         put_knots(w, self.knot_vector(ParamAxis::U))?;
@@ -553,20 +494,6 @@ impl Record for NurbsSurface<3> {
             .weights()
             .zip(self.weighted_points())
             .map(|(w, wp)| (w.points(), wp.points()));
-        if *self.side_origins() != [SideOrigin::Unstated; 4] {
-            w.line();
-            w.tag(NetHead::PolePoints);
-            for side in self.side_origins() {
-                match side {
-                    SideOrigin::Unstated => w.tag(SideStated::Unstated),
-                    SideOrigin::Point(p) => {
-                        w.tag(SideStated::Point);
-                        put_all(w, p)?;
-                    }
-                    SideOrigin::Older => w.tag(SideStated::Older),
-                }
-            }
-        }
         let periodic = [ParamAxis::U, ParamAxis::V].map(|a| self.period(a).is_some());
         if let Some(head) = match periodic {
             [false, false] => None,
@@ -577,8 +504,7 @@ impl Record for NurbsSurface<3> {
             w.line();
             w.tag(head);
         }
-        let points = as_quotients(self, rational);
-        put_control(w, &points, rational)
+        put_control(w, self.points().points(), rational)
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
@@ -613,26 +539,8 @@ impl Record for NurbsSurface<3> {
         } else {
             None
         };
-        let mut stated = [SideOrigin::Unstated; 4];
-        if head == NetHead::PolePoints {
-            for side in &mut stated {
-                *side = match r.tag()? {
-                    SideStated::Unstated => SideOrigin::Unstated,
-                    SideStated::Point => SideOrigin::Point(take_n::<3, _>(r)?),
-                    SideStated::Older => SideOrigin::Older,
-                };
-            }
-            if stated == [SideOrigin::Unstated; 4] {
-                return Err(ReadError::new(
-                    at,
-                    ReadCause::NonCanonical { record: "nurbs" },
-                ));
-            }
-            r.line();
-            head = r.tag()?;
-        }
         let (periodic, form) = match head {
-            NetHead::Canal | NetHead::PolePoints => {
+            NetHead::Canal => {
                 return Err(ReadError::new(
                     at,
                     ReadCause::NonCanonical { record: "nurbs" },
@@ -680,11 +588,6 @@ impl Record for NurbsSurface<3> {
             .filter(|&(_, p)| p)
             .try_fold(net, |net, (axis, _)| net.with_stated_period(axis))
             .map_err(fail)?;
-        let net = if r.version().is_some_and(|v| v < POLE_POINTS_SINCE) {
-            net.with_older_sides()
-        } else {
-            net.with_stated_sides(stated)
-        };
         // Nor a canal: the net is proved on it again. A canal the net is not proved on is
         // dropped and the net kept, as an import keeps a net its proof refuses: the record's
         // net is read whole, only its claim is not taken (unreadable bytes are refused above).
@@ -1047,218 +950,188 @@ impl Record for Chart {
 
 // ---- surfaces ----------------------------------------------------------------------------
 
-/// The most surfaces one may be read or written inside, itself counted: an offset's base, a
-/// blend's support and what it stands for or rolled off may each be another offset or blend, and
-/// each is a call of the reader inside the last. Offsets nest to three, and a round on rounds on
-/// rounds takes a level each; past this one it is refused by both ([`ReadCause::TooDeep`],
-/// [`WriteCause::TooDeep`]).
-const MOST_NESTED: u32 = 32;
-
 /// The kind's tag, then its frame, sizes and sense (a plane has a frame only), or a NURBS
-/// surface's record. One inside more than [`MOST_NESTED`] others is refused before anything is
-/// read or written of it.
+/// surface's record.
 impl Record for Surface {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
-        if *w.depth() >= MOST_NESTED {
-            let limit = MOST_NESTED;
-            return Err(WriteError::new(w.at(), WriteCause::TooDeep { limit }));
+        match self {
+            Self::Plane(p) => {
+                w.tag(SurfaceKind::Plane);
+                p.frame().put(w)
+            }
+            Self::Cylinder(c) => {
+                w.tag(SurfaceKind::Cylinder);
+                c.frame().put(w)?;
+                put_length(w, c.radius())?;
+                put_sense(w, c.sense());
+                Ok(())
+            }
+            Self::Cone(c) => {
+                w.tag(SurfaceKind::Cone);
+                c.frame().put(w)?;
+                put_length(w, c.radius())?;
+                w.f64(c.half_angle())?;
+                put_sense(w, c.sense());
+                Ok(())
+            }
+            Self::Sphere(s) => {
+                w.tag(SurfaceKind::Sphere);
+                s.frame().put(w)?;
+                put_length(w, s.radius())?;
+                put_sense(w, s.sense());
+                Ok(())
+            }
+            Self::Torus(t) => {
+                w.tag(SurfaceKind::Torus);
+                t.frame().put(w)?;
+                put_length(w, t.major())?;
+                put_length(w, t.minor())?;
+                put_sense(w, t.sense());
+                Ok(())
+            }
+            Self::Nurbs(n) => {
+                w.tag(SurfaceKind::Nurbs);
+                w.line();
+                n.put(w)
+            }
+            Self::Procedural(p) => match p.definition() {
+                Definition::Blend(b) if !b.base().blend().spine().is_single() => {
+                    w.tag(SurfaceKind::BlendSpined);
+                    w.line();
+                    crate::blend::put_pieces(w, b.base().blend().spine())?;
+                    w.line();
+                    put_blend_face(w, b)
+                }
+                Definition::Blend(b) => put_blend_face(w, b),
+                Definition::Sweep(s)
+                    if matches!(s.motion(), Motion::Screw(_) | Motion::Path(_)) =>
+                {
+                    w.tag(SurfaceKind::Sweep);
+                    w.line();
+                    crate::sweep::put_face(w, p)
+                }
+                Definition::Offset(_) => {
+                    w.tag(SurfaceKind::Offset);
+                    w.line();
+                    crate::offset::put_face(w, p)
+                }
+                Definition::Revolution(_) => {
+                    w.tag(SurfaceKind::Revolution);
+                    w.line();
+                    crate::revolution::put_face(w, p)
+                }
+                Definition::DraftWall(_) => {
+                    w.tag(SurfaceKind::DraftWall);
+                    w.line();
+                    crate::draft::put_face(w, p)
+                }
+                Definition::Extrusion(_) => {
+                    w.tag(SurfaceKind::Extrusion);
+                    w.line();
+                    crate::extrusion::put_face(w, p)
+                }
+                _ => Err(no_record(w, SurfaceKind::RECORD)),
+            },
+            _ => Err(no_record(w, SurfaceKind::RECORD)),
         }
-        *w.depth() += 1;
-        let done = put_surface(self, w);
-        *w.depth() -= 1;
-        done
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
-        if *r.depth() >= MOST_NESTED {
-            let limit = MOST_NESTED;
-            return Err(ReadError::new(r.at(), ReadCause::TooDeep { limit }));
-        }
-        *r.depth() += 1;
-        let got = take_surface(r);
-        *r.depth() -= 1;
-        got
-    }
-}
-
-/// [`Surface`]'s record.
-fn put_surface<S: Sink>(surface: &Surface, w: &mut S) -> Result<(), WriteError> {
-    match surface {
-        Surface::Plane(p) => {
-            w.tag(SurfaceKind::Plane);
-            p.frame().put(w)
-        }
-        Surface::Cylinder(c) => {
-            w.tag(SurfaceKind::Cylinder);
-            c.frame().put(w)?;
-            put_length(w, c.radius())?;
-            put_sense(w, c.sense());
-            Ok(())
-        }
-        Surface::Cone(c) => {
-            w.tag(SurfaceKind::Cone);
-            c.frame().put(w)?;
-            put_length(w, c.radius())?;
-            w.f64(c.half_angle())?;
-            put_sense(w, c.sense());
-            Ok(())
-        }
-        Surface::Sphere(s) => {
-            w.tag(SurfaceKind::Sphere);
-            s.frame().put(w)?;
-            put_length(w, s.radius())?;
-            put_sense(w, s.sense());
-            Ok(())
-        }
-        Surface::Torus(t) => {
-            w.tag(SurfaceKind::Torus);
-            t.frame().put(w)?;
-            put_length(w, t.major())?;
-            put_length(w, t.minor())?;
-            put_sense(w, t.sense());
-            Ok(())
-        }
-        Surface::Nurbs(n) => {
-            w.tag(SurfaceKind::Nurbs);
-            w.line();
-            n.put(w)
-        }
-        Surface::Procedural(p) => match p.definition() {
-            Definition::Blend(b) if !b.base().blend().spine().is_single() => {
-                w.tag(SurfaceKind::BlendSpined);
-                w.line();
-                crate::blend::put_pieces(w, b.base().blend().spine())?;
-                w.line();
-                put_blend_face(w, b)
+        let kind: SurfaceKind = r.tag()?;
+        let at = r.at();
+        match kind {
+            SurfaceKind::Plane => Ok(Self::Plane(Plane::new(Frame::take(r)?))),
+            SurfaceKind::Cylinder => {
+                let frame = Frame::take(r)?;
+                let radius = take_length(r)?;
+                let sense = take_sense(r)?;
+                Cylinder::new(frame, radius, sense)
+                    .map(Self::Cylinder)
+                    .map_err(surface_at(at))
             }
-            Definition::Blend(b) => put_blend_face(w, b),
-            Definition::Sweep(s) if matches!(s.motion(), Motion::Screw(_) | Motion::Path(_)) => {
-                w.tag(SurfaceKind::Sweep);
-                w.line();
-                crate::sweep::put_face(w, p)
+            SurfaceKind::Cone => {
+                let frame = Frame::take(r)?;
+                let radius = take_length(r)?;
+                let half_angle = r.f64()?;
+                let sense = take_sense(r)?;
+                Cone::new(frame, radius, half_angle, sense)
+                    .map(Self::Cone)
+                    .map_err(surface_at(at))
             }
-            Definition::Offset(_) => {
-                w.tag(SurfaceKind::Offset);
-                w.line();
-                crate::offset::put_face(w, p)
+            SurfaceKind::Sphere => {
+                let frame = Frame::take(r)?;
+                let radius = take_length(r)?;
+                let sense = take_sense(r)?;
+                Sphere::new(frame, radius, sense)
+                    .map(Self::Sphere)
+                    .map_err(surface_at(at))
             }
-            Definition::Revolution(_) => {
-                w.tag(SurfaceKind::Revolution);
-                w.line();
-                crate::revolution::put_face(w, p)
+            SurfaceKind::Torus => {
+                let frame = Frame::take(r)?;
+                let (major, minor) = (take_length(r)?, take_length(r)?);
+                let sense = take_sense(r)?;
+                // Equal radii are a horn torus, which has its own constructor.
+                let torus = if major.mm().to_bits() == minor.mm().to_bits() {
+                    Torus::horn(frame, major, sense)
+                } else {
+                    Torus::new(frame, major, minor, sense)
+                };
+                torus.map(Self::Torus).map_err(surface_at(at))
             }
-            Definition::DraftWall(_) => {
-                w.tag(SurfaceKind::DraftWall);
-                w.line();
-                crate::draft::put_face(w, p)
+            SurfaceKind::Nurbs => {
+                r.line();
+                Ok(Self::Nurbs(Arc::new(NurbsSurface::take(r)?)))
             }
-            Definition::Extrusion(_) => {
-                w.tag(SurfaceKind::Extrusion);
-                w.line();
-                crate::extrusion::put_face(w, p)
+            SurfaceKind::Blend => {
+                r.line();
+                crate::blend::take_rebuilt(r, at)
             }
-            _ => Err(no_record(w, SurfaceKind::RECORD)),
-        },
-        _ => Err(no_record(w, SurfaceKind::RECORD)),
-    }
-}
-
-/// The surface [`put_surface`] wrote.
-fn take_surface<R: Source>(r: &mut R) -> Result<Surface, ReadError> {
-    let kind: SurfaceKind = r.tag()?;
-    let at = r.at();
-    match kind {
-        SurfaceKind::Plane => Ok(Surface::Plane(Plane::new(Frame::take(r)?))),
-        SurfaceKind::Cylinder => {
-            let frame = Frame::take(r)?;
-            let radius = take_length(r)?;
-            let sense = take_sense(r)?;
-            Cylinder::new(frame, radius, sense)
-                .map(Surface::Cylinder)
-                .map_err(surface_at(at))
-        }
-        SurfaceKind::Cone => {
-            let frame = Frame::take(r)?;
-            let radius = take_length(r)?;
-            let half_angle = r.f64()?;
-            let sense = take_sense(r)?;
-            Cone::new(frame, radius, half_angle, sense)
-                .map(Surface::Cone)
-                .map_err(surface_at(at))
-        }
-        SurfaceKind::Sphere => {
-            let frame = Frame::take(r)?;
-            let radius = take_length(r)?;
-            let sense = take_sense(r)?;
-            Sphere::new(frame, radius, sense)
-                .map(Surface::Sphere)
-                .map_err(surface_at(at))
-        }
-        SurfaceKind::Torus => {
-            let frame = Frame::take(r)?;
-            let (major, minor) = (take_length(r)?, take_length(r)?);
-            let sense = take_sense(r)?;
-            // Equal radii are a horn torus, which has its own constructor.
-            let torus = if major.mm().to_bits() == minor.mm().to_bits() {
-                Torus::horn(frame, major, sense)
-            } else {
-                Torus::new(frame, major, minor, sense)
-            };
-            torus.map(Surface::Torus).map_err(surface_at(at))
-        }
-        SurfaceKind::Nurbs => {
-            r.line();
-            Ok(Surface::Nurbs(Arc::new(NurbsSurface::take(r)?)))
-        }
-        SurfaceKind::Blend => {
-            r.line();
-            crate::blend::take_rebuilt(r, at)
-        }
-        SurfaceKind::BlendNet
-        | SurfaceKind::BlendAcross
-        | SurfaceKind::BlendRevolved
-        | SurfaceKind::BlendCoarse => take_blend_face(r, kind, at, None),
-        SurfaceKind::BlendSpined => {
-            r.line();
-            let pieces = crate::blend::take_pieces(r)?;
-            r.line();
-            let at_kind = r.at();
-            let inner: SurfaceKind = r.tag()?;
-            if !matches!(
-                inner,
-                SurfaceKind::BlendNet
-                    | SurfaceKind::BlendAcross
-                    | SurfaceKind::BlendRevolved
-                    | SurfaceKind::BlendCoarse
-            ) {
-                return Err(ReadError::new(
-                    at_kind,
-                    ReadCause::NonCanonical {
-                        record: "blend_spined",
-                    },
-                ));
+            SurfaceKind::BlendNet
+            | SurfaceKind::BlendAcross
+            | SurfaceKind::BlendRevolved
+            | SurfaceKind::BlendCoarse => take_blend_face(r, kind, at, None),
+            SurfaceKind::BlendSpined => {
+                r.line();
+                let pieces = crate::blend::take_pieces(r)?;
+                r.line();
+                let at_kind = r.at();
+                let inner: SurfaceKind = r.tag()?;
+                if !matches!(
+                    inner,
+                    SurfaceKind::BlendNet
+                        | SurfaceKind::BlendAcross
+                        | SurfaceKind::BlendRevolved
+                        | SurfaceKind::BlendCoarse
+                ) {
+                    return Err(ReadError::new(
+                        at_kind,
+                        ReadCause::NonCanonical {
+                            record: "blend_spined",
+                        },
+                    ));
+                }
+                take_blend_face(r, inner, at, Some(pieces))
             }
-            take_blend_face(r, inner, at, Some(pieces))
-        }
-        SurfaceKind::Sweep => {
-            r.line();
-            crate::sweep::take_face(r, at)
-        }
-        SurfaceKind::Offset => {
-            r.line();
-            crate::offset::take_face(r, at)
-        }
-        SurfaceKind::Revolution => {
-            r.line();
-            crate::revolution::take_face(r, at)
-        }
-        SurfaceKind::DraftWall => {
-            r.line();
-            crate::draft::take_face(r, at)
-        }
-        SurfaceKind::Extrusion => {
-            r.line();
-            crate::extrusion::take_face(r, at)
+            SurfaceKind::Sweep => {
+                r.line();
+                crate::sweep::take_face(r, at)
+            }
+            SurfaceKind::Offset => {
+                r.line();
+                crate::offset::take_face(r, at)
+            }
+            SurfaceKind::Revolution => {
+                r.line();
+                crate::revolution::take_face(r, at)
+            }
+            SurfaceKind::DraftWall => {
+                r.line();
+                crate::draft::take_face(r, at)
+            }
+            SurfaceKind::Extrusion => {
+                r.line();
+                crate::extrusion::take_face(r, at)
+            }
         }
     }
 }

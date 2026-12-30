@@ -492,7 +492,11 @@ pub fn compare_within(
     // the report: each unpaired edge's nearest by sampled distance (diagnostic)
     let diff = |i: usize, from: &[Track<'_>], to: &[Track<'_>], recorded_side: bool| {
         let edge = from.get(i);
-        let best = edge.and_then(|e| e.sampled_nearest(to));
+        let best = to
+            .iter()
+            .enumerate()
+            .map(|(j, t)| (j, edge.map_or(f64::INFINITY, |e| e.sampled_gap(t))))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
         let apart = best.and_then(|(j, _)| {
             let g = if recorded_side {
                 gaps.get(i).and_then(|row| row.get(j))
@@ -548,11 +552,8 @@ pub fn compare_within(
     let worst = possible
         .iter()
         .enumerate()
-        .filter_map(|(i, j)| Some((r.get(i)?, c.get((*j)?)?)))
-        .fold(0.0, |most, (a, b)| {
-            a.gap_between(b, most, f64::INFINITY)
-                .unwrap_or(f64::INFINITY)
-        });
+        .filter_map(|(i, j)| Some(r.get(i)?.sampled_gap(c.get((*j)?)?)))
+        .fold(0.0, f64::max);
     Ok(Comparison {
         verdict,
         resolutions,

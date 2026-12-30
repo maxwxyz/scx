@@ -110,12 +110,7 @@ pub enum Leg {
     },
 }
 
-/// The most instances a layout has, its seed included, in all of its directions together: more are
-/// refused ([`PatternCause::TooMany`]) before any is laid out, since a map takes memory for each and
-/// a count is only a number.
-pub const MOST_INSTANCES: u32 = 1 << 20;
-
-/// Where the instances lie. Counts include the seed, and are at most [`MOST_INSTANCES`].
+/// Where the instances lie. Counts include the seed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Layout<'a> {
@@ -202,14 +197,8 @@ impl LegFault {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum PatternCause {
-    /// A count of zero. [`ErrorKind::Refused`].
+    /// A count of zero, or a grid whose instances do not fit a `u32`. [`ErrorKind::Refused`].
     Count,
-    /// More than [`MOST_INSTANCES`] in all. [`ErrorKind::Exhausted`], as every fixed limit on
-    /// the size of an input is.
-    TooMany {
-        /// How many the layout asks for, its seed included.
-        count: u64,
-    },
     /// A linear or grid step not finite or no longer than the resolution.
     /// [`ErrorKind::Refused`].
     Step,
@@ -268,7 +257,6 @@ impl Caused for PatternCause {
             Self::Instance { cause, .. } => cause.kind(),
             Self::Transform { cause, .. } => cause.kind(),
             Self::Boolean(e) => e.kind(),
-            Self::TooMany { .. } => ErrorKind::Exhausted,
             _ => ErrorKind::Refused,
         }
     }
@@ -276,7 +264,6 @@ impl Caused for PatternCause {
     fn name(&self) -> &'static str {
         match self {
             Self::Count => "count",
-            Self::TooMany { .. } => "too_many",
             Self::Step => "step",
             Self::Axis => "axis",
             Self::Spacing => "spacing",
@@ -322,13 +309,13 @@ impl Layout<'_> {
     ///
     /// # Errors
     ///
-    /// The layout's own [`PatternCause`]s: `Count`, `TooMany`, `Step`, `Axis`, `Spacing`,
-    /// `Leg`, `PastEnd`, `Map`.
+    /// The layout's own [`PatternCause`]s: `Count`, `Step`, `Axis`, `Spacing`, `Leg`,
+    /// `PastEnd`, `Map`.
     pub fn maps(&self, zone: f64) -> Result<Vec<Affine>, PatternCause> {
         let maps = match *self {
             Self::Linear { step, count } => {
                 check_step(step, zone)?;
-                (0..counted(count)?)
+                (0..nonzero(count)?)
                     .map(|i| Affine::translation(step * f64::from(i)))
                     .collect()
             }
@@ -336,8 +323,10 @@ impl Layout<'_> {
                 for s in steps {
                     check_step(s, zone)?;
                 }
-                let [n, m] = counts;
-                counted(u64::from(n) * u64::from(m))?;
+                let (n, m) = (nonzero(counts[0])?, nonzero(counts[1])?);
+                if n.checked_mul(m).is_none() {
+                    return Err(PatternCause::Count);
+                }
                 (0..m)
                     .flat_map(|j| {
                         (0..n).map(move |i| {
@@ -352,7 +341,7 @@ impl Layout<'_> {
                 count,
                 spacing,
             } => {
-                let n = counted(count)?;
+                let n = nonzero(count)?;
                 if !(origin.is_finite() && axis.is_finite()) || axis.normalized().is_none() {
                     return Err(PatternCause::Axis);
                 }
@@ -380,7 +369,7 @@ impl Layout<'_> {
                 count,
                 spacing,
                 orient,
-            } => path_maps(start, legs, counted(count)?, spacing, orient, zone)?,
+            } => path_maps(start, legs, nonzero(count)?, spacing, orient, zone)?,
         };
         for (i, m) in maps.iter().enumerate() {
             if !m.is_finite() {
@@ -391,13 +380,11 @@ impl Layout<'_> {
     }
 }
 
-/// `count`, from one to [`MOST_INSTANCES`].
-fn counted(count: impl Into<u64>) -> Result<u32, PatternCause> {
-    let count = count.into();
-    match u32::try_from(count) {
-        Ok(0) => Err(PatternCause::Count),
-        Ok(n) if n <= MOST_INSTANCES => Ok(n),
-        _ => Err(PatternCause::TooMany { count }),
+fn nonzero(count: u32) -> Result<u32, PatternCause> {
+    if count == 0 {
+        Err(PatternCause::Count)
+    } else {
+        Ok(count)
     }
 }
 

@@ -8,8 +8,7 @@
 //! otherwise holds to bounds enclosed over cells of their nets (the costly part: the
 //! enclosures per cell and per failing triangle, rows SD12 and SD146), and the analytic ones
 //! (PF4407, `curved::sampled_bound`): their closed-form bound reads a torus's tube radius every
-//! way, so it cut rim sides the pin keeps whole. Not a torus whose hole is narrower than its
-//! tube, which keeps its closed-form bound (PF8585). Every other face is held as the pin's
+//! way, so it cut rim sides the pin keeps whole. Every face is held as the pin's
 //! `mesher::sag::refine` holds it, by the sag measured, and no boundary side is cut from a
 //! face: the edges' samples are shared by both their faces, so the mesh is closed as
 //! [`crate::plan`]'s is. Planes keep their exact triangles.
@@ -1565,7 +1564,7 @@ mod tests {
         let s = Surface::Nurbs(Arc::new(
             NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
         ));
-        let mut rng = scx_base::hash::Rng::new(2912);
+        let mut rng = scx_num::hash::Rng::new(2912);
         let mut least = f64::INFINITY;
         for _ in 0..400 {
             let uv = [(); 3].map(|()| Point2::new(rng.next_f64(), rng.next_f64()));
@@ -1613,7 +1612,7 @@ mod tests {
         let s = Surface::Nurbs(Arc::new(
             NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
         ));
-        let mut rng = scx_base::hash::Rng::new(2912);
+        let mut rng = scx_num::hash::Rng::new(2912);
         let mut least = f64::INFINITY;
         for _ in 0..400 {
             let uv = [(); 3].map(|()| Point2::new(rng.next_f64(), rng.next_f64()));

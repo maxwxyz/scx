@@ -90,7 +90,6 @@ pub(super) fn reduce(
     let actions = liveness(source, ranges, stop)?;
     let mut slots = Vec::<Option<usize>>::with_capacity(actions.len());
     let mut tape = Vec::new();
-    let mut continuous_when_defined = true;
     let mut live = vec![false; source.frames.len() + 1];
     for ((frame, ins, id), action) in source.tape.iter().zip(actions) {
         stop.check().map_err(|_| Error::Cancelled)?;
@@ -108,7 +107,6 @@ pub(super) fn reduce(
                     remap(ins, &slots)?
                 };
                 *live.get_mut(*frame).ok_or(Error::Defect)? = true;
-                continuous_when_defined &= instruction.continuous_when_defined();
                 tape.push((*frame, instruction, *id));
                 Some(tape.len() - 1)
             }
@@ -141,7 +139,6 @@ pub(super) fn reduce(
     }
     Ok(Evaluator {
         packed: true,
-        continuous_when_defined,
         tape,
         frames,
         provider: None,

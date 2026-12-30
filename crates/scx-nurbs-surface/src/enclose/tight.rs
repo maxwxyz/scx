@@ -139,7 +139,6 @@ impl<const D: usize> NurbsSurface<D> {
                 lay,
                 bases,
                 hm,
-                true,
             );
             hm.to_vec()
         });

@@ -140,10 +140,8 @@ pub(crate) fn join(split: &Split, blended: Blended) -> Blended {
     let Blended {
         done,
         mut made,
-        corners,
-        ends: _,
+        fills,
     } = blended;
-    let corners = crate::made_corner::traced(corners, &split.changes);
     let changes = split.changes.clone().then(done.changes, &done.body, |o| o);
     let of = |e: EdgeId| {
         split
@@ -158,6 +156,6 @@ pub(crate) fn join(split: &Split, blended: Blended) -> Blended {
     Blended::new(
         scx_brep::op::Done::new(done.body, changes, done.report),
         made,
-        corners,
+        fills,
     )
 }

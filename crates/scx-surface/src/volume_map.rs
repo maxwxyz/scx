@@ -197,34 +197,7 @@ pub enum VolumeMap {
     /// The inverse of the bend.
     Unbend(Bend),
     /// The maps in order: the first applies first.
-    Chain(MapChain),
-}
-
-/// Maps applied in order, the first first: the members, each a chain itself perhaps, and how
-/// many maps one evaluation goes through ([`VolumeMap::steps`]), counted once when the chain is
-/// made.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MapChain {
-    maps: Arc<[VolumeMap]>,
-    steps: usize,
-}
-
-impl MapChain {
-    /// The chain of `maps`.
-    #[must_use]
-    pub fn new(maps: impl Into<Arc<[VolumeMap]>>) -> Self {
-        let maps = maps.into();
-        let steps = maps
-            .iter()
-            .fold(1, |n: usize, m| n.saturating_add(m.steps()));
-        Self { maps, steps }
-    }
-
-    /// The members, in order.
-    #[must_use]
-    pub fn maps(&self) -> &[VolumeMap] {
-        &self.maps
-    }
+    Chain(Arc<[VolumeMap]>),
 }
 
 /// Whether an exact image keeps the source's parametrisation.
@@ -361,16 +334,6 @@ fn twist_push(c: [f64; 3], t: [f64; 3], rate: f64) -> [f64; 3] {
 }
 
 impl VolumeMap {
-    /// How many maps one evaluation goes through: 1 for a bend, a twist or an unbend; for a chain
-    /// its members' own counts and 1 for itself. Read, not counted: no member is visited.
-    #[must_use]
-    pub const fn steps(&self) -> usize {
-        match self {
-            Self::Bend(_) | Self::Twist(_) | Self::Unbend(_) => 1,
-            Self::Chain(c) => c.steps,
-        }
-    }
-
     /// The map of `p`, in any [`Polar`] ring: a point in `f64`, an enclosure of a box's image
     /// in [`Ivl`]. Total: the bend maps points outside its domain by the same formula, and
     /// the unbend maps a point on its axis to `u = 0`.
@@ -380,7 +343,7 @@ impl VolumeMap {
             Self::Bend(b) => to_world(&b.frame, bend_local(to_local(&b.frame, p), b.neutral)),
             Self::Unbend(b) => to_world(&b.frame, unbend_local(to_local(&b.frame, p), b.neutral)),
             Self::Twist(t) => to_world(&t.frame, twist_local(to_local(&t.frame, p), t.rate())),
-            Self::Chain(c) => c.maps.iter().fold(p, |q, m| m.map(q)),
+            Self::Chain(maps) => maps.iter().fold(p, |q, m| m.map(q)),
         }
     }
 
@@ -407,10 +370,7 @@ impl VolumeMap {
                 pitch: -t.pitch,
                 ..*t
             }),
-            Self::Chain(c) => Self::Chain(MapChain {
-                maps: c.maps.iter().rev().map(Self::inverted).collect(),
-                steps: c.steps,
-            }),
+            Self::Chain(maps) => Self::Chain(maps.iter().rev().map(Self::inverted).collect()),
         }
     }
 
@@ -449,7 +409,7 @@ impl VolumeMap {
                 &t.frame,
                 twist_local(to_local(&t.frame, q), -t.rate()),
             )),
-            Self::Chain(c) => c.maps.iter().rev().try_fold(q, |p, m| m.inverse(p)),
+            Self::Chain(maps) => maps.iter().rev().try_fold(q, |p, m| m.inverse(p)),
         }
     }
 
@@ -464,10 +424,10 @@ impl VolumeMap {
             Self::Bend(b) => local(&b.frame, &|c, d| bend_push(c, d, b.neutral)),
             Self::Unbend(b) => local(&b.frame, &|c, d| unbend_push(c, d, b.neutral)),
             Self::Twist(w) => local(&w.frame, &|c, d| twist_push(c, d, w.rate())),
-            Self::Chain(c) => {
+            Self::Chain(maps) => {
                 let mut at = p;
                 let mut along = t;
-                for m in c.maps.iter() {
+                for m in maps.iter() {
                     along = m.push(at, along);
                     at = m.map(at);
                 }
@@ -497,11 +457,11 @@ impl VolumeMap {
             Self::Bend(b) => bend_image(b, s),
             Self::Unbend(b) => unbend_image(b, s, near),
             Self::Twist(t) => twist_image(t, s),
-            Self::Chain(c) => {
+            Self::Chain(maps) => {
                 let mut surface = s.clone();
                 let mut at = near;
                 let mut uv = Uv::Same;
-                for m in c.maps.iter() {
+                for m in maps.iter() {
                     match m.image(&surface, at) {
                         Image::Exact {
                             surface: next,

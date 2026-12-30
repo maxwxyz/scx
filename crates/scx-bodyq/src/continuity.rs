@@ -52,12 +52,11 @@ pub struct ContinuityTolerances {
 pub struct Measured {
     /// The edge curve's parameter.
     pub at: f64,
-    /// The drop's bracket there, whole if unread. For sampled rates this is the
-    /// point estimate, without a certified enclosure (see [`Continuity::sampled`]).
+    /// The drop's certified bracket there (whole where it has none, e.g. no normal).
     pub bracket: Ivl,
 }
 
-/// Why the check stopped below G4.
+/// Why the proof stopped below G4.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Limit {
     /// The order fails: at `at` the drop is above its tolerance, certified (past G2 across
@@ -83,22 +82,17 @@ pub enum Limit {
     },
 }
 
-/// The order met, whole-edge bounds and station measurements of an edge.
+/// The proved order and the measured drops of an edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Continuity {
-    /// The highest order met in turn from G0, or `None` if G0 was not met. When
-    /// [`Self::sampled`] is set, G3 and G4 here are station results only.
+    /// The highest order proved all along the edge, each lower order proved first; `None`
+    /// when not even G0 is.
     pub proved: Option<Order>,
-    /// What stopped the check at the next order. `None` when G4 was met.
+    /// What stopped the proof at the next order; `None` exactly when G4 is proved.
     pub limit: Option<Limit>,
     /// At each order (G0 to G4), the largest drop among stations spread evenly over the
     /// edge, ends included: a measure, not a proof (a drop between stations may be larger).
     pub measured: [Measured; 5],
-    /// At each order (G0 to G4), an upper bound on the drop over the entire
-    /// trimmed edge, in the same units as [`Self::measured`]. Only a successful
-    /// whole-edge proof supplies a bound. Sampled, failed, undecided and untested
-    /// orders have `None`, even when the measured drop is zero.
-    pub upper_bounds: [Option<f64>; 5],
     /// `Some(Owed::SeamRatesSampled)` where a face is read through its use (a NURBS face, a
     /// blend): G3 and G4 are then judged, and their drops read, by sampling at the stations
     /// (the pin's `continuity::station`), not proved; a G3 or G4 in `proved` or `limit` is
@@ -125,13 +119,13 @@ pub struct Station {
 /// The stations the drops are measured at.
 const STATIONS: usize = 9;
 
-/// The order of contact across `edge`, and the drops measured there.
+/// The order of contact proved across `edge`, and the drops measured there.
 ///
-/// The orders are checked in turn, G0 to G4, along the whole edge where supported
-/// (see the exception for rates below). The first order not met is the `limit`:
-/// refuted with a witness, or undecided. One `budget` covers every order and every
-/// station. All drops are measured at [`STATIONS`] parameters regardless of the limit,
-/// so a G1 edge still reports its curvature jump.
+/// The orders are proved in turn, G0 to G4, each all along the edge (as
+/// [`tangent_all_along`](crate::tangent_all_along) proves G1), and the first that is not
+/// proved is the `limit`: refuted with a witness, or undecided. One `budget` covers every
+/// order and every station. The drops are measured at [`STATIONS`] parameters whatever was
+/// proved, so a G1 edge still reports its curvature jump.
 ///
 /// The drops: G0 the distance between the two faces' feet of the curve's point; G1 the
 /// angle between their oriented normals; G2 to G4 the jumps in the curvature of the normal
@@ -140,8 +134,8 @@ const STATIONS: usize = 9;
 /// equation at its foot. A seam (one analytic surface on both sides, oriented alike) is G4
 /// with zero drops.
 ///
-/// A face with no closed-form field (a NURBS face, a blend on its placed net, a drafted wall
-/// on its own definition) is read through the edge's use on it: its point and normal along the
+/// A face with no closed-form field (a NURBS face, a blend on its placed net) is read
+/// through the edge's use on it: its point and normal along the
 /// pcurve, and its normal section's curvature across from the net's second partials (the
 /// pin's `g2_within`). G0 to G2 are proved as for the others. The rates (G3, G4) have no
 /// proof on a net yet (row PF4643): in every mode they are sampled, as the pin's SolidCraft
@@ -161,7 +155,7 @@ pub fn continuity(
     stop: &Stop,
 ) -> Result<Continuity, BodyqError> {
     let claims = claims_of(tol)?;
-    let e = Edge::metered(body, edge, budget, stop)?;
+    let e = Edge::of(body, edge)?;
     along(&e, &claims, budget, stop)
 }
 
@@ -171,8 +165,7 @@ pub fn continuity(
 /// a drop between stations may be larger. A seam (one analytic surface on both sides,
 /// oriented alike) has zero drops. One station is the edge's start, none an empty list (the
 /// pin's `continuity_along`, whose stations that say nothing scx keeps, with whole drops).
-/// One `budget` unit per drop read, one a station along a seam, and beside a face read through its
-/// use what is walked before the first, as [`crease_turns`](crate::crease_turns) says.
+/// One `budget` unit per drop read.
 ///
 /// # Errors
 ///
@@ -184,14 +177,9 @@ pub fn seam_stations(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Station>, BodyqError> {
-    let e = Edge::metered(body, edge, budget, stop)?;
-    // grown as the stations are read: `count` is the caller's, and may be more than can be held
-    let mut out = Vec::new();
+    let e = Edge::of(body, edge)?;
+    let mut out = Vec::with_capacity(count);
     let sampled = sampled_of(&e);
-    if let Faces::Same = e.faces {
-        stop.check()?;
-        budget.charge(count as u64)?;
-    }
     stations(&e, &drop_claims(), count, budget, stop, |at, drops| {
         out.push(Station {
             at,
@@ -252,10 +240,7 @@ fn stations<const N: usize>(
         let mut drops = [Ivl::whole(); N];
         for (slot, claim) in drops.iter_mut().zip(claims.iter().copied()) {
             *slot = match &e.faces {
-                Faces::Same => {
-                    stop.check()?;
-                    Ivl::from(0.0)
-                }
+                Faces::Same => Ivl::from(0.0),
                 Faces::Uses { sides, .. } if !claim.reads_uses() => {
                     stop.check()?;
                     budget.charge(1)?;
@@ -308,7 +293,6 @@ pub(crate) fn along(
             proved: Some(Order::G4),
             limit: None,
             measured: [none; 5],
-            upper_bounds: [Some(0.0); 5],
             sampled: None,
         });
     }
@@ -316,7 +300,7 @@ pub(crate) fn along(
         at: e.lo,
         bracket: Ivl::whole(),
     };
-    let verdict = prove(e, claims, budget, stop)?;
+    let (proved, limit) = prove(e, claims, budget, stop)?;
     // the largest drop at each order over the stations, the first where several are as large
     let mut measured = [unread; 5];
     let mut first = true;
@@ -329,61 +313,47 @@ pub(crate) fn along(
         first = false;
     })?;
     Ok(Continuity {
-        proved: verdict.proved,
-        limit: verdict.limit,
+        proved,
+        limit,
         measured,
-        upper_bounds: verdict.upper_bounds,
         sampled: sampled_of(e),
     })
 }
 
-#[derive(Default)]
-struct Verdict {
-    proved: Option<Order>,
-    limit: Option<Limit>,
-    upper_bounds: [Option<f64>; 5],
-}
-
-/// Check each order up to the first limit. A sampled rate can pass without
-/// contributing a range to the whole-edge bounds.
+/// The orders of `claims` (G0 first) proved in turn, each all along `e`, and what stopped
+/// the proof at the first that is not: the highest order proved and the limit, `None` when
+/// every claim is proved. A claim with no proof through the faces' uses
+/// ([`Claim::reads_uses`]: the rates) is judged on its samples ([`sampled_rate`]).
 fn prove(
     e: &Edge<'_>,
     claims: &[Claim],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Verdict, BodyqError> {
-    let mut verdict = Verdict::default();
-    let orders = Order::ALL.into_iter().zip(&mut verdict.upper_bounds);
-    for ((order, bound), &claim) in orders.zip(claims) {
+) -> Result<(Option<Order>, Option<Limit>), BodyqError> {
+    let mut proved = None;
+    for (order, claim) in Order::ALL.into_iter().zip(claims.iter().copied()) {
         let proof = match &e.faces {
             Faces::Same => Proof::Holds(Ivl::from(0.0)),
             Faces::Two(f) => claim.along(e, f, budget, stop)?,
-            Faces::Uses { sides, .. } if !claim.reads_uses() => {
-                verdict.limit = sampled_rate(e, sides, order, claim, budget, stop)?;
-                if verdict.limit.is_some() {
-                    break;
+            Faces::Uses { sides, net } => {
+                if claim.reads_uses() {
+                    claim.along_uses(e, sides, *net, budget, stop)?
+                } else {
+                    sampled_rate(e, sides, claim, budget, stop)?
                 }
-                verdict.proved = Some(order);
-                continue;
             }
-            Faces::Uses { sides, net } => claim.along_uses(e, sides, *net, budget, stop)?,
         };
         match proof {
-            Proof::Holds(range) => {
-                *bound = Some(range.hi);
-                verdict.proved = Some(order);
-            }
+            Proof::Holds(_) => proved = Some(order),
             Proof::Fails(at, drop) => {
-                verdict.limit = Some(Limit::Refuted { order, at, drop });
-                break;
+                return Ok((proved, Some(Limit::Refuted { order, at, drop })));
             }
             Proof::Open(at, drop) => {
-                verdict.limit = Some(Limit::Undecided { order, at, drop });
-                break;
+                return Ok((proved, Some(Limit::Undecided { order, at, drop })));
             }
         }
     }
-    Ok(verdict)
+    Ok((proved, None))
 }
 
 /// The Sample arm of a rate (G3, G4) across faces read through their uses (row PF4603,
@@ -395,18 +365,12 @@ fn prove(
 fn sampled_rate(
     e: &Edge<'_>,
     sides: &[Side<'_>; 2],
-    order: Order,
     claim: Claim,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Limit>, BodyqError> {
-    let unread = Limit::Undecided {
-        order,
-        at: e.lo,
-        drop: Ivl::whole(),
-    };
+) -> Result<Proof, BodyqError> {
     let Claim::Bend(_, tol) = claim else {
-        return Ok(Some(unread));
+        return Ok(Proof::Open(e.lo, Ivl::whole()));
     };
     let mut worst: Option<(f64, f64)> = None;
     for i in 0..STATIONS {
@@ -420,13 +384,9 @@ fn sampled_rate(
         }
     }
     Ok(match worst {
-        None => Some(unread),
-        Some((_, jump)) if jump <= tol => None,
-        Some((at, jump)) => Some(Limit::Refuted {
-            order,
-            at,
-            drop: Ivl::from(jump),
-        }),
+        None => Proof::Open(e.lo, Ivl::whole()),
+        Some((_, jump)) if jump <= tol => Proof::Holds(Ivl::from(jump)),
+        Some((at, jump)) => Proof::Fails(at, Ivl::from(jump)),
     })
 }
 
@@ -528,7 +488,7 @@ pub fn join(
         angle,
         Claim::Bend(0, tolerance(tol.curvature)?),
     ];
-    let e = Edge::metered(body, edge, budget, stop)?;
+    let e = Edge::of(body, edge)?;
     let mut widest: Option<Measured> = None;
     stations(&e, &[angle], STATIONS, budget, stop, |at, [bracket]| {
         if widest.is_none_or(|w| bracket.lo > w.bracket.lo) {
@@ -545,10 +505,10 @@ pub fn join(
             angle: widest.bracket,
         });
     }
-    let verdict = prove(&e, &claims, budget, stop)?;
+    let (proved, limit) = prove(&e, &claims, budget, stop)?;
     Ok(Join::Read {
-        proved: verdict.proved,
-        limit: verdict.limit,
+        proved,
+        limit,
         angle: widest,
     })
 }

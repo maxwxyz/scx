@@ -22,7 +22,6 @@
 //! operands give the same body.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
@@ -36,13 +35,10 @@ use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
-use crate::imprint::unbounded;
+use crate::imprint::{measured, unbounded};
 use crate::points::Point;
 use crate::wires::face_shell;
-use scx_base::union_find;
 use scx_curve::Inversion;
-use scx_num::cert::Recorded;
-use scx_num::units::Length;
 use scx_ssi::analytic::Contact;
 
 /// The curves and points where `a` and `b` meet, as a wire body of `cx.doc`: stages 1 to 4
@@ -66,8 +62,6 @@ pub fn intersect(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Done<NoItems>, B
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let drawn = crate::clearance::drawn_in(ops, *cx.doc, cx.promotes(), &mut budget, cx.stop)?;
-    let ops = drawn.ops(ops);
     let mut found = interfere(ops, &mut budget, cx.stop)?;
     let ff = face_face(ops, &mut found, &mut budget, cx.stop)?;
     let (body, changes) = wire(ops, &found, &ff, *cx.doc)?;
@@ -319,11 +313,7 @@ impl Wire<'_> {
         let mut rec = VertexRecord::new(at);
         // A NaN gap is recorded (refused), never left exact (PF1570).
         if gap.is_nan() || gap > self.zone {
-            rec.accuracy = Some(
-                Recorded::measured(Length::from_mm(gap))
-                    .map(Arc::new)
-                    .ok_or_else(unbounded)?,
-            );
+            rec.accuracy = Some(measured(gap).ok_or_else(unbounded)?);
         }
         let v = self.draft.add_vertex(rec).map_err(draft_defect)?;
         self.verts.push((v, at));
@@ -411,11 +401,7 @@ impl Wire<'_> {
             if need.is_nan() || need > had {
                 scx_brep::op::rewrite(
                     &mut rec.accuracy,
-                    Some(
-                        Recorded::measured(Length::from_mm(need))
-                            .map(Arc::new)
-                            .ok_or_else(unbounded)?,
-                    ),
+                    Some(measured(need).ok_or_else(unbounded)?),
                 );
             }
         }
@@ -468,7 +454,11 @@ impl Wire<'_> {
             let (Some(&i), Some(&j)) = (index.get(&v0), index.get(&v1)) else {
                 return Err(BooleanError::Defect(BooleanDefect::Draft));
             };
-            union_find::join(&mut parent, i, j);
+            let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
+            let (lo, hi) = (ri.min(rj), ri.max(rj));
+            if let Some(slot) = parent.get_mut(hi) {
+                *slot = lo;
+            }
         }
         let mut shells: BTreeMap<usize, ShellRecord> = BTreeMap::new();
         // Beside a sheet: a piece holding a sheet vertex (or one cut into a sheet edge)
@@ -487,7 +477,7 @@ impl Wire<'_> {
                     continue;
                 };
                 let s = joined(&merged, s);
-                let root = union_find::root(&mut parent, k);
+                let root = find(&mut parent, k);
                 match into.get(&root).copied() {
                     Some(t) => join(&mut merged, s, t),
                     None => {
@@ -498,9 +488,7 @@ impl Wire<'_> {
             merge_shells(&mut self.draft, &merged)?;
         }
         for &(e, [v0, _], _) in &self.edges {
-            let root = index
-                .get(&v0)
-                .map_or(0, |&i| union_find::root(&mut parent, i));
+            let root = index.get(&v0).map_or(0, |&i| find(&mut parent, i));
             if let Some(s) = into.get(&root).map(|&s| joined(&merged, s)) {
                 self.draft
                     .shell_mut(s)
@@ -519,9 +507,7 @@ impl Wire<'_> {
             self.edges.iter().flat_map(|&(_, p, _)| p).collect();
         for &(v, _) in &self.verts {
             if !on_edge.contains(&v) && self.lone.contains(&v) {
-                let root = index
-                    .get(&v)
-                    .map_or(0, |&i| union_find::root(&mut parent, i));
+                let root = index.get(&v).map_or(0, |&i| find(&mut parent, i));
                 shells
                     .entry(root)
                     .or_insert_with(|| ShellRecord::new(RegionId::OUTSIDE))
@@ -592,6 +578,17 @@ pub(crate) fn merge_shells(
 /// The shell `s` is now part of: its entry in `merged`, or itself.
 pub(crate) fn joined(merged: &BTreeMap<ShellId, ShellId>, s: ShellId) -> ShellId {
     merged.get(&s).copied().unwrap_or(s)
+}
+
+/// The root of `i` in a union-find over indices; the root of a set is its lowest index.
+fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while let Some(&p) = parent.get(i) {
+        if p == i {
+            break;
+        }
+        i = p;
+    }
+    i
 }
 
 /// A new entity of the wire body.

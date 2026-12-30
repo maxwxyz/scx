@@ -6,15 +6,13 @@
 // (radius 1, length 6), until the real ones are given: A lies along x, centred on the
 // origin; B starts on A's axis at the origin and leans from A's axis x (lean 0) towards z
 // (lean 90, square to A), and ends 2 past A's wall along its own axis at every lean.
-//
-// One standing on the end of the other is the case cylinders_end_on.
 
 describe("two_cylinders", "Cylinder B (tunable radius, lean) united with static cylinder A; joint rounded or chamfered");
 
 let rb    = param("rb", 0.5, #{ min: 0.1, max: 1.0, unit: "mm" });     // rb = RA: walls tangent
 let lean  = param("lean", 90.0, #{ min: 15.0, max: 90.0, unit: "deg" });
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
-let size  = param("size", 0.1, #{ min: 0.01, max: 1.0, unit: "mm" });
+let size  = param("size", 0.1, #{ min: 0.01, max: 0.4, unit: "mm" });
 
 const RA = 1.0;
 const LA = 6.0;

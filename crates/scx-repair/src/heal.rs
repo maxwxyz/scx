@@ -78,8 +78,6 @@ mod into;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_algo::point_grid::PointGrid;
-use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report, Skipped};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2, Line, Line2};
@@ -288,20 +286,36 @@ fn clusters(body: &Brep) -> Vec<Cluster> {
         if within != Some(false) {
             continue;
         }
-        union_find::join(&mut parent, ia, ib);
+        let (ra, rb) = (root(&mut parent, ia), root(&mut parent, ib));
+        // The lower index becomes the root, so a group's root is its lowest vertex.
+        if let Some(slot) = parent.get_mut(ra.max(rb)) {
+            *slot = ra.min(rb);
+        }
     }
     let mut groups: BTreeMap<usize, Vec<VertexId>> = BTreeMap::new();
     for (i, &v) in ids.iter().enumerate() {
-        groups
-            .entry(union_find::root(&mut parent, i))
-            .or_default()
-            .push(v);
+        groups.entry(root(&mut parent, i)).or_default().push(v);
     }
     groups
         .into_values()
         .filter(|g| g.len() >= 2)
         .filter_map(|g| cluster(body, g, res))
         .collect()
+}
+
+/// The root of `i`'s set, halving the path on the way.
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    loop {
+        let Some(&p) = parent.get(i) else { return i };
+        if p == i {
+            return i;
+        }
+        let up = parent.get(p).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(i) {
+            *slot = up;
+        }
+        i = up;
+    }
 }
 
 /// The cluster of `vertices` (in id order).
@@ -403,6 +417,83 @@ fn clear(v: VertexId, q: Point3, rv: f64, p: Point3, rc: f64) -> Result<(), Heal
     })
 }
 
+/// Points binned in cubes of side twice a reach, by index (as `scx-check`'s clearance
+/// sweep bins them).
+struct Grid {
+    side: f64,
+    /// `None`: one cube holds every point.
+    cells: Option<BTreeMap<[i64; 3], Vec<usize>>>,
+    all: Vec<usize>,
+}
+
+/// Past this many sides a coordinate's quotient is no longer an exact integer's neighbour.
+const EXACT: f64 = 4_503_599_627_370_496.0;
+
+impl Grid {
+    fn new(points: impl Iterator<Item = Point3>, reach: f64) -> Self {
+        let side = 2.0 * reach;
+        let points: Vec<Point3> = points.collect();
+        let all: Vec<usize> = (0..points.len()).collect();
+        let mut cells: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
+        for (i, &p) in points.iter().enumerate() {
+            let Some(key) = cell(p, side) else {
+                return Self {
+                    side,
+                    cells: None,
+                    all,
+                };
+            };
+            cells.entry(key).or_default().push(i);
+        }
+        Self {
+            side,
+            cells: Some(cells),
+            all,
+        }
+    }
+
+    /// The indices in the cube of `p` and its 26 neighbours: every point within the reach.
+    fn near(&self, p: Point3) -> impl Iterator<Item = usize> + '_ {
+        let (keys, all): (Vec<[i64; 3]>, &[usize]) = match (&self.cells, cell(p, self.side)) {
+            (Some(_), Some([x, y, z])) => {
+                let mut keys = Vec::with_capacity(27);
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            keys.push([x + dx, y + dy, z + dz]);
+                        }
+                    }
+                }
+                (keys, &[])
+            }
+            _ => (Vec::new(), &self.all),
+        };
+        let cells = self.cells.as_ref();
+        all.iter().copied().chain(
+            keys.into_iter()
+                .filter_map(move |k| cells.and_then(|c| c.get(&k)))
+                .flatten()
+                .copied(),
+        )
+    }
+}
+
+/// The cube of `p`; `None` past [`EXACT`] sides or for a zero side.
+fn cell(p: Point3, side: f64) -> Option<[i64; 3]> {
+    if side <= 0.0 || !side.is_finite() {
+        return None;
+    }
+    let k = |c: f64| {
+        let q = (c / side).floor();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "within 2^52, checked just before"
+        )]
+        (q.is_finite() && q.abs() < EXACT).then_some(q as i64)
+    };
+    Some([k(p.x)?, k(p.y)?, k(p.z)?])
+}
+
 /// A re-ended edge as certified: its new ends, its line and each face's pcurve.
 #[derive(Debug, Clone)]
 struct Rebuilt {
@@ -452,7 +543,7 @@ struct State<'a> {
     rebuilt: BTreeMap<EdgeId, Rebuilt>,
     /// Every vertex as `(id, point, reach)`, binned for the clearance test.
     points: Vec<(VertexId, Point3, f64)>,
-    grid: PointGrid,
+    grid: Grid,
     stop: &'a Stop,
     /// The NURBS edges re-ended or cut, as they now stand.
     reshaped: BTreeMap<EdgeId, Reshaped>,
@@ -494,7 +585,7 @@ impl<'a> State<'a> {
             .map(|v| (v.id(), v.point(), reach(v.accuracy(), res)))
             .collect();
         let widest = points.iter().map(|v| v.2).fold(floor, f64::max);
-        let grid = PointGrid::new(points.iter().map(|v| v.1), widest);
+        let grid = Grid::new(points.iter().map(|v| v.1), widest);
         Self {
             body,
             res,

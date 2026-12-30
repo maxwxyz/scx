@@ -15,11 +15,10 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
-    Brep, Changes, Draft, Drafting, EdgeId, EdgeShape, Entity, EntityKind, Face, FaceId, Fin,
-    Operand, Origin, Origins, RegionId, ShellId, ShellRecord, VertexId,
+    Brep, Changes, Draft, EdgeId, EdgeShape, Entity, EntityKind, FaceId, Fin, Operand, Origin,
+    Origins, RegionId, ShellId, ShellRecord, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
@@ -182,7 +181,7 @@ fn sewn(body: &Brep, want: Want, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Se
             .edit()
             .finish(cx.doc)
             .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?;
-        let faces: Vec<FaceId> = sewn.faces().map(Face::id).collect();
+        let faces: Vec<FaceId> = sewn.faces().map(scx_brep::Face::id).collect();
         return Ok(Sewn {
             done: Done::new(sewn, changes, Report::empty(budget.used())),
             report: StitchReport::default(),
@@ -200,12 +199,11 @@ fn sewn(body: &Brep, want: Want, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Se
     let mut held = Vec::with_capacity(pieces.len());
     for (k, faces) in pieces.iter().enumerate() {
         budget.charge(UNIT)?;
-        let (sheet, ids) = piece(body, faces, !solid, k == 0, &mut |_| Ok(()), cx).map_err(
-            |e| match u32::try_from(k) {
+        let (sheet, ids) =
+            piece(body, faces, !solid, k == 0, cx).map_err(|e| match u32::try_from(k) {
                 Ok(k) => e.of_sheet(Operand::from_raw(k)),
                 Err(_) => StitchError::Unsupported(StitchUnsupported::TooLarge),
-            },
-        )?;
+            })?;
         sheets.push(sheet);
         held.push(ids);
     }
@@ -231,6 +229,20 @@ fn sewn(body: &Brep, want: Want, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Se
     })
 }
 
+pub(crate) fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while let Some(&p) = parent.get(i) {
+        if p == i {
+            break;
+        }
+        let up = parent.get(p).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(i) {
+            *slot = up;
+        }
+        i = up;
+    }
+    i
+}
+
 /// The body's faces in connected sets: two faces are connected when an edge with two or
 /// more fins has both. Each set in id order, the sets by their lowest face.
 fn pieces(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Vec<FaceId>>, StitchError> {
@@ -240,21 +252,26 @@ fn pieces(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Vec<FaceI
         let mut fins = e.fins();
         let Some(first) = fins.next() else { continue };
         for fin in fins {
-            union_find::join(&mut parent, first.face.index(), fin.face.index());
+            let (a, b) = (
+                find(&mut parent, first.face.index()),
+                find(&mut parent, fin.face.index()),
+            );
+            if a != b
+                && let Some(slot) = parent.get_mut(a.max(b))
+            {
+                *slot = a.min(b);
+            }
         }
     }
     stop.check()?;
     let mut sets: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
     for f in body.faces() {
-        sets.entry(union_find::root(&mut parent, f.id().index()))
+        sets.entry(find(&mut parent, f.id().index()))
             .or_default()
             .push(f.id());
     }
     Ok(sets.into_values().collect())
 }
-
-/// What a caller of [`piece`] does with each of its new faces, as paying for the first read of it.
-pub(crate) type Read<'a> = dyn FnMut(Face<'_, Drafting<'_>>) -> Result<(), StitchError> + 'a;
 
 /// The body's ids of a densely numbered piece: entry `i` of each list is the body's id of the
 /// piece's entity `i` (region 0 is the outside in both).
@@ -348,7 +365,7 @@ fn named_back(stitched: &mut Stitched, names: &mut EdgeNames, held: &[Option<Hel
     for sp in &mut r.split {
         sp.from.1 = edge(sp.from.0, sp.from.1);
     }
-    for (op, f) in r.removed.iter_mut().chain(&mut r.inside) {
+    for (op, f) in &mut r.removed {
         *f = face(*op, *f);
     }
     for (op, e) in names.values_mut() {
@@ -420,8 +437,6 @@ fn least_of(up: &mut BTreeMap<ShellId, ShellId>, mut s: ShellId) -> ShellId {
 /// sets such a body's void flags
 /// by nesting).
 ///
-/// `read` is given each new face once it is in the piece's draft, before that is finished.
-///
 /// The first piece carries the features `body` left out, so the stitch's result answers for
 /// them once (PF2821).
 pub(crate) fn piece(
@@ -429,7 +444,6 @@ pub(crate) fn piece(
     faces: &[FaceId],
     sheet: bool,
     first: bool,
-    read: &mut Read<'_>,
     cx: &Cx<'_>,
 ) -> Result<(Brep, Option<Held>), StitchError> {
     let defect = || StitchError::Defect(StitchDefect::Draft);
@@ -464,7 +478,6 @@ pub(crate) fn piece(
             faces,
             one.as_ref(),
             (&regions, &shells, &vertices, &edges),
-            read,
             cx,
         )
         .map(|sheet| (sheet, None));
@@ -523,9 +536,7 @@ pub(crate) fn piece(
         for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
             u.edge = *edge_at.get(&u.edge).ok_or_else(defect)?;
         }
-        let new = d.add_face(rec).map_err(too_large)?;
-        read(d.face(new).ok_or_else(defect)?)?;
-        face_at.insert(f, new);
+        face_at.insert(f, d.add_face(rec).map_err(too_large)?);
         held.faces.push(f);
     }
     for &e in &edges {
@@ -562,7 +573,6 @@ fn kept_ids(
         &BTreeSet<VertexId>,
         &BTreeSet<EdgeId>,
     ),
-    read: &mut Read<'_>,
     cx: &Cx<'_>,
 ) -> Result<Brep, StitchError> {
     let defect = || StitchError::Defect(StitchDefect::Draft);
@@ -603,8 +613,7 @@ fn kept_ids(
             let s = *least.get(&rec.sides[0]).ok_or_else(defect)?;
             rec.sides = [s, s];
         }
-        let new = d.add_face(rec).map_err(too_large)?;
-        read(d.face(new).ok_or_else(defect)?)?;
+        d.add_face(rec).map_err(too_large)?;
     }
     for &e in edges {
         let fins: Vec<_> = body.edge(e).ok_or_else(defect)?.fins().collect();

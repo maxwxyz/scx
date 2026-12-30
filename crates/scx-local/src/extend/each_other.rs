@@ -209,10 +209,8 @@ pub fn extend_each_other(
     }
     let corner = shared_end(sheet, e1, e2).ok_or(MeetRefusal::NoCorner)?;
     if sheet
-        .shared_edges(f1, f2)
-        .into_iter()
-        .filter_map(|e| sheet.edge(e))
-        .any(|e| e.ends().contains(&corner))
+        .edges()
+        .any(|e| meets(&e, f1, f2) && e.ends().contains(&corner))
     {
         return Err(MeetRefusal::AlreadyMeet(corner).into());
     }
@@ -488,7 +486,7 @@ impl Meet<'_> {
                 continue;
             }
             let other = self.alone(h, cx)?;
-            let shared = self.sheet.shared_edges(f, h);
+            let shared = shared_edges(self.sheet, f, h);
             let crosses = if shared.is_empty() {
                 meeting(piece, &other, cx)?
             } else {
@@ -591,7 +589,42 @@ const fn plain(e: Entity) -> Origin {
 /// `c` with each origin naming another operand's entity replaced by what `of` says it stands
 /// for in the sheet, and the operands' coincidences dropped: an edit of the body it edited.
 fn retag(mut c: Changes, of: impl Fn(Operand, Entity) -> Vec<Origin>) -> Changes {
-    c.map_operand_origins(of);
+    let map = |os: &[Origin]| -> Vec<Origin> {
+        let mut out: Vec<Origin> = os
+            .iter()
+            .flat_map(|o| match *o {
+                Origin::Operand(op, e) => of(op, e),
+                o => vec![o],
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        if out.len() > 1 {
+            out.retain(|o| *o != Origin::Free);
+        }
+        out
+    };
+    for (_, os) in &mut c.faces.created {
+        *os = Origins::new(map(os.as_slice()));
+    }
+    for (_, os) in &mut c.edges.created {
+        *os = Origins::new(map(os.as_slice()));
+    }
+    for (_, os) in &mut c.vertices.created {
+        *os = Origins::new(map(os.as_slice()));
+    }
+    for m in &mut c.faces.merged {
+        m.taken = map(&m.taken);
+    }
+    for m in &mut c.edges.merged {
+        m.taken = map(&m.taken);
+    }
+    for m in &mut c.vertices.merged {
+        m.taken = map(&m.taken);
+    }
+    c.faces.coincident.clear();
+    c.edges.coincident.clear();
+    c.vertices.coincident.clear();
     c
 }
 
@@ -600,6 +633,11 @@ fn shared_end(body: &Brep, a: EdgeId, b: EdgeId) -> Option<VertexId> {
     let av = body.edge(a)?.ends();
     let bv = body.edge(b)?.ends();
     av.into_iter().find(|v| bv.contains(v))
+}
+
+/// Whether edge `e` is used by both faces `f` and `g` (two different faces).
+fn meets(e: &scx_brep::Edge<'_>, f: FaceId, g: FaceId) -> bool {
+    f != g && e.fins().any(|x| x.face == f) && e.fins().any(|x| x.face == g)
 }
 
 /// The pin's `crosses_nothing_now`: refuses `out` (a sheet extended) where one of the faces
@@ -635,7 +673,7 @@ pub(super) fn crosses_nothing_now(
                 continue;
             }
             let other = taken(h, cx)?;
-            let shared = out.shared_edges(f, h);
+            let shared = shared_edges(out, f, h);
             let crosses = if shared.is_empty() {
                 meeting(&piece, &other, cx)?
             } else {
@@ -647,6 +685,14 @@ pub(super) fn crosses_nothing_now(
         }
     }
     Ok(())
+}
+
+/// The edges faces `f` and `g` both use.
+fn shared_edges(body: &Brep, f: FaceId, g: FaceId) -> Vec<EdgeId> {
+    body.edges()
+        .filter(|e| meets(e, f, g))
+        .map(scx_brep::Edge::id)
+        .collect()
 }
 
 /// The faces of `body` in groups joined by edges, each ascending, the groups by their least.
@@ -959,7 +1005,14 @@ fn lies_on((p, q): (Point3, Point3), segments: &[(Point3, Point3)], tol: f64) ->
 
 /// The distance from `p` to the segment `a`-`b`.
 fn to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
-    p.distance(scx_num::line::nearest_on_segment(p, a, b).0)
+    let ab = b - a;
+    let len2 = ab.dot(ab);
+    let t = if len2 > 0.0 {
+        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    p.distance(a + ab * t)
 }
 
 /// The pin's `closes_corner`: refuses `out` (with `changes` over `sheet`) unless it closes the
@@ -1000,7 +1053,7 @@ fn closes_corner(
         let (Some(&a), Some(&b)) = (now.get(&a), now.get(&b)) else {
             continue;
         };
-        if a != b && !out.share_an_edge(a, b) {
+        if a != b && !out.edges().any(|x| meets(&x, a, b)) {
             return Err(MeetRefusal::Parts.into());
         }
     }
@@ -1016,12 +1069,12 @@ fn closes_corner(
         };
         let touches = faces.contains(&fx) || faces.contains(&fy);
         let the_two = [fx, fy].contains(&f1) && [fx, fy].contains(&f2);
-        if fx != fy && touches && !the_two && !sheet.share_an_edge(fx, fy) {
+        if fx != fy && touches && !the_two && !sheet.edges().any(|s| meets(&s, fx, fy)) {
             let other = if faces.contains(&fx) { fy } else { fx };
             return Err(MeetRefusal::SewnTo(other).into());
         }
     }
-    let before = sheet.shared_edges(f1, f2).len();
+    let before = sheet.edges().filter(|e| meets(e, f1, f2)).count();
     let v = sheet.vertex(corner).ok_or(LocalDefect::Boundary)?;
     let zone = cx.doc.resolution().zone().mm();
     let reach =
@@ -1032,11 +1085,7 @@ fn closes_corner(
             .filter_map(|w| out.vertex(w))
             .any(|w| w.point().distance(v.point()) <= reach(v.accuracy()).max(reach(w.accuracy())))
     };
-    let joints: Vec<scx_brep::Edge<'_>> = out
-        .shared_edges(a, b)
-        .into_iter()
-        .filter_map(|e| out.edge(e))
-        .collect();
+    let joints: Vec<scx_brep::Edge<'_>> = out.edges().filter(|e| meets(e, a, b)).collect();
     let from_corner = joints.iter().filter(|e| at_corner(e)).count();
     if joints.len() != before + 1 || from_corner != 1 {
         return Err(MeetRefusal::NotClosed {

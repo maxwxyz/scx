@@ -124,8 +124,6 @@ fn unnested(b: &Brep) -> Vec<(usize, Option<usize>)> {
         }
         all = found;
     }
-    let face = b.faces().next().unwrap();
-    assert_eq!(scx_check::loops_unnested(face), !all.is_empty());
     all
 }
 

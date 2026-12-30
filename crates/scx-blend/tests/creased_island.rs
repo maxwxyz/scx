@@ -21,7 +21,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, TraceEnd, blend, plan, sides};
+use scx_blend::{
+    BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend, sides,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
@@ -150,38 +152,6 @@ fn floor_loop(body: &Brep) -> Vec<EdgeId> {
     edges
 }
 
-/// How far apart the two links joined at each vertex of the floor loop end on the floor, as
-/// planned.
-fn floor_gaps(body: &Brep, asks: &[BlendAsk]) -> Vec<(Point3, f64)> {
-    let tol = body.resolution().approx();
-    let plan = plan(body, asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    let runs = plan.chains()[0].trace().unwrap().runs();
-    let floor = runs[0]
-        .faces()
-        .into_iter()
-        .find(|f| runs.iter().all(|r| r.faces().contains(f)))
-        .unwrap();
-    let mut ends = Vec::new();
-    for r in runs {
-        let j = usize::from(r.faces()[1] == floor);
-        let s = &r.blend().supports()[j];
-        for (end, t) in r.ends()[j].into_iter().zip(r.rails()[j]) {
-            let TraceEnd::Join { vertex } = end else {
-                panic!("{end:?}");
-            };
-            ends.push((vertex, s.surface().point(s.rail().point(t))));
-        }
-    }
-    let mut gaps = Vec::new();
-    for (k, (v, p)) in ends.iter().enumerate() {
-        if let Some((_, q)) = ends[..k].iter().find(|(w, _)| w == v) {
-            gaps.push((body.vertex(*v).unwrap().point(), p.distance(*q)));
-        }
-    }
-    assert_eq!(gaps.len(), 8);
-    gaps
-}
-
 /// The island's side edges: where its walls' lines and arcs meet, along x.
 fn side_edges(body: &Brep) -> Vec<EdgeId> {
     let edges: Vec<_> = body
@@ -234,12 +204,10 @@ fn chamfer_added(part: &Brep) -> (f64, f64) {
 
 /// [`chamfer_added`] under `proofs`.
 fn chamfer_added_under(part: &Brep, proofs: Proofs) -> (f64, f64) {
-    added_by(part, &floor_chamfer(part), proofs)
-}
-
-/// What the chamfer `asks` adds to `part`, and the error it claims.
-fn added_by(part: &Brep, asks: &[BlendAsk], proofs: Proofs) -> (f64, f64) {
-    let out = under(proofs, |cx| blend(part, asks, cx)).unwrap().done.body;
+    let out = under(proofs, |cx| blend(part, &floor_chamfer(part), cx))
+        .unwrap()
+        .done
+        .body;
     let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
     assert!(found.is_clean(), "{:?}", found.list);
     assert_eq!(found.class, Class::Solid);
@@ -276,32 +244,21 @@ fn a_creased_edge_read_for_rounding_it_shows_its_sides() {
 }
 
 /// A fold just past what the chamfer resolves, `ABOVE` (the bound at 0.3 is
-/// `2 atan(1e-5 / 0.6)`, 3.33e-5): the side edges stay sharp, and the Joins across them join on one
-/// section. At four of them it stands 0.0125 past the arc's end, on the line's length of the loop, and
-/// the arc's chamfer runs on along the line to it, the crease taken in on the way: carried on round
-/// the arc it missed the line's by `l^2 / 2r`, 6.2e-5, and the chamfer was refused. The body is
-/// clean, and the chamfer adds the derived volume ([`HELD_FROM_EDGE`]).
+/// `2 atan(1e-5 / 0.6)`, 3.33e-5): the side edges stay sharp, the Joins across them join,
+/// and the chamfer stops at a rib that ends at no rail's end.
 #[test]
-fn a_chamfer_across_a_crease_just_past_its_resolution_adds_the_derived_volume() {
+fn a_crease_just_past_the_chamfer_s_resolution_stays_sharp() {
     const ABOVE: f64 = 4e-5;
-    let truth = HELD_FROM_EDGE[0].1;
     let part = part(ABOVE);
-    for (at, gap) in floor_gaps(&part, &floor_chamfer(&part)) {
-        assert!(gap < 1e-8, "{at:?}: {gap}");
-    }
-    let out = with_cx(|cx| blend(&part, &floor_chamfer(&part), cx))
-        .unwrap()
-        .done
-        .body;
-    let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
-    assert_eq!((found.class, found.list.len()), (Class::Solid, 0));
-    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
-    // both volumes to 1e-12, the derived one to 1e-7
-    let added = vol(&out).0 - vol(&part).0;
-    assert!(
-        (added - truth).abs() < 1e-6,
-        "{added} against the derived {truth}"
-    );
+    let asks = [BlendAsk {
+        edges: floor_loop(&part),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(0.3))),
+        section: Section::Chord,
+    }];
+    // at two of the four Joins the side edge leans toward the second link, which owns the
+    // section
+    let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
+    assert!(matches!(err, InsertError::Rib { .. }), "{err:?}");
 }
 
 /// The chamfer round the creased island builds, Full-clean, and adds what it adds round the
@@ -408,14 +365,14 @@ fn a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only() {
     }
 }
 
-/// A distance and angle round the island's floor loop, 0.3 mm along the rod's cylindrical floor at
-/// 0.65 rad, whose wedge turns round it: held at every station (row `PF9077`; refused before,
-/// `AngleNotHeld`). The volume is integrated on its own as [`HELD_FROM_EDGE`]'s was, in the planes
-/// square to the loop: 0.3 of arc along the floor, the line at 0.65 rad to the floor's tangent
-/// there, where it meets the wall. With 0.3 of arc on both faces that integral gives
-/// [`HELD_FROM_EDGE`]'s value to 2e-7.
+/// Review 1218zz51's control: a distance and angle round the creased island's floor loop,
+/// 0.3 mm along the rod's cylindrical floor at 0.65 rad, as chords under Sample. Its second
+/// setback follows the wedge, so it is never held at every station (the pin's
+/// `equal_chamfer` takes only two distances, `two_offsets.rs`, #34313): the loop keeps its
+/// one unfolded wedge, whose section bends on the floor, and the angle is refused where the
+/// bent section cannot hold it, on the floor edge 35, as before the two-distance gate.
 #[test]
-fn a_distance_and_angle_round_the_island_is_held_at_every_station() {
+fn a_distance_and_angle_round_the_creased_island_is_not_held_at_every_station() {
     let part = part(0.0);
     let edges = floor_loop(&part);
     // the floor: the rod's face that every edge of the loop holds
@@ -439,10 +396,19 @@ fn a_distance_and_angle_round_the_island_is_held_at_every_station() {
         }),
         section: Section::Chord,
     }];
-    let truth = 0.891_946_0;
-    let (added, e) = added_by(&part, &ask, Proofs::Sample);
-    assert!(
-        (added - truth).abs() <= e + 1e-6,
-        "{added} against the derived {truth}, within {e}"
-    );
+    let err = under(Proofs::Sample, |cx| blend(&part, &ask, cx)).unwrap_err();
+    let InsertError::Plan(PlanError::Trace {
+        cause:
+            TraceError::Size {
+                edge,
+                cause: SizeError::AngleNotHeld { edge: at },
+            },
+        ..
+    }) = err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(edge, at);
+    assert_eq!(edge, EdgeId::from_raw(35));
+    assert!(edges.contains(&edge));
 }

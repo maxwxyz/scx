@@ -389,9 +389,6 @@ impl<'s> Shared<'s> {
                     definitions: None,
                     walls: None,
                     read: None,
-                    displaced: false,
-                    at_cut: false,
-                    stretch: None,
                 },
             });
         }

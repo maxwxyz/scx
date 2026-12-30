@@ -10,7 +10,6 @@ use scx_num::{
     budget::{Budget, Stop},
     vector3d::Point3,
 };
-pub mod branch;
 mod work;
 pub use work::{BatchError, SampleWork, charge};
 mod builder;
@@ -135,21 +134,6 @@ pub trait Field {
     fn bounds_with(&self, _b: Aabb, _budget: &mut Budget, stop: &Stop) -> Result<Interval, Error> {
         stop.check().map_err(|_| Error::Cancelled)?;
         Err(Error::Unsupported)
-    }
-    /// Sufficient local evidence for checking a mixed meshing cell. True
-    /// promises the same sign (including zero) as a continuous function
-    /// on the entire closed box which, for each axis, is either independent
-    /// of that coordinate or strictly monotone with one fixed direction on
-    /// every parallel segment. A corner or gradient sample is insufficient.
-    /// False means no proof. This does not bound distance or certify a mesh.
-    fn axis_regular_with(
-        &self,
-        _b: Aabb,
-        _budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, Error> {
-        stop.check().map_err(|_| Error::Cancelled)?;
-        Ok(false)
     }
     /// Samples in input order. Any error aborts the batch.
     fn batch(&self, ps: &[Vec3]) -> Result<Vec<f64>, Error> {
@@ -285,55 +269,20 @@ fn validate_node(node: &Node, i: usize) -> Result<(), Error> {
 impl Graph {
     /// Validate storage and parameters. External keys resolve only at query time.
     pub fn validate(&self) -> Result<(), Error> {
-        self.validate_polling(|| Ok(()))
-    }
-
-    /// Like [`Self::validate`], polling cancellation during the node scan.
-    /// The caller accounts for graph work separately. This does not
-    /// resolve external keys or perform field queries.
-    pub fn validate_with_stop(&self, stop: &Stop) -> Result<(), Error> {
-        self.validate_polling(|| stop.check().map_err(|_| Error::Cancelled))
-    }
-
-    fn validate_polling(&self, mut poll: impl FnMut() -> Result<(), Error>) -> Result<(), Error> {
-        poll()?;
         if self.nodes.len() > NODE_LIMIT {
             return Err(Error::Limit);
         }
         check((self.root as usize) < self.nodes.len())?;
         for (i, node) in self.nodes.iter().enumerate() {
-            poll()?;
             validate_node(node, i)?;
         }
-        poll()
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn interrupted_validation_stops_before_a_late_invalid_node() {
-        let mut graph = Graph {
-            root: 0,
-            nodes: vec![Node::X; NODE_LIMIT - 1],
-        };
-        graph.nodes.push(Node::Constant(f64::NAN));
-        let stop = Stop::new();
-        assert_eq!(graph.validate_with_stop(&stop), Err(Error::Invalid));
-        let mut polls = 0;
-        let result = graph.validate_polling(|| {
-            polls += 1;
-            if polls == 3 {
-                stop.set();
-            }
-            stop.check().map_err(|_| Error::Cancelled)
-        });
-        assert_eq!(result, Err(Error::Cancelled));
-        assert_eq!(graph.validate_with_stop(&stop), Err(Error::Cancelled));
-        assert_eq!(graph.validate(), Err(Error::Invalid));
-    }
-
     #[test]
     fn round_trip_all_tags_and_reject_partial_data() -> Result<(), Error> {
         let g = Graph {

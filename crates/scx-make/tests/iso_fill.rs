@@ -114,7 +114,6 @@ fn crowned(
         points,
         crown,
         arcs: ArcForm::Exact,
-        ring: None,
     };
     iso_fill(
         sides,
@@ -264,7 +263,6 @@ fn hostile_specs_are_refused() {
         points: &[],
         crown: 0.0,
         arcs: ArcForm::Exact,
-        ring: None,
     };
     let e = iso_fill(&sides, &mut st, &zero, &mut PlainCx::new().cx(&doc)).unwrap_err();
     assert_eq!(e, PatchError::Refused(PatchRefusal::MatchSpec));
@@ -945,7 +943,6 @@ fn a_fill_far_from_the_origin_is_the_fill_near_it_moved() {
                 points,
                 crown: 0.0,
                 arcs: ArcForm::Exact,
-                ring: None,
             };
             iso_fill(
                 sides,

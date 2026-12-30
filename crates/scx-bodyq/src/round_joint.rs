@@ -159,7 +159,12 @@ pub fn plane_meets_cylinder(
     let (minor, major, tilted) = if let Ok(m) = unit3(across) {
         (m * radius, n.cross(m) * (radius / cosine.abs()), true)
     } else {
-        let m = n.any_perp().as_vec();
+        let other = if n.x.abs() < 0.9 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        let m = unit3(n.cross(other))?;
         (m * radius, n.cross(m) * radius, false)
     };
     if !(centre.is_finite() && major.is_finite()) {

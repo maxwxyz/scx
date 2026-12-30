@@ -31,10 +31,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-use super::before;
 use super::field::{Unplaced, field_side, traced};
 use super::form_runs::Refuted;
 use super::implicit::Implicit;
+use super::key;
 use super::loops::Survey;
 use super::net::Net;
 use super::pieces::breaks;
@@ -217,7 +217,11 @@ pub(super) fn trace(
     if field_side([a, b], [ae, be], 0.0).is_some() {
         return Ok(None);
     }
-    let order = if before(b, be, a, ae) { [1, 0] } else { [0, 1] };
+    let order = if key(b, be) < key(a, ae) {
+        [1, 0]
+    } else {
+        [0, 1]
+    };
     let surfaces = [(a, ae), (b, be)];
     let mut fitters: Vec<(usize, Fitter)> = order
         .iter()
@@ -377,8 +381,8 @@ impl Fitter {
     /// where a cell has no single Bézier net or the patch is a point.
     pub(crate) fn new(s: &Surface, e: &Extent2d) -> Option<Self> {
         let n = s.to_nurbs(e).ok()?;
-        let us = breaks(&n, ParamAxis::U, e.x_min(), e.x_max())?;
-        let vs = breaks(&n, ParamAxis::V, e.y_min(), e.y_max())?;
+        let us = breaks(&n, ParamAxis::U, e.x_min(), e.x_max());
+        let vs = breaks(&n, ParamAxis::V, e.y_min(), e.y_max());
         let mut nets = Vec::new();
         for u in us.windows(2) {
             for v in vs.windows(2) {

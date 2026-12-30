@@ -16,7 +16,7 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
-use super::{BUDGET, InsertError, apart_paid, merged, share};
+use super::{InsertError, merged, share};
 
 /// The block's length, its width and height 1.
 const LONG: f64 = 3.0;
@@ -136,7 +136,7 @@ fn a_chain_of_strips_on_nets_is_one_face_in_either_order() {
                 &block,
                 nets,
                 Changes::default(),
-                (&mut [], &mut []),
+                &mut [],
                 &mut Budget::unlimited(),
                 cx,
             )
@@ -165,7 +165,7 @@ fn a_net_that_bends_under_the_next_strip_does_not_take_it() {
                 &block,
                 nets,
                 Changes::default(),
-                (&mut [], &mut []),
+                &mut [],
                 &mut Budget::unlimited(),
                 cx,
             )
@@ -201,7 +201,7 @@ fn a_plane_takes_a_net_s_strip_only_under_promotion() {
                 &block,
                 nets.clone(),
                 Changes::default(),
-                (&mut [], &mut []),
+                &mut [],
                 &mut Budget::unlimited(),
                 cx,
             )
@@ -218,15 +218,7 @@ fn a_plane_takes_a_net_s_strip_only_under_promotion() {
 /// What [`merged`] gives for `nets` made of `block` within `budget`, which is charged.
 fn within(block: &Brep, nets: &Brep, budget: &mut Budget) -> Result<Brep, InsertError> {
     with_cx(&settings(Proofs::Prove), |cx| {
-        merged(
-            block,
-            nets.clone(),
-            Changes::default(),
-            (&mut [], &mut []),
-            budget,
-            cx,
-        )
-        .map(|(b, _)| b)
+        merged(block, nets.clone(), Changes::default(), &mut [], budget, cx).map(|(b, _)| b)
     })
 }
 
@@ -281,80 +273,13 @@ fn a_candidates_cap_is_not_the_operations_end() {
     let work = |own: &mut Budget| (0..20).all(|_| own.charge(1).is_ok());
     let mut budget = Budget::new(100);
     assert!(!share(&mut budget, 10, &stop, work).unwrap());
-    assert_eq!(budget.used(), 10);
+    assert_eq!(budget.used(), 11);
     assert!(share(&mut budget, 50, &stop, work).unwrap());
-    assert_eq!(budget.used(), 30);
-    // a request of several units past a cap below what is left ends the candidate; past a cap of all that
-    // is left, the operation
-    let steps = |own: &mut Budget| own.charge(99).is_ok() && own.charge(3).is_ok();
-    let mut budget = Budget::new(101);
-    assert!(!share(&mut budget, 100, &stop, steps).unwrap());
-    assert_eq!(budget.used(), 100);
-    let got = share(&mut Budget::new(100), 100, &stop, steps);
-    assert!(matches!(got, Err(InsertError::Exhausted(x)) if x.limit == 100));
+    assert_eq!(budget.used(), 31);
     let mut budget = Budget::new(5);
     let got = share(&mut budget, 10, &stop, work);
     assert!(matches!(got, Err(InsertError::Exhausted(x)) if x.limit == 5));
     stop.set();
     let got = share(&mut Budget::new(100), 50, &stop, work);
     assert!(matches!(got, Err(InsertError::Stopped)));
-    let got = share(&mut Budget::new(101), 100, &stop, steps);
-    assert!(matches!(got, Err(InsertError::Stopped)));
-}
-
-/// Two nets of one plane, `n` points along u by 2 and 2 by `n` along v: 4n numbers, and `(n - 1)^2` cells
-/// between their knots. The cells are paid before one is made, either net first, and past the limit none
-/// is: the two are not compared. Nets with the same knots one way have no such grid and no limit.
-#[test]
-fn the_grid_two_nets_make_together_is_paid_for() {
-    let net = |n: usize, m: usize, weight: Option<f64>| {
-        let at = |n: usize| (0..n).map(move |i| i as f64 / (n - 1) as f64);
-        let knots = |n| [vec![0.0], at(n).collect(), vec![1.0]].concat();
-        let points = at(n)
-            .flat_map(|u| at(m).map(move |v| [u, v, 0.0]))
-            .collect();
-        let weights = weight.map(|w| Net::new(n, m, vec![w; n * m]).unwrap());
-        NurbsSurface::new(
-            KnotVector::new(1, knots(n)).unwrap(),
-            KnotVector::new(1, knots(m)).unwrap(),
-            Net::new(n, m, points).unwrap(),
-            weights,
-        )
-        .unwrap()
-    };
-    let go = Stop::new();
-    let paid = |a: &NurbsSurface<3>, b: &NurbsSurface<3>, limit: u64, stop: &Stop| {
-        let mut budget = Budget::new(limit);
-        let gap = apart_paid([a, b], a.domain(), &mut budget, stop);
-        (gap, budget.used())
-    };
-    let read = |n: u64| 2 * (2 * n + (n + 2) + 4);
-    // a cell: a patch of 2 x 2 from each, and for rational ones their products
-    for (n, weight, cell) in [(40, None, 8), (40, Some(2.0), 64)] {
-        let (a, b) = (net(n, 2, weight), net(2, n, None));
-        let n = n as u64;
-        let all = read(n) + (n - 1) * (n - 1) * cell;
-        for (a, b) in [(&a, &b), (&b, &a)] {
-            let (gap, used) = paid(a, b, u64::MAX, &go);
-            assert!(gap.unwrap().unwrap() < 1e-12);
-            assert_eq!(used, all);
-            for short in [0, read(n), all - 1] {
-                let (gap, _) = paid(a, b, short, &go);
-                assert!(matches!(gap, Err(InsertError::Exhausted(_))), "{short}");
-            }
-            let stop = Stop::new();
-            stop.set();
-            let (gap, used) = paid(a, b, u64::MAX, &stop);
-            assert!(matches!(gap, Err(InsertError::Stopped)) && used == 0);
-        }
-    }
-    let n = 1000;
-    let (a, b) = (net(n, 2, None), net(2, n, None));
-    for (a, b) in [(&a, &b), (&b, &a)] {
-        let (gap, used) = paid(a, b, u64::MAX, &go);
-        assert_eq!((gap.unwrap(), used), (None, read(n as u64)));
-    }
-    let (a, b) = (net(400, 400, None), net(400, 401, None));
-    let (gap, used) = paid(&a, &b, u64::MAX, &go);
-    assert!(gap.unwrap().unwrap() < 1e-12 && used > BUDGET, "{used}");
 }

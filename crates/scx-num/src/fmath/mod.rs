@@ -10,21 +10,19 @@
 //! `-`, `*`, `/`, `sqrt` and the error-free transformations are used, all of them
 //! correctly rounded by IEEE 754, so the bits do not depend on the platform.
 //!
-//! Every function is correctly rounded (round to nearest, ties to even; for `erfc` and
-//! `ln_gamma` at every input known, by a search and not by a proof, see Accuracy), by Ziv's
+//! Every function is correctly rounded (round to nearest, ties to even), by Ziv's
 //! strategy: the double-double result carries a proven error bound, and a rounding test
-//! (`dd::round_if` and its scaled form) keeps it only when every value within the bound
-//! rounds to the same double. Otherwise a slower path decides: for `sin`, `cos`, `tan` and
-//! the inverse trigonometric functions first a tighter double-double, then
+//! (`dd::round_or` and its scaled forms) keeps it only when every value within the bound
+//! rounds to the same double. Otherwise a slower path decides: for `sin`, `cos`, `tan`,
+//! the inverse trigonometric functions and `cbrt` first a tighter double-double, then
 //! multi-precision evaluation (`accurate`, on `big`'s fixed-point numbers, again with a
 //! bound and a test, at rising precision), which also detects the exact results and
-//! the halfway points (`powf`, `powi`) and rounds those exactly. On the
+//! the halfway points (`hypot`, `cbrt`, `powf`, `powi`) and rounds those exactly. On the
 //! inputs below the multi-precision path ran for under 0.04% of calls, the tighter
 //! double-double for under 2%.
-//! `cos`, `asin`, `acos`, `atan` and `atan2` keep a plain-double fast path ahead of the
-//! double-double, tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
+//! `cos`, `acos` and `cbrt` keep a plain-double fast path ahead of the double-double,
+//! tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
 //! and each bound's proof.
-//! `cbrt` and `hypot` have one fast root. After it, an exact search (`exact_root`) decides.
 //!
 //! Depends on nothing in the crate but [`crate::eft`], so the two can move to a crate of
 //! their own.
@@ -55,14 +53,7 @@
 //! (`powf(1781, 5)`).
 //!
 //! `exp_m1`, `ln_1p`, `log`, `asinh`, `acosh` and `atanh` came later (PF5073), built and tested
-//! the same way; they are not in these tables. Nor are `erfc` and `ln_gamma` (issue 522), whose
-//! promise rests on one thing more. Of the others it is proved that no result lies halfway
-//! between two doubles, or such results are decided exactly. For these two no theorem known to
-//! us says so: that the accurate phase always reaches a decision rests on CORE-MATH's search for
-//! the nearest cases. For `erfc` that is `2^-113` of the value away, where the phase resolves
-//! `2^-439`; for `ln_gamma` `2^-118`, where it resolves `2^-463` of `max(|v|, 1)`. Each result
-//! it decides is proved by its own rounding test. An input nearer than that, if there is one,
-//! still ends after the 512 bits, with one of the two doubles beside its true value.
+//! the same way; they are not in these tables.
 //!
 //! `tests/fmath_worst.rs` keeps that, pinning each function's misround count at 0, and
 //! `tests/fmath.rs` holds random inputs and a table of hard
@@ -98,12 +89,6 @@
 //! 294 to 305, `sinh` 215 to 238, `cosh` 199 to 216, `tanh` 224 to 244, `cbrt` 123 to
 //! 114, `hypot` 188 to 179, `powf` 444 to 466, `powi` 351 to 368.
 //!
-//! `exp` has had a fast path of its own since. MEASURED 2026-12-26, off the repository, on a
-//! Ryzen 9 3900X, one core pinned, 4,096 random inputs in `[-10, 10]`, before and after:
-//! independent calls 18.7 to 11.8 ns and dependent calls 32.4 to 17.7 ns on the default x86-64
-//! target, 27.1 to 15.1 ns and 37.0 to 21.9 ns on `wasm32-wasip1`. No call takes more than
-//! about 10 us on x86-64 and 33 us on wasm32 (research note 70, section 4.1).
-//!
 //! The default x86-64 target has no fused multiply-add instruction, so every
 //! [`crate::eft::two_prod`] is a call to a library `fma`: on `x86_64-unknown-linux-gnu`,
 //! `compiler_builtins`' own, which picks a hardware or software path at run time (each
@@ -118,24 +103,14 @@
 //! [`f64::NAN`], whatever NaN came in.
 
 mod accurate;
-mod angle;
-// Generated, as `tables`.
-#[rustfmt::skip]
-mod atan_table;
 mod big;
 pub(crate) mod dd;
 mod degrees;
-mod erf;
-mod exact_root;
 mod exp;
 #[cfg(test)]
 mod fast_check;
-mod gamma;
 mod hyper;
-mod hyper_fast;
-mod hyper_inverse;
 mod inverse;
-mod ln_table;
 mod log;
 mod pow;
 mod root;
@@ -143,10 +118,6 @@ mod root;
 #[rustfmt::skip]
 mod tables;
 mod trig;
-mod wave;
-#[rustfmt::skip]
-mod wave_table;
-mod whole_power;
 
 /// `e^x`.
 #[inline]
@@ -159,7 +130,7 @@ pub fn exp(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn exp_m1(x: f64) -> f64 {
-    hyper_fast::exp_m1(x)
+    hyper::exp_m1(x)
 }
 
 /// `2^x`.
@@ -181,34 +152,6 @@ pub fn ln(x: f64) -> f64 {
 #[must_use]
 pub fn ln_1p(x: f64) -> f64 {
     log::ln_1p(x)
-}
-
-/// `erfc(x) = 1 - erf(x)`, the complementary error function: twice the area under
-/// `e^(-t^2) / sqrt(pi)` past `x`. `erfc(z / sqrt(2)) / 2` is the part of a normal
-/// distribution past `z` standard deviations. It keeps its relative accuracy where it is
-/// tiny (`1 - erf(x)` in doubles is 0 from about 5.9 on); it is subnormal from about 26.543
-/// and 0 from about 27.23.
-///
-/// Correctly rounded wherever the rounding test decides, which is every input known; if one
-/// exists that it does not, the result is one of the two doubles beside the true value (see
-/// the module's notes on accuracy).
-#[inline]
-#[must_use]
-pub fn erfc(x: f64) -> f64 {
-    erf::erfc(x)
-}
-
-/// `ln |Gamma(x)|`, the logarithm of the gamma function's magnitude, so
-/// `ln_gamma(n + 1)` is `ln(n!)`. The sign of `Gamma(x)`, which is negative between -1 and 0,
-/// -3 and -2 and so on, is not part of the result.
-///
-/// Infinite at the poles (zero and the negative integers), as C99's `lgamma`. Rounded as
-/// [`erfc`] is. Below -1/2 every call takes the multi-precision path, some hundred times
-/// slower.
-#[inline]
-#[must_use]
-pub fn ln_gamma(x: f64) -> f64 {
-    gamma::ln_gamma(x)
 }
 
 /// The logarithm of `x` to `base`, rounded once: a whole power of the base gives the whole
@@ -237,21 +180,21 @@ pub fn log10(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn sin(x: f64) -> f64 {
-    wave::sin(x)
+    trig::sin(x)
 }
 
 /// The cosine, of any finite argument (reduced exactly).
 #[inline]
 #[must_use]
 pub fn cos(x: f64) -> f64 {
-    wave::cos(x)
+    trig::cos(x)
 }
 
 /// `(sin x, cos x)`, sharing one reduction.
 #[inline]
 #[must_use]
 pub fn sin_cos(x: f64) -> (f64, f64) {
-    wave::sin_cos(x)
+    trig::sin_cos(x)
 }
 
 /// `(sin x, cos x)` of a finite `x`, each as three doubles whose exact sum is within `2^-150` of
@@ -272,105 +215,105 @@ pub fn sin_cos_terms(x: f64) -> ([f64; 3], [f64; 3]) {
 #[inline]
 #[must_use]
 pub fn sind(x: f64) -> f64 {
-    wave::sind(x)
+    degrees::sind(x)
 }
 
 /// The cosine of an angle in degrees, exact at every multiple of 90.
 #[inline]
 #[must_use]
 pub fn cosd(x: f64) -> f64 {
-    wave::cosd(x)
+    degrees::cosd(x)
 }
 
 /// `(sind(x), cosd(x))`, sharing one reduction.
 #[inline]
 #[must_use]
 pub fn sincosd(x: f64) -> (f64, f64) {
-    wave::sincosd(x)
+    degrees::sincosd(x)
 }
 
 /// The tangent.
 #[inline]
 #[must_use]
 pub fn tan(x: f64) -> f64 {
-    wave::tan(x)
+    trig::tan(x)
 }
 
 /// The arcsine, in `[-pi/2, pi/2]`; NaN outside `[-1, 1]`.
 #[inline]
 #[must_use]
 pub fn asin(x: f64) -> f64 {
-    angle::asin(x)
+    inverse::asin(x)
 }
 
 /// The arccosine, in `[0, pi]`; NaN outside `[-1, 1]`.
 #[inline]
 #[must_use]
 pub fn acos(x: f64) -> f64 {
-    angle::acos(x)
+    inverse::acos(x)
 }
 
 /// The arctangent, in `[-pi/2, pi/2]`.
 #[inline]
 #[must_use]
 pub fn atan(x: f64) -> f64 {
-    angle::atan(x)
+    inverse::atan(x)
 }
 
 /// The angle of the point `(x, y)`, in `[-pi, pi]`.
 #[inline]
 #[must_use]
 pub fn atan2(y: f64, x: f64) -> f64 {
-    angle::atan2(y, x)
+    inverse::atan2(y, x)
 }
 
 /// The hyperbolic sine.
 #[inline]
 #[must_use]
 pub fn sinh(x: f64) -> f64 {
-    hyper_fast::sinh(x)
+    hyper::sinh(x)
 }
 
 /// The hyperbolic cosine.
 #[inline]
 #[must_use]
 pub fn cosh(x: f64) -> f64 {
-    hyper_fast::cosh(x)
+    hyper::cosh(x)
 }
 
 /// `(sinh(x), cosh(x))`, the bits of [`sinh`] and [`cosh`], for less than the cost of both.
 #[inline]
 #[must_use]
 pub fn sinh_cosh(x: f64) -> (f64, f64) {
-    hyper_fast::sinh_cosh(x)
+    hyper::sinh_cosh(x)
 }
 
 /// The hyperbolic tangent.
 #[inline]
 #[must_use]
 pub fn tanh(x: f64) -> f64 {
-    hyper_fast::tanh(x)
+    hyper::tanh(x)
 }
 
 /// The inverse hyperbolic sine.
 #[inline]
 #[must_use]
 pub fn asinh(x: f64) -> f64 {
-    hyper_inverse::asinh(x)
+    hyper::asinh(x)
 }
 
 /// The inverse hyperbolic cosine (NaN below 1).
 #[inline]
 #[must_use]
 pub fn acosh(x: f64) -> f64 {
-    hyper_inverse::acosh(x)
+    hyper::acosh(x)
 }
 
 /// The inverse hyperbolic tangent (NaN outside `[-1, 1]`).
 #[inline]
 #[must_use]
 pub fn atanh(x: f64) -> f64 {
-    hyper_inverse::atanh(x)
+    hyper::atanh(x)
 }
 
 /// `sqrt(x^2 + y^2)`, without overflow or underflow on the way.
@@ -400,7 +343,7 @@ pub fn cbrt(x: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn powi(x: f64, n: i32) -> f64 {
-    whole_power::powi(x, n)
+    pow::powi(x, n)
 }
 
 /// `x^y`.

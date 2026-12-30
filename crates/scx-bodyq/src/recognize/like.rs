@@ -76,7 +76,6 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use scx_base::union_find;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
 use scx_curve::{CurveError, HeightReach, turns_round};
 use scx_num::budget::{Budget, Stop};
@@ -279,10 +278,7 @@ fn joined<'w, 'a>(
                 let (Some(a), Some(b)) = (walls.get(i), walls.get(j)) else {
                     continue;
                 };
-                let (ri, rj) = (
-                    union_find::root(&mut root, i),
-                    union_find::root(&mut root, j),
-                );
+                let (ri, rj) = (find(&root, i), find(&root, j));
                 if ri != rj
                     && one_cylinder(body, a, b)?
                     && let Some(r) = root.get_mut(ri.max(rj))
@@ -294,11 +290,19 @@ fn joined<'w, 'a>(
     }
     let mut sets: BTreeMap<usize, Vec<&Wall<'a>>> = BTreeMap::new();
     for (i, w) in walls.iter().enumerate() {
-        sets.entry(union_find::root(&mut root, i))
-            .or_default()
-            .push(w);
+        sets.entry(find(&root, i)).or_default().push(w);
     }
     Ok(sets.into_values().collect())
+}
+
+/// The root of `i`.
+fn find(root: &[usize], mut i: usize) -> usize {
+    while let Some(&up) = root.get(i)
+        && up != i
+    {
+        i = up;
+    }
+    i
 }
 
 /// Whether walls `a` and `b` lie on one cylinder, whichever is asked first: they face the same

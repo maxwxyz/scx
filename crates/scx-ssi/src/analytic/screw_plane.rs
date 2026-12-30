@@ -1135,7 +1135,6 @@ impl Ctx<'_> {
                 points.push(IntersectionPoint {
                     point: p,
                     contact: Contact::Tangent,
-                    narrow: false,
                 });
             }
         }

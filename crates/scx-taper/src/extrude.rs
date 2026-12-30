@@ -47,7 +47,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::{Point2, UnitVec2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{
     Corner, Draft, EventKind, Joint, LoopId, Offset, PastError, PieceCarrier, PlanPiece, PlanRef,
@@ -155,8 +155,7 @@ pub fn span_along(frame: &Frame, direction: Vec3, distance: Length) -> Result<Sp
 ///   [`TaperRefusal::Resolution`] for a region built at another resolution than `doc`'s;
 ///   [`TaperRefusal::Span`] for heights not finite or not more than the resolution apart;
 ///   [`TaperRefusal::Folds`] where an ellipse arc's or a cubic's drafted wall folds below
-///   the end; [`TaperRefusal::Rim`] where one ends so close to its fold that its rim is not
-///   established to turn gently enough for an edge.
+///   the end.
 /// - Unsupported: [`TaperUnsupported::CornerParts`] where a corner [`Corner::Extend`]
 ///   continues parts below the end; [`TaperUnsupported::Past`] where walls meet and the
 ///   section at the event makes no regions (a hole touching the outer loop at a point);
@@ -640,7 +639,7 @@ fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, Segme
                         .rem_euclid(TAU)
                     };
                     let q = ends.iter().min_by(|x, y| turn(x).total_cmp(&turn(y)))?;
-                    Vec2::new(q.x - c.x, q.y - c.y).normalized()
+                    scx_num::vector2d::Vec2::new(q.x - c.x, q.y - c.y).normalized()
                 })
                 .or(capped)
                 .unwrap_or(own);
@@ -697,17 +696,6 @@ impl Place {
     /// The span's direction.
     fn up(&self) -> Vec3 {
         self.z * self.g
-    }
-
-    /// The wall leaning by `slope` over the line with left normal `n` at `c` along it, its
-    /// origin the foot of `at` on the line, its front facing out.
-    fn line_wall(&self, (n, c): (Vec2, f64), at: Point2, slope: f64) -> Result<Plane, Defect> {
-        let off = n.x * at.x + n.y * at.y - c;
-        let foot = Point2::new(at.x - n.x * off, at.y - n.y * off);
-        let normal = self.dir(-n.x, -n.y) + self.up() * slope;
-        let frame = Frame::new(self.at(foot, 0.0), normal, self.dir(n.y, -n.x))
-            .ok_or(Defect::PlaneFrame)?;
-        Ok(Plane::new(frame))
     }
 }
 
@@ -1571,7 +1559,12 @@ impl Build<'_> {
                 let at = p
                     .end
                     .map_or_else(|| Point2::new(n.x * c, n.y * c), |e| e.at);
-                Ok(Wall::Plane(pl.line_wall((n, c), at, t)?))
+                let off = n.x * at.x + n.y * at.y - c;
+                let foot = Point2::new(at.x - n.x * off, at.y - n.y * off);
+                let normal = pl.dir(-n.x, -n.y) + pl.up() * t;
+                let frame = Frame::new(pl.at(foot, 0.0), normal, pl.dir(n.y, -n.x))
+                    .ok_or(Defect::PlaneFrame)?;
+                Ok(Wall::Plane(Plane::new(frame)))
             }
             PieceCarrier::Circle {
                 centre,

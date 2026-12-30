@@ -13,9 +13,7 @@
 
 mod geometry;
 
-pub(crate) use geometry::{
-    along_collapsed, edge_short, ends_on_vertices, joint_off_pole, reach_over,
-};
+pub(crate) use geometry::{along_collapsed, ends_on_vertices, joint_off_pole, reach_over};
 pub use geometry::{edge_too_short, least_pole_reach};
 mod orient;
 pub(crate) use orient::shells_enclose;
@@ -544,14 +542,12 @@ impl Sets {
         i
     }
 
-    /// Joins the sets of `a` and `b`; whether they were two.
-    pub(crate) fn join(&mut self, a: usize, b: usize) -> bool {
+    pub(crate) fn join(&mut self, a: usize, b: usize) {
         let (ra, rb) = (self.root(a), self.root(b));
         let (lo, hi) = (ra.min(rb), ra.max(rb));
         if let Some(slot) = self.0.get_mut(hi) {
             *slot = u32::try_from(lo).unwrap_or(u32::MAX);
         }
-        lo != hi
     }
 }
 

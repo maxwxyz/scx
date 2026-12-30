@@ -24,7 +24,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_base::union_find::Sets;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_surface::Surface;
@@ -48,7 +47,7 @@ pub(super) fn rejoin_split_pieces(
         Some(Surface::Plane(p)) => Some(p),
         _ => None,
     };
-    let mut sets: Sets<FaceId> = Sets::default();
+    let mut root: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     let mut seams: BTreeSet<EdgeId> = BTreeSet::new();
     for e in body.edges() {
         let mut fins = e.fins();
@@ -65,7 +64,10 @@ pub(super) fn rejoin_split_pieces(
         if !one_plane(p, q) {
             continue;
         }
-        sets.join(a, b);
+        let (ra, rb) = (find(&root, a), find(&root, b));
+        if ra != rb {
+            root.insert(ra.max(rb), ra.min(rb));
+        }
         seams.insert(e.id());
     }
     if seams.is_empty() {
@@ -75,12 +77,12 @@ pub(super) fn rejoin_split_pieces(
     let mut kept: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for f in body.faces().map(scx_brep::Face::id) {
         if !gone.contains(&f) {
-            kept.entry(sets.root(f)).or_insert(f);
+            kept.entry(find(&root, f)).or_insert(f);
         }
     }
     let mut takes: Vec<(FaceId, FaceId)> = Vec::with_capacity(gone.len());
     for &g in gone {
-        match kept.get(&sets.root(g)) {
+        match kept.get(&find(&root, g)) {
             Some(&k) => takes.push((g, k)),
             None => return Ok(None),
         }
@@ -121,4 +123,11 @@ pub(super) fn rejoin_split_pieces(
         changes,
         Report::new(Vec::new(), Vec::new(), Vec::new(), 0),
     )))
+}
+
+fn find(root: &BTreeMap<FaceId, FaceId>, mut f: FaceId) -> FaceId {
+    while let Some(&r) = root.get(&f) {
+        f = r;
+    }
+    f
 }

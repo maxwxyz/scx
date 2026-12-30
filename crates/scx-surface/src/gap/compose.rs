@@ -167,17 +167,6 @@ fn blossom<const K: usize>(
             if !(w.lo > 0.0) {
                 return None;
             }
-            // A point argument at a knot selects one control exactly.
-            // A nontrivial interval touching that knot still needs both.
-            if x.lo == x.hi {
-                if x.lo == u1 {
-                    continue;
-                }
-                if x.lo == u0 {
-                    *d.get_mut(i)? = *d.get(i - 1)?;
-                    continue;
-                }
-            }
             let al = (x - Ivl::from(u0)) / w;
             let be = one() - al;
             let prev = *d.get(i - 1)?;
@@ -221,7 +210,7 @@ fn hull(x: &[Ivl]) -> (f64, f64) {
 
 /// The span of a NURBS curve over `[a, b]`, an end span continued past the domain; `None`
 /// where a knot lies strictly inside.
-pub(super) fn one_span(knots: &[f64], p: usize, a: f64, b: f64) -> Option<usize> {
+fn one_span(knots: &[f64], p: usize, a: f64, b: f64) -> Option<usize> {
     let (s, e) = spans(knots, p, a, b)?;
     (s == e).then_some(s)
 }
@@ -259,7 +248,7 @@ fn spans(knots: &[f64], p: usize, a: f64, b: f64) -> Option<(usize, usize)> {
 
 /// The Bernstein coefficients over `ab` of span `s` of a NURBS curve of degree `p`, its
 /// control values the `coords` of each index.
-pub(super) fn span_piece<const K: usize>(
+fn span_piece<const K: usize>(
     knots: &[f64],
     p: usize,
     s: usize,
@@ -472,20 +461,10 @@ fn basis_of(x: &[Ivl], w: Option<&[Ivl]>, m: usize) -> Option<Vec<Scaled>> {
 /// The surface's homogeneous Bernstein net over the knot cell `(su, sv)`, `[i][j]` with `i`
 /// along `u`: each row's piece over the cell in `v`, then each column's in `u`.
 fn cell_net(n: &NurbsSurface<3>, (su, sv): (usize, usize)) -> Option<Vec<Vec<[Ivl; 4]>>> {
-    let ends = |k: &[f64], s: usize| Some((Ivl::from(*k.get(s)?), Ivl::from(*k.get(s + 1)?)));
-    let (ku, kv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
-    box_net(n, (su, sv), (ends(ku, su)?, ends(kv, sv)?))
-}
-
-/// [`cell_net`]'s polynomial over the box `cu` by `cv` (each its two ends) in place of the knot
-/// cell: a part of the cell, or past it (the cell's polynomial continued).
-pub(super) fn box_net(
-    n: &NurbsSurface<3>,
-    (su, sv): (usize, usize),
-    (cu, cv): ((Ivl, Ivl), (Ivl, Ivl)),
-) -> Option<Vec<Vec<[Ivl; 4]>>> {
     let (m, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
     let (ku, kv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
+    let ends = |k: &[f64], s: usize| Some((Ivl::from(*k.get(s)?), Ivl::from(*k.get(s + 1)?)));
+    let (cu, cv) = (ends(ku, su)?, ends(kv, sv)?);
     let (pts, ws, wp) = (n.points(), n.weights(), n.weighted_points());
     let point = |i: usize, j: usize| -> Option<[f64; 4]> {
         let w = ws.map_or(Some(1.0), |w| w.get(i, j).copied())?;
@@ -1133,8 +1112,7 @@ impl PcurveOnCells<'_> {
 
     /// The largest gap over the pieces between consecutive `cuts`, to `aim`: cut at every
     /// knot of the pcurve, and of the curve where it is rational or not C1. A unit of the
-    /// budget for each piece built and each halving. One cut alone has no piece: nothing is
-    /// bounded there ([`Short::Precision`]), and a single parameter is the search's to read.
+    /// budget for each piece built and each halving.
     pub(super) fn gap(
         &self,
         cuts: &[f64],
@@ -1162,9 +1140,6 @@ impl PcurveOnCells<'_> {
             lower,
             upper: f64::INFINITY,
         };
-        if todo.is_empty() {
-            return Err((unbounded(0.0), Short::Precision));
-        }
         let mut built = 1;
         while let Some((a, b, depth)) = todo.pop() {
             let short = |why| (unbounded(out.bracket.lower), why);

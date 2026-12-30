@@ -465,7 +465,7 @@ fn an_undecided_window_is_recorded_owing_the_scx_retry() {
             &Stop::new(),
         )
         .unwrap();
-        m.record_sampled(&BTreeSet::new());
+        m.record_sampled();
         m.draft
             .edges()
             .filter(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::ScxRetry))
@@ -473,72 +473,6 @@ fn an_undecided_window_is_recorded_owing_the_scx_retry() {
     };
     assert_eq!(owing(false), 0);
     assert_eq!(owing(true), 1);
-}
-
-/// Debts named on a solid that takes no part (row `PF9998`): each kind is still said of the result,
-/// though two of them meet on one edge, which keeps the first, and though no edge may take any.
-#[test]
-fn debts_moved_off_a_solid_are_all_said() {
-    use scx_brep::EdgeId;
-    use scx_brep::op::{WarningKind, marked};
-    use scx_num::cert::{Basis, Owed};
-    let doc = Document::default();
-    let (a, b) = (unit(doc), cuboid([5.0; 3], [6.0; 3], doc));
-    let ops = Operands { a: &a, b: &b };
-    let mut budget = Budget::unlimited();
-    let mut i = run(&a, &b).unwrap();
-    let f = face_face(ops, &mut i, &mut budget, &Stop::new()).unwrap();
-    let made = imprint(
-        ops,
-        &i,
-        &f,
-        doc,
-        Proofs::Prove,
-        Dangling::Dropped,
-        &mut budget,
-        &Stop::new(),
-    )
-    .unwrap();
-    let all: BTreeSet<EdgeId> = made.draft.edges().map(scx_brep::Edge::id).collect();
-    let far: BTreeSet<EdgeId> = a.edges().map(scx_brep::Edge::id).collect();
-    let near: Vec<EdgeId> = all.difference(&far).copied().collect();
-    let (first, last) = (*far.first().unwrap(), near[0]);
-    assert_eq!((all.len(), near.len()), (24, 12));
-    let decided = Basis::Decided {
-        owed: Owed::MarchCert,
-    };
-    for apart in [&far, &all] {
-        for retried in [first, last] {
-            let mut m = made.clone();
-            m.pairs = vec![(Owed::ScxRetry, vec![first])];
-            m.decided = vec![(decided, vec![first])];
-            m.runs = vec![first];
-            m.retried = vec![retried];
-            m.record_sampled(apart);
-            let marked_off = (m.draft.edges())
-                .filter(|e| apart.contains(&e.id()) && e.accuracy().is_some())
-                .count();
-            assert_eq!(marked_off, 0);
-            let body = m.draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
-            let said = marked(Vec::new(), &body);
-            for kind in [
-                WarningKind::Sampled {
-                    owed: Owed::ScxRetry,
-                },
-                WarningKind::Sampled {
-                    owed: Owed::PinRetry,
-                },
-                WarningKind::Sampled {
-                    owed: Owed::RunAlongSampled,
-                },
-                WarningKind::Decided {
-                    owed: Owed::MarchCert,
-                },
-            ] {
-                assert!(said.iter().any(|w| w.kind == kind), "{kind:?}: {said:?}");
-            }
-        }
-    }
 }
 
 /// The face of the block `[lo, hi]` square to x (`axis` 0) or z (2) at `at`, alone.
@@ -592,13 +526,7 @@ fn a_wall_ending_inside_a_face_imprints_a_slit() {
         let mut scratch = Scratch::new();
         let mut cx =
             scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
-        let done = crate::imprint_op::imprint_with_slits(
-            &square,
-            &wall,
-            &mut Budget::unlimited(),
-            &mut cx,
-        )
-        .unwrap();
+        let done = crate::imprint_op::imprint_with_slits(&square, &wall, &mut cx).unwrap();
         let b = &done.body;
         assert!(!done.changes.is_empty());
         assert_eq!(
@@ -647,51 +575,4 @@ fn a_wall_ending_inside_a_face_imprints_a_slit() {
             "{r:?}"
         );
     }
-}
-
-/// A crossing of two solids that neither face can be split along is refused where the caller says
-/// so (PF8419): here all but one of a corner's six sections are taken away. Dropped, it left both
-/// blocks whole. With one alone taken away, the two beside it are each kept on one of their faces,
-/// and nothing is refused here. A sheet that ends inside the block's faces has its sections end
-/// there too, truly: they are dropped and nothing is refused.
-#[test]
-fn a_crossing_lost_from_both_solids_is_refused() {
-    use crate::error::BooleanUnsupported;
-    let doc = Document::default();
-    let a = unit(doc);
-    let imprinted = |b: &Brep, keep: usize, dangling: Dangling| {
-        let ops = Operands { a: &a, b };
-        let mut budget = Budget::unlimited();
-        let mut i = run(&a, b).unwrap();
-        let mut f = face_face(ops, &mut i, &mut budget, &Stop::new()).unwrap();
-        f.sections.truncate(keep);
-        let proofs = Proofs::Prove;
-        imprint(
-            ops,
-            &i,
-            &f,
-            doc,
-            proofs,
-            dangling,
-            &mut budget,
-            &Stop::new(),
-        )
-    };
-    let corner = cuboid([0.5; 3], [1.5; 3], doc);
-    for (keep, pieces) in [(6, [1, 1, 1, 2, 2, 2]), (5, [1, 1, 1, 1, 2, 2])] {
-        let m = imprinted(&corner, keep, Dangling::Refused).unwrap();
-        assert_eq!(counts(&m, Side::A), pieces);
-    }
-    let lost = imprinted(&corner, 1, Dangling::Dropped).unwrap();
-    assert_eq!(counts(&lost, Side::A), [1; 6]);
-    assert_eq!(counts(&lost, Side::B), [1; 6]);
-    assert!(matches!(
-        imprinted(&corner, 1, Dangling::Refused),
-        Err(BooleanError::Unsupported(
-            BooleanUnsupported::OpenSection { .. }
-        ))
-    ));
-    let sheet = sheet_of([0.5, 0.25, 0.5], [1.5, 0.75, 1.5], 2, 0.5);
-    let ended = imprinted(&sheet, 6, Dangling::Refused).unwrap();
-    assert_eq!(counts(&ended, Side::A), [1; 6]);
 }

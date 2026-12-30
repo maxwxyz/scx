@@ -71,7 +71,6 @@ fn near(got: V, want: V, what: &str) {
 fn rec<'a>(budget: &'a mut Budget, stop: &'a Stop) -> Recognize<'a> {
     Recognize {
         accuracy: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
-        hull: None,
         budget,
         stop,
     }

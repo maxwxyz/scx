@@ -111,11 +111,7 @@ fn a_rim_round_just_short_of_the_cylinder_s_radius_builds() {
                 "r{r}: {owed:?}"
             );
         } else {
-            // only which ball its ends hold, where it was grown from the edge (row `PF7410`)
-            let grown = WarningKind::Sampled {
-                owed: Owed::EndBallGrown,
-            };
-            assert!(owed.iter().all(|w| *w == grown), "r{r}: {owed:?}");
+            assert!(owed.is_empty(), "r{r}: {owed:?}");
         }
         let got = mass(&body) - mass(&out);
         // the sampled trace's rails stand within the part's accuracy of the round's: 9e-8 of

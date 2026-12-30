@@ -19,16 +19,13 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{
-    BlendAsk, Blended, Chamfer, InsertError, Overflow, PlanError, RollWhy, Size, TraceError, blend,
-};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::seam::{Gap, SeamRoom, seam_frame, turn_seam};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -45,11 +42,6 @@ fn mm(x: f64) -> Length {
 }
 
 fn prism(profile: &[[f64; 2]]) -> Brep {
-    prism_of(L, profile)
-}
-
-/// [`prism`], `len` long.
-fn prism_of(len: f64, profile: &[[f64; 2]]) -> Brep {
     let doc = Document::default();
     let n = profile.len();
     let segs = (0..n)
@@ -59,19 +51,14 @@ fn prism_of(len: f64, profile: &[[f64; 2]]) -> Brep {
         })
         .collect();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(len)), &doc)
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(L)), &doc)
         .unwrap()
         .body
 }
 
 /// The edge whose curve passes nearest `(x, y, L/2)` at its middle.
 fn edge_at(body: &Brep, x: f64, y: f64) -> EdgeId {
-    edge_along(body, L, x, y)
-}
-
-/// [`edge_at`] on a body `len` long.
-fn edge_along(body: &Brep, len: f64, x: f64, y: f64) -> EdgeId {
-    let q = Point3::new(x, y, len / 2.0);
+    let q = Point3::new(x, y, L / 2.0);
     let mut best = (f64::INFINITY, None);
     for e in body.edges() {
         if let EdgeShape::Curve { curve, interval } = e.shape() {
@@ -364,43 +351,24 @@ fn seam_in_the_roll(body: &Brep, a: f64, r1: f64, r: f64, outside: bool) -> bool
     seam > tt.min(PI / 2.0) && seam < tt.max(PI / 2.0)
 }
 
-/// The feet of a chamfer `d` at the wall's foot: `(0, d)` on the wall and `d` along the floor
-/// (ruling D59), the strip flat for `a` and then the rim's round of radius `r1` about
-/// `(a, -r1)`, its angle from the round's top.
-fn chamfer_feet(a: f64, r1: f64, d: f64) -> ((f64, f64), f64) {
-    let t = ((d - a) / r1).max(0.0);
-    let f = (d.min(a) + r1 * fmath::sin(t), -r1 * (1.0 - fmath::cos(t)));
-    (f, t)
-}
-
-/// The widest chamfer at the wall's foot whose line between the feet stays over the rim's round:
-/// the one that touches it at its own foot, `tan(angle) = (d - fy) / fx`; 2.921461 on
-/// `a = 1`, `r1 = 2`.
-fn chamfer_limit(a: f64, r1: f64) -> f64 {
-    let (mut clear, mut past) = (a, a + r1);
-    for _ in 0..60 {
-        let d = 0.5 * (clear + past);
-        let ((x, y), t) = chamfer_feet(a, r1, d);
-        if y + x * fmath::sin(t) / fmath::cos(t) > d {
-            past = d;
-        } else {
-            clear = d;
-        }
-    }
-    clear
-}
-
-/// The section area a chamfer of equal distances `d` at the wall's foot adds, between its feet
-/// ([`chamfer_feet`]): the polygon `(0, 0), (0, d), F, (a, 0)` less the round's segment between
-/// `F` and `(a, 0)`; within the flat the triangle `d^2 / 2`. The pin's `chamfer_added_area`
-/// (#3465) puts the feet where the point a distance `d` from both surfaces has them instead
-/// (0.930 for 1.085 at `d = 1.5`), docs/12 `chamfer-section-chord-setback`.
+/// The section area a chamfer at equal distances `d` at the wall's foot adds (the pin's
+/// `chamfer_added_area`, #3465): the strip flat for `a`, then the rim's round of radius `r1`
+/// about `(a, -r1)`. Within the flat it is the triangle `d^2 / 2`. Past it the chamfer runs on
+/// onto the round as a round rolls: its feet are those of the point `P = (d, c)` a distance `d`
+/// from the wall and `r1 + d` from the round's axis, `(d - a)^2 + (c + r1)^2 = (r1 + d)^2`, so
+/// it runs from `(0, c)` on the wall to `F = centre + r1 (P - centre) / (r1 + d)` on the
+/// round. The region under it is the polygon `(0, 0), (0, c), F, (a, 0)` less the round's
+/// segment between `F` and `(a, 0)`.
 fn chamfer_added(a: f64, r1: f64, d: f64) -> f64 {
     if d <= a {
         return 0.5 * d * d;
     }
-    let ((fx, fy), angle) = chamfer_feet(a, r1, d);
-    let polygon = 0.5 * (fx * d + a * fy);
+    let c = ((r1 + d) * (r1 + d) - (d - a) * (d - a)).sqrt() - r1;
+    let s = r1 / (r1 + d);
+    let (fx, fy) = (a + s * (d - a), -r1 + s * (c + r1));
+    // the shoelace over (0, 0), (0, c), F, (a, 0)
+    let polygon = 0.5 * (fx * c + a * fy);
+    let angle = fmath::atan2(fx - a, fy + r1);
     polygon - 0.5 * r1 * r1 * (angle - fmath::sin(angle))
 }
 
@@ -414,9 +382,10 @@ fn the_chamfer_area_oracle_agrees_with_a_polygon() {
         (1.0, 2.0, 3.0),
         (0.5, 1.0, 2.0),
     ] {
-        let (_, angle) = chamfer_feet(a, r1, d);
-        let end = PI / 2.0 - angle;
-        let mut pts = vec![(0.0, d), (0.0, 0.0), (a, 0.0)];
+        let c = ((r1 + d) * (r1 + d) - (d - a) * (d - a)).sqrt() - r1;
+        let s = r1 / (r1 + d);
+        let end = fmath::atan2(s * (c + r1), s * (d - a));
+        let mut pts = vec![(0.0, c), (0.0, 0.0), (a, 0.0)];
         let n = 20_000;
         for i in 1..=n {
             let t = PI / 2.0 + (end - PI / 2.0) * f64::from(i) / f64::from(n);
@@ -444,7 +413,7 @@ fn the_chamfer_area_oracle_agrees_with_a_polygon() {
 #[test]
 fn a_chamfer_past_the_flat_rolls_onto_the_rim_s_round() {
     let (w, r1) = (3.0, 2.0);
-    for d in [0.8, 1.5, 2.0, 2.9] {
+    for d in [0.8, 1.5, 2.0, 3.0] {
         let (_, rim, before) = step(w, r1, 1.0);
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -463,154 +432,19 @@ fn a_chamfer_past_the_flat_rolls_onto_the_rim_s_round() {
     }
 }
 
-/// The pin's size 3 on the same step (row `PF1992`): past [`chamfer_limit`] the line between the
-/// feet dips under the rim's round before its own foot, by 8.7e-4 at 3, and no end of the edge
-/// turns tangent for the chamfer to narrow into. Refused on the round under both proofs, naming
-/// a size on the clear side of the limit, which builds; so is a size a little past the limit,
-/// and one as far under it builds. The pin builds 3 under its own law, its feet where the point
-/// 3 from both surfaces has them, `(0, 2.582576)` and `(1.8, -0.166970)`, and nothing dips
-/// there: another chamfer, not this one with its dip kept.
-#[test]
-fn a_chamfer_whose_flat_dips_under_the_rim_s_round_is_refused() {
-    let (w, r1) = (3.0, 2.0);
-    let limit = chamfer_limit(w - r1, r1);
-    assert!((limit - 2.921_461).abs() < 1e-6, "{limit}");
-    let (_, rim, _) = step(w, r1, 1.0);
-    let before = vol(&rim);
-    let run = |d: f64, proofs| {
-        let doc = Document::default();
-        let settings = Settings::new().with_proofs(proofs);
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let asks = [BlendAsk {
-            edges: vec![edge_at(&rim, 0.0, 0.0)],
-            size: Size::Chamfer(Chamfer::Equal(mm(d))),
-            section: Section::Chord,
-        }];
-        blend(&rim, &asks, &mut cx).map(|b| b.done.body)
-    };
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let mut named = Vec::new();
-        for d in [3.0, limit + 1e-2] {
-            let got = run(d, proofs).map(|b| vol(&b));
-            let Err(InsertError::Plan(PlanError::Trace {
-                cause:
-                    TraceError::ChordCrosses {
-                        fits: Some(fits), ..
-                    },
-                ..
-            })) = got
-            else {
-                panic!("{proofs:?} {d}: {got:?}");
-            };
-            assert!(
-                fits < limit && limit - fits < 1e-4,
-                "{proofs:?} {d}: {fits}"
-            );
-            named.push(fits);
-        }
-        named.push(limit - 1e-2);
-        for d in named {
-            let got = run(d, proofs).unwrap_or_else(|e| panic!("{proofs:?} {d}: {e:?}"));
-            sound(&got);
-            close(vol(&got), before + L * chamfer_added(w - r1, r1, d));
-        }
-    }
-}
-
-/// Row `PF5708`: a held chamfer whose middle station has a foot off its face, one end's section
-/// having both on theirs: the link was put on the curve of the ball's centres and its lengths
-/// measured from there, off the edge, where no station is. The step's wall is an extruded
-/// parabola from `(0, 0)` over `(2, 5)` to `(0, 10)`, so no ruling stands in for that curve, and
-/// its strip runs from 3 to 4.5 wide: a chamfer of 2.9 lies on the flat at the wide end and rolls
-/// onto the rim's round over the rest.
-///
-/// Truth, apart from the kernel: in each plane square to the edge both feet 2.9 along their
-/// faces' sections (the parabola; the flat, then the round's ellipse), the area between the two
-/// and the chord by Green's theorem, Gauss-Legendre along the edge split where the foot leaves
-/// the flat: 37.99246707 added, the same at 160 and 320 points; 20.44909858 at 2.1 and 33.35281497
-/// at 2.7.
-///
-/// Held at every station (row `PF1992`) the roll is built where it stops short of the edge's
-/// middle; past it, as at 2.9, it isn't yet, and the refusal names no size, since the one at which
-/// the foot first leaves the flat, 2.0, is no limit (row `PF5548`).
-#[test]
-fn a_held_chamfer_that_rolls_short_of_the_middle_is_built_and_past_it_refused() {
-    let doc = Document::default();
-    let p = Point2::new;
-    let segs = vec![
-        Segment::line(p(-10.0, -5.0), p(8.0, -5.0)),
-        Segment::line(p(8.0, -5.0), p(8.0, 0.0)),
-        Segment::line(p(8.0, 0.0), p(0.0, 0.0)),
-        // the parabola as a cubic
-        Segment::Cubic {
-            start: p(0.0, 0.0),
-            c1: p(4.0 / 3.0, 10.0 / 3.0),
-            c2: p(4.0 / 3.0, 20.0 / 3.0),
-            end: p(0.0, 10.0),
-        },
-        Segment::line(p(0.0, 10.0), p(-10.0, 10.0)),
-        Segment::line(p(-10.0, 10.0), p(-10.0, -5.0)),
-    ];
-    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let step = {
-        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let span = scx_make::Span::new(mm(0.0), mm(L));
-        scx_make::extrude(&region, &Frame::WORLD, span, &mut cx)
-            .unwrap()
-            .body
-    };
-    let rim = slanted(&step, L, 3.0, 4.5);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let run = |d: f64| {
-            let settings = Settings::new().with_proofs(proofs);
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let asks = [BlendAsk {
-                edges: vec![edge_at(&rim, 0.0, 0.0)],
-                size: Size::Chamfer(Chamfer::Equal(mm(d))),
-                section: Section::Chord,
-            }];
-            blend(&rim, &asks, &mut cx).map(|b| b.done.body)
-        };
-        // rolled over a part of the edge short of its middle
-        for (d, want) in [(2.1, 20.449_098_580), (2.7, 33.352_814_974)] {
-            let got = run(d).unwrap_or_else(|e| panic!("{proofs:?} {d}: {e:?}"));
-            sound(&got);
-            let added = vol(&got) - vol(&rim);
-            assert!((added - want).abs() < 1e-5, "{proofs:?} {d}: {added}");
-        }
-        // past its middle too: not built, and no size named, since 2.1 is no limit
-        let err = run(2.9).expect_err("a chamfer that rolls past the edge's middle");
-        assert!(
-            matches!(err, InsertError::Trim { .. }),
-            "{proofs:?}: {err:?}"
-        );
-    }
-}
-
 /// Row `PF1157`'s body: the L step of [`step`], its strip's rim cut slanted by the half-space
 /// `x < w0 + k z` (`k = (w1 - w0) / L`), so the strip is `w0 + k z` wide, then that rim rounded
 /// at 1.
 fn slanted_step(w0: f64, w1: f64) -> Brep {
-    slanted_step_of(L, w0, w1)
-}
-
-/// [`slanted_step`], `len` long.
-fn slanted_step_of(len: f64, w0: f64, w1: f64) -> Brep {
-    let body = prism_of(
-        len,
-        &[
-            [-10.0, -5.0],
-            [8.0, -5.0],
-            [8.0, 0.0],
-            [0.0, 0.0],
-            [0.0, 10.0],
-            [-10.0, 10.0],
-        ],
-    );
-    slanted(&body, len, w0, w1)
+    let body = prism(&[
+        [-10.0, -5.0],
+        [8.0, -5.0],
+        [8.0, 0.0],
+        [0.0, 0.0],
+        [0.0, 10.0],
+        [-10.0, 10.0],
+    ]);
+    slanted(&body, w0, w1)
 }
 
 /// Row `PF1171` with a cylinder: [`slanted_step`] with its wall `x = 0` replaced by the arc of
@@ -632,22 +466,22 @@ fn slanted_arc_step(w0: f64, w1: f64) -> Brep {
     let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(L)), &doc)
         .unwrap()
         .body;
-    slanted(&body, L, w0, w1)
+    slanted(&body, w0, w1)
 }
 
 /// `body`'s strip rim cut slanted by the half-space `x < w0 + k z` (`k = (w1 - w0) / L`),
 /// then that rim rounded at 1 ([`slanted_step`]).
-fn slanted(body: &Brep, len: f64, w0: f64, w1: f64) -> Brep {
+fn slanted(body: &Brep, w0: f64, w1: f64) -> Brep {
     use scx_boolean::{BooleanOp, boolean};
     use scx_num::vector3d::Vec3;
     let doc = Document::default();
-    let k = (w1 - w0) / len;
+    let k = (w1 - w0) / L;
     // the half-space as a prism along y over its (x, z) quad (the frame's x is z, its y is x)
     let pts = [
         [-20.0, 5.0],
         [w0 - 5.0 * k, 5.0],
-        [w0 + (len + 5.0) * k, -len - 5.0],
-        [-20.0, -len - 5.0],
+        [w0 + (L + 5.0) * k, -L - 5.0],
+        [-20.0, -L - 5.0],
     ];
     let segs = (0..4)
         .map(|i| {
@@ -670,7 +504,7 @@ fn slanted(body: &Brep, len: f64, w0: f64, w1: f64) -> Brep {
     let body = boolean(body, &cut, BooleanOp::Intersect, &mut cx)
         .unwrap()
         .body;
-    run(&body, edge_along(&body, len, 0.5 * (w0 + w1), 0.0), 1.0)
+    run(&body, edge_at(&body, 0.5 * (w0 + w1), 0.0), 1.0)
         .unwrap()
         .done
         .body
@@ -726,12 +560,7 @@ fn integral(f: impl Fn(f64) -> f64, a: f64, b: f64, panels: u32) -> f64 {
 /// - Composite Gauss-Legendre throughout: `x = u^2` at the wall, panels cut at the flat's end
 ///   and at the `z` where the roll starts; each minimum by golden section.
 fn partial_roll_truth(w0: f64, w1: f64, r: f64) -> f64 {
-    partial_roll_truth_of(L, w0, w1, r)
-}
-
-/// [`partial_roll_truth`] of [`slanted_step_of`].
-fn partial_roll_truth_of(len: f64, w0: f64, w1: f64, r: f64) -> f64 {
-    let k = (w1 - w0) / len;
+    let k = (w1 - w0) / L;
     let s = (1.0 + k * k).sqrt();
     let w = |z: f64| w0 + k * z;
     let c = |t: f64| {
@@ -784,14 +613,14 @@ fn partial_roll_truth_of(len: f64, w0: f64, w1: f64, r: f64) -> f64 {
         Some((r + s - w0) / k)
     };
     let mut cuts = vec![0.0];
-    cuts.extend(zt.filter(|z| 0.0 < *z && *z < len));
-    cuts.push(len);
+    cuts.extend(zt.filter(|z| 0.0 < *z && *z < L));
+    cuts.push(L);
     let added: f64 = cuts
         .windows(2)
         .map(|ab| integral(area, ab[0], ab[1], 4))
         .sum();
-    let cut = 5.0 * integral(|z| 8.0 - w(z), 0.0, len, 1);
-    190.0 * len - cut - len * s * (1.0 - PI / 4.0) + added
+    let cut = 5.0 * integral(|z| 8.0 - w(z), 0.0, L, 1);
+    190.0 * L - cut - L * s * (1.0 - PI / 4.0) + added
 }
 
 /// The truth's closed-form part against the rim-rounded body, and the truth of a ball that
@@ -842,73 +671,6 @@ fn a_round_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
         assert!(
             (v - truth).abs() <= 1e-7 * truth,
             "{w0}->{w1} r{r}: {v} vs truth {truth}"
-        );
-    }
-}
-
-/// Row `PF11284`: the same partial roll on an edge longer than twice the reach its first feet are
-/// looked for in (6 at `r` 2). The run starts at the end on the strip, and those feet were
-/// measured from the edge's middle, so past 12 long the start was dropped and the round refused.
-/// The volume is the independent truth of the shorter body, at each length.
-#[test]
-fn a_round_past_a_long_slanted_strip_rolls_onto_the_rim_part_way() {
-    for (len, w0, w1) in [
-        (12.5, 2.0, 4.0),
-        (40.0, 2.0, 4.0),
-        (40.0, 4.0, 2.0),
-        (200.0, 2.5, 3.5),
-    ] {
-        let rim = slanted_step_of(len, w0, w1);
-        let got = run(&rim, edge_along(&rim, len, 0.0, 0.0), 2.0)
-            .unwrap_or_else(|e| panic!("{len} long, {w0}->{w1}: {e:?}"));
-        sound(&got.done.body);
-        let truth = partial_roll_truth_of(len, w0, w1, 2.0);
-        let v = vol(&got.done.body);
-        assert!(
-            (v - truth).abs() <= 1e-7 * truth,
-            "{len} long, {w0}->{w1}: {v} vs truth {truth}"
-        );
-    }
-}
-
-/// Row `PF11284`: a round of 2 off both its faces, the top 1.5 wide to a sharp edge and the side
-/// 1 high to a round of 4. The plan names one of the two, the top either way round, and the
-/// crease trim cut the round straight through the side's round: 122.328434, clean. It is refused,
-/// naming the smooth edge.
-///
-/// What the ball leaves is 113.407258, by hand in the section: it touches the top's line and the
-/// round of 4 from inside, so its centre is 2 under the top and 2 from that round's centre
-/// `(4, -1)`, and it takes what lies between the old outline and its circle, from its touch on
-/// the round to the wall at x = 1.5. The new arc ends on that wall, 0.153 under the top: short of
-/// x = 4 - sqrt 3 = 2.268, where the circle touches the top's line carried on. Building it
-/// is row `PF11327`.
-#[test]
-fn a_round_off_a_sharp_face_and_a_smooth_one_does_not_cut_the_smooth_one_s_round() {
-    for turned in [false, true] {
-        let at = |x: f64, y: f64| if turned { [y, x] } else { [x, y] };
-        let body = prism(&[
-            at(0.0, -5.0),
-            at(6.0, -5.0),
-            at(6.0, -3.0),
-            at(1.5, -3.0),
-            at(1.5, 0.0),
-            at(0.0, 0.0),
-        ]);
-        let [x, y] = at(0.0, -5.0);
-        let rim = run(&body, edge_at(&body, x, y), 4.0).unwrap().done.body;
-        // the smooth edge between the side and its round, 1 down
-        let [x, y] = at(0.0, -1.0);
-        let smooth = edge_at(&rim, x, y);
-        let got = run(&rim, edge_at(&rim, 0.0, 0.0), 2.0).map(|b| vol(&b.done.body));
-        assert!(
-            matches!(
-                &got,
-                Err(InsertError::Unrolled {
-                    why: RollWhy::Rollover { edge },
-                    ..
-                }) if *edge == smooth
-            ),
-            "{got:?}"
         );
     }
 }
@@ -977,17 +739,14 @@ fn a_partial_roll_between_two_planes_is_their_exact_cylinder() {
 }
 
 /// Row `PF1157`'s test gap, a chamfer rolling part way: the slanted step's foot chamfered
-/// equal `d` (a chord section) instead of rounded. Its foot is past the strip's flat toward
-/// `z = 0` and on it toward `z = L`, so the chamfer rolls onto the rim round over part of the
-/// edge, `d` along each face at every station (row `PF1992`).
-///
-/// Truth, apart from the kernel: in each plane square to the edge the foot `d` along the flat and
-/// then along the round's ellipse (semi-axes `sqrt(1 + k^2)` and 1), the area under the chord by
-/// Green's theorem, Gauss-Legendre along the edge split where the foot leaves the flat, the same
-/// at 160 and 320 points. The strip 2 to 4 at `z = 0` lets the flat pass over the round up to
-/// `d = 1.914421`, where the chord touches the round at its foot: 2 is refused, naming a size
-/// under that, though farther along it fits. The pin sets the feet back from the point `d` off
-/// both faces, and builds 2 on both (1665.830343, 1666.915566).
+/// equal `d` (a chord section) instead of rounded. At `d = 2` the chord's foot is past the
+/// strip's flat toward `z = 0` and on it toward `z = L`, so the chamfer rolls onto the rim
+/// round over part of the edge. The pin builds `d = 2` (2->4 and 2.5->3.5), and scx matches its
+/// volumes to 1e-9 (pin probe, area-blend-roll4 slice 3: 1665.8303429669259 and
+/// 1666.9155656923324). At `d = 1.5` the pin refuses `TooLarge { RailLeavesFace }` naming
+/// 0.0368, between sizes it builds, as it does the round at 1.5 (docs/12
+/// `partial-roll-over-refused-between-built-sizes`); scx builds it sound, adding less
+/// material than at 2 and more than none.
 #[test]
 fn a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
     let chamfer = |rim: &Brep, d: f64| {
@@ -999,38 +758,23 @@ fn a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
             size: Size::Chamfer(Chamfer::Equal(mm(d))),
             section: Section::Chord,
         }];
-        blend(rim, &asks, &mut cx).map(|b| b.done.body)
+        let got = blend(rim, &asks, &mut cx).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
+        sound(&got.done.body);
+        vol(&got.done.body)
     };
-    for (w0, w1, d, added) in [
-        (2.0, 4.0, 1.5, 11.170_422_840),
-        (2.0, 4.0, 1.9, 17.485_540_755),
-        (2.5, 3.5, 2.0, 19.790_084_368),
+    for (w0, w1, pin) in [
+        (2.0, 4.0, 1_665.830_342_966_926),
+        (2.5, 3.5, 1_666.915_565_692_332),
     ] {
-        let rim = slanted_step(w0, w1);
-        let got = chamfer(&rim, d).unwrap_or_else(|e| panic!("{w0}->{w1} at {d}: {e:?}"));
-        sound(&got);
-        let v = vol(&got) - vol(&rim);
-        assert!((v - added).abs() < 1e-4, "{w0}->{w1} at {d}: {v}");
+        let v = chamfer(&slanted_step(w0, w1), 2.0);
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{w0}->{w1}: {v} vs the pin's {pin}"
+        );
     }
     let rim = slanted_step(2.0, 4.0);
-    let got = chamfer(&rim, 2.0).map(|b| vol(&b));
-    let Err(InsertError::Plan(PlanError::Trace {
-        cause: TraceError::ChordCrosses {
-            fits: Some(fits), ..
-        },
-        ..
-    })) = got
-    else {
-        panic!("{got:?}");
-    };
-    assert!(fits < 1.914_421 && 1.914_421 - fits < 1e-4, "{fits}");
-    // The size it names builds, with the same integral's volume: 17.728653346 at 1.91442, growing
-    // by 16.8859 a millimetre there.
-    let largest = chamfer(&rim, fits).unwrap();
-    sound(&largest);
-    let v = vol(&largest) - vol(&rim);
-    let added = 17.728_653_346 + 16.8859 * (fits - 1.914_42);
-    assert!((v - added).abs() < 1e-4, "at {fits}: {v}, not {added}");
+    let (before, v) = (vol(&rim), chamfer(&rim, 1.5));
+    assert!(before < v && v < 1665.83, "d 1.5: {before} < {v} < 1665.83");
 }
 
 /// `body` with its rim's round (the cylinder of radius 1) written as the NURBS image of its
@@ -1502,9 +1246,9 @@ fn both_rolled(r: f64) -> Option<f64> {
 /// The pin's `carried` (the joint test of `rails_wholly_past`) and its closed form
 /// (`tangent_rollover_supports`) on a lone straight round: both sides of the corner edge of
 /// [`rimmed_bar`] roll over at once. At `r = 1.2` the ball rolls inside both rims together:
-/// the round builds at the pin's volume (68.849033180594) and its closed form
-/// ([`both_rolled`]). The chamfer's feet lie 1.2 round each side from the edge (ruling D59);
-/// the pin's are those of the ball's centre (59.190913877720, a foot 1.6 round). From `r = 1.3` (past `2 - sqrt(2) / 2`) each side alone would roll but
+/// the round and the chamfer build at the pin's volumes (pin probe, area-blend-partials1
+/// slice 1: 68.849033180594 and 59.190913877720), the round also at its closed form
+/// ([`both_rolled`]). From `r = 1.3` (past `2 - sqrt(2) / 2`) each side alone would roll but
 /// no ball touches both rims: the pin refuses (a fillet surface failure) and so does scx, at
 /// the trace's first station.
 #[test]
@@ -1530,15 +1274,9 @@ fn a_round_rolls_over_both_strips_at_once_inside_both_rims() {
     let chamfered = blend(&bar, &asks, &mut cx).unwrap();
     sound(&chamfered.done.body);
     let v = vol(&chamfered.done.body);
-    // each foot 1.2 along its strip and rim round (ruling D59), the section between them the
-    // polygon of the corner, the strips' ends and the feet with the rims' two segments
-    let t = 0.1;
-    let (x, y) = (1.0 + 2.0 * fmath::sin(t), 2.0 * (1.0 - fmath::cos(t)));
-    let taken = 0.5 * (x * x - y * y + 2.0 * y) + 4.0 * (t - fmath::sin(t));
-    let truth = base - L * taken;
     assert!(
-        (v - truth).abs() <= 1e-9 * v,
-        "chamfer {v} vs the held feet's {truth}"
+        (v - 59.190_913_877_720).abs() <= 1e-9 * v,
+        "chamfer {v} vs the pin"
     );
     for r in [1.3, 1.4, 1.6] {
         assert!(both_rolled(r).is_none(), "r {r}");

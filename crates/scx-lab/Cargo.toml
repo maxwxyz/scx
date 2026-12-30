@@ -29,18 +29,11 @@ scx-curve = { path = "../scx-curve" }
 scx-bodyq = { path = "../scx-bodyq" }
 # Tapered extrusions (PF5979, `taper`): the profile's region and its drafted extrusion.
 scx-planar = { path = "../scx-planar" }
-# the highest degree of a profile curve, `extruded`'s limit for a `bezier_loop` (PF9589)
-scx-profile = { path = "../scx-profile" }
 scx-taper = { path = "../scx-taper" }
-# An edge's spline as its Bezier spans (PF7661, src/extruded.rs); a railed loft's rails and
-# one-curve sections (PF7396, src/railed.rs).
+# An edge's spline as its Bezier spans (PF7661, src/extruded.rs).
 scx-nurbs = { path = "../scx-nurbs" }
-# Shells and drafts (PF7686, `hollow`).
-scx-offset = { path = "../scx-offset" }
-scx-stitch = { path = "../scx-stitch" }
 # The lab's sweeps along lines, arcs, helices and splines (PF6366, src/swept.rs).
 scx-paths = { path = "../scx-paths" }
-scx-local = { path = "../scx-local" }
 # The case scripts' interpreter (MIT OR Apache-2.0, layers.txt [lab-external]). No default
 # features: no run-time random hash seed, no clock (`no_time`), no file modules
 # (`no_module`: a script reaches nothing but what the lab registers).
@@ -49,9 +42,6 @@ rhai = { version = "1.27", default-features = false, features = ["std", "no_time
 
 [dev-dependencies]
 scx-ssi = { path = "../scx-ssi" }
-# The lab's bodies written to STEP and read back (PF8600, tests/step_round_trip.rs).
-scx-step = { path = "../scx-step" }
-scx-p21 = { path = "../scx-p21" }
 
 # Its own workspace (root Cargo.toml `exclude`): the interpreter stays out of the kernel's lock file.
 [workspace]

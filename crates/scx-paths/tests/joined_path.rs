@@ -248,15 +248,14 @@ fn plain() -> PathFrame {
     PathFrame::Shaped(Shape::PLAIN)
 }
 
-/// Along the cubic the arch's three spans loft into one wall, asked for or not (faces 1 + 1 +
-/// 2 caps), the same solid either way: volume `A L` (Pappus), Full clean.
+/// Along the cubic the arch's three spans loft into one wall (faces 1 + 1 + 2 caps, against
+/// 3 + 1 + 2 apart), the same solid either way: volume `A L` (Pappus), Full clean.
 #[test]
 fn a_run_along_a_cubic_path_lofts_one_wall() {
     let (joined, _) = solid(&arch_region(), &arch_joins(), &path(None), &plain()).unwrap();
     let (apart, _) = solid(&arch_region(), &[], &path(None), &plain()).unwrap();
     assert_eq!(joined.faces().len(), 4);
-    // one cubic cut in place, so one wall unasked too (PF7381)
-    assert_eq!(apart.faces().len(), 4);
+    assert_eq!(apart.faces().len(), 6);
     let want = arch_area() * LENGTH;
     let ((vj, _), (va, _)) = (measures(&joined), measures(&apart));
     near(vj, want, 1e-8, "joined volume");
@@ -316,7 +315,7 @@ fn a_run_round_a_corner_is_one_rim_of_each_end_cap() {
 
 /// Lines the joins join that carry on in one straight line sweep as the one line they are
 /// (PF2632): a square whose side down `x = -4` is drawn in two, one wall fewer, volume
-/// `A L`; unasked too, as they are one line (PF7381).
+/// `A L`; unasked, the two lines keep two walls.
 #[test]
 fn collinear_lines_joined_along_a_cubic_path_sweep_one_wall() {
     let p = |x: f64, y: f64| Point2::new(x, y);
@@ -336,24 +335,22 @@ fn collinear_lines_joined_along_a_cubic_path_sweep_one_wall() {
     let (joined, _) = solid(&square, &joins, &path(None), &plain()).unwrap();
     let (apart, _) = solid(&square, &[], &path(None), &plain()).unwrap();
     assert_eq!(joined.faces().len(), 6);
-    // pieces of one line, so one wall unasked too (PF7381)
-    assert_eq!(apart.faces().len(), 6);
+    assert_eq!(apart.faces().len(), 7);
     near(measures(&joined).0, 64.0 * LENGTH, 1e-8, "volume");
     clean(&joined, scx_check::Class::Solid);
 }
 
-/// A twist places the profile at stations, and the arch's three pieces are one wall of its
-/// sections whether the joins say so or not (PF7381): the same body.
+/// A twist places the profile at stations, which the pin's controlled sweep does segment by
+/// segment whatever the joins say: the same body as without joins.
 #[test]
-fn a_twisted_sweep_along_a_cubic_path_joins_its_run() {
+fn a_twisted_sweep_along_a_cubic_path_reads_no_joins() {
     let twisted = PathFrame::Shaped(Shape {
         twist: 0.5,
         ..Shape::PLAIN
     });
     let (joined, _) = solid(&arch_region(), &arch_joins(), &path(None), &twisted).unwrap();
     let (apart, _) = solid(&arch_region(), &[], &path(None), &twisted).unwrap();
-    assert_eq!(joined.faces().len(), 1 + 1 + 2);
-    assert_eq!(apart.faces().len(), 1 + 1 + 2);
+    assert_eq!(joined.faces().len(), apart.faces().len());
     assert_eq!(measures(&joined), measures(&apart), "the same body");
 }
 

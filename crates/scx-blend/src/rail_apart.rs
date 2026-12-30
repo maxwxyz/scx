@@ -297,7 +297,7 @@ mod tests {
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let tol = Length::from_mm(TOL);
-        crate::plan::plan_under(body, &[ask], tol, &mut budget, &stop, proofs.into()).unwrap()
+        crate::plan::plan_under(body, &[ask], tol, &mut budget, &stop, proofs).unwrap()
     }
 
     /// The run of `plan` along `edge`.
@@ -442,8 +442,7 @@ mod tests {
     fn what_the_evidence_owes_is_carried() {
         let (body, edge) = post();
         for (proofs, traced) in [
-            // held along the faces' sections, on a wall that is no plane (row PF1992)
-            (Proofs::Prove, Some(Owed::ChamferAlong)),
+            (Proofs::Prove, None),
             (Proofs::Sample, Some(Owed::SampledTrace)),
         ] {
             let plan = plan(&body, edge, proofs);

@@ -824,7 +824,7 @@ fn a_jointed_source_takes_the_span_cap_past_the_point_cap() {
 #[test]
 #[allow(clippy::cast_precision_loss)]
 fn a_fit_s_partials_over_a_box_and_at_its_centre_from_one_expansion_are_bit_for_bit() {
-    use scx_base::hash::Rng;
+    use scx_num::hash::Rng;
     fn all<const N: usize>(j: &SurfaceJet<[Ivl; 3], N>) -> Vec<[Ivl; 3]> {
         (0..=N)
             .flat_map(|a| (0..=N - a).map(move |b| (a, b)))
@@ -1134,34 +1134,4 @@ fn the_sampled_search_splits_each_cell_past_the_aim_across_its_bend() {
         assert!(v > u, "aim {within}: {u} spans along u, {v} along v");
         check_against_truth(&f, &a);
     }
-}
-
-/// PF10044: a source with many joints takes more than [`MAX_CAPPED_POINTS`] points within its knot
-/// budget, so a search told to go on to the cap has the fit that one held to the budget has.
-#[test]
-fn a_fit_within_its_knot_budget_is_not_given_up_at_the_cap() {
-    let mut f = Analytic::new([0.0, 6.0, -1.4, 1.4], Ball);
-    let even = |a: f64, b: f64, n: u32| -> Vec<f64> {
-        (1..n)
-            .map(|i| a + (b - a) * f64::from(i) / f64::from(n))
-            .collect()
-    };
-    f.joints = [even(0.0, 6.0, 300), even(-1.4, 1.4, 240)];
-    f.breaks = f.joints.clone();
-    let fit = |give_up| {
-        approximate_budgeted(
-            &f,
-            &aim(5e-10),
-            (true, give_up),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .expect("fits")
-        .expect("is not given up")
-        .surface
-    };
-    let held = fit(GiveUp::AtKnots);
-    assert!(held.points().points().len() > MAX_CAPPED_POINTS);
-    let same = fit(GiveUp::AtCap) == held;
-    assert!(same);
 }

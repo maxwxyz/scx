@@ -536,7 +536,7 @@ fn meets_cut(map: &VolumeMap, b: Extent3d) -> Result<Option<()>, InVolumeError> 
         VolumeMap::Bend(_) | VolumeMap::Twist(_) => Ok(None),
         VolumeMap::Chain(maps) => {
             let mut at = b;
-            for m in maps.maps() {
+            for m in maps.iter() {
                 if meets_cut(m, at)?.is_some() {
                     return Ok(Some(()));
                 }

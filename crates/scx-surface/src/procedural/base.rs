@@ -20,7 +20,6 @@ use core::marker::PhantomData;
 use scx_curve::arcs::Arcs;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
-use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::math::{Affine, Vec3};
 use scx_num::ring::Ring;
@@ -101,14 +100,6 @@ pub(crate) fn placed<T: Ring>(a: &Affine, p: Point3<T>) -> Point3<T> {
     )
 }
 
-/// The box of the base's parameters that `uv` is, each direction negated where `flip`.
-pub(crate) fn unflipped(uv: Extent2d, [fu, fv]: [bool; 2]) -> Option<Extent2d> {
-    let (lo, hi) = (uv.min(), uv.max());
-    let on = |f: bool, a: f64, b: f64| if f { (-b, -a) } else { (a, b) };
-    let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
-    Extent2d::from_bounds(u0, v0, u1, v1)
-}
-
 /// `(t', side')` for a direction read against the base's where `flip`: `-t`, the side turned.
 pub(crate) fn flipped<T: Ranged>(t: T, side: Approach, flip: bool) -> (T, Approach) {
     if !flip {
@@ -148,8 +139,6 @@ pub(crate) fn base_eval<T: Trig, N: Depth>(
     v: T,
     side: [Approach; 2],
 ) -> Point3<T> {
-    #[cfg(test)]
-    visits::note([0, 1]);
     let undefined = Point3::new(T::undefined(), T::undefined(), T::undefined());
     if let Surface::Nurbs(n) = base {
         let [x, y, z] = n.point_over([u, v], side);
@@ -216,20 +205,18 @@ fn pieces<T: Ranged>(t: T, arcs: Option<Arcs>, side: Approach) -> Option<Vec<(T,
 
 /// The parameters of `axis` inside `over` where the base may fail to be twice
 /// differentiable: its arcs' breaks, a NURBS base's knots, a procedural base's net knots
-/// (each on the copy of a closed net the box lies on). `None` where a net's lines there cannot be
-/// told ([`NurbsSurface::knot_lines`]).
-pub(crate) fn breaks(base: &Surface, axis: ParamAxis, over: Extent1d) -> Option<Vec<f64>> {
+/// (each on the copy of a closed net the box lies on).
+pub(crate) fn breaks(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
     let (lo, hi) = (over.min(), over.max());
     // On whichever copy of a closed net the box lies, with the places one copy meets the
     // next (PF826).
-    let knots = |n: &NurbsSurface<3>| -> Option<Vec<f64>> {
-        Some(n.knot_lines(axis, lo, hi)?.map(|k| k.at).collect())
-    };
+    let knots =
+        |n: &NurbsSurface<3>| -> Vec<f64> { n.knot_lines(axis, lo, hi).map(|k| k.at).collect() };
     let mut out = match base {
-        Surface::Nurbs(n) => knots(n)?,
+        Surface::Nurbs(n) => knots(n),
         Surface::Procedural(p) => {
-            let mut k = knots(p.net())?;
-            k.extend(inner_breaks(p, axis, over)?);
+            let mut k = knots(p.net());
+            k.extend(inner_breaks(p, axis, over));
             k
         }
         _ => Vec::new(),
@@ -239,16 +226,16 @@ pub(crate) fn breaks(base: &Surface, axis: ParamAxis, over: Extent1d) -> Option<
     }
     out.sort_by(f64::total_cmp);
     out.dedup();
-    Some(out)
+    out
 }
 
 /// A fitted kind's definition breaks where its base's does, not only at its net's knots: the
 /// base's breaks over the box, mapped through the kind's flip.
-fn inner_breaks(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Option<Vec<f64>> {
+fn inner_breaks(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
     let (base, flip) = match p.definition() {
         Definition::InVolume(iv) => (iv.base(), iv.flip()),
         Definition::Offset(o) => (o.base(), o.flip()),
-        _ => return Some(Vec::new()),
+        _ => return Vec::new(),
     };
     let [fu, fv] = flip;
     let flipped = if axis == ParamAxis::V { fv } else { fu };
@@ -261,14 +248,14 @@ fn inner_breaks(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Option<Vec<f
 pub(crate) fn through_flip(
     over: Extent1d,
     flip: bool,
-    of: impl FnOnce(Extent1d) -> Option<Vec<f64>>,
-) -> Option<Vec<f64>> {
+    of: impl FnOnce(Extent1d) -> Vec<f64>,
+) -> Vec<f64> {
     if !flip {
         return of(over);
     }
-    let mut out: Vec<f64> = of(over.negated())?.into_iter().map(|t| -t).collect();
+    let mut out: Vec<f64> = of(over.negated()).into_iter().map(|t| -t).collect();
     out.sort_by(f64::total_cmp);
-    Some(out)
+    out
 }
 
 /// `d` run the other way: `t` in it exactly when `-t` is in the result.
@@ -388,34 +375,4 @@ fn mapped_net_by(
         return Err(SurfaceError::Procedural(ProceduralError::NotFinite));
     }
     Ok((out, grown))
-}
-
-/// How often a test went to the base of a surface: for its domain, for its point.
-#[cfg(test)]
-pub(crate) mod visits {
-    use std::sync::{Mutex, PoisonError};
-    use std::thread::{self, ThreadId};
-
-    /// Each visit by the thread that made it, so that tests side by side count their own.
-    static SEEN: Mutex<Vec<(ThreadId, [usize; 2])>> = Mutex::new(Vec::new());
-
-    /// Changes this thread's counts and gives them as they were.
-    fn change(f: impl FnOnce([usize; 2]) -> [usize; 2]) -> [usize; 2] {
-        let me = thread::current().id();
-        let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, n)) = seen.iter_mut().find(|(t, _)| *t == me) {
-            return std::mem::replace(n, f(*n));
-        }
-        seen.push((me, f([0; 2])));
-        [0; 2]
-    }
-
-    pub(crate) fn note([domain, point]: [usize; 2]) {
-        let _before = change(|[d, p]| [d + domain, p + point]);
-    }
-
-    /// The domains and points asked for since the last call.
-    pub(crate) fn take() -> [usize; 2] {
-        change(|_| [0; 2])
-    }
 }

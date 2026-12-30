@@ -39,22 +39,19 @@
 //! the rails come together, or run along the chord; and a tolerance not above the resolution.
 
 use scx_brep::op::Cx;
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Budget;
 use std::sync::Arc;
 
 use scx_brep::{Document, FaceId};
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
+use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 
 use super::build::LoftCertificate;
 use super::error::{LoftError, LoftRefusal};
-use super::guide::{
-    Around, Guides, RailNode, Rounds, Start, Wire, WireAt, check_tolerance, rounds,
-};
-use super::runs::{REMOVAL, on_knots, spans_apart};
+use super::guide::{Guides, RailNode, Rounds, Start, Wire, WireAt, check_tolerance, rounds};
 use super::warp::{point_at, points_of, with_points};
 use crate::Made;
 use crate::error::MakeError;
@@ -121,13 +118,7 @@ fn sweep_two_rails_within(
         place: (0, 1.0),
         v: 1.0,
     };
-    let skin_of = |wires: &CompatibleCurves<3>,
-                   v: &[f64],
-                   _corners: &[usize],
-                   _places: &[(usize, f64)],
-                   _budget: &mut Budget,
-                   _stop: &Stop|
-     -> Result<Skinned<3>, LoftError> {
+    let skin_of = |wires: &CompatibleCurves<3>, v: &[f64]| -> Result<Skinned<3>, LoftError> {
         let degree = wires.count().saturating_sub(1).min(3);
         let open = Skin::Open {
             start: Edge::Point,
@@ -141,7 +132,6 @@ fn sweep_two_rails_within(
         &birail,
         tolerance,
         &skin_of,
-        Around::Open,
         budget,
         stop,
     )?;
@@ -309,42 +299,17 @@ impl Guides for Birail<'_> {
     }
 }
 
-/// `c` on `[0, 1]`: its knots mapped linearly, its points and weights kept, a rational curve's as
-/// the homogeneous points it holds ([`on_knots`]), which are not made again. The mapped knots
-/// round, which bends the curve where a span is only some roundings long: a curve with a span
-/// whose length changes by more than [`REMOVAL`] roundings of it, the share a removed knot may
-/// move a curve by, has its spans taken apart first ([`spans_apart`]), so that a knot that moves
-/// changes the parameter and not the shape. The knots outside the domain of a curve that is not
-/// clamped shape its end spans too, so the spans between them are held alike; taken apart, the
-/// curve is clamped on its own parameters and has no such knots.
-///
-/// # Errors
-///
-/// [`LoftRefusal::SpansTooShort`] where two knots of the domain come to one number.
-// perf: one pass over the knots and one over the domain's distinct ones; a curve taken apart has
-// up to its degree of copies put in at each inner knot.
+/// `c` on `[0, 1]`: its knots mapped linearly, its points and weights kept.
 pub(super) fn unit(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
     let d = c.domain();
     let (a, w) = (d.min(), d.max() - d.min());
-    let at = |k: f64| (k - a) / w;
-    let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(k, _)| k).collect();
-    let one = |s: &[f64]| matches!(s, [lo, hi] if at(*lo) >= at(*hi));
-    if breaks.windows(2).any(one) {
-        return Err(LoftError::Refused(LoftRefusal::SpansTooShort));
-    }
-    // Every knot's step to the next, those outside the domain too: the basis is ratios of sums of
-    // them. A step that overflows is not held.
-    let held = |s: &[f64]| {
-        matches!(s, [lo, hi]
-            if ((at(*hi) - at(*lo)) * w - (hi - lo)).abs() <= REMOVAL * f64::EPSILON * (hi - lo))
-    };
-    let apart = if c.knots().windows(2).all(held) {
-        None
-    } else {
-        Some(spans_apart(c)?)
-    };
-    let c = apart.as_ref().unwrap_or(c);
-    on_knots(c, c.knots().iter().map(|&k| at(k)).collect())
+    let knots = c.knots().iter().map(|&k| (k - a) / w).collect();
+    let kv = KnotVector::new(c.degree(), knots)?;
+    Ok(NurbsCurve::new(
+        kv,
+        c.points().to_vec(),
+        c.weights().map(<[f64]>::to_vec),
+    )?)
 }
 
 /// Rail `c` at the common parameter `f`.

@@ -110,7 +110,6 @@ impl Bodies {
             t: Extent1d::spanning(self.at(edge, 0.0).0, self.at(edge, x).0).unwrap(),
             ranged: false,
             read: self.reach,
-            stub: self.reach,
             bridged: None,
         }
     }
@@ -140,7 +139,6 @@ impl Bodies {
             banded: false,
             off_end: None,
             placed_by: None,
-            closing: false,
         }
     }
 

@@ -88,7 +88,6 @@ mod loop_offset;
 mod loose;
 mod nurbs_segments;
 mod offset;
-mod own_crossing;
 mod pinch;
 mod placement;
 pub mod point_identity;
@@ -139,7 +138,6 @@ pub use cross::{
 };
 pub use curve_regions::{
     CurveRegion, CurveRegions, CurveRegionsError, region_of_curves, regions_in_frame,
-    regions_in_frame_paid,
 };
 pub use drawn::{Drawn, LobeJoint, LobeRay};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
@@ -148,9 +146,8 @@ pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::conic_share_lift;
 pub use general::{
-    Clearance, CornerCut, EllipseRun, MovedCrossing, MovedLine, moved_crossing, one_wall_across,
-    one_wall_over_cut, smooth_joint, smooth_joint_moved, surely_one_curve, walls_apart,
-    walls_apart_cut,
+    Clearance, CornerCut, one_wall_across, one_wall_over_cut, smooth_joint, smooth_joint_moved,
+    walls_apart, walls_apart_cut,
 };
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
@@ -176,7 +173,7 @@ pub use reach::{ReachError, reach_lower, reach_lower_along};
 pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };
-pub use region::{InnerLine, Loop, Place, Polycurve, Region, touching_pairs};
+pub use region::{Loop, Place, Polycurve, Region, touching_pairs};
 pub use scx_num::frame::Sense;
 pub use scx_profile::{
     Bezier, H2, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_EXTENT_PIECES, ProfileError,

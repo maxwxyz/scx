@@ -144,14 +144,13 @@ fn walks_past(
     }];
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
-    let plan = match crate::plan::plan_as(
+    let plan = match crate::plan::plan_under(
         body,
         &alone,
         tolerance,
         &mut budget,
         cx.stop,
-        opts.reads(cx.settings.proofs),
-        cx.promotes(),
+        cx.settings.proofs,
     ) {
         Ok(p) => p,
         Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),

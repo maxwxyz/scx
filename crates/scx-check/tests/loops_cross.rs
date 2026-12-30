@@ -20,7 +20,7 @@ use scx_brep::{
     VertexId, VertexRecord,
 };
 use scx_check::{CheckError, Finding, Findings, Scope, Undecided, Why, check, loops_cross};
-use scx_curve::{Circle, Curve, Hyperbola, Line, Parabola};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -476,113 +476,6 @@ fn a_contact_cut_short_by_a_vertex_is_no_overlap() {
     }
 }
 
-/// The same plate, its hole one whole circle from the touch round to it or, `halves`, split across from
-/// the touch too. The bottom has a vertex `x` beside the touch and goes on from there along itself or,
-/// `down`, square to itself, a turn at that vertex. The hole leans by `lean` radians about the touch, so
-/// that it crosses the bottom there and again `20 sin(lean)` on.
-fn touched_whole(x: f64, lean: f64, down: bool, halves: bool, forward: bool) -> Brep {
-    let r = 10.0;
-    let side = x.signum();
-    let far = if down { [x, -5.0] } else { [20.0 * side, 0.0] };
-    let c = [r * fmath::sin(lean), r * fmath::cos(lean), 0.0];
-    let at = -0.25 * TAU - lean;
-    let mut points = vec![
-        [-20.0 * side, 0.0, 0.0],
-        [0.0, 0.0, 0.0],
-        [x, 0.0, 0.0],
-        [far[0], far[1], 0.0],
-        [20.0 * side, if down { far[1] } else { 10.0 }, 0.0],
-        [20.0 * side, 30.0, 0.0],
-        [-20.0 * side, 30.0, 0.0],
-    ];
-    if halves {
-        points.push([2.0 * c[0], 2.0 * c[1], 0.0]);
-    }
-    let mut s = Sheet::new(&points);
-    s.acc = Some(1e-3);
-    let back = |u: Vec<Use>| -> Vec<Use> {
-        let turned = |(e, sense)| match sense {
-            Sense::Forward => (e, Sense::Reversed),
-            Sense::Reversed => (e, Sense::Forward),
-        };
-        u.into_iter().rev().map(turned).collect()
-    };
-    // the hole counter-clockwise from the touch, whichever way its circle runs
-    let up = if halves {
-        let half = 0.5 * TAU;
-        vec![
-            s.arc(c, r, at, at + half, 1, 7),
-            s.arc(c, r, at + half, at + TAU, 7, 1),
-        ]
-    } else if forward {
-        vec![s.arc(c, r, at, at + TAU, 1, 1)]
-    } else {
-        let f = Frame::new(Point3::new(c[0], c[1], 0.0), -Vec3::Z, Vec3::X).unwrap();
-        let round = Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap());
-        vec![(s.edge(round, -at, TAU - at, 1, 1), Sense::Reversed)]
-    };
-    // the outline from the far corner on the other side, by the touch, the hole and the vertex
-    let hole = if side > 0.0 { back(up) } else { up };
-    let mut ring = vec![s.line(0, 1)];
-    ring.extend(hole);
-    ring.extend([[1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 0]].map(|[a, b]| s.line(a, b)));
-    let ring = if side > 0.0 { ring } else { back(ring) };
-    s.on(&plane(), &[ring])
-}
-
-/// The piece of the bottom from the touch to the vertex lies within the hole's reach all along, and starts
-/// where the whole circle both starts and ends: a contact still (row PF11409, two rounds that touch one
-/// edge from its two faces).
-#[test]
-fn a_contact_with_a_whole_circle_cut_short_by_a_vertex_is_no_overlap() {
-    for x in [0.05, 0.1, -0.05, -0.1] {
-        for (halves, forward) in [(true, true), (false, true), (false, false)] {
-            clean(&touched_whole(x, 0.0, false, halves, forward));
-        }
-    }
-}
-
-/// And what is wrong at a whole circle's own vertex is found as it is with the circle split across from
-/// it: a hole that leans over the bottom crosses it, on the piece or past it (4.5e-3 deep at the least,
-/// where 2e-3 is allowed; a piece of 0.02 lies within the hole's reach whole), and a boundary that turns
-/// where the piece ends lies along the hole up to there.
-#[test]
-fn what_is_wrong_at_a_whole_circles_own_vertex_is_found() {
-    for side in [1.0, -1.0] {
-        for (x, lean) in [(0.02, 0.03), (0.05, 0.05), (3.0, 0.05), (3.0, 0.03)] {
-            for forward in [true, false] {
-                let told = |halves| {
-                    found(&touched_whole(
-                        x * side,
-                        lean * side,
-                        false,
-                        halves,
-                        forward,
-                    ))
-                };
-                let (whole, split) = (told(false), told(true));
-                let crosses = |f: &Findings| {
-                    let is = |x: &&Finding| matches!(x, Finding::LoopsCross { .. });
-                    f.list.iter().filter(is).count()
-                };
-                let case =
-                    format!("vertex {x}, lean {lean}, side {side}: {whole:?}, split {split:?}");
-                assert!(crosses(&whole) > 0, "{case}");
-                assert_eq!(crosses(&whole), crosses(&split), "{case}");
-            }
-        }
-        for forward in [true, false] {
-            let told = |halves| overlaps(&touched_whole(0.1 * side, 0.0, true, halves, forward));
-            let (whole, split) = (told(false), told(true));
-            assert_eq!(
-                (whole.len(), split.len()),
-                (1, 1),
-                "side {side}: {whole:?} {split:?}"
-            );
-        }
-    }
-}
-
 /// A cubic with `points` as Bezier control points.
 fn cubic(points: [[f64; 2]; 4]) -> Curve {
     bezier(points.map(|[x, y]| [x, y, 0.0]))
@@ -863,75 +756,6 @@ fn a_touch_is_no_overlap_wherever_the_circle_is_split() {
     }
     clean(&segment(&[0.015, 0.03]));
     clean(&segment(&[0.015, 0.03, 0.05, 0.2, 1.0, 1.4]));
-}
-
-/// The plate of [`segment`] with a conic of the same curvature at the touch in the circle's place, its
-/// ends 10 either side of the touch: the parabola of focal distance 500, or the hyperbola of semi-axes
-/// 10 and 100.
-fn open_segment(hyperbola: bool, splits: &[f64]) -> Brep {
-    // the conic's parameter `x` from the touch
-    let at = |x: f64| {
-        if hyperbola {
-            fmath::asinh(x / 100.0)
-        } else {
-            x / 1000.0
-        }
-    };
-    let len = Length::from_mm;
-    let down = if hyperbola { -10.0 } else { 0.0 };
-    // opening along y, and running along x
-    let frame = Frame::new(Point3::new(0.0, down, 0.0), -Vec3::Z, Vec3::Y).unwrap();
-    let conic = if hyperbola {
-        Curve::Hyperbola(Hyperbola::new(frame, len(10.0), len(100.0), Sense::Forward).unwrap())
-    } else {
-        Curve::Parabola(Parabola::new(frame, len(500.0), Sense::Forward).unwrap())
-    };
-    let on = |x: f64| {
-        let p = conic.point(at(x));
-        assert!((p.x - x).abs() < 1e-12 && p.y >= -1e-12, "{p:?}");
-        [p.x, p.y, 0.0]
-    };
-    let mut points = vec![
-        [-20.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0],
-        [20.0, 0.0, 0.0],
-        [20.0, 30.0, 0.0],
-        [-20.0, 30.0, 0.0],
-        on(-10.0),
-        on(10.0),
-    ];
-    points.extend(splits.iter().map(|&x| on(x)));
-    let mut s = Sheet::new(&points);
-    s.acc = Some(1e-3);
-    let left = s.edge(conic.clone(), at(-10.0), at(0.0), 5, 1);
-    let mut ring = vec![s.line(0, 1), (left, Sense::Reversed), s.line(5, 6)];
-    let mut stops: Vec<(f64, usize)> = vec![(0.0, 1)];
-    stops.extend(splits.iter().enumerate().map(|(i, &x)| (x, 7 + i)));
-    stops.push((10.0, 6));
-    for w in stops.windows(2).rev() {
-        let ((a, i), (b, j)) = (w[0], w[1]);
-        let e = s.edge(conic.clone(), at(a), at(b), i, j);
-        ring.push((e, Sense::Reversed));
-    }
-    ring.extend([s.line(1, 2), s.line(2, 3), s.line(3, 4), s.line(4, 0)]);
-    s.on(&plane(), &[ring])
-}
-
-/// The same touch of a parabola and of a hyperbola: a piece of one that ends beside the side, within its
-/// reach all along, has opened from it by more than its rounding (row PF7022: a lens between two
-/// chamfers closes on a hyperbola, cut there by a chamfer's own edge).
-#[test]
-fn a_touch_is_no_overlap_wherever_an_open_conic_is_split() {
-    for hyperbola in [false, true] {
-        clean(&open_segment(hyperbola, &[]));
-        for x in [0.011, 0.05, 0.2, 1.0, 5.0] {
-            clean(&open_segment(hyperbola, &[x]));
-        }
-        clean(&open_segment(
-            hyperbola,
-            &[0.015, 0.03, 0.05, 0.2, 1.0, 1.4],
-        ));
-    }
 }
 
 /// A plate whose side x = 100 goes up to y = 40, the boundary then running back down it by a

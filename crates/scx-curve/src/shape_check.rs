@@ -54,9 +54,7 @@
 //! radius tends to `G`'s, `3 |C''|^3 / |C'' x C''''|` (ruling 12-09), which, read enclosed
 //! above the tolerance, is cleared the same way. Where the stored numbers are such a stop
 //! exactly ([`ShapeCheck::stops_straight`]) it is cleared from the end itself. Where they only
-//! round to one (the turn left there within the pin's zero, or within the rounding of the
-//! control points by the curve's degree, size, place and weights, row `PF9038`) it is cleared
-//! from twice the stretch the end's own rounding stands for
+//! round to one it is cleared from twice the stretch the end's own rounding stands for
 //! ([`ShapeCheck::limit_start`]), and test 14 is left undecided at the end, since nothing is
 //! proved of that stretch (row `PF6654`); below the tolerance, test 14 fails at the end. The pin passes over only
 //! the solutions within the stretch: a least of its sampled search in the second stretch
@@ -116,51 +114,17 @@ const ENCLOSED_PIECES: usize = 8;
 
 mod minimum;
 pub(crate) use minimum::Named;
-mod beside;
 mod sampled;
 
 /// What a scan answers: the verdict with the failures passed over, or the search's error.
 type Scanned = Result<(ShapeVerdict, Vec<(ShapeTest, f64)>), PropertyError>;
-
-/// The caller's answer about a proved failure ([`ShapeCheck::run_passing_in`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Pass {
-    /// It is a failure.
-    No,
-    /// It is passed over, and with it the rest of the test's run that the search has not read
-    /// (the test reports one failure a run).
-    Run,
-    /// What test 14 reads between these two parameters is passed over; the search goes on on
-    /// either side of them. The place asked about lies between them. For any other test as
-    /// [`Pass::Run`].
-    Stretch([f64; 2]),
-}
-
-/// The caller's question of a proved failure, its own work charged to the scan's budget; an error
-/// ends the scan.
-pub type AskPass<'a> = dyn FnMut(ShapeTest, f64, &mut Budget) -> Result<Pass, PropertyError> + 'a;
-
-/// Why a scan ends at a failure: the answer, or the caller's question cut off.
-enum Ended {
-    Verdict(ShapeVerdict),
-    Halted(PropertyError),
-}
-
-impl Ended {
-    fn answer(self) -> Result<ShapeVerdict, PropertyError> {
-        match self {
-            Self::Verdict(v) => Ok(v),
-            Self::Halted(e) => Err(e),
-        }
-    }
-}
 
 /// A scan's inputs, the fork's state ([`ShapeCheck::scan_in`]): made for the call.
 struct Io<'a> {
     /// Every failure is pushed here, where listed ([`ShapeCheck::failures`]).
     all: Option<&'a mut Vec<(ShapeTest, f64)>>,
     /// The caller's pass ([`ShapeCheck::run_passing`]).
-    pass: &'a mut AskPass<'a>,
+    pass: &'a mut dyn FnMut(ShapeTest, f64) -> bool,
     /// The budget.
     budget: &'a mut Budget,
     /// The stop.
@@ -339,9 +303,7 @@ impl ShapeCheck {
     ///
     /// The property searches' (the budget, one unit a piece looked at, and the stop).
     pub fn run(&self, budget: &mut Budget, stop: &Stop) -> Result<ShapeVerdict, PropertyError> {
-        Ok(self
-            .scan(None, &mut |_, _, _| Ok(Pass::No), budget, stop)?
-            .0)
+        Ok(self.scan(None, &mut |_, _| false, budget, stop)?.0)
     }
 
     /// [`run`](Self::run), where `pass(test, at)` may pass over a proved failure: the reading
@@ -364,10 +326,7 @@ impl ShapeCheck {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(ShapeVerdict, Vec<(ShapeTest, f64)>), PropertyError> {
-        let mut pass = |test: ShapeTest, at: f64, _: &mut Budget| {
-            Ok(if pass(test, at) { Pass::Run } else { Pass::No })
-        };
-        self.scan(None, &mut pass, budget, stop)
+        self.scan(None, pass, budget, stop)
     }
 
     /// Every failure the tests prove, in the pin's order (`AssertValid` with a report list,
@@ -387,7 +346,7 @@ impl ShapeCheck {
         stop: &Stop,
     ) -> Result<Vec<(ShapeTest, f64)>, PropertyError> {
         let mut all = Vec::new();
-        let _ = self.scan(Some(&mut all), &mut |_, _, _| Ok(Pass::No), budget, stop)?;
+        let _ = self.scan(Some(&mut all), &mut |_, _| false, budget, stop)?;
         Ok(all)
     }
 
@@ -400,7 +359,7 @@ impl ShapeCheck {
     pub fn run_passing_in(
         &self,
         proofs: Proofs,
-        pass: &mut AskPass<'_>,
+        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Decision<Scanned> {
@@ -430,7 +389,7 @@ impl ShapeCheck {
             proofs,
             Io {
                 all: Some(&mut all),
-                pass: &mut |_, _, _| Ok(Pass::No),
+                pass: &mut |_, _| false,
                 budget,
                 stop,
                 radius: RadiusRule::Check,
@@ -457,7 +416,7 @@ impl ShapeCheck {
     fn scan(
         &self,
         all: Option<&mut Vec<(ShapeTest, f64)>>,
-        pass: &mut AskPass<'_>,
+        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Scanned {
@@ -468,7 +427,7 @@ impl ShapeCheck {
     fn scan_rule(
         &self,
         all: Option<&mut Vec<(ShapeTest, f64)>>,
-        pass: &mut AskPass<'_>,
+        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
         budget: &mut Budget,
         stop: &Stop,
         radius: RadiusRule,
@@ -493,7 +452,7 @@ impl ShapeCheck {
         stop: &Stop,
     ) -> Result<ShapeVerdict, PropertyError> {
         Ok(self
-            .scan_rule(None, &mut |_, _, _| Ok(Pass::No), budget, stop, radius)?
+            .scan_rule(None, &mut |_, _| false, budget, stop, radius)?
             .0)
     }
 
@@ -505,13 +464,7 @@ impl ShapeCheck {
         stop: &Stop,
     ) -> Result<Vec<(ShapeTest, f64)>, PropertyError> {
         let mut all = Vec::new();
-        let _ = self.scan_rule(
-            Some(&mut all),
-            &mut |_, _, _| Ok(Pass::No),
-            budget,
-            stop,
-            radius,
-        )?;
+        let _ = self.scan_rule(Some(&mut all), &mut |_, _| false, budget, stop, radius)?;
         Ok(all)
     }
 
@@ -537,7 +490,7 @@ impl ShapeCheck {
     fn scan_passing(
         &self,
         mut all: Option<&mut Vec<(ShapeTest, f64)>>,
-        pass: &mut AskPass<'_>,
+        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
         passed: &mut Vec<(ShapeTest, f64)>,
         budget: &mut Budget,
         stop: &Stop,
@@ -546,27 +499,22 @@ impl ShapeCheck {
     ) -> Result<ShapeVerdict, PropertyError> {
         // only the first failure is asked for: a run's readings may answer before its searches
         let first_only = all.is_none();
-        // `Err(verdict)` to answer with; `Ok` when `all` takes the failure, or `pass` passes
+        // `Some(verdict)` to answer with; `None` when `all` takes the failure, or `pass` passes
         // over it, and reading goes on; one passed over is listed in `passed` when `kept` (not a
         // run's reading, which its search reads again)
-        // `Ok` with the stretch `pass` passed over, where it named one
-        let mut fail = |test: ShapeTest, at: f64, kept: bool, budget: &mut Budget| {
-            let answer = pass(test, at, budget).map_err(Ended::Halted)?;
-            if answer != Pass::No {
+        let mut fail = |test: ShapeTest, at: f64, kept: bool| {
+            if pass(test, at) {
                 if kept {
                     passed.push((test, at));
                 }
-                return Ok(match answer {
-                    Pass::Stretch(over) if test == ShapeTest::Radius => Some(over),
-                    _ => None,
-                });
+                return None;
             }
             match all.as_deref_mut() {
                 Some(list) => {
                     list.push((test, at));
-                    Ok(None)
+                    None
                 }
-                None => Err(Ended::Verdict(ShapeVerdict::Fails { test, at })),
+                None => Some(ShapeVerdict::Fails { test, at }),
             }
         };
         let c = &*self.curve;
@@ -574,27 +522,23 @@ impl ShapeCheck {
         let (lo_t, hi_t) = (domain.min(), domain.max());
         if !c.knot_vector().is_clamped() {
             let at = lo_t;
-            return match fail(ShapeTest::EndKnots, at, true, budget) {
-                Err(v) => v.answer(),
-                Ok(_) => Ok(ShapeVerdict::Fails {
+            return Ok(
+                fail(ShapeTest::EndKnots, at, true).unwrap_or(ShapeVerdict::Fails {
                     test: ShapeTest::EndKnots,
                     at,
                 }),
-            };
+            );
         }
-        let mut points: Vec<Point3> = Vec::new();
-        let (mut lo, mut hi) = polygon_box(&[]);
-        for block in c.points().chunks(BLOCK) {
-            charge_units(budget, stop, u64::from(block.len() == BLOCK))?;
-            let from = points.len();
-            points.extend(block.iter().map(|&[x, y, z]| Point3::new(x, y, z)));
-            let (l, h) = polygon_box(points.get(from..).unwrap_or_default());
-            (lo, hi) = (polygon_box(&[lo, l]).0, polygon_box(&[hi, h]).1);
-        }
+        let points: Vec<Point3> = c
+            .points()
+            .iter()
+            .map(|&[x, y, z]| Point3::new(x, y, z))
+            .collect();
         let mut first_undecided: Option<(ShapeTest, Undecided)> = None;
         let mut note = |test: ShapeTest, why: Undecided| {
             first_undecided.get_or_insert((test, why));
         };
+        let (lo, hi) = polygon_box(&points);
         // The splitter has no degenerate gate (row PF4556): the pin's `small_radius` reads the
         // radius of a piece however small, and its `cut_sharp_end` stops below the zone.
         let degenerate = radius == RadiusRule::Check && point_sized(lo, hi, self.res.xsect().mm());
@@ -618,8 +562,8 @@ impl ShapeCheck {
                 }
                 match within(e, x, EFF_ZERO * (1.0 + e.max_dimension())) {
                     Some(true) => {
-                        if let Err(v) = fail(test, at, true, budget) {
-                            return v.answer();
+                        if let Some(v) = fail(test, at, true) {
+                            return Ok(v);
                         }
                     }
                     Some(false) => {}
@@ -628,26 +572,18 @@ impl ShapeCheck {
             }
 
             // Tests 6 and 8 at the corners, which also cut the curve into runs.
+            let p = c.degree();
             let mut cuts = vec![lo_t];
-            // the distinct inner knots, by the same walk
-            let mut breaks = Breaks::default();
-            for (k, corner) in inner_knots(&curve) {
-                breaks.at.push(k);
-                charge_units(
-                    budget,
-                    stop,
-                    u64::from(breaks.at.len().is_multiple_of(BLOCK)),
-                )?;
-                let Some(verdict) = corner else { continue };
-                cuts.push(k);
-                if cuts.len().is_multiple_of(RUNS) {
-                    charge_units(budget, stop, RUNS as u64)?;
+            for &k in distinct_inner(c.knots()) {
+                if c.knot_vector().multiplicity(k) < p {
+                    continue;
                 }
-                match verdict {
+                cuts.push(k);
+                match corner(&curve, k) {
                     Corner::Smooth => {}
                     Corner::Fails(test) => {
-                        if let Err(v) = fail(test, k, true, budget) {
-                            return v.answer();
+                        if let Some(v) = fail(test, k, true) {
+                            return Ok(v);
                         }
                     }
                     Corner::Undecided(test) => note(test, Undecided::Touch { at: k }),
@@ -673,16 +609,16 @@ impl ShapeCheck {
                     radius_tol,
                     size,
                     stops,
-                    breaks: &breaks,
                     every: !first_only,
                 };
                 if let Some(v) =
-                    sampled::tests_12_14(licence, self, &tests, &mut fail, &mut note, budget, stop)?
+                    sampled::tests_12_14(licence, self, &tests, &mut fail, budget, stop)?
                 {
                     return Ok(v);
                 }
             } else {
                 let edge = EFF_ZERO * (1.0 + domain.length());
+                let breaks: Vec<f64> = distinct_inner(c.knots()).copied().collect();
                 // Row PF4158: every run's readings before any search ([`Run::read_slow`],
                 // [`Run::read_tight`]), when only the first failure is asked for: a failure they
                 // prove answers at once. One `pass` passes over (a true knee) is left to the run's
@@ -691,11 +627,8 @@ impl ShapeCheck {
                 // minutes before the run whose reading fails it is reached.
                 let mut reads = vec![(None, None); cuts.len()];
                 if first_only {
-                    for (i, (w, read)) in cuts.windows(2).zip(reads.iter_mut()).enumerate() {
+                    for (w, read) in cuts.windows(2).zip(reads.iter_mut()) {
                         let [a, b] = *w else { continue };
-                        if (i + 1).is_multiple_of(RUNS) {
-                            charge_units(budget, stop, RUNS as u64)?;
-                        }
                         if a >= b {
                             continue;
                         }
@@ -716,9 +649,9 @@ impl ShapeCheck {
                         for (test, at) in [(ShapeTest::Speed, read.0), (ShapeTest::Radius, read.1)]
                         {
                             if let Some(at) = at
-                                && let Err(v) = fail(test, at, false, budget)
+                                && let Some(v) = fail(test, at, false)
                             {
-                                return v.answer();
+                                return Ok(v);
                             }
                         }
                     }
@@ -749,8 +682,8 @@ impl ShapeCheck {
                     match run.speed_test(tol, size, &breaks, budget, stop)? {
                         None => {}
                         Some(Verdict::Fails(at)) => {
-                            if let Err(v) = fail(ShapeTest::Speed, at, true, budget) {
-                                return v.answer();
+                            if let Some(v) = fail(ShapeTest::Speed, at, true) {
+                                return Ok(v);
                             }
                             slow_at = Some(at);
                         }
@@ -761,13 +694,12 @@ impl ShapeCheck {
                     if slow_at.is_none()
                         && let Some(at) = read_slow
                     {
-                        if let Err(v) = fail(ShapeTest::Speed, at, true, budget) {
-                            return v.answer();
+                        if let Some(v) = fail(ShapeTest::Speed, at, true) {
+                            return Ok(v);
                         }
                         slow_at = Some(at);
                     }
                     let mut skip = [None; 2];
-                    let mut bent = false;
                     for (end, at, here) in [(0, lo_t, a == lo_t), (1, hi_t, b == hi_t)] {
                         if !here || !stops.get(end).copied().unwrap_or(false) {
                             continue;
@@ -782,8 +714,8 @@ impl ShapeCheck {
                                     *slot = cleared;
                                 }
                             } else if self.tight_stop(end, radius_tol) {
-                                if let Err(v) = fail(ShapeTest::Radius, at, true, budget) {
-                                    return v.answer();
+                                if let Some(v) = fail(ShapeTest::Radius, at, true) {
+                                    return Ok(v);
                                 }
                             } else {
                                 note(ShapeTest::Radius, Undecided::Touch { at });
@@ -802,18 +734,7 @@ impl ShapeCheck {
                             stretch
                         } else {
                             let read = self.limit_start(end, radius_tol);
-                            if let Some((from, local)) = &read {
-                                // the doubt is the end's alone: a bend of the curve's own in
-                                // the piece passed over is a finding (row `PF9038`)
-                                let bend = self.bends_beside(
-                                    local, end, *from, radius_tol, None, budget, stop,
-                                )?;
-                                if let Some(t) = bend {
-                                    if let Err(v) = fail(ShapeTest::Radius, t, true, budget) {
-                                        return v.answer();
-                                    }
-                                    bent = true;
-                                }
+                            if read.is_some() {
                                 note(ShapeTest::Radius, Undecided::Touch { at });
                             }
                             read
@@ -843,55 +764,17 @@ impl ShapeCheck {
                                 }
                             }
                             None => {
-                                if let Err(v) = fail(ShapeTest::Radius, at, true, budget) {
-                                    return v.answer();
+                                if let Some(v) = fail(ShapeTest::Radius, at, true) {
+                                    return Ok(v);
                                 }
                             }
                         }
                     }
-                    // the run's one failure of test 14 is told
-                    if bent {
-                        continue;
-                    }
                     match run.radius_test(radius_tol, skip, slow_at, budget, stop)? {
                         None => {}
                         Some(Verdict::Fails(at)) => {
-                            let stretch = match fail(ShapeTest::Radius, at, true, budget) {
-                                Ok(stretch) => stretch,
-                                Err(v) => return v.answer(),
-                            };
-                            // a stretch passed over leaves both its sides to be read (row PF11407)
-                            let from = a + skip[0].unwrap_or(0.0);
-                            let to = b - skip[1].unwrap_or(0.0);
-                            let mut left = Vec::new();
-                            left.extend(stretch.map(|s| (from, to, s)));
-                            while let Some((x, y, s)) = left.pop() {
-                                for (a, b) in [(x, y.min(s[0])), (x.max(s[1]), y)] {
-                                    if a >= b {
-                                        continue;
-                                    }
-                                    let side = Run {
-                                        curve: &curve,
-                                        a,
-                                        b,
-                                        inner: [a > lo_t, b < hi_t],
-                                        edge,
-                                    };
-                                    match side
-                                        .radius_test(radius_tol, [None; 2], None, budget, stop)?
-                                    {
-                                        None => {}
-                                        Some(Verdict::Fails(at)) => {
-                                            match fail(ShapeTest::Radius, at, true, budget) {
-                                                Ok(over) => left.extend(over.map(|s| (a, b, s))),
-                                                Err(v) => return v.answer(),
-                                            }
-                                        }
-                                        Some(Verdict::Undecided(why)) => {
-                                            note(ShapeTest::Radius, why);
-                                        }
-                                    }
-                                }
+                            if let Some(v) = fail(ShapeTest::Radius, at, true) {
+                                return Ok(v);
                             }
                             continue;
                         }
@@ -899,9 +782,9 @@ impl ShapeCheck {
                     }
                     // Row PF4158: as test 12's
                     if let Some(at) = read_tight
-                        && let Err(v) = fail(ShapeTest::Radius, at, true, budget)
+                        && let Some(v) = fail(ShapeTest::Radius, at, true)
                     {
-                        return v.answer();
+                        return Ok(v);
                     }
                 }
             }
@@ -910,10 +793,10 @@ impl ShapeCheck {
         // Test 15, unless the curve is degenerate at its tolerance.
         let pole_tol = INNER_POLE_ZONE;
         if !point_sized(lo, hi, pole_tol) {
-            match inner_pole(c, &points, pole_tol, budget, stop)? {
+            match inner_pole(c, &points, pole_tol) {
                 Pole::At(at) => {
-                    if let Err(v) = fail(ShapeTest::InnerPoles, at, true, budget) {
-                        return v.answer();
+                    if let Some(v) = fail(ShapeTest::InnerPoles, at, true) {
+                        return Ok(v);
                     }
                 }
                 Pole::Clear => {}
@@ -998,9 +881,7 @@ impl ShapeCheck {
     /// moved to the end: a regular curve reparametrised to stop there (`C = G o h`,
     /// `h' = 0`), as a kinked concave N x N fill's rib edges leave `fa` and `fb`. Its `C''`
     /// and `C'''` are both along `G'`, so [`zero_speed_stretch`]'s growth does not apply
-    /// (`C'' x C'''` within the pin's zero of it, or within what the rounding of the control
-    /// points can make of it: [`rounds_to_straight`](crate::straight_stop::rounds_to_straight),
-    /// row `PF9038`; a turn proved past both is the curve's own); its radius tends to `G`'s. Read on
+    /// (`C'' x C'''` within the pin's zero of it); its radius tends to `G`'s. Read on
     /// [`EndJet`]'s `A` (`C' = A / w^2`, the radius `|A|^3 / (w^2 |A x A'|)`), with `A = 0`
     /// at the end that limit is `3 |A'|^3 / (w^2 |A' x A'''|)` (for a polynomial curve
     /// `3 |C''|^3 / |C'' x C''''|`, `G`'s `|G'|^3 / |G' x G''|`), enclosed and kept only
@@ -1023,13 +904,10 @@ impl ShapeCheck {
         } else {
             (d.max(), Approach::Below)
         };
-        // the pin's reading of the turn: zero ([`zero_speed_stretch`]'s gate, under which no
-        // growth is read), or no more than the control points' own rounding (row `PF9038`)
+        // the pin's reading of the turn: zero ([`zero_speed_stretch`]'s gate)
         let [_, _, d2, d3] = local.derivs::<4>(t, side).ok()?;
         let d2_len = norm(d2);
-        if norm(cross(d2, d3)) > EFF_ZERO * d2_len * d2_len
-            && !crate::straight_stop::rounds_to_straight(&self.curve, end)
-        {
+        if norm(cross(d2, d3)) > EFF_ZERO * d2_len * d2_len {
             return None;
         }
         let jet = EndJet::of(&local, end)?;
@@ -1048,9 +926,8 @@ impl ShapeCheck {
         let turn = len(cross_ivl(a1, a2));
         let by_turn = (Ivl::from(tol) * w2 * turn / (Ivl::from(2.0) * cube)).hi;
         let by_speed = scx_num::fmath::cbrt((Ivl::from(tol) * w2 * speed * bend).hi) / bend.lo;
-        // never past the first break: what lies beyond it is searched
-        let from = (2.0 * by_turn.max(by_speed)).min(beside::first_span(&local, end));
-        (from.is_finite() && from > 0.0 && 2.0 * by_turn.max(by_speed) < d.length())
+        let from = 2.0 * by_turn.max(by_speed);
+        (from.is_finite() && from > 0.0 && from < d.length())
             .then_some((from, Curve::Nurbs(Arc::new(local))))
     }
 
@@ -1530,15 +1407,15 @@ fn wedge<const D: usize>(a: [f64; D], b: [f64; D]) -> Option<f64> {
     }
 }
 
-pub(crate) fn scale(v: Vec3<Ivl>, k: Ivl) -> Vec3<Ivl> {
+fn scale(v: Vec3<Ivl>, k: Ivl) -> Vec3<Ivl> {
     Vec3::new(v.x * k, v.y * k, v.z * k)
 }
 
-pub(crate) fn add(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
+fn add(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
     Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z)
 }
 
-pub(crate) fn cross_ivl(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
+fn cross_ivl(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
     Vec3::new(
         a.y * b.z - a.z * b.y,
         a.z * b.x - a.x * b.z,
@@ -1593,46 +1470,6 @@ pub(crate) fn box_diagonal(c: &NurbsCurve<3>, lo: Point3, hi: Point3) -> f64 {
     (hi - lo).length()
 }
 
-/// The control points or knots passed over for one unit of work, the stop polled as often. A
-/// curve of fewer pays only for its pieces.
-const BLOCK: usize = 1024;
-
-/// The corners, and the runs' first readings, taken for as many units of work, a few enclosures
-/// each, the stop polled as often.
-const RUNS: usize = 64;
-
-/// The curve's distinct inner knots, in order. A curve can have as many runs as knots, so each run
-/// takes only its own part ([`Breaks::between`]).
-#[derive(Debug, Default)]
-struct Breaks {
-    at: Vec<f64>,
-    /// How many have been read, for the tests.
-    #[cfg(test)]
-    seen: core::sync::atomic::AtomicUsize,
-}
-
-impl Breaks {
-    /// Those strictly between `a` and `b`, found by halving.
-    fn between(&self, a: f64, b: f64) -> &[f64] {
-        let from = self.at.partition_point(|&k| self.read(k) <= a);
-        let to = self.at.partition_point(|&k| self.read(k) < b);
-        let part = self.at.get(from..to).unwrap_or_default();
-        #[cfg(test)]
-        for &k in part {
-            self.read(k);
-        }
-        part
-    }
-
-    /// `k`, one of them: counted in the tests.
-    #[cfg_attr(not(test), allow(clippy::unused_self))]
-    fn read(&self, k: f64) -> f64 {
-        #[cfg(test)]
-        (self.seen).fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        k
-    }
-}
-
 /// The distinct inner knots, in order.
 fn distinct_inner(knots: &[f64]) -> impl Iterator<Item = &f64> {
     let (first, last) = (knots.first().copied(), knots.last().copied());
@@ -1654,47 +1491,41 @@ fn distinct_inner(knots: &[f64]) -> impl Iterator<Item = &f64> {
 /// check reads there.
 #[must_use]
 pub fn unsmooth_corners(curve: &Curve) -> Vec<f64> {
-    inner_knots(curve)
-        .filter_map(|(k, corner)| {
-            corner
-                .is_some_and(|c| !matches!(c, Corner::Smooth))
-                .then_some(k)
-        })
-        .collect()
-}
-
-/// The distinct inner knots in order, each held at least the degree times with its corner: the
-/// same enclosed tangents for the body check and the list of corners to refit. Subtracting neighbouring controls before scaling avoids cancellation
-/// in the derivative basis sum for a short handle far from the origin.
-fn inner_knots(curve: &Curve) -> impl Iterator<Item = (f64, Option<Corner>)> + '_ {
+    let Curve::Nurbs(c) = curve else {
+        return Vec::new();
+    };
+    let p = c.degree();
+    let knots = c.knots();
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return Vec::new();
+    };
+    // each distinct knot with the index it is first at and how many times it is held
+    let mut out = Vec::new();
     let mut r = 0;
-    core::iter::from_fn(move || {
-        let Curve::Nurbs(c) = curve else {
-            return None;
-        };
-        let knots = c.knots();
-        while let Some(&k) = knots.get(r) {
-            let first = r;
-            let held = knots.get(r..)?.iter().take_while(|&&u| u == k).count();
-            r += held.max(1);
-            if first == 0 || r == knots.len() {
-                continue;
-            }
-            if held < c.degree() {
-                return Some((k, None));
-            }
-            let verdict = match joint_tangents(c, k, first, held) {
-                Some([below, above]) => tangents_corner(below, above),
-                None => corner(curve, k),
-            };
-            return Some((k, Some(verdict)));
+    while let Some(&k) = knots.get(r) {
+        let held = knots
+            .get(r..)
+            .map_or(1, |rest| rest.iter().take_while(|&&u| u == k).count());
+        if k != first
+            && k != last
+            && held >= p
+            && !matches!(
+                match joint_tangents(c, k, r, held) {
+                    Some([below, above]) => tangents_corner(below, above),
+                    None => corner(curve, k),
+                },
+                Corner::Smooth
+            )
+        {
+            out.push(k);
         }
-        None
-    })
+        r += held.max(1);
+    }
+    out
 }
 
 /// The enclosed one-sided tangents at `k`, an inner knot of `c` held exactly its degree `p`
-/// times, read from the control points (`P` the stored numerator over its weight): the curve passes through the joint's point `P[r-1]`
+/// times, read from the control points: the curve passes through the joint's point `P[r-1]`
 /// (the knot first at index `r`), and its first derivative from below is
 /// `p w[r-2] (P[r-1] - P[r-2]) / (w[r-1] (k - u[r-1]))`, from above
 /// `p w[r] (P[r] - P[r-1]) / (w[r-1] (u[r+p] - k))` (the weights 1 for a polynomial curve):
@@ -1708,25 +1539,13 @@ fn joint_tangents(c: &NurbsCurve<3>, k: f64, r: usize, held: usize) -> Option<[V
     }
     let knots = c.knots();
     let (lo, hi) = (*knots.get(r.checked_sub(1)?)?, *knots.get(r + p)?);
-    let i = Ivl::from;
     let points = c.points();
-    let origin = *points.get(r - 1)?;
-    // A rational curve is what its stored numerators `w P` give: `P` is their rounded quotient,
-    // and far from the origin that rounding turns a short leg. Each is read less the joint's
-    // `P`, with what the move rounds.
-    let control = |j: usize| {
-        let Some(weights) = c.weights() else {
-            return Some(points.get(j)?.map(i));
-        };
-        let w = *weights.get(j)?;
-        let (h, error) = scx_nurbs::less_point(*c.weighted_points()?.get(j)?, Some(w), origin);
-        if !error.is_finite() || !h.iter().all(|x| x.is_finite()) {
-            return None;
-        }
-        let off = Ivl::new(-error, error);
-        Some(h.map(|num| i(num) / i(w) + off))
-    };
-    let (a, m, b) = (control(r.checked_sub(2)?)?, control(r - 1)?, control(r)?);
+    let (a, m, b) = (
+        points.get(r.checked_sub(2)?)?,
+        points.get(r - 1)?,
+        points.get(r)?,
+    );
+    let i = Ivl::from;
     let (wb, wa) = match c.weights() {
         None => (i(1.0), i(1.0)),
         Some(w) => {
@@ -1735,11 +1554,11 @@ fn joint_tangents(c: &NurbsCurve<3>, k: f64, r: usize, held: usize) -> Option<[V
         }
     };
     let pf = i(p as f64);
-    let leg = |from: [Ivl; 3], to: [Ivl; 3], by: Ivl| {
+    let leg = |from: &[f64; 3], to: &[f64; 3], by: Ivl| {
         Vec3::new(
-            (to[0] - from[0]) * by,
-            (to[1] - from[1]) * by,
-            (to[2] - from[2]) * by,
+            (i(to[0]) - i(from[0])) * by,
+            (i(to[1]) - i(from[1])) * by,
+            (i(to[2]) - i(from[2])) * by,
         )
     };
     Some([
@@ -1876,10 +1695,14 @@ impl Run<'_> {
     /// that run's readings hold the tolerance, but later runs' readings prove the failure,
     /// and read before any search ([`ShapeCheck::run`]) the edge answers in 3 ms. The pin's
     /// sampled search reads each edge in 27 ms.
-    fn read_tight(&self, tol: f64, breaks: &Breaks) -> Option<f64> {
+    fn read_tight(&self, tol: f64, breaks: &[f64]) -> Option<f64> {
         let (a, b) = (self.a, self.b);
         let mid = 0.5 * a + 0.5 * b;
-        let last = breaks.between(a, b).last().copied().unwrap_or(a);
+        let last = breaks
+            .iter()
+            .copied()
+            .filter(|&k| k > a && k < b)
+            .fold(a, f64::max);
         [(a, a), (mid, mid), (b, last)]
             .into_iter()
             .find(|&(t, _)| self.radius_excess(t, tol).lo > 0.0)
@@ -1895,7 +1718,7 @@ impl Run<'_> {
         &self,
         tol: f64,
         size: f64,
-        breaks: &Breaks,
+        breaks: &[f64],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Verdict>, PropertyError> {
@@ -2000,17 +1823,19 @@ impl Run<'_> {
     fn slow_pieces(
         &self,
         over: Extent1d,
-        breaks: &Breaks,
+        breaks: &[f64],
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<(f64, f64)>, PropertyError> {
         let (lo, hi) = (over.min(), over.max());
+        let mut cuts = vec![lo];
+        cuts.extend(breaks.iter().copied().filter(|&k| k > lo && k < hi));
+        cuts.push(hi);
         let mut out: Vec<(f64, f64)> = Vec::new();
         let units = enclosure_units(self.curve);
-        let mut y = lo;
-        for &k in breaks.between(lo, hi).iter().chain([&hi]) {
-            let x = core::mem::replace(&mut y, k);
+        for w in cuts.windows(2) {
+            let [x, y] = *w else { continue };
             charge_units(budget, stop, units)?;
             if self.fast_over(x, y, tol) {
                 continue;
@@ -2036,7 +1861,7 @@ impl Run<'_> {
     // a run they clear (row PF4440: a blend's check spent ~76% in those searches).
     fn enclosed_clears(
         &self,
-        breaks: &Breaks,
+        breaks: &[f64],
         tol: f64,
         radius_tol: f64,
         budget: &mut Budget,
@@ -2069,10 +1894,12 @@ impl Run<'_> {
             radius.is_finite() && clears(radius, radius_tol)
         };
         let (a, b) = (self.a, self.b);
+        let mut cuts = vec![a];
+        cuts.extend(breaks.iter().copied().filter(|&k| k > a && k < b));
+        cuts.push(b);
         let units = enclosure_units(self.curve);
-        let mut y = a;
-        for &k in breaks.between(a, b).iter().chain([&b]) {
-            let x = core::mem::replace(&mut y, k);
+        for w in cuts.windows(2) {
+            let [x, y] = *w else { continue };
             let mut parts = 1usize;
             loop {
                 let mut all = true;
@@ -2208,22 +2035,13 @@ enum Pole {
 }
 
 /// Test 15 (`HasInternalPole`), span by span.
-fn inner_pole(
-    c: &NurbsCurve<3>,
-    points: &[Point3],
-    tol: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Pole, PropertyError> {
+fn inner_pole(c: &NurbsCurve<3>, points: &[Point3], tol: f64) -> Pole {
     let p = c.degree();
     let knots = c.knots();
     let mut undecided = false;
     let mut count = 0;
     let mut i = 0;
-    let mut read = 0_usize;
     while let Some(&k) = knots.get(i) {
-        read += 1;
-        charge_units(budget, stop, u64::from(read.is_multiple_of(BLOCK)))?;
         let m = knots.iter().skip(i).take_while(|&&x| x == k).count();
         count += m;
         i += m;
@@ -2248,16 +2066,16 @@ fn inner_pole(
             };
         }
         match all {
-            Some(true) => return Ok(Pole::At(k)),
+            Some(true) => return Pole::At(k),
             Some(false) => {}
             None => undecided = true,
         }
     }
-    Ok(if undecided {
+    if undecided {
         Pole::Undecided
     } else {
         Pole::Clear
-    })
+    }
 }
 
 #[cfg(test)]
@@ -2266,131 +2084,6 @@ mod tests {
 
     use super::*;
     use scx_nurbs::KnotVector;
-
-    /// The straight line `x = t` over `[0, n]` as a quadratic with each inner whole number a
-    /// double knot, so `n` runs with no knot inside any; the run from `bent`, where given, an arch
-    /// whose top turns by `2.5e-5`, below the radius tolerance.
-    fn many_runs(n: u32, bent: Option<u32>) -> ShapeCheck {
-        let knots = (0..=n).flat_map(|i| {
-            let held = if i == 0 || i == n { 3 } else { 2 };
-            core::iter::repeat_n(f64::from(i), held)
-        });
-        let y = |i: u32| f64::from(u8::from(bent.is_some_and(|b| i == 2 * b + 1)));
-        let points = (0..=2 * n)
-            .map(|i| [0.5 * f64::from(i), 1e4 * y(i), 0.0])
-            .collect();
-        let knots = KnotVector::new(2, knots.collect()).unwrap();
-        ShapeCheck {
-            curve: Arc::new(NurbsCurve::new(knots, points, None).unwrap()),
-            ends: [EndSupport::Free; 2],
-            res: Resolution::DEFAULT,
-        }
-    }
-
-    /// Row PF10355, t2's curve: as many runs as knots. Each run reads its own part of the knots, so
-    /// what is read grows with the runs and not with their square.
-    #[test]
-    fn each_of_many_runs_reads_its_own_knots() {
-        let n = 10_000_u32;
-        let check = many_runs(n, None);
-        let curve = Curve::Nurbs(Arc::clone(&check.curve));
-        let breaks = Breaks {
-            at: distinct_inner(check.curve.knots()).copied().collect(),
-            ..Breaks::default()
-        };
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        for i in 0..n {
-            let (a, b) = (f64::from(i), f64::from(i + 1));
-            let run = Run {
-                curve: &curve,
-                a,
-                b,
-                inner: [i > 0, i + 1 < n],
-                edge: 0.0,
-            };
-            assert_eq!(run.read_tight(1e-4, &breaks), None);
-            assert!(
-                run.enclosed_clears(&breaks, 1e-4, 1e-4, &mut budget, &stop)
-                    .unwrap()
-            );
-            let over = Extent1d::new(a, b).unwrap();
-            assert!(
-                run.slow_pieces(over, &breaks, 1e-4, &mut budget, &stop)
-                    .unwrap()
-                    .is_empty()
-            );
-        }
-        // three parts, each found by two halvings of at most 15 readings
-        let seen = breaks.seen.load(core::sync::atomic::Ordering::Relaxed);
-        assert!(seen <= 3 * 30 * n as usize, "{seen}");
-    }
-
-    /// Row PF10355: on the same curve the corners and the runs' first readings are paid for as they
-    /// are taken, and a grant short of them ends there.
-    #[test]
-    fn many_runs_pay_before_the_first_piece() {
-        let n = 10_000_u32;
-        let check = many_runs(n, None);
-        let run = |limit: u64| {
-            let mut budget = Budget::new(limit);
-            let got = check.run(&mut budget, &Stop::new());
-            (got, budget.used())
-        };
-        let (got, full) = run(u64::MAX);
-        assert_eq!(got.unwrap(), ShapeVerdict::Passes);
-        // a unit a corner, a run's first readings and a piece, and the walks'
-        let each = u64::from(n);
-        assert!(
-            (3 * each - 3 * RUNS as u64..=3 * each + 100).contains(&full),
-            "{full}"
-        );
-        for limit in [0, 10, each / 2, 3 * each / 2, 5 * each / 2, full - 1] {
-            let (got, used) = run(limit);
-            assert!(
-                matches!(got, Err(PropertyError::Exhausted(_))),
-                "{limit}: {got:?}"
-            );
-            // it ends at the first charge past the grant
-            assert!(used <= limit + RUNS as u64, "{limit}: {used}");
-        }
-    }
-
-    /// Row PF10355: a stop set as the corners or the runs' first readings are taken ends them there.
-    #[test]
-    fn a_stop_ends_the_corners_and_the_first_readings() {
-        let n = 10_000_u32;
-        let check = many_runs(n, Some(n / 2));
-        let asked = |stop_at: Option<ShapeTest>| {
-            let (stop, mut budget) = (Stop::new(), Budget::unlimited());
-            let mut all = Vec::new();
-            let mut pass = |test, at| {
-                all.push((test, at));
-                if stop_at == Some(test) {
-                    stop.set();
-                }
-                true
-            };
-            let got = check.run_passing(&mut pass, &mut budget, &stop);
-            (got.map(|(verdict, _)| verdict), all, budget.used())
-        };
-        let (got, all, full) = asked(None);
-        assert_eq!(got.unwrap(), ShapeVerdict::Passes);
-        assert_eq!(
-            all[..2].iter().map(|a| a.0).collect::<Vec<_>>(),
-            [ShapeTest::Kink; 2]
-        );
-        assert_eq!(all[2], (ShapeTest::Radius, f64::from(n / 2) + 0.5));
-        // half the corners; all of them and half the readings
-        for (test, share) in [(ShapeTest::Kink, 0.5), (ShapeTest::Radius, 1.5)] {
-            let (got, _, used) = asked(Some(test));
-            assert!(matches!(got, Err(PropertyError::Stopped)), "{got:?}");
-            let due = share * f64::from(n);
-            assert!(
-                (used as f64 - due).abs() < 200.0 && used < full,
-                "{test:?}: {used}"
-            );
-        }
-    }
 
     /// Test 15 (`HasInternalPole`): a degree-1 span whose two points are 1e-9 apart (inside a
     /// tenth of the default zone, 1e-6) is an inner pole at its knot; 1e-3 apart is not.
@@ -2405,14 +2098,7 @@ mod tests {
                 .iter()
                 .map(|&[x, y, z]| Point3::new(x, y, z))
                 .collect();
-            inner_pole(
-                &c,
-                &points,
-                INNER_POLE_ZONE,
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            )
-            .unwrap()
+            inner_pole(&c, &points, INNER_POLE_ZONE)
         };
         assert_eq!(pole(1e-9), Pole::At(1.0));
         assert_eq!(pole(1e-3), Pole::Clear);
@@ -2441,10 +2127,7 @@ mod tests {
                 inner: [false; 2],
                 edge: EFF_ZERO * (1.0 + d.length()),
             };
-            let breaks = Breaks {
-                at: distinct_inner(check.curve.knots()).copied().collect(),
-                ..Breaks::default()
-            };
+            let breaks: Vec<f64> = distinct_inner(check.curve.knots()).copied().collect();
             let mut budget = Budget::new(10_000);
             let clears = run
                 .enclosed_clears(&breaks, 1e-3, 1e-3, &mut budget, &Stop::new())
@@ -2546,40 +2229,6 @@ mod tests {
             curve: Arc::new(NurbsCurve::new(knots, pts, None).unwrap()),
             ends: [EndSupport::Free; 2],
             res: Resolution::DEFAULT,
-        }
-    }
-
-    /// The two cubics meet with short, parallel handles. Summing the derivative
-    /// basis at the translated coordinates left the angle undecided.
-    #[test]
-    fn a_short_joint_keeps_its_kink_verdict_after_translation() {
-        for x in [0.0, 630_000.0] {
-            for slope in [0.0, 0.04] {
-                let points = [-0.01_f64, -0.005, -5e-6, 0.0, 5e-6, 0.005, 0.01]
-                    .map(|t| [x + t, slope * t.max(0.0), 0.0]);
-                let knots =
-                    KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap();
-                let check = ShapeCheck {
-                    curve: Arc::new(NurbsCurve::new(knots, points.to_vec(), None).unwrap()),
-                    ends: [EndSupport::Free; 2],
-                    res: Resolution::DEFAULT,
-                };
-                let got = check.run(&mut Budget::new(100_000), &Stop::new()).unwrap();
-                let cuts = unsmooth_corners(&Curve::Nurbs(check.curve));
-                if slope == 0.0 {
-                    assert_eq!(got, ShapeVerdict::Passes);
-                    assert!(cuts.is_empty());
-                } else {
-                    assert_eq!(
-                        got,
-                        ShapeVerdict::Fails {
-                            test: ShapeTest::Kink,
-                            at: 1.0
-                        }
-                    );
-                    assert_eq!(cuts, [1.0]);
-                }
-            }
         }
     }
 
@@ -2753,12 +2402,7 @@ mod tests {
     /// nothing, and whether the sampled arm ran.
     fn verdict_in(check: &ShapeCheck, proofs: Proofs) -> (ShapeVerdict, bool) {
         let mut budget = Budget::new(1_000_000);
-        let d = check.run_passing_in(
-            proofs,
-            &mut |_, _, _| Ok(Pass::No),
-            &mut budget,
-            &Stop::new(),
-        );
+        let d = check.run_passing_in(proofs, &mut |_, _| false, &mut budget, &Stop::new());
         let sampled = d.is_sampled();
         let (v, passed) = d.settle_with(|_| {}).unwrap();
         assert!(passed.is_empty());
@@ -3297,465 +2941,6 @@ mod tests {
             let test = ShapeTest::Radius;
             let open = matches!(v, ShapeVerdict::Undecided { test: t, .. } if t == test);
             assert!(open, "degree {p}: {v:?}");
-        }
-    }
-
-    /// A Bezier of `points` and weights 1, or the given ones, whose start lies on an edge of
-    /// tangent faces; turned round where `reversed`, so that the end does.
-    fn leaves_at_rest(points: &[[f64; 3]], weights: Option<&[f64]>, reversed: bool) -> ShapeCheck {
-        let (mut points, mut weights) = (points.to_vec(), weights.map(<[f64]>::to_vec));
-        let mut ends = [EndSupport::FacesTangent, EndSupport::Free];
-        if reversed {
-            points.reverse();
-            ends.reverse();
-            if let Some(w) = &mut weights {
-                w.reverse();
-            }
-        }
-        let p = points.len() - 1;
-        let mut knots = vec![0.0; p + 1];
-        knots.extend(vec![1.0; p + 1]);
-        let knots = KnotVector::new(p, knots).unwrap();
-        ShapeCheck {
-            curve: Arc::new(NurbsCurve::new(knots, points, weights).unwrap()),
-            ends,
-            res: Resolution::DEFAULT,
-        }
-    }
-
-    /// The verdict proving, as `"open"` (test 14 undecided), `"tight"` (test 14 failed at the end
-    /// the curve rests at) or `"other"`.
-    fn at_rest(check: &ShapeCheck, reversed: bool) -> &'static str {
-        match verdict_in(check, Proofs::Prove).0 {
-            ShapeVerdict::Undecided {
-                test: ShapeTest::Radius,
-                ..
-            } => "open",
-            ShapeVerdict::Fails {
-                test: ShapeTest::Radius,
-                at,
-            } if (at == 1.0) == reversed && (at == 0.0) != reversed => "tight",
-            _ => "other",
-        }
-    }
-
-    /// Row `PF9038`: the first points of the two edges found too sharp at the corner of `PF2421`'s
-    /// step (its chamfer 1.8 and 2.0; degree 11, rational). Each starts at rest and bends only by
-    /// the rounding of its points, by `1.4e-12` and `1.8e-12` of `|C''|^2`: past the pin's zero,
-    /// so test 14 failed there. The turn is within their rounding, so it is left open. The same
-    /// points with the fourth put aside by `1e-12` turn by themselves, and fail as before (proving:
-    /// the sampled search misses a turn that small, as it did before).
-    #[test]
-    fn a_start_at_rest_bent_by_rounding_alone_is_no_finding() {
-        let weights = [
-            1.0,
-            1.0,
-            1.010650662502307,
-            1.0248515458387166,
-            1.0351976475428772,
-            1.0354648837897187,
-            1.0235810482743035,
-            1.004002579314913,
-            0.9874174639651594,
-            0.9856946079199355,
-            1.0,
-            1.0,
-        ];
-        let step = [
-            [
-                [4.2979273498477095, 2.799999999999999, 0.0],
-                [4.2979273498477095, 2.7999999999999994, 0.0],
-                [
-                    4.310516525796939,
-                    2.8018266051073146,
-                    -1.8218859545819483e-16,
-                ],
-                [
-                    4.335171550917929,
-                    2.8054038841118043,
-                    -5.389922826808115e-16,
-                ],
-                [4.373471215706977, 2.810960908939664, -0.0014636350060772995],
-                [
-                    4.4280857283185755,
-                    2.8188851089089257,
-                    -0.0073162863312493534,
-                ],
-                [4.500774989692919, 2.829431833858109, -0.023442412088333697],
-                [
-                    4.5889893410628435,
-                    2.8422311453778373,
-                    -0.059891026116229436,
-                ],
-                [4.681325494386158, 2.8556285027529715, -0.12898488806728053],
-                [4.7562369121206265, 2.8664976477058963, -0.23690069829142266],
-                [4.792745999843799, 2.8717948717948705, -0.37143513069335593],
-                [4.792745999843799, 2.8717948717948705, -0.5],
-            ],
-            [
-                [4.2678488679977, 3.0000000000000004, 0.0],
-                [4.267848867997701, 3.000000000000001, 0.0],
-                [
-                    4.280418421979585,
-                    3.0019570769006956,
-                    -1.8218859545819486e-16,
-                ],
-                [
-                    4.305035018842857,
-                    3.0057898758340778,
-                    -5.389922826808117e-16,
-                ],
-                [
-                    4.343274988321039,
-                    3.0117438310067843,
-                    -0.0014636350060772993,
-                ],
-                [4.397804376680868, 3.0202340452595644, -0.007316286331249352],
-                [4.470380341814156, 3.0315341077051183, -0.023442412088333697],
-                [4.558457198948637, 3.04524765576197, -0.05989102611622944],
-                [4.65064943363958, 3.059601967235328, -0.12898488806728053],
-                [4.725444091595765, 3.071247479684891, -0.23690069829142266],
-                [4.761896274869431, 3.076923076923076, -0.37143513069335593],
-                [4.761896274869431, 3.076923076923076, -0.5],
-            ],
-        ];
-        for points in step {
-            for reversed in [false, true] {
-                let check = leaves_at_rest(&points, Some(&weights), reversed);
-                assert_eq!(at_rest(&check, reversed), "open", "reversed {reversed}");
-                let sampled = verdict_in(&check, Proofs::Sample).0;
-                assert!(
-                    !matches!(sampled, ShapeVerdict::Fails { .. }),
-                    "{sampled:?}"
-                );
-                let mut aside = points;
-                aside[3][1] += 1e-12;
-                let check = leaves_at_rest(&aside, Some(&weights), reversed);
-                assert_eq!(at_rest(&check, reversed), "tight", "reversed {reversed}");
-            }
-        }
-    }
-
-    /// Row `PF9038`: how much turn at a start at rest is left open, on `3 u^2` along a line and a
-    /// fourth point `off` it, `off` a multiple of the roundoff of the curve's place. A start that
-    /// turns by itself is found just past what rounding explains, and never passes under it,
-    /// wherever the curve lies: far out more is left open, as more is rounded there. The first
-    /// leg is one unit in the last place, not zero, so no growth from a clean stop is read.
-    #[test]
-    fn a_true_turn_at_rest_is_found_past_the_rounding_and_never_passes_under_it() {
-        for degree in [4_u32, 7, 11] {
-            for place in [4.0_f64, 1024.0, 1_048_576.0] {
-                let ulp = place * f64::EPSILON;
-                // the start twice, then along x as `t^2` does, bending up gently from the fifth
-                let n = f64::from(degree);
-                let points = |off: f64| -> Vec<[f64; 3]> {
-                    (0..=degree)
-                        .map(f64::from)
-                        .map(|i| {
-                            // whole steps in x, so that every place holds them exactly
-                            let x = place + i * (i - 1.0) * 0.5;
-                            let y = if i == 1.0 {
-                                ulp
-                            } else if i == 3.0 {
-                                off
-                            } else if i > 3.0 {
-                                (i - 3.0) * (i - 2.0) * 0.5
-                            } else {
-                                0.0
-                            };
-                            [x, place + y, 0.0]
-                        })
-                        .collect()
-                };
-                for reversed in [false, true] {
-                    let read = |units: f64| {
-                        let check = leaves_at_rest(&points(units * ulp), None, reversed);
-                        at_rest(&check, reversed)
-                    };
-                    let what = format!("degree {degree} place {place} reversed {reversed}");
-                    // What the roundings can make of the fourth point's place: half a unit for
-                    // each of `degree + 4`, on the fourth point once and on the first three
-                    // `1 + 3 + 3` times (a third difference). Near the origin the pin's zero is
-                    // wider: `C'' x C'''` within `1e-12 |C''|^2`.
-                    let rounded = 4.0 * (n + 4.0);
-                    let zero = EFF_ZERO / ((n - 2.0) * ulp);
-                    let expected = rounded.max(zero);
-                    let (mut open, mut found) = (0.0, 1.0);
-                    assert_eq!(read(open), "open", "{what}");
-                    while read(found) == "open" && found < 1e5 {
-                        (open, found) = (found, 2.0 * found);
-                    }
-                    while found - open > 1.0 {
-                        let mid = (0.5 * (open + found)).floor();
-                        if read(mid) == "open" {
-                            open = mid;
-                        } else {
-                            found = mid;
-                        }
-                    }
-                    println!("{what}: found from {found}, expected {expected}");
-                    assert!(
-                        (found - expected).abs() <= 8.0 + 0.1 * expected,
-                        "{what}: {found} for {expected}"
-                    );
-                    for units in [found, found + 1.0, 2.0 * found, 16.0 * found] {
-                        assert_eq!(read(units), "tight", "{what}: {units}");
-                    }
-                    for k in 0..16 {
-                        let units = open * f64::from(k) / 16.0;
-                        assert_eq!(read(units), "open", "{what}: {units}");
-                    }
-                }
-            }
-        }
-    }
-
-    /// Row `PF9038` (its review): a curve far from the origin whose first leg, `delta / 5`, may be
-    /// rounding there: `x = delta t + 0.001 t^2`, `y = b t^3 + t^5`. It bends tightly well inside,
-    /// at `t = 0.1` to a radius of 4.98e-5 and at 0.0524 to 6.19e-6, against a tolerance of 1e-4. The end is in
-    /// doubt; the bend is not, and lies in the piece that doubt passed over, so it is found.
-    #[test]
-    fn a_tight_bend_beside_an_end_in_doubt_is_found() {
-        for (delta, b) in [(1e-5, 1e-8), (1e-6, 0.0)] {
-            let points: Vec<[f64; 3]> = (0..=5)
-                .map(f64::from)
-                .map(|i| {
-                    let x = delta * i / 5.0 + 0.001 * i * (i - 1.0) / 20.0;
-                    let last = if i == 5.0 { 1.0 } else { 0.0 };
-                    let y = b * i * (i - 1.0) * (i - 2.0) / 60.0 + last;
-                    [x, y, 1_073_741_824.0]
-                })
-                .collect();
-            for reversed in [false, true] {
-                let whole = leaves_at_rest(&points, None, reversed);
-                // the same curve with a break before the bend, which the doubt never passes
-                let at = if reversed { 0.98 } else { 0.02 };
-                let broken = ShapeCheck {
-                    curve: Arc::new(whole.curve.insert_knot(at, 1).unwrap()),
-                    ..whole.clone()
-                };
-                for (check, proofs) in [
-                    (&whole, Proofs::Prove),
-                    (&whole, Proofs::Sample),
-                    (&broken, Proofs::Prove),
-                    (&broken, Proofs::Sample),
-                ] {
-                    let spans = check.curve.knots().len() - 11;
-                    let what =
-                        format!("delta {delta} reversed {reversed} {proofs:?} spans {spans}");
-                    // the sampled search also reads the curve slow at the break: passed over here
-                    let mut slow = |test: ShapeTest, _: f64, _: &mut Budget| {
-                        Ok(match test {
-                            ShapeTest::Speed => Pass::Run,
-                            _ => Pass::No,
-                        })
-                    };
-                    let mut budget = Budget::new(1_000_000);
-                    let d = check.run_passing_in(proofs, &mut slow, &mut budget, &Stop::new());
-                    let (v, _) = d.settle_with(|_| {}).unwrap();
-                    let ShapeVerdict::Fails { test, at } = v else {
-                        panic!("{what}: {v:?}");
-                    };
-                    println!("{what}: {test:?} at {at}");
-                    assert_eq!(test, ShapeTest::Radius, "{what}");
-                    let u = if reversed { 1.0 - at } else { at };
-                    // the radius by hand there
-                    let (dx, dy) = (delta + 0.002 * u, 3.0 * b * u * u + 5.0 * u * u * u * u);
-                    let (ddx, ddy) = (0.002, 6.0 * b * u + 20.0 * u * u * u);
-                    let speed = hypot(dx, dy);
-                    let radius = speed * speed * speed / (dx * ddy - dy * ddx).abs();
-                    assert!(radius < 1.0001e-4, "{what}: {radius:e} at {at}");
-                }
-            }
-        }
-    }
-
-    /// A joint reads from the stored numerators, not from the rounded points. 441000 / 0.7
-    /// rounds to 630000, which hides the outgoing leg's rise of about 4e-11 over 1e-9: the
-    /// curve turns by more than 2 degrees there, and its rounded points do not.
-    #[test]
-    fn a_rational_joint_turns_as_its_stored_numerators_do() {
-        let c = NurbsCurve::from_homogeneous(
-            KnotVector::new(2, vec![0., 0., 0., 1., 1., 2., 2., 2.]).unwrap(),
-            vec![
-                [-1., 630_000., 0.],
-                [-1e-9, 630_000., 0.],
-                [0., 630_000., 0.],
-                [7e-10, 441_000., 0.],
-                [1., 630_000., 0.],
-            ],
-            vec![1., 1., 1., 0.7, 1.],
-        )
-        .unwrap();
-        assert_eq!(c.points()[2][1], c.points()[3][1]);
-        let [left, right] = joint_tangents(&c, 1., 3, 2).unwrap();
-        // 441000 less 630000 times the double 0.7, exactly, times the degree
-        assert!(
-            right.y.lo > 5.5e-11 && right.y.hi < 5.7e-11,
-            "{:?}",
-            right.y
-        );
-        assert!(matches!(
-            tangents_corner(left, right),
-            Corner::Fails(ShapeTest::Kink)
-        ));
-        assert_eq!(unsmooth_corners(&Curve::Nurbs(Arc::new(c))), [1.]);
-    }
-
-    /// Whether `c`'s joint at `k` (held the degree times) is smooth by the exact angle of the
-    /// curve its stored numerators give: de Boor in rationals on the numerators and weights,
-    /// then the quotient rule. Asserts that the tangents read there hold the exact ones and
-    /// that the verdict is decided, and is that.
-    fn exact_joint(c: NurbsCurve<3>, k: f64) -> bool {
-        use scx_testkit::Rat;
-        use scx_testkit::data::CurveData;
-        use scx_testkit::nurbs::Side;
-
-        let sum = |a: &[Rat; 3], b: &[Rat; 3]| {
-            let [x, y, z] = [0, 1, 2].map(|i| &a[i] * &b[i]);
-            &(&x + &y) + &z
-        };
-        let ones = vec![1.0; c.points().len()];
-        let stored = c.weighted_points().unwrap_or_else(|| c.points()).iter();
-        let exact = CurveData {
-            degree: c.degree(),
-            knots: c.knots().to_vec(),
-            points: stored
-                .zip(c.weights().unwrap_or(&ones))
-                .map(|(&[x, y, z], &w)| [x, y, z, w])
-                .collect(),
-            weights: None,
-        }
-        .exact()
-        .unwrap();
-        let r = c.knots().iter().position(|&u| u == k).unwrap();
-        let got = joint_tangents(&c, k, r, c.degree()).unwrap();
-        let [db, da] = [(Side::Below, got[0]), (Side::Above, got[1])].map(|(side, got)| {
-            let d = exact.derivs(k, side, 1).unwrap();
-            let (a, da) = (&d[0].exact, &d[1].exact);
-            // C' = (A' w - A w') / w^2
-            let want = [0, 1, 2].map(|i| {
-                let top = &(&da[i] * &a[3]) - &(&a[i] * &da[3]);
-                top.checked_div(&(&a[3] * &a[3])).unwrap()
-            });
-            for (e, x) in [got.x, got.y, got.z].iter().zip(&want) {
-                let holds = Rat::from_f64(e.lo).is_none_or(|lo| lo <= *x)
-                    && Rat::from_f64(e.hi).is_none_or(|hi| *x <= hi);
-                assert!(holds, "{c:?} {side:?}: {e:?}");
-            }
-            want
-        });
-        let dot = sum(&da, &db);
-        let tol = Rat::from_f64(COSINE_TOL).unwrap();
-        let limit = &(&tol * &tol) * &(&sum(&da, &da) * &sum(&db, &db));
-        let smooth = dot > Rat::zero() && &dot * &dot >= limit;
-        let curve = Curve::Nurbs(Arc::new(c));
-        let verdict = (inner_knots(&curve).find(|&(at, _)| at == k))
-            .and_then(|(_, corner)| corner)
-            .unwrap();
-        match verdict {
-            Corner::Smooth => assert!(smooth, "a kink passes: {curve:?}"),
-            Corner::Fails(_) => assert!(!smooth, "a smooth joint fails: {curve:?}"),
-            Corner::Undecided(_) => panic!("open: {curve:?}"),
-        }
-        smooth
-    }
-
-    /// Joints far from the origin, plain and with unlike weights, uneven knots, degrees 1 to 5,
-    /// written by their points or by their numerators: each reads as the exact curve does.
-    #[test]
-    fn a_far_joint_reads_as_its_exact_curve_does() {
-        let (k, unlike) = (1.3, [0.7, 41.0, 1e-3, 1.3, 0.3]);
-        let mut seen = [0; 2];
-        for degree in 1..=5 {
-            let mut knots = vec![0.0; degree + 1];
-            knots.push(0.3);
-            knots.extend(vec![k; degree]);
-            knots.push(1.301);
-            knots.extend(vec![9.0; degree + 1]);
-            let count = 2 * degree + 3;
-            let weights: Vec<f64> = (0..count).map(|j| unlike[j % 5]).collect();
-            for (h, far) in [
-                (5e-6, 0.0),
-                (1e-9, 630_000.0),
-                (5e-6, 630_000.0),
-                (1.0, 1e7),
-            ] {
-                for degrees in [0.0_f64, 0.9, 1.1, 90.0] {
-                    let (sin, cos) = scx_num::fmath::sin_cos(degrees.to_radians());
-                    let points: Vec<[f64; 3]> = (0..count)
-                        .map(|j| {
-                            let s = h * (j as f64 - (degree + 1) as f64);
-                            let (c, n) = if s > 0.0 { (cos, sin) } else { (1.0, 0.0) };
-                            [
-                                far + s * (2.0 * c + 3.0 * n) / 7.0,
-                                -0.7 * far + s * (3.0 * c - 6.0 * n) / 7.0,
-                                0.1 * far + s * (6.0 * c + 2.0 * n) / 7.0,
-                            ]
-                        })
-                        .collect();
-                    let kv = || KnotVector::new(degree, knots.clone()).unwrap();
-                    let plain = NurbsCurve::new(kv(), points.clone(), None).unwrap();
-                    let by_points = NurbsCurve::new(kv(), points, Some(weights.clone())).unwrap();
-                    // the numerators a hair off the products, as an operation leaves them
-                    let stored = by_points.weighted_points().unwrap().iter();
-                    let numerators = stored.map(|q| q.map(f64::next_up)).collect();
-                    let by_numerators =
-                        NurbsCurve::from_homogeneous(kv(), numerators, weights.clone()).unwrap();
-                    for c in [plain, by_points, by_numerators] {
-                        seen[usize::from(exact_joint(c, k))] += 1;
-                    }
-                }
-            }
-        }
-        assert!(seen.iter().all(|&n| n > 60), "{seen:?}");
-    }
-
-    /// Ordinary weights 1, 3, 1 and handles of 1e-5: the joint's numerator `3 y` rounds, so the
-    /// joint lies a third of `u` above its rounded point. With the leg after it 1499 `u` down
-    /// the rounded points turn by less than a degree and the curve by more; 1500 `u` up, the
-    /// other way round. Either way along, the check and the corner list answer for the curve.
-    #[test]
-    fn a_joint_near_the_limit_turns_as_its_numerators_do_not_as_its_points() {
-        let u = 1.0_f64 / 8_589_934_592.0; // 2^-33, a unit in the last place of y
-        let (y, h) = (524_288.0 + u, 1e-5_f64);
-        for (leg, smooth) in [(-1499.0, false), (1500.0, true)] {
-            let up = y + leg * u;
-            let mut points = [
-                [-0.01, y],
-                [-0.005, y],
-                [-h, y],
-                [0.0, y],
-                [h, up],
-                [0.005, y + 500.0 * leg * u],
-                [0.01, y + 1000.0 * leg * u],
-            ]
-            .map(|[x, y]| [x, y, 0.0]);
-            // the rounded points alone say the opposite
-            let turn = (up - y) / h;
-            let limit = (1.0 - COSINE_TOL * COSINE_TOL).sqrt() / COSINE_TOL;
-            assert_eq!(turn.abs() < limit, !smooth);
-            for _ in 0..2 {
-                points.reverse();
-                let knots =
-                    KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap();
-                let weights = vec![1., 1., 1., 3., 1., 1., 1.];
-                let c = NurbsCurve::new(knots, points.to_vec(), Some(weights)).unwrap();
-                assert_eq!(exact_joint(c.clone(), 1.0), smooth, "{leg}");
-                let check = ShapeCheck {
-                    curve: Arc::new(c),
-                    ends: [EndSupport::Free; 2],
-                    res: Resolution::DEFAULT,
-                };
-                let got = check.run(&mut Budget::new(100_000), &Stop::new()).unwrap();
-                let kink = ShapeVerdict::Fails {
-                    test: ShapeTest::Kink,
-                    at: 1.0,
-                };
-                assert_eq!(got == kink, !smooth, "{leg}: {got:?}");
-                let list = unsmooth_corners(&Curve::Nurbs(check.curve));
-                assert_eq!(list.is_empty(), smooth, "{leg}");
-            }
         }
     }
 

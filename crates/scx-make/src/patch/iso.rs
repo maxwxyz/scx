@@ -93,8 +93,6 @@
 //! as the Coons patch's. The station angles decide refinement only: the joins of the faces
 //! placed are proved on the result by the caller.
 
-use std::collections::BTreeMap;
-
 use scx_brep::op::Cx;
 use scx_brep::{
     Document, Draft, EdgeId, FaceId, FaceRecord, LoopRecord, RegionId, ShellRecord, VertexId,
@@ -106,10 +104,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::ordered_solve::{Normal, SolveError};
+use scx_num::ordered_solve::Normal;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::fit::{Ended, FitAim, FitError, fit_within};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::coons::{self as shared, Rows};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -192,10 +189,6 @@ pub struct IsoSpec<'a> {
     /// [`ArcForm::Pieces`] where the sides are pieces of a body's edges (that held form
     /// cut), else [`ArcForm::Exact`] (the pin's geometry-level fill, given `forms::curve`).
     pub arcs: ArcForm<'a>,
-    /// A loop of fewer than three corners: the sides the ring's four start at, in the order
-    /// given ([`ring_breaks`](super::ring_breaks), the loop's edges cut there); `None` where each
-    /// side given is one of the four.
-    pub ring: Option<[usize; 4]>,
 }
 
 /// How an isoparametric fill lays its patches (module docs).
@@ -214,20 +207,13 @@ impl IsoLayout {
     /// The layout of a loop whose edges start at a corner where `corners` says (the pin's
     /// choice in `iso_fill`), `None` where there is none here: with three or more corners
     /// the sides run from corner to corner (of one edge or several), one patch on three or
-    /// four, patches about a centre on five or more; with fewer, a ring, on four edges or on
-    /// four stretches of the loop starting at the edges `ring` ([`IsoSpec::ring`]).
+    /// four, patches about a centre on five or more; with fewer, four edges are a ring.
     #[must_use]
-    pub fn of(corners: &[bool], ring: Option<[usize; 4]>) -> Option<IsoLayout> {
-        let in_order = |r: [usize; 4]| {
-            let next = r.iter().cycle().skip(1);
-            let back = r.iter().zip(next).filter(|(a, b)| b <= a).count();
-            r.iter().all(|k| *k < corners.len()) && back == 1
-        };
+    pub fn of(corners: &[bool]) -> Option<IsoLayout> {
         match (corners.len(), corners.iter().filter(|c| **c).count()) {
             (_, 3 | 4) => Some(IsoLayout::One),
             (_, c) if c >= 5 => Some(IsoLayout::Centre),
-            (4, _) if ring.is_none() => Some(IsoLayout::Ring),
-            _ if ring.is_some_and(in_order) => Some(IsoLayout::Ring),
+            (4, _) => Some(IsoLayout::Ring),
             _ => None,
         }
     }
@@ -289,8 +275,7 @@ pub struct IsoFaces {
 /// [`PatchRefusal::Neighbour`] for a side whose stations are not as many as asked or not
 /// finite; [`PatchUnsupported::IsoLayout`] for a loop with no layout here;
 /// [`PatchUnsupported::IsoShort`] where no space up to [`MAX_ISO_SPANS`] spans meets the
-/// angle, the points and unfolded patches; [`PatchUnsupported::IsoSingular`] where a space's
-/// solve is singular or not finite; as [`super::coons`] for the sides; what
+/// angle, the points and unfolded patches; as [`super::coons`] for the sides; what
 /// `stations` returns; [`PatchError::Exhausted`] and [`PatchError::Stopped`].
 pub fn iso_fill(
     sides: &[PatchSide],
@@ -351,27 +336,18 @@ fn iso_within(
         };
         corner.push(is_corner);
     }
-    let Some(layout) = IsoLayout::of(&corner, spec.ring) else {
+    let Some(layout) = IsoLayout::of(&corner) else {
         return Err(PatchError::Unsupported(PatchUnsupported::IsoLayout {
             sides: n,
             corners: corner.iter().filter(|c| **c).count(),
         }));
     };
     // The layout's sides: from corner to corner, of one edge or several.
-    let shares = loop_sides(&work, &corner, spec.ring);
+    let shares = loop_sides(&work, &corner);
     let lw = shares
         .iter()
         .map(|side| side_curve(&work, side))
         .collect::<Result<Vec<_>, _>>()?;
-    // perf: one certified fit for each side of a ring (row PF7479); the solve it spares has
-    // up to three times the spans.
-    let lw = if layout == IsoLayout::Ring {
-        lw.into_iter()
-            .map(|side| evened(side, spec.tol, budget, stop))
-            .collect::<Result<Vec<_>, _>>()?
-    } else {
-        lw
-    };
     // The highest continuity asked, from each side's middle (a side's continuity is one
     // along it): G1 with a face across, the jet's order with one.
     let mut order = 0usize;
@@ -934,15 +910,21 @@ impl Share {
 /// The layout's sides from the loop's edges (the pin's `loop_sides`): where three or more
 /// edges start at a corner (`corner[k]`), each side runs from a corner to the next, its edges
 /// laid on it in turn by their control polygons' lengths (any positive measure keeps the
-/// side exact; this keeps its speed near the edges' own); else the four stretches starting at
-/// the edges `ring`, laid so too, or each edge a side.
-fn loop_sides(work: &[Side], corner: &[bool], ring: Option<[usize; 4]>) -> Vec<Vec<Share>> {
+/// side exact; this keeps its speed near the edges' own); else each edge is a side.
+fn loop_sides(work: &[Side], corner: &[bool]) -> Vec<Vec<Share>> {
     let n = work.len();
-    let mut corners: Vec<usize> = (0..n)
+    let corners: Vec<usize> = (0..n)
         .filter(|k| corner.get(*k).copied().unwrap_or(true))
         .collect();
     if corners.len() < 3 {
-        corners = ring.map_or_else(|| (0..n).collect(), |r| r.to_vec());
+        return (0..n)
+            .map(|edge| {
+                vec![Share {
+                    edge,
+                    at: [0.0, 1.0],
+                }]
+            })
+            .collect();
     }
     let length = |k: usize| {
         work.get(k)
@@ -1038,55 +1020,6 @@ fn side_curve(work: &[Side], side: &[Share]) -> Result<Side, PatchError> {
         rho: 1.0,
         turned: false,
     })
-}
-
-/// The most a ring side's working curve may stand off the side, as a share of the fill's
-/// tolerance: the rest is the certificate's, which reads the patch against the edge itself.
-const EVEN_SHARE: f64 = 0.1;
-
-/// A ring side with its working curve on few, even knots, where that at least halves them: the
-/// C2 cubic within [`EVEN_SHARE`] of `tol` of it at every parameter ([`fit_within`],
-/// certified), through its ends along its tangents, its knots found by halving, so on the grid
-/// the fill's own spans are halved on. Decided from the side alone, before anything is solved.
-///
-/// A trace's own knots are where its proof's spans ended: about eighty to a side of a rim cut
-/// under Prove, some a thousandth of a side apart. Carried into the patch each is a span of it,
-/// and the fill folds or its equations cannot be solved, by where the rim's vertex happens to
-/// stand (row PF7479). The rule is the same whichever mode the rim was cut in; one cut under
-/// Sample has a quarter as many and stays as it is, as the pin's do; so does a side no such fit reaches (a kink inside it) and a rational one.
-fn evened(side: Side, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Side, PatchError> {
-    let c = &side.work;
-    let knots = c.knot_vector().interior_breakpoints().count();
-    if knots < 2 || c.points().iter().any(|h| h[3] != 1.0) {
-        return Ok(side);
-    }
-    let points = c.points().iter().map(|h| [h[0], h[1], h[2]]).collect();
-    let source = NurbsCurve::<3>::new(c.knot_vector().clone(), points, None)
-        .map_err(PatchError::Compatible)?;
-    let (d0, d1) = (on_work(&side, 0.0)?.1, on_work(&side, 1.0)?.1);
-    let aim = FitAim {
-        within: EVEN_SHARE * tol,
-        degree: 3,
-        start: Some(d0.to_array()),
-        end: Some(d1.to_array()),
-    };
-    let fitted = match fit_within(&source, &aim, budget, stop) {
-        Ok(f) if f.ended == Ended::Within => f.curve,
-        Err(FitError::Exhausted(e)) => return Err(PatchError::Exhausted(e)),
-        Err(FitError::Stopped(_)) => return Err(PatchError::Stopped),
-        _ => return Ok(side),
-    };
-    if 2 * fitted.knot_vector().interior_breakpoints().count() > knots {
-        return Ok(side);
-    }
-    let points = fitted
-        .points()
-        .iter()
-        .map(|p| [p[0], p[1], p[2], 1.0])
-        .collect();
-    let work = NurbsCurve::new(fitted.knot_vector().clone(), points, None)
-        .map_err(PatchError::Compatible)?;
-    Ok(Side { work, ..side })
 }
 
 /// Where a side of the layout lies on the patches: a range of its working parameter on a
@@ -1521,46 +1454,6 @@ fn snapped(curves: &[NurbsCurve<4>]) -> Result<Vec<NurbsCurve<4>>, PatchError> {
     Ok(out)
 }
 
-/// `c` with each interior knot within [`BREAK_TOL`] of a break of `breaks` moved onto it: a
-/// side's joint at 0.5000000000000002 beside the refinement's middle at 0.5 would leave a span
-/// of a rounding error between them, its energy out of all scale (the pin's `compatible`,
-/// #27981).
-fn onto(c: &NurbsCurve<4>, breaks: &[f64]) -> Result<NurbsCurve<4>, PatchError> {
-    let p = c.degree();
-    let n = c.knots().len();
-    let knots = c.knots().iter().enumerate().map(|(i, &k)| {
-        let inner = i > p && i + p + 1 < n;
-        let near = breaks
-            .iter()
-            .find(|b| inner && (**b - k).abs() <= BREAK_TOL);
-        near.copied().unwrap_or(k)
-    });
-    let kv = KnotVector::new(p, knots.collect()).map_err(PatchError::Compatible)?;
-    NurbsCurve::new(kv, c.points().to_vec(), c.weights().map(<[f64]>::to_vec))
-        .map_err(PatchError::Compatible)
-}
-
-/// The matrix that carries a spline of `from` into the space `to` that contains it: for each
-/// control point in `to`, the ones in `from` it combines and their coefficients, zeros left
-/// out (the pin's `spline_space::embedding`). Column `j` is the `j`-th unit vector embedded
-/// ([`NurbsCurve::embed`]: knot insertion, exact up to rounding).
-fn embedding(from: &KnotVector, to: &KnotVector) -> Result<Vec<Vec<(usize, f64)>>, PatchError> {
-    let n = from.point_count();
-    let mut rows = vec![Vec::new(); to.point_count()];
-    for j in 0..n {
-        let unit = (0..n).map(|i| [f64::from(u8::from(i == j))]).collect();
-        let column = NurbsCurve::<1>::new(from.clone(), unit, None)
-            .and_then(|c| c.embed(to))
-            .map_err(PatchError::Compatible)?;
-        for (row, [c]) in rows.iter_mut().zip(column.points()) {
-            if *c != 0.0 {
-                row.push((j, *c));
-            }
-        }
-    }
-    Ok(rows)
-}
-
 /// The straight homogeneous curve from `a` to `b` on `[0, 1]`.
 fn line(a: H, b: H) -> Result<NurbsCurve<4>, PatchError> {
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).map_err(PatchError::Compatible)?;
@@ -1753,10 +1646,6 @@ struct Quilt {
     patches: Vec<Patch>,
     /// Per patch, per control point (flat): its unknown, `None` where the loop holds it.
     slots: Vec<Vec<Option<usize>>>,
-    /// Per patch, its control points (flat) that are sums of unknowns, each with its
-    /// coefficients: a ring patch's row on an inner side is the inner patch's points there
-    /// carried into the ring patch's finer space ([`Quilt::ring`], the pin's `Quilt::tied`).
-    tied: Vec<BTreeMap<usize, Vec<(usize, f64)>>>,
     unknowns: usize,
     /// The curves inside the fill two patches share, each joined G1 across.
     seams: Vec<Seam>,
@@ -1817,7 +1706,6 @@ impl Quilt {
             layout: IsoLayout::One,
             patches: vec![patch],
             slots: vec![slots],
-            tied: vec![BTreeMap::new()],
             unknowns: iu * iv,
             seams: Vec::new(),
         })
@@ -1946,7 +1834,6 @@ impl Quilt {
             layout: IsoLayout::Centre,
             patches,
             slots,
-            tied: vec![BTreeMap::new(); n],
             unknowns,
             seams,
         })
@@ -1979,34 +1866,12 @@ impl Quilt {
             radial.push(line(lift(start(k)?.to_vec()), at(k)?)?);
             inner.push(line(at(k)?, at(k + 1)?)?);
         }
-        // One degree round the ring, so the inner patch's space is in every ring patch's.
-        let degree = work
-            .iter()
-            .map(|s| s.work.degree())
-            .fold(degree, usize::max);
-        // The inner space: one span cut at the refinement's breaks and their mirror images
-        // (the inner patch runs `i_2` and `i_3` back). The breaks are a uniform grid's, exact
-        // binary fractions, so an image is a break already.
-        let mut inner_breaks: Vec<f64> = extra[0].iter().flat_map(|x| [*x, 1.0 - x]).collect();
-        inner_breaks.sort_by(f64::total_cmp);
-        inner_breaks.dedup();
-        let (inner_space, inner_rows) = compatible(&inner, &inner_breaks, degree)?;
-        let mut ring_spaces = Vec::with_capacity(4);
-        let mut side_rows = Vec::with_capacity(4);
-        let mut far_rows = Vec::with_capacity(4);
-        let mut ties = Vec::with_capacity(4);
-        for (side, i_k) in work.iter().zip(&inner) {
-            let (space, rows) = compatible(
-                core::slice::from_ref(&onto(&side.work, &inner_breaks)?),
-                &inner_breaks,
-                degree,
-            )?;
-            side_rows.push(rows.into_iter().next().ok_or_else(bad)?);
-            let far = i_k.embed(&space).map_err(PatchError::Compatible)?;
-            far_rows.push(far.points().to_vec());
-            ties.push(embedding(&inner_space, &space)?);
-            ring_spaces.push(space);
+        let mut along: Vec<NurbsCurve<4>> = work.iter().map(|s| s.work.clone()).collect();
+        for s in work {
+            along.push(back(&s.work)?);
         }
+        along.extend(inner.iter().cloned());
+        let (ring_space, rows) = compatible(&along, &extra[0], degree)?;
         let (spoke_space, spoke_rows) = compatible(&radial, &extra[0], degree)?;
         let row = |v: &[Vec<H>], k: usize| v.get(k).cloned().ok_or_else(bad);
         let reversed = |mut r: Vec<H>| {
@@ -2016,27 +1881,27 @@ impl Quilt {
         let mut patches = Vec::with_capacity(5);
         for k in 0..4 {
             patches.push(Patch::coons(
-                ring_spaces.get(k).cloned().ok_or_else(bad)?,
+                ring_space.clone(),
                 spoke_space.clone(),
                 [
-                    &row(&side_rows, k)?,
-                    &row(&far_rows, k)?,
+                    &row(&rows, k)?,
+                    &row(&rows, 8 + k)?,
                     &row(&spoke_rows, k)?,
                     &row(&spoke_rows, (k + 1) % 4)?,
                 ],
             )?);
         }
         patches.push(Patch::coons(
-            inner_space.clone(),
-            inner_space.clone(),
+            ring_space.clone(),
+            ring_space.clone(),
             [
-                &row(&inner_rows, 0)?,
-                &reversed(row(&inner_rows, 2)?),
-                &reversed(row(&inner_rows, 3)?),
-                &row(&inner_rows, 1)?,
+                &row(&rows, 8)?,
+                &reversed(row(&rows, 10)?),
+                &reversed(row(&rows, 11)?),
+                &row(&rows, 9)?,
             ],
         )?);
-        let (ci, cv) = (inner_space.point_count(), spoke_space.point_count());
+        let (cu, cv) = (ring_space.point_count(), spoke_space.point_count());
         let mut unknowns = 0usize;
         let mut next = || {
             unknowns += 1;
@@ -2047,14 +1912,13 @@ impl Quilt {
             .map(|_| (1..cv.saturating_sub(1)).map(|_| next()).collect())
             .collect();
         let side_ids: Vec<Vec<usize>> = (0..4)
-            .map(|_| (1..ci.saturating_sub(1)).map(|_| next()).collect())
+            .map(|_| (1..cu.saturating_sub(1)).map(|_| next()).collect())
             .collect();
-        // Point m (from Q_k) of the inner side i_k in the inner space, and point j (from P_k)
-        // of the spoke r_k.
+        // Point m (from Q_k) of the inner side i_k, and point j (from P_k) of the spoke r_k.
         let on_side = |k: usize, m: usize| -> Option<usize> {
             if m == 0 {
                 q_id.get(k % 4).copied()
-            } else if m + 1 == ci {
+            } else if m + 1 == cu {
                 q_id.get((k + 1) % 4).copied()
             } else {
                 side_ids.get(k % 4).and_then(|s| s.get(m - 1)).copied()
@@ -2068,60 +1932,46 @@ impl Quilt {
             }
         };
         let mut slots = Vec::with_capacity(5);
-        let mut tied = Vec::with_capacity(5);
-        for (k, (space, tie)) in ring_spaces.iter().zip(&ties).enumerate() {
-            let cu = space.point_count();
+        for k in 0..4 {
             let mut s = vec![None; cu * cv];
-            let mut t = BTreeMap::new();
-            for (i, sum) in tie.iter().enumerate() {
-                for j in 1..cv {
-                    let flat = i * cv + j;
-                    if j + 1 == cv {
-                        // The inner side's row: its points in the inner space, carried.
-                        let terms = sum
-                            .iter()
-                            .map(|&(m, c)| on_side(k, m).map(|id| (id, c)))
-                            .collect::<Option<Vec<_>>>()
-                            .ok_or_else(bad)?;
-                        t.insert(flat, terms);
-                        continue;
-                    }
+            for j in 1..cv {
+                for i in 0..cu {
                     let id = if i == 0 {
                         on_spoke(k, j)
                     } else if i + 1 == cu {
                         on_spoke(k + 1, j)
+                    } else if j + 1 == cv {
+                        on_side(k, i)
                     } else {
                         Some(next())
                     };
-                    if let Some(slot) = s.get_mut(flat) {
+                    if let Some(slot) = s.get_mut(i * cv + j) {
                         *slot = Some(id.ok_or_else(bad)?);
                     }
                 }
             }
             slots.push(s);
-            tied.push(t);
         }
-        let mut s = vec![None; ci * ci];
-        for j in 0..ci {
-            for i in 0..ci {
+        let mut s = vec![None; cu * cu];
+        for j in 0..cu {
+            for i in 0..cu {
                 let id = if j == 0 {
                     on_side(0, i)
-                } else if i + 1 == ci {
+                } else if i + 1 == cu {
                     on_side(1, j)
-                } else if j + 1 == ci {
-                    on_side(2, ci - 1 - i)
+                } else if j + 1 == cu {
+                    on_side(2, cu - 1 - i)
                 } else if i == 0 {
-                    on_side(3, ci - 1 - j)
+                    on_side(3, cu - 1 - j)
                 } else {
                     Some(next())
                 };
-                if let Some(slot) = s.get_mut(i * ci + j) {
+                if let Some(slot) = s.get_mut(i * cu + j) {
                     *slot = Some(id.ok_or_else(bad)?);
                 }
             }
         }
         slots.push(s);
-        tied.push(BTreeMap::new());
         // The seams: spoke r_k between ring patches k - 1 (its u = 1) and k (its u = 0),
         // glued at P_k by what the loop's two sides there ask and at Q_k by the valence-3
         // characteristic; side i_k between ring patch k (its v = 1, from Q_(k+1) to Q_k) and
@@ -2160,67 +2010,29 @@ impl Quilt {
             layout: IsoLayout::Ring,
             patches,
             slots,
-            tied,
             unknowns,
             seams,
         })
     }
 
-    /// The unknowns that patch `p`'s control point `flat` is a sum of, with their
-    /// coefficients: one for a free point, a tied point's; none where the loop holds it.
-    fn terms(&self, p: usize, flat: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
-        let own = self
-            .slots
+    /// The unknown of patch `p`'s control point `flat`.
+    fn slot(&self, p: usize, flat: usize) -> Option<usize> {
+        self.slots
             .get(p)
             .and_then(|s| s.get(flat))
             .copied()
-            .flatten();
-        let sum = self
-            .tied
-            .get(p)
-            .and_then(|t| t.get(&flat))
-            .map_or(&[][..], Vec::as_slice);
-        own.map(|id| (id, 1.0))
-            .into_iter()
-            .chain(sum.iter().copied())
+            .flatten()
     }
 
-    /// Whether the fill solves for patch `p`'s control point `flat`: the loop does not hold it.
-    fn is_free(&self, p: usize, flat: usize) -> bool {
-        self.terms(p, flat).next().is_some()
-    }
-
-    /// Write the unknowns' values into every patch that holds them, and the tied points.
+    /// Write the unknowns' values into every patch that holds them.
     fn set(&mut self, values: &[Point3]) {
-        for ((patch, slots), tied) in self.patches.iter_mut().zip(&self.slots).zip(&self.tied) {
+        for (patch, slots) in self.patches.iter_mut().zip(&self.slots) {
             for (p, s) in patch.net.iter_mut().zip(slots) {
                 if let Some(v) = s.and_then(|s| values.get(s)) {
                     *p = *v;
                 }
             }
-            for (&flat, terms) in tied {
-                if let Some(p) = patch.net.get_mut(flat) {
-                    // the coefficients sum to one: an affine combination of points
-                    let sum = terms.iter().fold(Vec3::ZERO, |sum, &(id, c)| {
-                        sum + values.get(id).map_or(Vec3::ZERO, |v| v.to_vec() * c)
-                    });
-                    *p = Point3::new(sum.x, sum.y, sum.z);
-                }
-            }
         }
-    }
-
-    /// Every unknown's value, as the patches hold it.
-    fn values(&self) -> Vec<Point3> {
-        let mut out = vec![Point3::ORIGIN; self.unknowns];
-        for (patch, slots) in self.patches.iter().zip(&self.slots) {
-            for (p, s) in patch.net.iter().zip(slots) {
-                if let Some(v) = s.and_then(|s| out.get_mut(s)) {
-                    *v = *p;
-                }
-            }
-        }
-        out
     }
 }
 
@@ -2228,6 +2040,18 @@ impl Quilt {
 fn breaks(kv: &KnotVector) -> Vec<f64> {
     let mut out = kv.knots().to_vec();
     out.dedup();
+    out
+}
+
+/// The distinct interior knots and how often each is repeated.
+fn interior_knots(kv: &KnotVector) -> Vec<(f64, usize)> {
+    let mut out: Vec<(f64, usize)> = Vec::new();
+    for &k in kv.knots().iter().filter(|k| **k > 0.0 && **k < 1.0) {
+        match out.last_mut() {
+            Some((x, m)) if *x == k => *m += 1,
+            _ => out.push((k, 1)),
+        }
+    }
     out
 }
 
@@ -2627,8 +2451,7 @@ fn crowned(
         };
         for j in first(false)..far(cv) {
             for i in first(true)..far(cu) {
-                let own = quilt.slots.get(k).and_then(|s| s.get(patch.flat(i, j)));
-                let Some(id) = own.copied().flatten() else {
+                let Some(id) = quilt.slot(k, patch.flat(i, j)) else {
                     continue;
                 };
                 let (x, y) = (
@@ -2652,11 +2475,13 @@ fn crowned(
     if !any {
         return Err(PatchError::Unsupported(PatchUnsupported::CrownRoom));
     }
-    let mut values = quilt.values();
-    for (x, v) in values.iter_mut().zip(moved) {
-        *x = v.unwrap_or(*x);
+    for (patch, slots) in quilt.patches.iter_mut().zip(&quilt.slots) {
+        for (p, s) in patch.net.iter_mut().zip(slots) {
+            if let Some(v) = s.and_then(|s| moved.get(s).copied().flatten()) {
+                *p = v;
+            }
+        }
     }
-    quilt.set(&values);
     Ok(quilt)
 }
 
@@ -2790,7 +2615,7 @@ fn knot_line_rows(quilt: &Quilt, angle_tol: f64) -> Result<Vec<Row>, PatchError>
                 (&patch.kv, &patch.ku)
             };
             let count = station_count(other);
-            for (x, m) in space.interior_breakpoints() {
+            for (x, m) in interior_knots(space) {
                 if m < space.degree() {
                     continue;
                 }
@@ -2957,14 +2782,7 @@ fn least_squares(
     let flat =
         |p: usize, i: usize, j: usize| quilt.patches.get(p).map_or(usize::MAX, |x| x.flat(i, j));
     let dim = 3 * quilt.unknowns;
-    let solve_err = |e| match e {
-        SolveError::BlocksNonFinite
-        | SolveError::FitNonFinite
-        | SolveError::FitSingular
-        | SolveError::PatchNonFinite
-        | SolveError::PatchSingular => PatchError::Unsupported(PatchUnsupported::IsoSingular),
-        _ => defect("the fill's normal equations"),
-    };
+    let solve_err = |_| defect("the fill's normal equations");
     let mut a = if quilt.seams.is_empty() {
         // The widest coupling between two unknowns (the pin's `bandwidth`).
         let mut bw = 0usize;
@@ -2972,7 +2790,7 @@ fn least_squares(
             let ids = r
                 .terms
                 .iter()
-                .flat_map(|&(p, i, j, _)| quilt.terms(p, flat(p, i, j)).map(|t| t.0));
+                .filter_map(|&(p, i, j, _)| quilt.slot(p, flat(p, i, j)));
             let (lo, hi) = ids.fold((usize::MAX, 0usize), |(lo, hi), x| (lo.min(x), hi.max(x)));
             if lo <= hi {
                 bw = bw.max(3 * (hi - lo) + 2);
@@ -2980,10 +2798,8 @@ fn least_squares(
         }
         for (p, entries) in energy.iter().enumerate() {
             for &(f, g, _) in entries {
-                for (x, _) in quilt.terms(p, f) {
-                    for (y, _) in quilt.terms(p, g) {
-                        bw = bw.max(3 * x.abs_diff(y) + 2);
-                    }
+                if let (Some(x), Some(y)) = (quilt.slot(p, f), quilt.slot(p, g)) {
+                    bw = bw.max(3 * x.abs_diff(y) + 2);
                 }
             }
         }
@@ -3016,10 +2832,9 @@ fn least_squares(
                 if c == 0.0 {
                     continue;
                 }
-                if quilt.is_free(p, f) {
-                    unknown.extend(quilt.terms(p, f).map(|(id, m)| (3 * id + k, c * m)));
-                } else {
-                    known += c * x;
+                match quilt.slot(p, f) {
+                    Some(id) => unknown.push((3 * id + k, c)),
+                    None => known += c * x,
                 }
             }
         }
@@ -3040,7 +2855,7 @@ fn least_squares(
         .enumerate()
         .flat_map(|(p, e)| {
             e.iter()
-                .filter(move |(x, y, _)| x == y && quilt.is_free(p, *x))
+                .filter(move |(x, y, _)| x == y && quilt.slot(p, *x).is_some())
         })
         .map(|(_, _, e)| 3.0 * e)
         .sum();
@@ -3051,19 +2866,16 @@ fn least_squares(
     };
     for (p, entries) in energy.iter().enumerate() {
         for &(f, g, e) in entries {
-            let held = !quilt.is_free(p, g);
-            for (x, cx) in quilt.terms(p, f) {
-                for (y, cy) in quilt.terms(p, g) {
-                    for k in 0..3 {
-                        a.add(3 * x + k, 3 * y + k, lambda * e * cx * cy);
-                    }
+            let Some(x) = quilt.slot(p, f) else { continue };
+            if let Some(y) = quilt.slot(p, g) {
+                for k in 0..3 {
+                    a.add(3 * x + k, 3 * y + k, lambda * e);
                 }
-                if held {
-                    let fixed = value(p, g);
-                    for (k, v) in [fixed.x, fixed.y, fixed.z].into_iter().enumerate() {
-                        if let Some(cell) = b.get_mut(3 * x + k) {
-                            *cell -= lambda * e * cx * v;
-                        }
+            } else {
+                let fixed = value(p, g);
+                for (k, v) in [fixed.x, fixed.y, fixed.z].into_iter().enumerate() {
+                    if let Some(cell) = b.get_mut(3 * x + k) {
+                        *cell -= lambda * e * v;
                     }
                 }
             }
@@ -3087,9 +2899,7 @@ fn least_squares(
 fn block_owners(quilt: &Quilt) -> Vec<Option<usize>> {
     let mut holders: Vec<Vec<usize>> = vec![Vec::new(); quilt.unknowns];
     for (p, slots) in quilt.slots.iter().enumerate() {
-        let tied = quilt.tied.get(p).into_iter().flat_map(BTreeMap::values);
-        let tied = tied.flatten().map(|(id, _)| id);
-        for id in slots.iter().flatten().chain(tied) {
+        for id in slots.iter().flatten() {
             if let Some(h) = holders.get_mut(*id)
                 && !h.contains(&p)
             {

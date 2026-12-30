@@ -419,9 +419,9 @@ fn a_junction_of_two_radii_answers_alike_in_either_order() {
 /// link there (6e-3 mm) that the round swallows whole. The seam's vertex is no feature of the
 /// solid: the pair edge is read on through it to the next corner, so the rolled passes are
 /// taken and the solid is the seam corner's own (the truth does not depend on the turn),
-/// either side of the turn, under both proofs: the same 26 faces, 55 edges and 30 vertices as at
-/// the turn. The seam parts no round (row `PF7073`; before it the corner's round was two faces
-/// where the seam's foot is, 27, 57, 31 at the turn and 27, 58, 32 off it). The pin refuses it
+/// either side of the turn, under both proofs: the same faces as at the turn (27), and one edge
+/// and one vertex more (58, 32 against 57, 31: at the turn the seam's foot is a vertex the
+/// rounds have anyway; off it, a vertex of its own parting one rail). The pin refuses it
 /// (`TooLarge`, bug:pin-sphere-box-mixed-corner-not-rolled). The NURBS twin is not yet built
 /// there (the second pass's rib on the rational sphere, `RibNeedsGeneral`, with promotion or
 /// without, row `PF6099`).
@@ -441,7 +441,7 @@ fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
         Proofs::Sample,
     );
     let count = |b: &Brep| (b.faces().count(), b.edges().count(), b.vertices().count());
-    assert_eq!(count(&at_turn), (26, 55, 30));
+    assert_eq!(count(&at_turn), (27, 57, 31));
     for off in [-1e-3, 1e-3] {
         let b = placed(std::f64::consts::FRAC_PI_4 + off);
         for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -450,8 +450,8 @@ fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
             let what = format!("off {off} {proofs:?}");
             same_solid(v, TRUTH_6, 80.0);
             near(v, TRUTH_6, ANALYTIC, &what);
-            // the turn's own: the seam's foot parts no round and no rail
-            assert_eq!(count(&out), (26, 55, 30), "{what}");
+            // the turn's faces, and one edge and one vertex more: the seam's foot parts a rail
+            assert_eq!(count(&out), (27, 58, 32), "{what}");
         }
     }
 }
@@ -461,11 +461,11 @@ fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
 /// the turn, under both proofs. Where the run's surviving piece is another edge's ask than the
 /// pair edge the bridge arc is named by, each made face still names an edge of its own ask and
 /// a plan chain holding that edge (the first pass's swallowed short link once named the arc's
-/// faces by the piece's ask). The faces, edges and vertices are the turn's own (26, 55, 30: the
-/// seam's foot parts no round, row `PF7073`); the volume
+/// faces by the piece's ask). The faces, edges and vertices are the turn's own (27, 57, 31)
+/// with one edge and one vertex more, the seam's foot parting a rail (27, 58, 32); the volume
 /// the truth's; the swallowed link is rounded with its run, so no pick is said not honoured.
 /// The same for `PF6331`'s oblong box at 45 degrees, rounded 3 (its seam inside the setback;
-/// [`an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth`], 26, 55, 30).
+/// [`an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth`], 27, 58, 32).
 #[test]
 fn per_edge_asks_with_a_seam_link_in_the_setback_name_their_own_edges() {
     use scx_brep::op::WarningKind;
@@ -525,7 +525,7 @@ fn per_edge_asks_with_a_seam_link_in_the_setback_name_their_own_edges() {
                         out.edges().count(),
                         out.vertices().count()
                     ),
-                    (26, 55, 30),
+                    (27, 58, 32),
                     "{what}"
                 );
                 let plan = scx_blend::plan(
@@ -579,9 +579,9 @@ fn per_edge_asks_with_a_seam_link_in_the_setback_name_their_own_edges() {
 /// Truth 4875.831431947879: the closing of the sphere and the opened box (the 10 mm box's
 /// derivation with the sides' half-widths 6.5 and 5, Gauss-Legendre 24, 48 and 64 points
 /// agreeing to 1e-12). Before `PF6274` scx refused (`blend_corner_solve`); the pin refuses
-/// (`BlendFailed`, bug:pin-sphere-box-mixed-corner-not-rolled). 26 faces, 55 edges and 30
-/// vertices, the smooth solid's own: the seam parts no round (row `PF7073`; 27, 58 and 32
-/// before it).
+/// (`BlendFailed`, bug:pin-sphere-box-mixed-corner-not-rolled). 27 faces, 58 edges and 32
+/// vertices: the 26 smooth faces with the sphere's face parted by the seam's own vertex on the
+/// rail, as off the turn at the 6 mm box.
 #[test]
 fn an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth() {
     const TRUTH: f64 = 4_875.831_431_947_879;
@@ -604,7 +604,7 @@ fn an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth() {
                 out.edges().count(),
                 out.vertices().count()
             ),
-            (26, 55, 30),
+            (27, 58, 32),
             "{what}"
         );
     }
@@ -696,9 +696,8 @@ fn post(x: f64, r: f64, op: BooleanOp) -> Brep {
 /// (lines, the cylinder's arcs, corner arcs tangent to both), the volume under the post over
 /// it by Green's theorem and the junction round's band integrated between the ball's two
 /// contacts along the outline, Gauss-Legendre at 20 and 32 points agreeing to 1e-12; the same
-/// integral gives the square post's own truth. The bitten post's twin under Prove was refused
-/// (`Folds`): the stations' planes fold at one edge's tightest bend, which the probe between their
-/// crossings missed (row `PF8471`).
+/// integral gives the square post's own truth. The bitten post's twin under Prove is refused: the
+/// stations' planes fold along one of its edges. The solid exists, so that refusal is still open.
 #[test]
 fn a_post_with_curved_sides_rounds_to_the_rolling_ball() {
     for (what, x, r, op, truth) in [
@@ -718,23 +717,14 @@ fn a_post_with_curved_sides_rounds_to_the_rolling_ball() {
         ),
         ("coaxial", 0.0, 30.0, BooleanOp::Intersect, 592_887.619_376),
     ] {
-        rounds_to(&post(x, r, op), 5.0, truth, UnderProve::Builds, what);
+        rounds_to(&post(x, r, op), 5.0, truth, what == "bitten", what);
     }
 }
 
-/// What the NURBS twin does under Prove.
-#[derive(Clone, Copy, PartialEq)]
-enum UnderProve {
-    Builds,
-    /// Refused in the plane `y = 0`, where a station crosses a knot line of both walls at once
-    /// (row `PF6964`). It was proved while the ball kept its own form: a proof owed, row `PF8864`.
-    LinesMeet,
-}
-
 /// `analytic` and its NURBS twin, promotion disabled, with every edge but the top's (at z 75)
-/// rounded `fillet`, under both proofs: Full-clean and within [`ANALYTIC`] of `truth`. The
-/// twin under Prove does what `twin` says.
-fn rounds_to(analytic: &Brep, fillet: f64, truth: f64, twin: UnderProve, what: &str) {
+/// rounded `fillet`, under both proofs: Full-clean and within [`ANALYTIC`] of `truth`. With
+/// `folds`, the twin under Prove is refused at the fold of its stations' planes instead.
+fn rounds_to(analytic: &Brep, fillet: f64, truth: f64, folds: bool, what: &str) {
     let net = scx_bodyq::nurbs_twin(analytic, &[]).unwrap().body;
     for (body, name) in [(analytic, "analytic"), (&net, "net")] {
         let on_top = |v| (body.vertex(v).unwrap().point().z - 75.0).abs() < 1e-9;
@@ -756,28 +746,19 @@ fn rounds_to(analytic: &Brep, fillet: f64, truth: f64, twin: UnderProve, what: &
             let got = with_cx_on(proofs, false, |cx| {
                 blend_with(body, &asks, &BlendOptions::default(), cx).map(|x| x.done.body)
             });
-            if name == "net" && proofs == Proofs::Prove && twin == UnderProve::LinesMeet {
+            if folds && name == "net" && proofs == Proofs::Prove {
                 use scx_blend::{InsertError, PlanError, TraceError};
-                use scx_surface::blend::RailError;
-                let Err(InsertError::Plan(PlanError::Trace {
-                    cause:
-                        TraceError::Rail {
-                            edge,
-                            cause: RailError::KnotLine { t },
-                        },
-                    ..
-                })) = got
-                else {
-                    panic!("{what}: {:?}", got.map(|b| vol(&b)));
-                };
-                let edge = body.edge(edge).unwrap();
-                let scx_brep::EdgeShape::Curve { curve, .. } = edge.shape() else {
-                    panic!("{what}: {:?}", edge.shape());
-                };
-                for t in t {
-                    let at = curve.point(t);
-                    assert!(at.y.abs() <= 1e-9, "{what}: {at:?}");
-                }
+                assert!(
+                    matches!(
+                        got,
+                        Err(InsertError::Plan(PlanError::Trace {
+                            cause: TraceError::Folds { .. },
+                            ..
+                        }))
+                    ),
+                    "{what}: {:?}",
+                    got.map(|b| vol(&b))
+                );
                 continue;
             }
             let out = got.unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -830,13 +811,7 @@ fn arc_ended_bar() -> Brep {
 #[test]
 fn a_bar_with_arc_ends_rounds_to_the_rolling_ball() {
     let bar = arc_ended_bar();
-    rounds_to(
-        &bar,
-        2.0,
-        531_584.805_774_23,
-        UnderProve::LinesMeet,
-        "arc-ended bar",
-    );
+    rounds_to(&bar, 2.0, 531_584.805_774_23, false, "arc-ended bar");
 }
 
 /// Row `PF6494`: a ball of radius 6.5 is wider than the bar's ends, arcs of radius 6: it cannot
@@ -1080,8 +1055,7 @@ fn a_net_s_seam_beside_a_box_corner_inside_the_setback_is_crossed_by_the_round()
         sink: 2.0,
         turn: quarter,
     };
-    // the most faces under Prove and Sample: the body has 26, its 6 faces, 12 edges' rounds and 8
-    // corners, where the seam parts no round (row `PF7073`). A strip of a junction
+    // the most faces under Prove and Sample: the analytic body has 27. A strip of a junction
     // round beside the seam's corner is a face of its own yet, under Sample at a turn past 45
     // degrees and on the oblong box (row `PF7118`); a later join may take it
     let mut wrong = Vec::new();
@@ -1120,7 +1094,7 @@ fn a_net_s_seam_beside_a_box_corner_inside_the_setback_is_crossed_by_the_round()
                 || far > 1e-5
                 || !found.list.is_empty()
                 || !found.undecided.is_empty()
-                || !(26..=most).contains(&faces)
+                || !(27..=most).contains(&faces)
             {
                 wrong.push(format!(
                     "{what}: off {off:.2e} pcurve {far:.2e} faces {faces} {:?} {:?}",

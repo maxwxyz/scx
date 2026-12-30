@@ -18,9 +18,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, Size, blend, blend_with,
-};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -188,16 +186,6 @@ fn run(
     size: f64,
     section: Section,
 ) -> Result<Blended, InsertError> {
-    run_with(body, edges, size, section, EdgeOverflow::default())
-}
-
-fn run_with(
-    body: &Brep,
-    edges: Vec<EdgeId>,
-    size: f64,
-    section: Section,
-    edge_overflow: EdgeOverflow,
-) -> Result<Blended, InsertError> {
     let l = Length::from_mm(size);
     let size = if section == Section::Circle {
         Size::Radius(l)
@@ -209,11 +197,7 @@ fn run_with(
         size,
         section,
     };
-    let opts = BlendOptions {
-        edge_overflow,
-        ..BlendOptions::default()
-    };
-    cx_run(|cx| blend_with(body, &[ask], &opts, cx))
+    cx_run(|cx| blend(body, &[ask], cx))
 }
 
 fn measures(b: &Brep) -> (f64, f64) {
@@ -237,9 +221,8 @@ fn sound_owing(b: &Brep, allowed: &[Owed]) {
         assert_eq!(report.class, Class::Solid, "{report:?}");
         scx_check::contract(b, cx, Contacts::Refused).unwrap();
     });
-    // what the body's records owe is of the kinds `allowed`, however often, and nothing where that is
-    // empty (the uneven corners' run-out is decided up front, row PF1204, so no retry is owed
-    // either). What the operation itself warns of is not read here ([`owes_only_its_reading`])
+    // certified: nothing recorded on the body owes a proof (the uneven corners' run-out is
+    // decided up front, row PF1204, so no retry is owed either)
     let owed = scx_brep::op::sampled_warnings(b);
     assert!(
         owed.iter().all(|w| matches!(w.kind, scx_brep::op::WarningKind::Sampled { owed } if allowed.contains(&owed))),
@@ -274,36 +257,6 @@ fn sound_owing(b: &Brep, allowed: &[Owed]) {
             }
         }
     }
-}
-
-/// The operation that made a moved basin's chamfer warns of no proof but that its distances are
-/// read between the stations: not that its wedge is unproved, as its walls are flat to a rounding. It
-/// may say that its trims left features out under the resolution (PF10170): each way once for an edge of
-/// `picks`, and each as the body records it, thinner than the resolution over its whole area.
-fn owes_only_its_reading(got: &Blended, picks: &[EdgeId]) {
-    let warned = &got.done.report.warnings;
-    let read = |w: &scx_brep::op::Warning| {
-        matches!(
-            w.kind,
-            scx_brep::op::WarningKind::Sampled {
-                owed: Owed::ChamferAlong
-            }
-        )
-    };
-    let gone = |w: &scx_brep::op::Warning| match w.kind {
-        scx_brep::op::WarningKind::FeatureRemoved { how } => {
-            let zone = got.done.body.resolution().zone().mm();
-            let mut left = (got.done.body.removed().iter())
-                .filter(|r| r.how == how)
-                .peekable();
-            matches!(w.entity, scx_brep::Entity::Edge(e) if picks.contains(&e))
-                && left.peek().is_some()
-                && left.all(|r| r.area > 0.0 && r.bound > 0.0 && r.bound <= 3.0 * zone * r.area)
-                && warned.iter().filter(|x| *x == w).count() == 1
-        }
-        _ => false,
-    };
-    assert!(warned.iter().all(|w| read(w) || gone(w)), "{warned:?}");
 }
 
 /// A case of the pin's corpus: front rim at `y0`, the rim edges blended, the size, the
@@ -416,37 +369,11 @@ fn a_rim_between_nurbs_walls_turned_about_an_oblique_axis() {
         for map in [relations::turned(), relations::mirrored()] {
             let body = relations::moved(&body, &map).unwrap();
             let got = run(&body, edges.clone(), case.2, case.3).unwrap();
-            // a rounding off their planes, as in [`a_rail_resting_on_another_edge_ends_there`]
-            let owed: &[Owed] = match case.3 {
-                Section::Chord => &[Owed::ChamferAlong],
-                _ => &[],
-            };
-            sound_owing(&got.done.body, owed);
-            owes_only_its_reading(&got, &edges);
-            // picked the other way round: the same body, said on the same pick, and each as that body records
-            // it. What the Booleans leave out on the way may differ, as they are then done in another order
-            let back = edges.iter().rev().copied().collect();
-            let back = run(&body, back, case.2, case.3).unwrap();
-            owes_only_its_reading(&back, &edges);
-            let named = |b: &Blended| -> std::collections::BTreeSet<EdgeId> {
-                let said = b.done.report.warnings.iter();
-                said.filter_map(|w| match (w.entity, w.kind) {
-                    (
-                        scx_brep::Entity::Edge(e),
-                        scx_brep::op::WarningKind::FeatureRemoved { .. },
-                    ) => Some(e),
-                    _ => None,
-                })
-                .collect()
-            };
-            assert_eq!(named(&got), named(&back));
-            sound_owing(&back.done.body, owed);
-            for body in [&got.done.body, &back.done.body] {
-                assert_eq!(counts(body), counts(&straight));
-                let (v, a) = measures(body);
-                assert!((v - case.4).abs() <= 1e-9 * case.4, "{v} != {}", case.4);
-                assert!((a - case.5).abs() <= 1e-7 * case.5, "{a} != {}", case.5);
-            }
+            sound(&got.done.body);
+            assert_eq!(counts(&got.done.body), counts(&straight));
+            let (v, a) = measures(&got.done.body);
+            assert!((v - case.4).abs() <= 1e-9 * case.4, "{v} != {}", case.4);
+            assert!((a - case.5).abs() <= 1e-7 * case.5, "{a} != {}", case.5);
         }
     }
 }
@@ -591,7 +518,6 @@ fn a_rail_resting_on_another_edge_ends_there() {
         (1.0, Some(relations::turned())),
         (1.0, Some(relations::mirrored())),
     ] {
-        let moved = map.is_some();
         let body = map.map_or_else(|| body.clone(), |m| relations::moved(&body, &m).unwrap());
         for (zones, want) in [
             (-2.0, [12, 27, 18]),
@@ -605,26 +531,11 @@ fn a_rail_resting_on_another_edge_ends_there() {
         ] {
             let leg = s + zones * zone;
             let got = run(&body, vec![e], leg, Section::Chord);
-            let got = got.unwrap_or_else(|e| panic!("{s} {zones}: {e:?}"));
-            // within the zone of the edge the rail rests on it; further, it rolls past, and that is said
-            let passed = |w: &scx_brep::op::Warning| {
-                matches!(
-                    w.kind,
-                    scx_brep::op::WarningKind::PickNotHonoured {
-                        why: scx_brep::op::NotHonoured::EdgeRolledPast
-                    }
-                )
-            };
-            let mut got = got;
-            let warned = &mut got.done.report.warnings;
-            assert_eq!(warned.iter().any(passed), zones > 1.0, "{s} {zones}");
-            warned.retain(|w| !passed(w));
-            owes_only_its_reading(&got, &[e]);
-            let out = got.done.body;
-            // moved, the walls' stored points are a rounding off one plane: nets, whose distances
-            // are read between the stations and not proved (row PF1992, PF8080)
-            let owed: &[Owed] = if moved { &[Owed::ChamferAlong] } else { &[] };
-            sound_owing(&out, owed);
+            let out = got
+                .unwrap_or_else(|e| panic!("{s} {zones}: {e:?}"))
+                .done
+                .body;
+            sound(&out);
             assert_eq!(counts(&out), want, "{s} {zones}");
             // the front edge stays where it was, and the chamfer meets the front's plane off
             // it by at most this, along 60: what the faces' integral then lacks
@@ -1021,11 +932,8 @@ fn rounds_across_a_wide_face_are_proved_apart() {
         .collect();
     let back: Vec<EdgeId> = edges.iter().rev().copied().collect();
     let pi = core::f64::consts::PI;
-    // the section, and what of it the arm's round leaves: a chord's last 0.5 past the arm's outer
-    // side; a circle keeps that side's edge (PF7336, Brett D123), its ball tangent to the arm's
-    // upright side and through the edge, which leaves 1.5 (2 - sqrt(2^2 - 0.5^2)) more
-    let tail = 1.0 - (0.25 * 3.75_f64.sqrt() + 2.0 * scx_num::fmath::asin(0.25))
-        + 1.5 * (2.0 - 3.75_f64.sqrt());
+    // the section, and its last 0.5 past the arm's outer side
+    let tail = 1.0 - (0.25 * 3.75_f64.sqrt() + 2.0 * scx_num::fmath::asin(0.25));
     for (sec, section, past) in [
         (Section::Chord, 2.0, 0.125),
         (Section::Circle, 4.0 - pi, tail),
@@ -1078,8 +986,7 @@ fn rounds_mirrored_at_their_corners_that_overlap_across_are_refused() {
 
 /// Far from the origin a rounding puts a net's own side off the plane beside it, and the two
 /// cross partway along it: traced there, the line between them ended short of its end, and the
-/// rim was refused (row PF838). It is kept, so the rim is blended as it is in place. The round is asked to
-/// roll past the rim, which this trim is for (by default it keeps the rim, row `PF9311`).
+/// rim was refused (row PF838). It is kept, so the rim is blended as it is in place.
 #[test]
 fn a_rim_between_nurbs_walls_is_blended_far_from_the_origin() {
     let b = Basin::rim(1.0);
@@ -1095,12 +1002,7 @@ fn a_rim_between_nurbs_walls_is_blended_far_from_the_origin() {
                 let mut m = relations::turned();
                 m.affine = Affine::translation(Vec3::new(d, -d, d)) * m.affine;
                 let at = relations::moved(&body, &m).unwrap();
-                let law = if sec == Section::Circle {
-                    EdgeOverflow::RollPast
-                } else {
-                    EdgeOverflow::default()
-                };
-                let g = run_with(&at, vec![e], s, sec, law)
+                let g = run(&at, vec![e], s, sec)
                     .unwrap_or_else(|e| panic!("{s} {sec:?} at {d:e}: {e:?}"))
                     .done
                     .body;
@@ -1153,69 +1055,6 @@ fn rounds_wider_than_the_rim_fill_the_gap_at_uneven_corners() {
         let (a, got) = blended_every_way(b, walls, s, sec);
         assert!((a - area).abs() <= 1e-7 * area, "{a} != {area}");
         assert_eq!(got, n);
-    }
-}
-
-/// The pin's corpus case `1080-fillet-sloped-basin-1-mm-rim-r4` under both settings (row `PF9311`): the 1 mm
-/// rim's front edge is kept by default, though the basin's wall narrows between its neighbours, and
-/// asked to roll past the round is the case's own body, the pin's. The kept ball is tangent to the
-/// front wall and passes through `y = 0`, `z = 30`; its section is integrated over the length `30 + z`
-/// between the end walls (`t_fillets.rs` `TRUTHS`).
-#[test]
-fn a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past() {
-    let b = Basin::rim(1.0);
-    for (nets, body) in [(false, basin(b)), (true, lofted(b, [0.0; 4]))] {
-        for (law, want) in [
-            (EdgeOverflow::KeepEdges, 144_516.393_592_123),
-            (EdgeOverflow::RollPast, 144_511.514_675_570_4),
-        ] {
-            let e = vec![rim(&body, b, 0)];
-            let got = run_with(&body, e.clone(), 4.0, Section::Circle, law).unwrap();
-            sound(&got.done.body);
-            let v = measures(&got.done.body).0;
-            assert!((v - want).abs() <= 1e-10 * want, "{law:?}: {v} != {want}");
-            // and turned, in place and far out (the kept rim on nets to a metre: the next test)
-            let far: &[f64] = if nets && law == EdgeOverflow::KeepEdges {
-                &[0.0, 1e2, 1e3]
-            } else {
-                &[0.0, 1e4, 1e5, 1e6]
-            };
-            for &d in far {
-                let mut m = relations::turned();
-                m.affine = Affine::translation(Vec3::new(d, -d, d)) * m.affine;
-                let at = relations::moved(&body, &m).unwrap();
-                let far = run_with(&at, e.clone(), 4.0, Section::Circle, law)
-                    .unwrap_or_else(|e| panic!("{law:?} at {d:e}: {e:?}"));
-                sound(&far.done.body);
-                let v = measures(&far.done.body).0;
-                assert!(
-                    (v - want).abs() <= 1e-9 * want,
-                    "{law:?} at {d:e}: {v} != {want}"
-                );
-            }
-        }
-    }
-}
-
-/// Controls for row `PF9811`: that rim kept on nets, turned and 1e4 or 1e5 out, is refused by name. The Boolean does not
-/// find the walls' nets on the planes the round is built on. It is not rolled past there instead: the
-/// shape does not depend on where the part stands. Once `PF9811` is cured both take the kept volume of
-/// [`a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past`], and move there.
-#[test]
-fn pf9811_a_rim_kept_on_nets_far_out_is_refused_and_not_rolled_past() {
-    let b = Basin::rim(1.0);
-    let body = lofted(b, [0.0; 4]);
-    for d in [1e4, 1e5] {
-        let mut m = relations::turned();
-        m.affine = Affine::translation(Vec3::new(d, -d, d)) * m.affine;
-        let at = relations::moved(&body, &m).unwrap();
-        let e = vec![rim(&body, b, 0)];
-        let got = run_with(&at, e, 4.0, Section::Circle, EdgeOverflow::KeepEdges);
-        match got {
-            Err(InsertError::KeptEdge { .. }) => {}
-            Err(e) => panic!("at {d:e}: refused as {e:?}"),
-            Ok(g) => panic!("at {d:e}: built, {}", measures(&g.done.body).0),
-        }
     }
 }
 

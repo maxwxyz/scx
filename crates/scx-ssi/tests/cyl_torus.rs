@@ -631,13 +631,7 @@ fn a_square_pair_at_its_node_gap_to_rounding_is_the_general_method_s() {
     let (a, b) = (Surface::Torus(t), Surface::Cylinder(k));
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
     let within = Length::from_mm(1e-5);
-    let whole = [
-        ex(0.0, 0.0, 1.0, 1.0),
-        ex(0.0, 0.0, 12.566370614359172, 20.0),
-    ];
-    assert!(!scx_ssi::general::in_closed_form(
-        &a, &whole[0], &b, &whole[1], res, within
-    ));
+    assert!(!scx_ssi::general::in_closed_form(&a, &b, res, within));
     let acc = Accuracy::new(Length::from_mm(0.0)).unwrap();
     let got = intersect(
         &a,
@@ -730,9 +724,7 @@ fn a_lead_a_hair_inside_the_tangent_meets_its_tube_in_closed_form() {
         let whole_lead = (Surface::Cylinder(c), ex(0.0, 0.0, 12.566370614359172, 20.0));
         assert!(scx_ssi::general::in_closed_form(
             &whole_lead.0,
-            &whole_lead.1,
             &whole_tube.0,
-            &whole_tube.1,
             res,
             Length::from_mm(1e-5)
         ));
@@ -822,19 +814,13 @@ fn near_pair(rk: f64, h: f64) -> Traced {
     let (a, b) = (Surface::Torus(t), Surface::Cylinder(c));
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
     let within = Length::from_mm(1e-5);
-    let (ae, be) = (
-        ex(0.0, 0.0, 1.0, 1.0),
-        ex(0.0, 0.0, core::f64::consts::TAU * rk, 24.0),
-    );
-    assert!(scx_ssi::general::in_closed_form(
-        &a, &ae, &b, &be, res, within
-    ));
+    assert!(scx_ssi::general::in_closed_form(&a, &b, res, within));
     let acc = Accuracy::new(Length::from_mm(0.0)).unwrap();
     intersect(
         &a,
-        &ae,
+        &ex(0.0, 0.0, 1.0, 1.0),
         &b,
-        &be,
+        &ex(0.0, 0.0, core::f64::consts::TAU * rk, 24.0),
         [acc, acc],
         res,
         within,
@@ -1104,9 +1090,7 @@ fn a_tube_touching_a_cylinder_on_its_seam_leaves_the_node_along_both_branches() 
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
     assert!(scx_ssi::general::in_closed_form(
         &tube.0,
-        &tube.1,
         &wall.0,
-        &wall.1,
         res,
         Length::from_mm(1e-5)
     ));

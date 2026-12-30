@@ -122,7 +122,6 @@ fn pcurve_at(p: &Pcurve, t: f64) -> [f64; 2] {
             let c = NurbsCurve::new(kv, n.points.clone(), n.weights.clone()).unwrap();
             c.point(t, Approach::Above).unwrap()
         }
-        Pcurve::NurbsWeighted(_) => panic!("the writer writes none"),
     }
 }
 
@@ -510,7 +509,6 @@ fn saddle(pcurve: Option<Pcurve>) -> Model {
             })
             .collect(),
         curves,
-        sources: vec![],
         surfaces: vec![Surface {
             id: s("s"),
             carrier: SurfaceCarrier::Nurbs(NurbsSurface {

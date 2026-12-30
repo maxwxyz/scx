@@ -15,12 +15,11 @@
 
 use core::f64::consts::PI;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use scx_bodyq::Chart;
 use scx_boolean::{
-    BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, Contact, Interference,
-    InterferenceRefusal, InterferenceUnsupported, boolean, interference,
+    BooleanError, BooleanOp, BooleanRefusal, Contact, Interference, InterferenceRefusal, boolean,
+    interference,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId, Operand};
@@ -33,9 +32,9 @@ use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Bracket, Surface};
+use scx_surface::Bracket;
 use scx_testkit::bodies::made::{
-    Region, Segment, Span, block, cone, countersink, cylinder, extrude, sphere, torus, wire,
+    Region, Segment, Span, block, cone, countersink, cylinder, extrude, sphere, wire,
 };
 
 fn mm(v: f64) -> Length {
@@ -1278,160 +1277,4 @@ fn a_leaning_post_is_its_lowest_corners_height_off_a_plate() {
 
 fn dist_from_origin(p: Point3) -> f64 {
     p.to_vec().length()
-}
-
-/// An L of a floor `y = 1` and a wall leaning over it, `x = 6 + (y - 1) / 2` for `y` from 1 to
-/// 7, 4 high, set at `o`: the wall held as a NURBS surface.
-fn leaning_wall(o: [f64; 3]) -> Brep {
-    let doc = Document::default();
-    let corners = [
-        [0.0, 0.0],
-        [10.0, 0.0],
-        [10.0, 1.0],
-        [6.0, 1.0],
-        [9.0, 7.0],
-        [0.0, 7.0],
-    ]
-    .map(|[x, y]| Point2::new(x, y));
-    let outline = (0..6)
-        .map(|i| Segment::line(corners[i], corners[(i + 1) % 6]))
-        .collect();
-    let region = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
-    let body = extrude(
-        &region,
-        &at(o[0], o[1], o[2]),
-        Span::new(mm(0.0), mm(4.0)),
-        &doc,
-    )
-    .unwrap()
-    .body;
-    let wall = body
-        .faces()
-        .find(|f| match f.surface() {
-            Surface::Plane(p) => {
-                let z = p.frame().z().as_vec();
-                z.x.abs() > 0.1 && z.y.abs() > 0.1
-            }
-            _ => false,
-        })
-        .unwrap();
-    let net = wall.surface().to_nurbs(&wall.uv_box().unwrap()).unwrap();
-    let wall = wall.id();
-    let mut draft = body.edit();
-    draft
-        .edit_face(wall, |r| r.surface = Surface::Nurbs(Arc::new(net)))
-        .unwrap();
-    draft.finish(&doc).unwrap().0
-}
-
-/// A box standing on the floor under a leaning NURBS wall, inside the wall's own box (PR #541).
-/// Its top edge is `x - 7` along `x` from the wall, `2 / sqrt(5)` of that square to it. Clear of
-/// the wall the two bodies touch over the floor alone, the box's foot (2 by 2) its area; with the
-/// edge on the wall, or nearer it than the coincidence, whether the two lie flush there is not
-/// settled and the call says so; past it they overlap. The same far from the origin.
-#[test]
-fn a_box_on_the_floor_under_a_leaning_net_touches_the_floor_alone() {
-    let coin = Document::default().resolution().zone().mm();
-    let square = 2.0 / 5.0_f64.sqrt();
-    for o in [[0.0; 3], [2.0e4, -3.0e4, 1.0e4]] {
-        let wall = leaning_wall(o);
-        let stand = |x: f64| {
-            let lo = [o[0] + x, o[1] + 1.0, o[2] + 1.0];
-            cuboid(lo, [lo[0] + 2.0, lo[1] + 2.0, lo[2] + 2.0])
-        };
-        for off in [0.5, 1e-3, 3.0 * coin / square] {
-            let post = stand(7.0 + off);
-            for (a, b) in [(&wall, &post), (&post, &wall)] {
-                let met = contacts(run(a, b));
-                let [Contact::Flush(f)] = &met[..] else {
-                    panic!("{o:?}, {off} off: {met:?}");
-                };
-                assert!((f.area - 4.0).abs() <= 1e-6, "{o:?}, {off} off: {}", f.area);
-            }
-        }
-        for off in [0.0, 0.5 * coin / square] {
-            let post = stand(7.0 + off);
-            for (a, b) in [(&wall, &post), (&post, &wall)] {
-                let got = run_in(a, b, Document::default());
-                assert!(
-                    matches!(
-                        got,
-                        Err(BooleanError::Unsupported(BooleanUnsupported::Interference(
-                            InterferenceUnsupported::Unsettled { .. }
-                        )))
-                    ),
-                    "{o:?}, {off} off: {got:?}"
-                );
-            }
-        }
-        depth(&run(&wall, &stand(6.5)));
-    }
-}
-
-/// A ring of radii 10 and 3 about `z` at `o`, and what lies `gap` from its tube along `(0.6, 0, 0.8)` or `x`: a
-/// ball, a ring in the same plane, and one across it. Each pair comes that near at one point alone.
-fn beside_a_ring(o: [f64; 3], gap: f64) -> Vec<(Brep, Brep)> {
-    let doc = Document::default();
-    let ring = |c: [f64; 3], z: Vec3, x: Vec3, major: f64, minor: f64| {
-        let f = Frame::new(Point3::from(c), z, x).unwrap();
-        torus(&f, mm(major), mm(minor), &doc).unwrap().body
-    };
-    let from = |d: f64, n: [f64; 3]| [o[0] + 10.0 + n[0] * d, o[1] + n[1] * d, o[2] + n[2] * d];
-    let (out, up) = ([1.0, 0.0, 0.0], [0.6, 0.0, 0.8]);
-    let a = || ring(o, Vec3::Z, Vec3::X, 10.0, 3.0);
-    vec![
-        (a(), ball(from(5.0 + gap, up), 2.0)),
-        (a(), ring(from(12.0 + gap, out), Vec3::Z, Vec3::X, 7.0, 2.0)),
-        (a(), ring(from(12.0 + gap, out), Vec3::Y, Vec3::X, 7.0, 2.0)),
-        (
-            a(),
-            ring(
-                from(12.0 + gap, up),
-                Vec3::new(0.8, 0.0, -0.6),
-                Vec3::Y,
-                7.0,
-                2.0,
-            ),
-        ),
-    ]
-}
-
-/// A gap under the coincidence is touching, however good the search's lower bound is: a bracket of a tenth to
-/// just over the whole of the coincidence says nothing yet.
-#[test]
-fn a_gap_well_under_the_coincidence_is_touching() {
-    for gap in [1e-7, 1e-6, 3e-6, 7e-6] {
-        for (i, (a, b)) in beside_a_ring([0.0; 3], gap).iter().enumerate() {
-            for (x, y) in [(a, b), (b, a)] {
-                let got = run_in(x, y, Document::default());
-                assert!(
-                    matches!(got, Ok(Interference::Touch { .. })),
-                    "gap {gap}, pair {i}: {got:?}"
-                );
-            }
-        }
-    }
-}
-
-/// A gap at the coincidence is still refused as such, and soon: near the origin and 1e6 mm from it.
-#[test]
-fn a_gap_at_the_coincidence_is_refused_within_the_budget() {
-    let (doc, stop) = (Document::default(), Stop::new());
-    let settings = Settings::new().with_budget(200_000);
-    for o in [[0.0; 3], [1e6, -1e6, 1e6]] {
-        for (i, (a, b)) in beside_a_ring(o, 1e-5).iter().enumerate() {
-            let mut scratch = Scratch::new();
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let got = interference(a, b, &mut cx);
-            assert!(
-                matches!(
-                    got,
-                    Err(BooleanError::Unsupported(BooleanUnsupported::Interference(
-                        InterferenceUnsupported::AtCoincidence { .. }
-                    )))
-                ),
-                "pair {i} at {o:?}: {got:?}"
-            );
-        }
-    }
 }

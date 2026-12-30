@@ -1430,7 +1430,7 @@ fn assembly(placements: usize, distinct: bool) -> Out {
         revision: "",
         bodies: vec![Body::new("a", &a)],
         children: vec![],
-        ..Part::default()
+        pmi: Default::default(),
     };
     let leaf_b = Part {
         name: "leaf_b",
@@ -1438,14 +1438,13 @@ fn assembly(placements: usize, distinct: bool) -> Out {
         revision: "",
         bodies: vec![Body::new("b", &b)],
         children: vec![],
-        ..Part::default()
+        pmi: Default::default(),
     };
     let children = (0..placements)
-        .map(|i| {
-            Child::new(
-                if distinct && i % 2 == 1 { 1 } else { 0 },
-                world([10.0 * i as f64, 0.0, 0.0]),
-            )
+        .map(|i| Child {
+            part: if distinct && i % 2 == 1 { 1 } else { 0 },
+            placement: world([10.0 * i as f64, 0.0, 0.0]),
+            name: "",
         })
         .collect();
     let root = Part {
@@ -1454,7 +1453,7 @@ fn assembly(placements: usize, distinct: bool) -> Out {
         revision: "",
         bodies: vec![],
         children,
-        ..Part::default()
+        pmi: Default::default(),
     };
     let parts = [leaf_a, leaf_b, root];
     let w = match with_cx(|cx| write(&parts, 2, &WriteOptions::default(), cx)) {

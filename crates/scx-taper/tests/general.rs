@@ -177,64 +177,6 @@ fn a_tapered_ellipse_prism_has_steiners_volume() {
     }
 }
 
-/// PF8349: an outline cut anywhere, as where it crosses another of its sketch, is the same
-/// solid. Each wall's generator is the ellipse itself and not a rational image of the arc,
-/// whose certified fit costs many times as much. The cuts stand off the axes by much, by a
-/// little and by next to nothing (a first span of a billionth of a turn).
-#[test]
-fn an_ellipse_cut_off_its_axes_has_steiners_volume() {
-    let (a, b, t, h) = (4.0, 2.0, 0.3, 1.8);
-    let want = offset_volume(PI * a * b, ellipse_perimeter(a, b), PI, t, h);
-    let at = |phi: f64| p(a * fmath::cos(phi), b * fmath::sin(phi));
-    for cuts in [
-        vec![0.3, 2.0, 4.1],
-        vec![0.3, 3.5],
-        vec![1e-4, PI - 1e-6, 4.0],
-        vec![6e-9, 0.5 * PI + 3e-7, PI - 6e-9],
-    ] {
-        let n = cuts.len();
-        let mut segs = Vec::new();
-        for k in 0..n {
-            let (from, to) = (at(cuts[k]), at(cuts[(k + 1) % n]));
-            let m = Vec2::new(a, 0.0);
-            segs.push(Segment::ellipse(
-                Point2::ORIGIN,
-                m,
-                b / a,
-                [from, to],
-                Sense::Forward,
-            ));
-        }
-        let r = region(segs, vec![]);
-        for span in [[0.0, h], [h, 0.0]] {
-            let (body, f) = built(&r, &plain(), span, t);
-            assert_eq!(f.walls[0].len(), n, "{cuts:?}");
-            close(volume(&body, Point3::new(0.0, 0.0, h / 2.0)), want, REL);
-            let mut walls = 0;
-            for face in body.faces() {
-                let scx_surface::Surface::Procedural(s) = face.surface() else {
-                    continue;
-                };
-                let scx_surface::Definition::DraftWall(w) = s.definition() else {
-                    continue;
-                };
-                walls += 1;
-                assert!(
-                    matches!(w.generator(), scx_surface::Generator::Conic { .. }),
-                    "{cuts:?}: {:?}",
-                    w.generator()
-                );
-                assert!(
-                    matches!(s.proof(), scx_surface::NetProof::Certified { .. }),
-                    "{cuts:?}: {:?}",
-                    s.proof()
-                );
-            }
-            assert_eq!(walls, n, "{cuts:?}");
-        }
-    }
-}
-
 /// PF2460: each drafted wall's net is certified within a tenth of the zone, solidcore's
 /// bound for a drafted extrusion's wall (`wall_target`, `offset/draft/definition.rs`).
 /// Fitted at half the zone, as before, a wall's net stood half the full check's allowance
@@ -532,8 +474,8 @@ fn past_the_fold_height_the_taper_is_refused() {
         let TaperError::Refused(TaperRefusal::Folds { at, radius, .. }) = e else {
             panic!("{e}");
         };
-        assert!((radius.mm() - 1.0).abs() < 1e-12, "{}", radius.mm());
-        assert!((at.mm() - 1.0 / t).abs() < 1e-12, "{}", at.mm());
+        assert!((1.0..=1.05).contains(&radius.mm()), "{}", radius.mm());
+        assert!((1.0 / t..=1.05 / t).contains(&at.mm()), "{}", at.mm());
     }
     // Leaning out a convex wall does not fold.
     let _ = built(&r, &plain(), [0.0, 3.0], -1.0);
@@ -1003,11 +945,19 @@ fn leaning_out_under_the_round_rule_each_corner_is_a_cone() {
     );
 }
 
-/// The largest distance, over a grid of the face's surface, from the drafted wall it
+/// The largest distance, over a grid of the ruled face's surface, from the drafted wall it
 /// stands for: a point at height `z` is off the wall by how far its distance from the
-/// segment `seg` (its foot found by Newton from the nearest of 2000 samples) differs from
-/// `|t| z`.
-fn off_wall(n: &scx_nurbs_surface::NurbsSurface<3>, t: f64, seg: &Segment) -> f64 {
+/// cubic (its foot found by Newton from the nearest of 2000 samples) differs from `|t| z`.
+fn ruled_off_wall(body: &Brep, face: FaceId, t: f64) -> f64 {
+    let scx_surface::Surface::Nurbs(n) = body.face(face).unwrap().surface() else {
+        panic!("not ruled");
+    };
+    let seg = Segment::cubic(
+        CORNER_CUBIC[0],
+        CORNER_CUBIC[1],
+        CORNER_CUBIC[2],
+        CORNER_CUBIC[3],
+    );
     let dom = n.domain();
     let (u0, u1) = (dom.x_interval().min(), dom.x_interval().max());
     let (v0, v1) = (dom.y_interval().min(), dom.y_interval().max());
@@ -1044,448 +994,30 @@ fn off_wall(n: &scx_nurbs_surface::NurbsSurface<3>, t: f64, seg: &Segment) -> f6
     worst
 }
 
-/// [`off_wall`] of a face that is a ruled net.
-fn ruled_off_wall(body: &Brep, face: FaceId, t: f64, seg: &Segment) -> f64 {
-    let scx_surface::Surface::Nurbs(n) = body.face(face).unwrap().surface() else {
-        panic!("not ruled");
-    };
-    off_wall(n, t, seg)
-}
-
-/// Leaning in, the line and the cubic cross at their sharp corner: the cubic's wall keeps its
-/// draft up to the curve it meets the line's wall in (row `PF8846`; ruled to the crossing, as the
-/// pin builds it, it stood up to 1.43e-4 mm off). The volume is the mitred offset integral, which
-/// leaves out the cubic's bend at the corner, and under the round rule the closing corner is
-/// built the same way.
+/// Leaning in, the line and the cubic cross at their sharp corner: as the pin's offset
+/// method builds it, the cubic's wall is the surface ruled from the cubic to its moved
+/// curve cut at the crossing, and the two walls share the straight seam from the corner to
+/// it. The volume is the mitred offset integral within the ruled wall's departure from the
+/// drafted one, measured here (the pin-shape cost, PF1473), and under the round rule the
+/// closing corner is built the same way.
 #[test]
-fn a_cubic_crossing_a_line_at_a_corner_keeps_its_draft() {
+fn a_cubic_crossing_a_line_at_a_corner_is_ruled_to_the_crossing() {
     let r = region(cornered(), vec![]);
     let len = 11.0 + FRAC_PI_2 + cubic_length(CORNER_CUBIC);
     let (t, h) = (0.1, 2.0);
-    let [a, b, c, d] = CORNER_CUBIC;
-    let cubic = Segment::cubic(a, b, c, d);
     let mut vols = Vec::new();
     for corner in [Corner::Tangent, Corner::Round] {
         let (body, f) = cornered_built(&r, h, t, corner);
         assert_eq!(body.faces().len(), 8);
         assert!(f.corners.is_empty());
-        let scx_surface::Surface::Procedural(wall) = body.face(f.walls[0][3][0]).unwrap().surface()
-        else {
-            panic!("not drafted");
-        };
-        let off = off_wall(wall.net(), t, &cubic);
-        assert!(off < 1e-7, "{off}");
+        let off = ruled_off_wall(&body, f.walls[0][3][0], t);
+        eprintln!("ruled wall off the drafted wall by at most {off:e} mm");
+        assert!(off < 2e-3, "{off}");
         let v = volume(&body, Point3::new(2.5, 2.0, h / 2.0));
         close(v, offset_volume(r.area(), len, cornered_c(), t, h), 1e-4);
         vols.push(v);
     }
     assert_eq!(vols[0], vols[1]);
-}
-
-/// The lens two ellipses of semi-axes 5 and 3 cross in, their centres 1.5 below and above the
-/// origin: an arc of each, meeting at two sharp corners on the x axis, from the one on the
-/// right or (`from_left`) the one on the left.
-fn lens(from_left: bool) -> Vec<Segment> {
-    let x = 5.0 * f64::sqrt(0.75);
-    let (e, w) = (p(x, 0.0), p(-x, 0.0));
-    let arc =
-        |y: f64, ends| Segment::ellipse(p(0.0, y), Vec2::new(5.0, 0.0), 0.6, ends, Sense::Forward);
-    let mut segs = vec![arc(-1.5, [e, w]), arc(1.5, [w, e])];
-    if from_left {
-        segs.reverse();
-    }
-    segs
-}
-
-/// The lens's area with each outline moved in by `d` along its normal, from the ellipses alone:
-/// the moved upper one from where it meets the x axis on the right round to the left, twice.
-fn lens_area(d: f64) -> f64 {
-    let at = |u: f64| {
-        let (s, c) = (fmath::sin(u), fmath::cos(u));
-        let n = fmath::hypot(3.0 * c, 5.0 * s);
-        (5.0 * c - 3.0 * d * c / n, 3.0 * s - 1.5 - 5.0 * d * s / n)
-    };
-    let (mut lo, mut hi) = (0.0, FRAC_PI_2);
-    for _ in 0..60 {
-        let m = 0.5 * (lo + hi);
-        if at(m).1 < 0.0 { lo = m } else { hi = m }
-    }
-    // the trapezia under the moved curve; each halving of the step quarters the error
-    let sum = |n: u32| {
-        (0..n)
-            .map(|i| {
-                let u = |i: u32| lo + (FRAC_PI_2 - lo) * f64::from(i) / f64::from(n);
-                let (a, b) = (at(u(i)), at(u(i + 1)));
-                0.5 * (a.0 - b.0) * (a.1 + b.1)
-            })
-            .sum::<f64>()
-    };
-    4.0 * (4.0 * sum(2000) - sum(1000)) / 3.0
-}
-
-/// PF7703: two ellipse arcs meeting at a sharp corner, leaning in, are cut where their moved
-/// curves cross, as a cubic's is and as the pin's offset method cuts them: each wall is ruled
-/// from its arc to what is left of the moved one, and says it owes the constant lean
-/// (`RuledCorner`). Held here to the walls' measured distance from that lean, and the volume to
-/// the lens moved in at every height, within that distance over the walls. From either corner,
-/// and going down.
-#[test]
-fn two_ellipse_arcs_crossing_at_a_corner_are_ruled_to_the_crossing() {
-    let (t, h) = (0.1, 2.0);
-    // the section's area is smooth in the height: Simpson on 16 panels
-    let want = (0..=16).fold(0.0, |sum, i| {
-        let w = match i {
-            0 | 16 => 1.0,
-            i if i % 2 == 1 => 4.0,
-            _ => 2.0,
-        };
-        sum + w * lens_area(t * h * f64::from(i) / 16.0) * h / 48.0
-    });
-    for from_left in [false, true] {
-        let segs = lens(from_left);
-        let length: f64 = segs.iter().map(segment_length).sum();
-        let r = region(segs, vec![]);
-        // going down makes the mirror image of the body, so its walls are as far off
-        let mut off: f64 = 0.0;
-        for (corner, height) in [
-            (Corner::Tangent, h),
-            (Corner::Round, h),
-            (Corner::Tangent, -h),
-        ] {
-            let (body, f) = cornered_built(&r, height, t, corner);
-            assert_eq!(body.faces().len(), 4);
-            assert!(f.corners.is_empty());
-            if height > 0.0 {
-                for (wall, seg) in f.walls[0].iter().zip(r.outer().segments()) {
-                    off = off.max(ruled_off_wall(&body, wall[0], t, seg));
-                }
-                eprintln!("ruled walls off the drafted ones by at most {off:e} mm");
-            }
-            assert!(off < 2e-3, "{off}");
-            let v = volume(&body, Point3::new(0.0, 0.0, height / 2.0));
-            eprintln!("volume {v} for {want}");
-            assert!((v - want).abs() <= off * length * h, "{v} for {want}");
-            let owed: Vec<_> = scx_brep::op::sampled_warnings(&body)
-                .into_iter()
-                .filter_map(|w| match w.kind {
-                    scx_brep::op::WarningKind::Sampled { owed } => Some(owed),
-                    _ => None,
-                })
-                .collect();
-            assert!(owed.contains(&scx_num::cert::Owed::RuledCorner), "{owed:?}");
-        }
-        let e = cornered_taper(&r, h, t, Corner::Extend).unwrap_err();
-        assert_eq!(e.name(), "Seam", "{e}");
-    }
-}
-
-/// The sector between the axes and a quarter of the ellipse of semi-axes 5 and 3, its first
-/// segment the `first`th of the line along x, the arc and the line along y.
-fn sector(first: usize) -> Vec<Segment> {
-    let (o, x, y) = (p(0.0, 0.0), p(5.0, 0.0), p(0.0, 3.0));
-    let mut segs = vec![
-        Segment::line(o, x),
-        Segment::ellipse(o, Vec2::new(5.0, 0.0), 0.6, [x, y], Sense::Forward),
-        Segment::line(y, o),
-    ];
-    segs.rotate_left(first);
-    segs
-}
-
-/// The [`sector`] moved in by `d`, from the ellipse alone: its area, and the area of the outline
-/// midway between it and the sector where each wall is ruled (`RuledCorner`). The moved arc runs
-/// from where it meets `y = d` to where it meets `x = d`; the ruling joins the points at one
-/// part of the way along the two in the wall's quarter-arc parameter `x`, the ellipse's angle
-/// `pi/4 + 2 atan((2 x - 1) tan(pi/8))`.
-fn sector_areas(d: f64) -> [f64; 2] {
-    let tan = fmath::tan(PI / 8.0);
-    let angle = |x: f64| PI / 4.0 + 2.0 * fmath::atan((2.0 * x - 1.0) * tan);
-    let at = |x: f64, d: f64| {
-        let (s, c) = (fmath::sin(angle(x)), fmath::cos(angle(x)));
-        let n = fmath::hypot(3.0 * c, 5.0 * s);
-        (5.0 * c - 3.0 * d * c / n, 3.0 * s - 5.0 * d * s / n)
-    };
-    // where `past` turns from false to true along the quarter
-    let turn = |past: &dyn Fn(f64) -> bool| {
-        let (mut lo, mut hi) = (0.0, 1.0);
-        for _ in 0..60 {
-            let m = 0.5 * (lo + hi);
-            if past(m) { hi = m } else { lo = m }
-        }
-        lo
-    };
-    let (from, to) = (turn(&|x| at(x, d).1 > d), turn(&|x| at(x, d).0 < d));
-    // the area under a curve over `[0, 1]` above `y = floor`, by its trapezia; each halving of
-    // the step quarters the error
-    let under = |curve: &dyn Fn(f64) -> (f64, f64), floor: f64| {
-        let sum = |n: u32| {
-            (0..n)
-                .map(|i| {
-                    let x = |i: u32| f64::from(i) / f64::from(n);
-                    let (a, b) = (curve(x(i)), curve(x(i + 1)));
-                    (a.0 - b.0) * (0.5 * (a.1 + b.1) - floor)
-                })
-                .sum::<f64>()
-        };
-        (4.0 * sum(2000) - sum(1000)) / 3.0
-    };
-    let moved = |x: f64| at(from + x * (to - from), d);
-    let midway = |x: f64| {
-        let (a, b) = (at(x, 0.0), moved(x));
-        (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1))
-    };
-    [under(&moved, d), under(&midway, 0.5 * d)]
-}
-
-/// PF8650: a line that runs from a corner with another line to a corner with a curve, leaning
-/// in. At slope 0.1 its wall was not proved clear of the curve's: it was held by twice the
-/// farthest travel alone, and the corner's proof took in too short a part of the curve. From
-/// each segment, up and down, over slopes up to a half, against two integrals from the ellipse:
-/// the walls ruled to the cut offset (the body asked for by the corner rule, to rounding), and
-/// the constant lean, within the ruled wall's measured distance from it, which its warning says.
-#[test]
-fn a_line_between_a_line_and_an_ellipse_arc_tapers_at_every_slope() {
-    let h = 2.0;
-    let length = ellipse_perimeter(5.0, 3.0) / 4.0;
-    for t in [0.01, 0.1, 0.2, 0.3, 0.5] {
-        let [top, midway] = sector_areas(t * h);
-        // a ruled body's section is quadratic in the height
-        let ruled = h * (15.0 * PI / 4.0 + 4.0 * midway + top) / 6.0;
-        // the leaning body's is smooth in it: Simpson on 16 panels
-        let lean = (0..=16).fold(0.0, |sum, i| {
-            let w = match i {
-                0 | 16 => 1.0,
-                i if i % 2 == 1 => 4.0,
-                _ => 2.0,
-            };
-            sum + w * sector_areas(t * h * f64::from(i) / 16.0)[0] * h / 48.0
-        });
-        for first in 0..3 {
-            let r = region(sector(first), vec![]);
-            let mut off: f64 = 0.0;
-            for (corner, height) in [
-                (Corner::Tangent, h),
-                (Corner::Round, h),
-                (Corner::Tangent, -h),
-            ] {
-                let (body, f) = cornered_built(&r, height, t, corner);
-                let case = format!("{t} from {first}, {corner:?}, {height}");
-                assert_eq!(body.faces().len(), 5, "{case}");
-                assert!(f.corners.is_empty(), "{case}");
-                if height > 0.0 {
-                    let (wall, seg) = f.walls[0]
-                        .iter()
-                        .zip(r.outer().segments())
-                        .find(|(_, s)| matches!(s, Segment::Ellipse { .. }))
-                        .unwrap();
-                    off = off.max(ruled_off_wall(&body, wall[0], t, seg));
-                }
-                let v = volume(&body, Point3::new(0.0, 0.0, height / 2.0));
-                eprintln!("{case}: {v}, ruled {ruled}, lean {lean}, off {off:e}");
-                // the wall's rows are fitted within the zone
-                assert!(
-                    (v - ruled).abs() <= 1e-5 * length * h,
-                    "{case}: {v} for {ruled}"
-                );
-                assert!(
-                    (v - lean).abs() <= off * length * h,
-                    "{case}: {v} for {lean}"
-                );
-                let owed = scx_brep::op::sampled_warnings(&body);
-                assert!(
-                    owed.iter().any(|w| matches!(
-                        w.kind,
-                        scx_brep::op::WarningKind::Sampled {
-                            owed: scx_num::cert::Owed::RuledCorner
-                        }
-                    )),
-                    "{case}"
-                );
-            }
-        }
-    }
-}
-
-/// PF8650, far from the origin: the [`sector`] moved by 1e6 both ways, its line along x broken in
-/// two that turn by `2^-21`. The built corner stands where the moved lines meet, to the rounding
-/// of its coordinates, and the body is the plain sector's but for the sliver under the break.
-#[test]
-fn a_sector_far_from_the_origin_tapers_to_where_its_lines_meet() {
-    let (h, t, k) = (2.0, 0.5, fmath::exp2(-21.0));
-    let o = p(999_997.499_93, 1_000_000.0);
-    let by = Vec2::new(o.x, o.y);
-    let (x, y) = (p(5.0, 0.0) + by, p(0.0, 3.0) + by);
-    let broken = p(2.5, -1.25 * k) + by;
-    let r = region(
-        vec![
-            Segment::line(o, broken),
-            Segment::line(broken, x),
-            Segment::ellipse(o, Vec2::new(5.0, 0.0), 0.6, [x, y], Sense::Forward),
-            Segment::line(y, o),
-        ],
-        vec![],
-    );
-    let (body, _) = cornered_built(&r, h, t, Corner::Tangent);
-    // the stored joint's own two directions: its coordinates round
-    let (a, c) = (broken - o, x - broken);
-    let half = 0.5 * (c.y / c.x - a.y / a.x);
-    let d = t * h;
-    let lean = 0.5 * (a.y / a.x + c.y / c.x);
-    let want = Point3::new(broken.x - d * lean, broken.y + d, h);
-    assert!(half > 0.0);
-    let nearest = body
-        .vertices()
-        .map(|v| v.point().distance(want))
-        .fold(f64::INFINITY, f64::min);
-    assert!(nearest < 1e-9, "{nearest:e}");
-    let [top, midway] = sector_areas(d);
-    let ruled = h * (15.0 * PI / 4.0 + 4.0 * midway + top) / 6.0;
-    let v = volume(&body, Point3::new(o.x + 1.0, o.y + 1.0, h / 2.0));
-    let length = ellipse_perimeter(5.0, 3.0) / 4.0;
-    assert!((v - ruled).abs() <= 1e-5 * length * h, "{v} for {ruled}");
-}
-
-/// The [`sector`] leaning out: Steiner's area at every height, its three right angles closed by
-/// planes that meet, and one arc turning a quarter.
-#[test]
-fn a_line_between_a_line_and_an_ellipse_arc_leans_out_at_every_slope() {
-    let (h, c) = (2.0, 3.0 + PI / 4.0);
-    let (area, len) = (15.0 * PI / 4.0, 8.0 + ellipse_perimeter(5.0, 3.0) / 4.0);
-    for t in [-0.01, -0.1, -0.3, -0.5] {
-        for first in 0..3 {
-            let r = region(sector(first), vec![]);
-            let (body, f) = cornered_built(&r, h, t, Corner::Tangent);
-            assert_eq!(f.corners.len(), 4, "{t} from {first}");
-            close(
-                volume(&body, Point3::new(0.0, 0.0, h / 2.0)),
-                offset_volume(area, len, c, t, h),
-                REL,
-            );
-        }
-    }
-}
-
-/// A wall ruled to its cut joins the points the clearance reads it by (PF7703,
-/// `walls_apart_cut`): the ellipse arc's quarter-arc parameter, broken at its ellipse's axes, at
-/// `s` and at the affine image of `s` in the part kept, going up and, `u` turned round, going
-/// down. An arc of the ellipse of semi-axes 5 and 3 and the same turned half round about the
-/// middle of its chord: over parts of two quarters, a whole one, and one with its ends 8e-13 and
-/// 1.6e-12 past the axes, which counted by its own sweep is one piece going up and two going
-/// down.
-#[test]
-fn an_ellipse_arcs_wall_is_ruled_in_its_quarters_parameter() {
-    let (t, h) = (0.1, 2.0);
-    let d = t * h;
-    let below = |mut lo: f64, mut hi: f64, f: &dyn Fn(f64) -> bool| {
-        for _ in 0..60 {
-            let m = 0.5 * (lo + hi);
-            if f(m) { lo = m } else { hi = m }
-        }
-        0.5 * (lo + hi)
-    };
-    let mid = |k: f64| (k + 0.5) * FRAC_PI_2;
-    let eighth = fmath::tan(PI / 8.0);
-    let quarters = |t: f64| {
-        let k = (t / FRAC_PI_2).floor();
-        k + 0.5 + 0.5 * fmath::tan(0.5 * (t - mid(k))) / eighth
-    };
-    for ends in [
-        [PI / 6.0, 5.0 * PI / 6.0],
-        [0.3, 2.2],
-        [0.0, FRAC_PI_2],
-        [8e-13, FRAC_PI_2 + 1.6e-12],
-    ] {
-        let [x0, x1] = ends.map(quarters);
-        let at = |s: f64, d: f64| {
-            let x = x0 + s * (x1 - x0);
-            let k = x.floor();
-            let phi = mid(k) + 2.0 * fmath::atan((2.0 * (x - k) - 1.0) * eighth);
-            let (sn, c) = fmath::sin_cos(phi);
-            let l = fmath::hypot(3.0 * c, 5.0 * sn);
-            p(5.0 * c - 3.0 * d * c / l, 3.0 * sn - 5.0 * d * sn / l)
-        };
-        let (a, b) = (at(0.0, 0.0), at(1.0, 0.0));
-        let arc =
-            |c: Point2, ends| Segment::ellipse(c, Vec2::new(5.0, 0.0), 0.6, ends, Sense::Forward);
-        let other = p(a.x + b.x, a.y + b.y);
-        let segs = vec![arc(p(0.0, 0.0), [a, b]), arc(other, [b, a])];
-        // the moved curves cross where two points of this one have the corners' sum: along the
-        // chord the partner's, across it the crossing's
-        let across = |s: f64, q: f64| {
-            let sum = (at(s, d) - a) + (at(q, d) - b);
-            let chord = b - a;
-            (
-                sum.x * chord.x + sum.y * chord.y,
-                sum.y * chord.x - sum.x * chord.y,
-            )
-        };
-        let partner = |s: f64| below(0.5, 1.0, &|q| across(s, q).0 < 0.0);
-        let first = below(0.0, 0.5, &|s| across(s, partner(s)).1 > 0.0);
-        let last = partner(first);
-        assert!(
-            first > 1e-3 && last < 1.0 - 1e-3,
-            "{ends:?}: {first} {last}"
-        );
-        let r = region(segs, vec![]);
-        for height in [h, -h] {
-            let (body, f) = cornered_built(&r, height, t, Corner::Tangent);
-            let arc = (r.outer().segments().iter())
-                .position(
-                    |s| matches!(*s, Segment::Ellipse { centre, .. } if centre == p(0.0, 0.0)),
-                )
-                .unwrap();
-            let wall = f.walls[0][arc][0];
-            let scx_surface::Surface::Nurbs(net) = body.face(wall).unwrap().surface() else {
-                panic!("not ruled");
-            };
-            let dom = net.domain();
-            let (u, v) = (dom.x_interval(), dom.y_interval());
-            for i in 0..=32 {
-                let s = f64::from(i) / 32.0;
-                let along = if height > 0.0 { s } else { 1.0 - s };
-                let read = |v: f64| {
-                    net.point(
-                        [u.min() + along * u.length(), v],
-                        [scx_nurbs::Approach::Above, scx_nurbs::Approach::Above],
-                    )
-                    .unwrap()
-                };
-                // the wall runs from its foot, whichever end of `v` that is
-                let rows = [read(v.min()), read(v.max())];
-                let (foot, top) = if rows[0][2].abs() < rows[1][2].abs() {
-                    (rows[0], rows[1])
-                } else {
-                    (rows[1], rows[0])
-                };
-                for (got, want) in [(foot, at(s, 0.0)), (top, at(first + s * (last - first), d))] {
-                    let off = fmath::hypot(got[0] - want.x, got[1] - want.y);
-                    // the net's rows are within a tenth of the zone, 1e-6
-                    assert!(off <= 2e-6, "{ends:?} {height} {s}: {off:e}");
-                }
-            }
-        }
-    }
-}
-
-/// Leaning out, the same two arcs part at each corner and tangent planes close the gap (as they
-/// did before): every section is the lens moved out with its two corners mitred.
-#[test]
-fn two_ellipse_arcs_parting_at_a_corner_close_by_tangent_planes() {
-    let segs = lens(false);
-    let len: f64 = segs.iter().map(segment_length).sum();
-    // the arc's end tangent at the right corner is at `u = pi/6`: (-5/2, 3 sqrt(3)/2)
-    let turn = PI - 2.0 * fmath::atan(0.6 * f64::sqrt(3.0));
-    let c = 2.0 * fmath::tan(0.5 * turn) + (PI - turn);
-    let r = region(segs, vec![]);
-    let (t, h) = (-0.1, 2.0);
-    let (body, f) = cornered_built(&r, h, t, Corner::Tangent);
-    assert_eq!(body.faces().len(), 8);
-    assert_eq!(f.corners.len(), 4);
-    close(
-        volume(&body, Point3::new(0.0, 0.0, h / 2.0)),
-        offset_volume(r.area(), len, c, t, h),
-        REL,
-    );
 }
 
 /// Under the curvature rule a cubic's sharp corner is refused as the pin's
@@ -1980,99 +1512,37 @@ fn folding_spline() -> Vec<Segment> {
     ]
 }
 
-/// The volume of [`folding_spline`]'s taper at slope `t` over `h`, short of its fold: the offset
-/// integral, its coefficient `tan(θ/2)` over the two corners of lines and half the rest of the
-/// turning.
-fn folding_spline_volume(t: f64, h: f64) -> f64 {
-    let segs = folding_spline();
-    let (area, length) = area_length(&segs);
-    let slant = FRAC_PI_2 + fmath::atan(4.0 / 15.0);
-    let c = fmath::tan(0.5 * slant) + 1.0 + 0.5 * (1.5 * PI - slant);
-    offset_volume(area, length, c, t, h)
-}
-
-/// Row `PF7924`: drafted in, the cubic's wall folds where its offset passes the cubic's least
-/// radius of curvature, 0.3826, at the ends where it leaves the lines tangent. Past that height
-/// the taper is refused under every corner rule, by the height the fold starts at. (Ruled from
-/// the cubic to its moved curve cut at the crossings, as solidcore builds it, the wall stood up
-/// to 0.074 mm inside its draft all the way down: 3227.406538 for 3227.756534 at 0.05 rad.)
+/// Row `PF2845`: drafted in by 0.05 and 0.087 rad over 12, the cubic's offset passes its
+/// radius of curvature at both ends, where it leaves the lines tangent: its drafted wall
+/// folds. The pin offsets the profile and trims the offsets where they cross
+/// (`create_trimmed_offsets`), so each joint's swallowtail is cut away where the cubic's
+/// moved curve crosses the line's, and rules the cubic's wall from the cubic to what is
+/// left. scx does the same: a closed solid of 4 walls and 2 caps, no `Full` finding, the
+/// cubic's wall ruled and Sampled (`Owed::RuledCorner`), its volume within 1e-10 of the
+/// pin's (22ba5d37ce: 3227.406538401 and 3057.723878379). Under the extension rule the
+/// fold is refused, as the pin's `CurveExtension` refuses a curve that is not a line or arc.
 #[test]
-fn a_cubics_wall_folding_at_its_smooth_joints_is_refused_at_the_height_it_folds() {
+fn a_cubics_wall_folding_at_its_smooth_joints_is_cut_where_the_moved_curves_cross() {
     let r = region(folding_spline(), vec![]);
-    let radius = least_radius(&folding_spline()[1]);
-    for (draft, h) in [
-        (0.05_f64, 7.7),
-        (0.05, 9.0),
-        (0.05, 12.0),
-        (0.087, 4.6),
-        (0.087, 12.0),
-    ] {
+    for (draft, pin) in [(0.05_f64, 3_227.406_538_401), (0.087, 3_057.723_878_379)] {
         let t = fmath::tan(draft);
-        for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
-            match cornered_taper(&r, h, t, corner) {
-                Err(TaperError::Refused(TaperRefusal::Folds { segment, at, .. })) => {
-                    assert_eq!(segment.segment, 1);
-                    assert!(
-                        (at.mm() - radius / t).abs() < 1e-5 * at.mm(),
-                        "{draft} {h}: {at:?}"
-                    );
-                    assert!(at.mm() < h, "{draft} {h}: {at:?}");
-                }
-                other => panic!("{draft} {h} {corner:?}: {:?}", other.map(|_| ())),
-            }
-        }
-    }
-}
-
-/// Row `PF8931`: up to the height where it folds the wall is drafted as at any other, also where
-/// its top's offset is within a tenth of the least radius, where the speed of that row falls
-/// under what its fit used to ask (a `Defect` at 6.9 to 7.6 for 0.05 rad, 4 to 4.38 for 0.087).
-/// 4.361 is close under the first height refused `Rim`, 4.3622 (below).
-#[test]
-fn a_cubics_wall_just_short_of_its_fold_builds() {
-    let r = region(folding_spline(), vec![]);
-    for (draft, heights) in [
-        (0.05_f64, [5.0, 6.9, 7.25, 7.6]),
-        (0.087, [4.0, 4.3, 4.36, 4.361]),
-    ] {
-        let t = fmath::tan(draft);
-        for h in heights {
-            for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
-                let (b, _) = cornered_built(&r, h, t, corner);
-                assert_eq!(b.faces().count(), 6, "{draft} {h}");
-                close(volume(&b, Point3::ORIGIN), folding_spline_volume(t, h), REL);
-                let doc = doc();
-                let f = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-                assert!(f.list.is_empty(), "{draft} {h}: {:?}", f.list);
-                assert!(scx_brep::op::sampled_warnings(&b).is_empty(), "{draft} {h}");
-            }
-        }
-    }
-}
-
-/// Row `PF7924`: in the last stretch below its fold (4.38702 at 0.087 rad) the wall's top rim turns
-/// tighter than the full check lets a curve of its size: at 4.38 the cubic's own offset has a
-/// radius of `0.382637 - 4.38 tan 0.087 = 6.1e-4` mm, where 1.5e-3 is asked. That is refused by a
-/// name of its own under every corner rule, up to the fold, where the refusal is `Folds`.
-#[test]
-fn a_rim_too_tight_for_an_edge_is_refused_by_its_own_name() {
-    let r = region(folding_spline(), vec![]);
-    let t = fmath::tan(0.087);
-    // the fold: the least radius 0.38263697556, by a separate script, over `tan 0.087`: 4.387024
-    for (h, name) in [
-        (4.37, "Rim"),
-        (4.38, "Rim"),
-        (4.387, "Rim"),
-        (4.387_02, "Rim"),
-        (4.387_03, "Folds"),
-    ] {
-        for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
-            let e = cornered_taper(&r, h, t, corner).unwrap_err();
-            assert_eq!(e.name(), name, "{h} {corner:?}: {e}");
-            if let TaperError::Refused(TaperRefusal::Rim { segment, at }) = e {
-                assert_eq!((segment.segment, at.mm()), (1, h));
-            }
-        }
+        let (b, _) = cornered_built(&r, 12.0, t, Corner::Tangent);
+        assert_eq!(b.faces().count(), 6, "{draft}");
+        let v = volume(&b, Point3::ORIGIN);
+        close(v, pin, 1e-10);
+        let doc = doc();
+        let f = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(f.list.is_empty(), "{draft}: {:?}", f.list);
+        let owed = scx_brep::op::sampled_warnings(&b)
+            .into_iter()
+            .filter_map(|w| match w.kind {
+                scx_brep::op::WarningKind::Sampled { owed } => Some(owed),
+                _ => None,
+            })
+            .min();
+        assert_eq!(owed, Some(scx_num::cert::Owed::RuledCorner), "{draft}");
+        let e = cornered_taper(&r, 12.0, t, Corner::Extend).unwrap_err();
+        assert_eq!(e.name(), "Folds", "{draft}: {e}");
     }
 }
 

@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -392,35 +391,6 @@ fn blend_is_plain_shareable_data() {
     b.station_in(0.5, &mut StationCache::new()).unwrap();
     assert_eq!(b, c);
     assert_ne!(b, WEDGES[1].blend(Size::Constant(mm(1.5))));
-}
-
-/// Read with its supports in the other order (row `PF9139`), a held chamfer keeps each face's own
-/// distance and own way off the edge, and its feet change places; read so twice it is as it was.
-/// The ways are no part of the definition, so they are asked for by name.
-#[test]
-fn a_blend_read_the_other_way_takes_each_supports_fields_along() {
-    let wedge = &WEDGES[1];
-    let [s0, s1] = wedge.blend(Size::Constant(mm(1.0))).supports().clone();
-    let spine = wedge.blend(Size::Constant(mm(1.0))).spine().clone();
-    let size = Size::Offsets([mm(0.7), mm(1.9)]);
-    let mut b = Blend::new([s0, s1], spine, size, Section::Chord).unwrap();
-    b.narrows = [true, false];
-    b.opens = Opens {
-        into: [Some(true), None],
-        over: [0.25, 2.0],
-    };
-    let turned = b.other_way();
-    assert_eq!(turned.size, Size::Offsets([mm(1.9), mm(0.7)]));
-    assert_eq!(turned.narrows, b.narrows);
-    assert_eq!(turned.opens.into, [None, Some(true)]);
-    assert_eq!(turned.opens.over, b.opens.over);
-    let at = |b: &Blend| b.station_in(0.75, &mut StationCache::new()).unwrap();
-    let ([f0, f1], [g1, g0]) = (at(&b).feet(), at(&turned).feet());
-    let slack = at(&b).bound() + at(&turned).bound() + 1e-12;
-    assert!(f0.distance(g0) <= slack && f1.distance(g1) <= slack);
-    let back = turned.other_way();
-    assert_eq!(back, b);
-    assert_eq!(back.opens.into, b.opens.into);
 }
 
 /// A plane and a cylinder of radius `R` on it along the x axis: the round of radius `r` in
@@ -946,7 +916,7 @@ fn a_held_chamfer_is_told_from_a_miss_whatever_the_spines_speed() {
             let is_in = |n: &FeetNear| n.residual <= 1e-8;
             let one = run(1.0);
             for e in [-9, -6, -3, 0, 3, 6, 9] {
-                let got = run(fmath::powi(10.0, e));
+                let got = run(scx_num::fmath::powi(10.0, e));
                 let what = format!("{at} {feet:?} 1e{e}: {one:?} {got:?}");
                 if let Ok(n) = &got {
                     // on a wall or on its continuation past the edge, 1 from it
@@ -986,12 +956,12 @@ fn a_held_foot_at_the_other_root_of_its_square_is_no_station() {
     );
     let foot = [Point2::new(0.5, 1.0), Point2::new(0.5, 0.2)];
     let o = Vec3::new(0.0, 0.0, 0.0);
-    let long = station::alone(|w| station::section_arc(&bulge, o, Vec3::X, o, foot[0], w)).unwrap();
+    let long = station::section_arc(&bulge, o, Vec3::X, o, foot[0]).unwrap();
     // the parabola's length, by its closed form: sqrt(17) / 2 + asinh(4) / 8
-    let exact = 17.0_f64.sqrt() / 2.0 + fmath::ln(4.0 + 17.0_f64.sqrt()) / 8.0;
+    let exact = 17.0_f64.sqrt() / 2.0 + scx_num::fmath::ln(4.0 + 17.0_f64.sqrt()) / 8.0;
     assert!((long - exact).abs() < 0.01, "{long} {exact}");
     for e in [-6, 0, 6] {
-        let to = 10.0 / fmath::powi(10.0, e);
+        let to = 10.0 / scx_num::fmath::powi(10.0, e);
         let walls = || [bulge.clone(), flat.clone()];
         let start = Point3::new(-5.0, 0.0, 0.0);
         let good = held([long, 1.0], walls(), start, Vec3::X * 10.0, to);
@@ -1033,52 +1003,6 @@ fn net(du: usize, dv: usize, points: Vec<[f64; 3]>) -> Surface {
     ))
 }
 
-/// A distance and an angle held at every station ([`Size::Angled`], row `PF9077`) on two planes
-/// that turn about nothing but their edge: at the wedge `w` the other foot stands
-/// `d sin a / sin(w + a)` from it, whichever support the distance is along and whichever way the
-/// edge runs.
-#[test]
-fn a_held_angle_s_far_foot_is_on_the_angle_s_line() {
-    let up = Vec3::new(0.0, 0.0, 1.0);
-    for (wedge, angle) in [(0.9_f64, 0.7_f64), (1.571, 0.2), (2.1, 0.8), (0.9, 1.9)] {
-        for on in [0, 1] {
-            for way in [1.0, -1.0] {
-                // the first wall runs out along +y, the second at the wedge from it; the wedge's
-                // side is the front of both
-                let (s, c) = fmath::sin_cos(wedge);
-                let into = [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, c, s)];
-                let normals = [up, Vec3::new(0.0, s, -c)];
-                let far = 0.5 * fmath::sin(angle) / fmath::sin(wedge + angle);
-                let stands = if on == 0 { [0.5, far] } else { [far, 0.5] };
-                let supports: [Support; 2] = core::array::from_fn(|k| {
-                    let surface = plane(Point3::ORIGIN, normals[k]);
-                    let v = Vec3::new(1.0, 0.0, 0.0);
-                    let seed = normals[k].cross(v).dot(into[k]) * stands[k] * 1.2;
-                    let seeds = rail(Point2::new(0.0, seed), Vec2::new(way, 0.0));
-                    Support::new(Arc::new(surface), Side::Front, seeds)
-                });
-                let spine = Line::new(Point3::ORIGIN, Vec3::new(way, 0.0, 0.0)).unwrap();
-                let size = Size::Angled {
-                    distance: mm(0.5),
-                    angle,
-                    on,
-                };
-                let blend = Blend::new(supports, Curve::Line(spine), size, Section::Chord).unwrap();
-                let seeds = [0, 1].map(|k| blend.supports()[k].rail().point(1.0));
-                let feet = blend.feet_from(1.0, seeds).unwrap().feet;
-                for k in [0, 1] {
-                    let want = Point3::ORIGIN + Vec3::new(way, 0.0, 0.0) + into[k] * stands[k];
-                    let off = (feet[k] - want).length();
-                    assert!(
-                        off < 1e-9,
-                        "wedge {wedge} angle {angle} on {on} foot {k}: {off:e}"
-                    );
-                }
-            }
-        }
-    }
-}
-
 /// A chamfer held `sizes` from a straight spine, from `start` along `run` over `[0, to]`.
 fn held(sizes: [f64; 2], walls: [Surface; 2], start: Point3, run: Vec3, to: f64) -> Blend {
     use scx_nurbs::{KnotVector, NurbsCurve};
@@ -1093,259 +1017,4 @@ fn held(sizes: [f64; 2], walls: [Surface; 2], start: Point3, run: Vec3, to: f64)
         Section::Chord,
     )
     .unwrap()
-}
-
-/// The wall of one pinned star swept round a bend (row `PF7124`): the arc of radius 26 centred
-/// `major` from the z axis along `x` (below zero, across it), over `span` from `x`, revolved
-/// about z, its generator the rational arc a sweep writes.
-fn spindle_wall(major: f64, (t0, t1): (f64, f64)) -> Surface {
-    let at = |t: f64, s: f64| {
-        [
-            major + 26.0 * s * fmath::cos(t),
-            0.0,
-            26.0 * s * fmath::sin(t),
-        ]
-    };
-    let (mid, w) = (0.5 * (t0 + t1), fmath::cos(0.5 * (t1 - t0)));
-    let arc = scx_nurbs::NurbsCurve::new(
-        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
-        vec![at(t0, 1.0), at(mid, 1.0 / w), at(t1, 1.0)],
-        Some(vec![1.0, w, 1.0]),
-    )
-    .unwrap();
-    let wall = crate::Revolution::new(
-        &Curve::Nurbs(Arc::new(arc)),
-        scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
-        Point3::ORIGIN,
-        Vec3::Z,
-    )
-    .unwrap();
-    Surface::Procedural(Arc::new(crate::Procedural::new(wall).unwrap()))
-}
-
-/// The round of radius 0.2 between the plane `z = h` and `wall`, its ball at `(rho, h + dz)` in
-/// the half-plane at the spine's middle, `foot` its foot's parameter along the wall's arc.
-fn cap_round(wall: Surface, h: f64, foot: f64, (rho, dz): (f64, f64)) -> Blend {
-    use core::f64::consts::PI;
-    // the spine turns from x, read at its middle: half a turn on, at -x
-    let cap = plane(Point3::new(0.0, 0.0, h), Vec3::Z);
-    let centre = Point3::new(-rho, 0.0, h + dz);
-    let (on_cap, on_wall) = (Point2::new(-rho, 0.0), Point2::new(0.5, foot));
-    let spine = scx_curve::Circle::new(
-        Frame::from_axes(Point3::new(0.0, 0.0, h), Vec3::new(1.0, 0.0, 0.0), Vec3::Z).unwrap(),
-        mm(rho),
-        Sense::Forward,
-    )
-    .unwrap();
-    let sides = [
-        side_towards(&cap, on_cap, centre),
-        side_towards(&wall, on_wall, centre),
-    ];
-    Blend::new(
-        [
-            Support::new(
-                Arc::new(cap),
-                sides[0],
-                rail(Point2::new(-rho, -PI), Vec2::new(0.0, 1.0)),
-            ),
-            Support::new(
-                Arc::new(wall),
-                sides[1],
-                rail(Point2::new(0.0, foot), Vec2::new(0.5 / PI, 0.0)),
-            ),
-        ],
-        Curve::Circle(spine),
-        Size::Constant(mm(0.2)),
-        Section::Circle,
-    )
-    .unwrap()
-}
-
-/// Row `PF7124`: the round between a plane square to the axis and a wall revolved from an arc
-/// whose circle reaches past the axis is the torus of the meridian's closed form, on a wall of
-/// the apple (the arc's centre on its own side) and of the lemon (across the axis), the ball
-/// inside the tube and outside it, above the plane and below. It is one only where the support
-/// was asked to read its spindle torus; asked or not, the net takes no closed form from it, as a
-/// record of the blend, which does not hold the reading, is read back without one.
-#[test]
-fn a_round_on_a_wall_past_its_axis_is_its_torus_only_where_asked() {
-    let h = 5.0;
-    for major in [12.0_f64, 9.0, -12.0, -24.0] {
-        // the arc from 1 below the plane to 1 above it and some, clear of the axis
-        let t = |z: f64| fmath::asin(z / 26.0);
-        let span = (t(h - 2.0), t(h + 2.0));
-        for inside in [true, false] {
-            for up in [1.0, -1.0] {
-                let reach = if inside { 26.0 - 0.2 } else { 26.0 + 0.2 };
-                let dz = 0.2 * up;
-                let rho = major + (reach * reach - (h + dz) * (h + dz)).sqrt();
-                assert!(rho > 0.5, "{major} {inside} {up}: {rho}");
-                // the rail's seed: the foot, on the arc by the rational quadratic's own angle
-                let angle = fmath::asin((h + dz) / reach);
-                let (half, off) = (0.5 * (span.1 - span.0), angle - 0.5 * (span.0 + span.1));
-                let foot = 0.5 + 0.5 * fmath::tan(0.5 * off) / fmath::tan(0.5 * half);
-                let b = cap_round(spindle_wall(major, span), h, foot, (rho, dz));
-                let at = format!("{major} {inside} {up}");
-                assert_eq!(b.exact(), None, "{at}: not asked");
-                let [cap, wall] = b.supports().clone();
-                assert!(
-                    cap.clone().on_spindle().spindle().is_none(),
-                    "{at}: a plane"
-                );
-                let asked = Blend::new(
-                    [cap, wall.on_spindle()],
-                    b.spine().clone(),
-                    b.size().clone(),
-                    b.section(),
-                )
-                .unwrap();
-                let Some(ExactRound::Torus(k)) = asked.exact() else {
-                    panic!("{at}: {:?}", asked.exact());
-                };
-                assert!((k.major().mm() - rho).abs() < 1e-11, "{at}: {k:?}");
-                assert!((k.minor().mm() - 0.2).abs() < 1e-15, "{at}: {k:?}");
-                let o = k.frame().origin();
-                assert!((o - Point3::new(0.0, 0.0, h + dz)).length() < 1e-11, "{at}");
-                assert_eq!(exact::revolved(&asked), None, "{at}");
-                assert!(asked.still(mm(0.0)).is_none(), "{at}");
-            }
-        }
-    }
-}
-
-/// Row `PF7124`: an arc that runs across the axis is on both parts of its spindle torus, so the
-/// wall is read as neither and its round has no closed form.
-#[test]
-fn a_wall_that_crosses_its_axis_is_not_read_as_a_spindle() {
-    // centre 12 across the axis: the arc meets the axis where cos t = 12 / 26
-    let cross = fmath::acos(12.0 / 26.0);
-    let wall = Arc::new(spindle_wall(-12.0, (cross - 0.2, cross + 0.2)));
-    let on = |w: Arc<Surface>| {
-        Support::new(w, Side::Front, rail(Point2::ORIGIN, Vec2::new(1.0, 0.0))).on_spindle()
-    };
-    assert!(on(wall).spindle().is_none());
-    // short of it, the same circle's arc is the lemon's
-    let short = Arc::new(spindle_wall(-12.0, (cross - 0.4, cross - 0.1)));
-    let part = on(short).spindle().and_then(SpindleView::generator_part);
-    assert_eq!(part, Some(crate::TorusPart::Lemon));
-}
-
-/// A cubic rail through `foot` at both ends of `run`, exact but for a rounding on its last pole
-/// and with an end span of 1e-7 at the end nearer `short`: read far past that end it is nowhere
-/// near the support's feet.
-fn rail_with_a_short_end(run: [f64; 2], short: f64, foot: impl Fn(f64) -> Point2) -> Curve2 {
-    use scx_nurbs::{KnotVector, NurbsCurve};
-    const SPAN: f64 = 1e-7;
-    let [a, b] = run;
-    let last = (short - b).abs() < (short - a).abs();
-    let inner = if last { b - SPAN } else { a + SPAN };
-    let knots = [a, a, a, a, inner, b, b, b, b];
-    let mut poles: Vec<[f64; 2]> = (1..=5)
-        .map(|i| {
-            let p = foot((knots[i] + knots[i + 1] + knots[i + 2]) / 3.0);
-            [p.x, p.y]
-        })
-        .collect();
-    let end = &mut poles[if last { 4 } else { 0 }];
-    *end = end.map(|x| x + 1e-13 * (1.0 + x.abs()));
-    let knots = KnotVector::new(3, knots.to_vec()).unwrap();
-    Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, poles, None).unwrap()))
-}
-
-/// Two cones about the z axis that meet in a groove of radius 40 on `z = 0`, and a ball rolled
-/// over a small part of the turn, its rails' last span short: the round is the closed form's
-/// torus, though the middle of the spine's turn is far past the rails.
-#[test]
-fn a_round_over_part_of_a_turn_is_read_where_its_rails_run() {
-    let (groove, half, r) = (40.0, 0.5_f64, 0.5);
-    let (sin, cos) = (fmath::sin(half), fmath::cos(half));
-    let major = groove + r / cos;
-    for run in [[0.0, 0.2], [4.0, 4.2]] {
-        let end = if run[1] < core::f64::consts::PI {
-            run[1]
-        } else {
-            run[0]
-        };
-        let supports = [1.0, -1.0].map(|up| {
-            let cone = crate::Cone::new(Frame::WORLD, mm(groove), up * half, Sense::Forward);
-            let cone = cone.unwrap();
-            let foot = |t: f64| {
-                let (rho, z) = (groove + r * sin * sin / cos, up * r * sin);
-                let p = Point3::new(rho * fmath::cos(t), rho * fmath::sin(t), z);
-                let crate::Closest::One(f) = cone.closest(p) else {
-                    panic!("one foot");
-                };
-                assert!(f.point.distance(p) < 1e-12, "{f:?}");
-                f.at
-            };
-            let mid = 0.5 * (run[0] + run[1]);
-            let centre = Point3::new(major * fmath::cos(mid), major * fmath::sin(mid), 0.0);
-            let s = Surface::Cone(cone);
-            let side = side_towards(&s, foot(mid), centre);
-            Support::new(Arc::new(s), side, rail_with_a_short_end(run, end, foot))
-        });
-        let spine = scx_curve::Circle::new(Frame::WORLD, mm(groove), Sense::Forward).unwrap();
-        let ball = Size::Constant(mm(r));
-        let b = Blend::new(supports, Curve::Circle(spine), ball, Section::Circle).unwrap();
-        let Some(ExactRound::Torus(k)) = b.exact() else {
-            panic!("{run:?}: {:?}", b.exact());
-        };
-        assert!((k.major().mm() - major).abs() < 1e-12, "{run:?}: {k:?}");
-        assert!((k.minor().mm() - r).abs() < 1e-15, "{run:?}: {k:?}");
-        let o = k.frame().origin();
-        assert!((o - Point3::ORIGIN).length() < 1e-12, "{run:?}: {o:?}");
-    }
-}
-
-/// A ball rolled between two planes along a line, over a run away from the line's 0 with the
-/// rails' span nearest it short: the round's cylinder is on the closed form's axis, its origin
-/// beside the run.
-#[test]
-fn a_round_along_a_line_is_read_where_its_rails_run() {
-    let r = 2.0;
-    for w in &WEDGES {
-        for run in [[100.0, 101.0], [-101.0, -100.0]] {
-            let b = w.blend(Size::Constant(mm(r)));
-            let mut j = 0;
-            let supports = b.supports().each_ref().map(|s| {
-                let rail = rail_with_a_short_end(run, 0.0, |t| w.uv(t, r)[j]);
-                j += 1;
-                s.with_rail(rail)
-            });
-            let b = Blend::new(supports, b.spine().clone(), b.size().clone(), b.section());
-            let Some(ExactRound::Cylinder(k)) = b.unwrap().exact() else {
-                panic!("{run:?}: no cylinder");
-            };
-            assert!((k.radius().mm() - r).abs() < 1e-15, "{run:?}: {k:?}");
-            let o = k.frame().origin();
-            assert!(run[0] <= o.x && o.x <= run[1], "{run:?}: {o:?}");
-            assert!((o - w.centre(o.x, r)).length() < 1e-12, "{run:?}: {o:?}");
-        }
-    }
-}
-
-/// Rails that share no run: a support standing for a plane is still read where its own rail runs,
-/// within the box its claim was proved over (row `PF6347`), not at the line's 0 past it.
-#[test]
-fn rails_that_share_no_run_leave_a_stand_in_read_on_its_own() {
-    use scx_num::budget::{Budget, Stop};
-    let (w, r) = (&WEDGES[0], 2.0);
-    let b = w.blend(Size::Constant(mm(r)));
-    let [s0, s1] = b.supports();
-    let Surface::Plane(k) = s0.surface() else {
-        panic!("a plane")
-    };
-    let own = Extent2d::from_bounds(95.0, -5.0, 105.0, 5.0).unwrap();
-    let net = Surface::Nurbs(Arc::new(k.to_nurbs(&own).unwrap()));
-    let acc = scx_num::units::Accuracy::new(mm(5e-6)).unwrap();
-    let claim = StandIn::of(&net, &own, acc, &mut Budget::unlimited(), &Stop::new());
-    let claim = claim.unwrap().unwrap();
-    let along = |run: [f64; 2], j: usize| rail_with_a_short_end(run, run[0], |t| w.uv(t, r)[j]);
-    let stands = Support::standing_for(Arc::new(net), s0.side(), along([100.0, 101.0], 0), claim);
-    let apart = [stands, s1.with_rail(along([0.0, 1.0], 1))];
-    let b = Blend::new(apart, b.spine().clone(), b.size().clone(), b.section()).unwrap();
-    let Some(ExactRound::Cylinder(k)) = b.exact() else {
-        panic!("{:?}", b.exact());
-    };
-    assert!((k.radius().mm() - r).abs() < 1e-12, "{k:?}");
 }

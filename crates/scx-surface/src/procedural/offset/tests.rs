@@ -471,7 +471,7 @@ fn a_near_cusp_is_unproven() {
         s.clone(),
         near,
         ([over, over], &WholeBox),
-        (AIM, Coarser::none(AIM), Proofs::Prove),
+        (AIM, AIM, Proofs::Prove),
         1 << 10,
         &mut budget,
         &Stop::new(),
@@ -876,7 +876,7 @@ fn bend_then_straight() -> Surface {
 fn a_joint_where_the_base_is_once_differentiable_is_a_kink_of_the_net() {
     let base = bend_then_straight();
     let over = boxed(0.0, 0.0, 2.0, 1.0);
-    let (joints_u, kinks_u) = joints(&base, ParamAxis::U, over.x_interval()).unwrap();
+    let (joints_u, kinks_u) = joints(&base, ParamAxis::U, over.x_interval());
     assert_eq!(joints_u, vec![1.0]);
     assert_eq!(kinks_u, vec![1.0]);
     let o = try_offset(&base, 0.2, over, 1e-5).unwrap();
@@ -922,14 +922,13 @@ fn a_ruled_continuation_is_a_kink_of_the_offset() {
     let ruled = crate::extend::extend_by_distance(
         &bend,
         boxed(0.0, 0.0, 1.0, 1.0),
-        Boundary::UMax,
+        scx_nurbs_surface::Boundary::UMax,
         0.5,
         crate::extend::ContinueAs::Ruled,
     )
     .unwrap();
     let over = ruled.to;
-    let (joints_u, kinks_u) =
-        joints(&ruled.extended.surface, ParamAxis::U, over.x_interval()).unwrap();
+    let (joints_u, kinks_u) = joints(&ruled.extended.surface, ParamAxis::U, over.x_interval());
     assert_eq!(joints_u, vec![1.0]);
     assert_eq!(kinks_u, vec![1.0]);
 }
@@ -942,10 +941,7 @@ fn a_joint_at_an_end_of_the_box_is_not_cut_at() {
     let past = [3.0_f64.next_down().next_down(), 5.0_f64.next_up().next_up()];
     for [from, to] in [[3.0, 5.0], past] {
         let over = boxed(from, 0.0, to, 1.0);
-        assert_eq!(
-            joints(&base, ParamAxis::U, over.x_interval()).unwrap().0,
-            vec![4.0]
-        );
+        assert_eq!(joints(&base, ParamAxis::U, over.x_interval()).0, vec![4.0]);
         let o = try_offset(&base, 1.0, over, 1e-5).unwrap();
         assert!(o.proof().is_certified(), "{:?}", o.proof());
         assert!(o.bound() <= 1e-5);
@@ -964,11 +960,11 @@ fn a_box_on_another_copy_of_a_closed_base_is_cut_at_its_joints() {
     for turn in [-8.0, 16.0] {
         let over = boxed(3.0 + turn, 0.0, 5.0 + turn, 1.0);
         assert_eq!(
-            joints(&base, ParamAxis::U, over.x_interval()).unwrap().0,
+            joints(&base, ParamAxis::U, over.x_interval()).0,
             vec![4.0 + turn]
         );
         assert_eq!(
-            breaks(&base, ParamAxis::U, over.x_interval()).unwrap(),
+            breaks(&base, ParamAxis::U, over.x_interval()),
             vec![4.0 + turn]
         );
         let o = try_offset(&base, 1.0, over, 1e-5).unwrap();
@@ -977,11 +973,11 @@ fn a_box_on_another_copy_of_a_closed_base_is_cut_at_its_joints() {
     }
     let across = boxed(6.5, 0.0, 9.5, 1.0);
     assert_eq!(
-        joints(&base, ParamAxis::U, across.x_interval()).unwrap().0,
+        joints(&base, ParamAxis::U, across.x_interval()).0,
         vec![7.0, 9.0]
     );
     assert_eq!(
-        breaks(&base, ParamAxis::U, across.x_interval()).unwrap(),
+        breaks(&base, ParamAxis::U, across.x_interval()),
         vec![7.0, 8.0, 9.0]
     );
 }
@@ -1021,12 +1017,9 @@ fn a_continued_end_of_the_base_is_no_joint() {
     };
     assert_eq!(n.knot_vector(ParamAxis::V).multiplicity(2.0), 1);
     assert_eq!(n.knot_vector(ParamAxis::U).multiplicity(2.0), 2);
+    assert_eq!(joints(&wide, ParamAxis::U, over.x_interval()).0, vec![1.0]);
     assert_eq!(
-        joints(&wide, ParamAxis::U, over.x_interval()).unwrap().0,
-        vec![1.0]
-    );
-    assert_eq!(
-        joints(&wide, ParamAxis::V, over.y_interval()).unwrap().0,
+        joints(&wide, ParamAxis::V, over.y_interval()).0,
         Vec::<f64>::new()
     );
 }
@@ -1648,45 +1641,6 @@ fn a_smooth_pole_offsets_both_ways_and_folds_past_its_radius() {
     for d in [-1.0, 1.0] {
         let o = try_offset(&s, d, over, AIM).unwrap_or_else(|e| panic!("{d}: {e:?}"));
         assert_eq!(o.proof(), OffsetProof::Certified, "turned {d}");
-    }
-}
-
-/// The limit of the normals is a pole's on its own side alone, not elsewhere in its last span nor on the
-/// sides that end at it (row `PF9136`); an offset has its base's, whichever way it runs.
-#[test]
-fn a_poles_normal_is_read_on_its_own_side() {
-    let rows: [&[([f64; 3], f64)]; 3] = [
-        &[
-            ([1.0, 0.0, -0.4], 1.0),
-            ([0.5, 0.0, 0.0], 1.0),
-            ([0.0; 3], 1.0),
-        ],
-        &[
-            ([1.0, 1.0, -0.4], 1.0),
-            ([0.5, 0.5, 0.0], 1.0),
-            ([0.0; 3], 1.0),
-        ],
-        &[
-            ([0.0, 1.0, -0.4], 1.0),
-            ([0.0, 0.5, 0.0], 1.0),
-            ([0.0; 3], 1.0),
-        ],
-    ];
-    let s = rational(2, 2, &rows);
-    let o = try_offset(&s, 0.1, boxed(0.0, 0.0, 1.0, 1.0), 1e-3).unwrap();
-    let o = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
-    for (what, s) in [("net", &s), ("offset", &o)] {
-        let at = |u, v| s.pole_normal(Point2::new(u, v)).unwrap();
-        for u in [0.0, 0.3, 1.0] {
-            let n = at(u, 1.0).unwrap_or_else(|| panic!("{what} {u}")).as_vec();
-            assert!(n.x.abs().max(n.y.abs()) < 1e-12, "{what} {u}: {n:?}");
-            assert!(at(u, 0.75).is_none(), "{what} {u}");
-            assert!(at(u, 0.999).is_none(), "{what} {u}");
-        }
-        for side in Boundary::ALL {
-            let pole = s.is_smooth_pole(side).unwrap();
-            assert_eq!(pole, side == Boundary::VMax, "{what} {side:?}");
-        }
     }
 }
 
@@ -2457,7 +2411,7 @@ fn a_deferred_offset_states_twice_what_it_measures_and_proves_close_to_it() {
                 "d {d} aim {aim}: stated {}",
                 fast.bound()
             );
-            let src = Source::new(fast.def(), whole).unwrap();
+            let src = Source::new(fast.def(), whole);
             let truth = net_bound(
                 &src,
                 fast.net(),
@@ -2628,7 +2582,7 @@ fn a_nets_offset_reads_its_points_on_the_patches() {
                 flip,
                 poles: &[],
             };
-            let source = Source::new(def, whole).unwrap();
+            let source = Source::new(def, whole);
             for p in grid(whole, 9) {
                 let (u, v) = if flip[0] { (-p.x, p.y) } else { (p.x, p.y) };
                 let (fast, slow) = (source.eval_f64(u, v), source.eval(u, v));
@@ -2651,7 +2605,7 @@ fn a_nets_offset_reads_its_points_on_the_patches() {
         flip: [false, false],
         poles: &[],
     };
-    let source = Source::new(def, whole).unwrap();
+    let source = Source::new(def, whole);
     for p in grid(whole, 7) {
         let want = closed_form(p.x, p.y, 0.125).get(0, 0).unwrap();
         let got = source.eval_f64(p.x, p.y);
@@ -2731,32 +2685,41 @@ fn a_runaway_fit_s_floor_is_a_ten_thousandth_of_its_distance_up_to_250_zones() {
     assert_eq!(fit_floor(5e-6, 0.0, 1e-5), 5e-6);
 }
 
-/// PF10044: where the operation allows a coarser fit ([`Offset::regular_within`], the floor of a
-/// 1e-5 zone), a fit that is had at the aim is the one asked for strictly, bit for bit, however
-/// many knots it takes: the uneven ring's offset by 0.5 within 1e-8 takes more than the 256 a
-/// direction at which the pin gives up. Its seam closes.
+/// PF5835 (the pin's #33805 retry, opted into): the uneven ring offset by 0.5 asked within
+/// 1e-8 runs past its knot budget (256 a direction). Asked strictly ([`Offset::new`],
+/// [`Offset::regular_on`]: the ceiling the aim) it keeps the aim, certified (the seam test
+/// above); where the operation allows the floor of its 1e-5 zone ([`Offset::regular_within`])
+/// it is fitted again there, certified within it, and its seam still closes.
 #[test]
-fn a_fit_had_at_the_aim_is_kept_where_a_coarser_one_is_allowed() {
+fn a_runaway_fit_is_fitted_again_at_its_floor_only_where_allowed() {
     let over = boxed(0.0, 0.0, 4.0, 1.0);
     let (d, aim) = (0.5, 1e-8);
-    let fit = |coarser: Coarser| {
+    let fit = |coarsest: f64| {
         Offset::regular_within(
             uneven_ring(),
             Length::from_mm(d),
             over,
             (over, &WholeBox),
-            (aim, coarser, Proofs::Prove),
+            (aim, coarsest, Proofs::Prove),
             &mut Budget::new(50_000_000),
             &Stop::new(),
         )
         .unwrap()
     };
-    let strict = fit(Coarser::none(aim));
-    let allowed = fit(Coarser::allowed(aim, d, (4.0, 1e-5)));
-    assert_eq!(allowed.aim(), aim);
-    assert!(allowed.proof().is_certified() && allowed.bound() <= aim);
-    assert_eq!(allowed.net(), strict.net());
-    assert!(allowed.net().knots(ParamAxis::U).len() > 256);
+    let strict = fit(aim);
+    assert_eq!(strict.aim(), aim);
+    assert!(strict.proof().is_certified() && strict.bound() <= aim);
+    let floor = fit_floor(aim, d, 1e-5);
+    let allowed = fit(floor);
+    assert_eq!(allowed.aim(), floor);
+    assert!(allowed.proof().is_certified(), "{:?}", allowed.proof());
+    assert!(
+        aim < allowed.bound() && allowed.bound() <= floor,
+        "{}",
+        allowed.bound()
+    );
+    let knots = |o: &Offset| o.net().knots(ParamAxis::U).len();
+    assert!(knots(&allowed) < knots(&strict));
     assert!(allowed.net().clone().with_period(ParamAxis::U).is_ok());
 }
 
@@ -2795,42 +2758,31 @@ fn a_fast_offset_net_is_sampled_and_agrees_with_the_certified_one() {
     );
 }
 
-/// PF10044, PF5835 (#33805): the loft's offset by -1.2, sampled in the default 1e-5 zone. Asked as
-/// a wall up to [`FINE_FIT_LARGEST`] tolerances large it is within the aim, half the zone, on 519
-/// knots round the section, though the operation allows a ten-thousandth of the distance; asked as
-/// a larger one it is given up at 256, as the pin's, and fitted again within that, stating so. So
-/// is a small one asked within 5e-8, whose net would pass its cap (the pin's took 866 x 512 spans).
+/// PF5835 (#33805): the loft's offset by -1.2 sampled at the default aim (5e-6) runs past its
+/// knot budget (256 a direction: 515 points round the section in the pin's fit to the file's
+/// tolerance, 519 knots here). Where the operation allows the floor of its 1e-5 zone it is
+/// fitted again there, a ten-thousandth of the distance, and states within it.
 #[test]
-fn a_sampled_offset_is_fitted_coarser_past_its_cap_or_on_a_large_wall() {
-    let (whole, zone) = (boxed(0.0, 0.0, 1.0, 1.0), 1e-5);
-    let fit = |aim: f64, size: f64| {
-        let made = Offset::regular_within(
-            c1_loft(),
-            Length::from_mm(-1.2),
-            whole,
-            (whole, &WholeBox),
-            (
-                aim,
-                Coarser::allowed(aim, -1.2, (size, zone)),
-                Proofs::Sample,
-            ),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap();
-        assert!(made.bound() <= made.aim(), "{}", made.bound());
-        made
-    };
-    let points = |o: &Offset| o.net().points().points().len();
-    let (aim, line) = (0.5 * zone, FINE_FIT_LARGEST * zone);
-    let fine = fit(aim, line);
-    assert_eq!(fine.aim(), aim);
-    assert!(points(&fine) <= crate::MAX_CAPPED_POINTS);
-    for (aim, size) in [(5e-8, line), (aim, line.next_up())] {
-        let coarse = fit(aim, size);
-        assert_eq!(coarse.aim(), fit_floor(aim, -1.2, zone));
-        assert!(points(&coarse) < points(&fine));
-    }
+fn a_runaway_sampled_offset_fit_is_fitted_to_its_distance_s_tolerance() {
+    let base = c1_loft();
+    let aim = 5e-6;
+    let floor = fit_floor(aim, -1.2, 1e-5);
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    let sampled = Offset::regular_within(
+        base,
+        Length::from_mm(-1.2),
+        whole,
+        (whole, &WholeBox),
+        (aim, floor, Proofs::Sample),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(sampled.aim(), floor);
+    assert!(sampled.bound() <= sampled.aim(), "{}", sampled.bound());
+    let knots = |o: &Offset| [ParamAxis::U, ParamAxis::V].map(|a| o.net().knots(a).len());
+    let [ku, kv] = knots(&sampled);
+    assert!(ku <= 2 * 256 && kv <= 256, "{ku} x {kv} knots");
 }
 
 /// The pin's `a_base_patch_on_its_sample_grid_is_its_points_one_by_one` (#35100): a net base's
@@ -3101,159 +3053,6 @@ fn a_deferred_nets_gap_is_proved_once_and_charged_every_time() {
     }
 }
 
-/// Row PF7877: a pcurve's gap from its edge is proved on a net that states an estimate. The sheet
-/// with the bump its samples missed, moved 1 up, and lines of the flat net as edges at `z = 1`:
-/// the one across the bump lies 0.37 off the face, and the net with its estimate said a rounding.
-/// The lines that pass the bump by are within the zone, whatever the samples missed beside them.
-/// The work is the same at every ask, and a budget short of it, or a set stop, ends the search.
-#[test]
-fn a_pcurves_gap_on_a_deferred_net_is_proved_where_it_runs() {
-    use crate::{Aim, GapError, Short, pcurve_edge_gap, pcurve_net_proof};
-    use scx_curve::{Curve, Curve2, Line, Line2};
-    use scx_num::vector2d::Vec2;
-    let s = sampled_blind(&bump_sheet(1.0), 1.0, boxed(0.0, 0.0, 1.0, 1.0));
-    let Surface::Procedural(p) = &s else {
-        unreachable!()
-    };
-    let zone = 1e-5;
-    let over = Extent1d::new(0.0, 1.0).unwrap();
-    // the line `v` of the face over `u` in 0..1, and the flat net's own line there
-    let ask = |v: f64, budget: &mut Budget, stop: &Stop| {
-        let flat = Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).unwrap();
-        let edge = Line::through(
-            Point3::new(0.0, 100.0 * v, 1.0),
-            Point3::new(100.0, 100.0 * v, 1.0),
-        )
-        .unwrap();
-        let (pc, c) = (Curve2::Line(flat), Curve::Line(edge));
-        let gap = pcurve_edge_gap(&s, &pc, &c, &over, Aim::Width(zone / 64.0), budget, stop);
-        (gap, pcurve_net_proof(&s, &pc, &over))
-    };
-    let truth = |v: f64| {
-        (0..=1000)
-            .map(|i| f64::from(i) / 1000.0)
-            .map(|u| {
-                s.point(Point2::new(u, v))
-                    .distance(Point3::new(100.0 * u, 100.0 * v, 1.0))
-            })
-            .fold(0.0, f64::max)
-    };
-    for (v, missed) in [(0.275, true), (0.0, false), (0.6, false), (1.0, false)] {
-        let mut budget = Budget::unlimited();
-        let (gap, proof) = ask(v, &mut budget, &Stop::new());
-        let (gap, (pad, work)) = (gap.unwrap(), proof.unwrap());
-        let off = truth(v);
-        assert_eq!(off > 0.3, missed, "{v}: {off}");
-        assert!(
-            gap.lower() <= off && off <= gap.upper(),
-            "{v}: {off} {gap:?}"
-        );
-        // the estimate says a rounding everywhere
-        assert!(p.net_pad() < zone / 10.0, "{}", p.net_pad());
-        assert_eq!(pad > zone, missed, "{v}: {pad}");
-        assert_eq!(gap.upper() > zone, missed, "{v}: {gap:?}");
-        assert!(work > 0 && work <= budget.used(), "{v}: {work}");
-        let mut again = Budget::unlimited();
-        assert_eq!(ask(v, &mut again, &Stop::new()).0.unwrap(), gap);
-        assert_eq!(again.used(), budget.used());
-        let short = ask(v, &mut Budget::new(work - 1), &Stop::new()).0;
-        assert!(
-            matches!(
-                short,
-                Err(GapError::Undecided {
-                    why: Short::Exhausted(_),
-                    ..
-                })
-            ),
-            "{v}: {short:?}"
-        );
-        let stop = Stop::new();
-        stop.set();
-        let stopped = ask(v, &mut Budget::unlimited(), &stop).0;
-        assert!(
-            matches!(
-                stopped,
-                Err(GapError::Undecided {
-                    why: Short::Stopped,
-                    ..
-                })
-            ),
-            "{v}: {stopped:?}"
-        );
-    }
-}
-
-/// Row PF7877 (review 1243G): one parameter of a pcurve is a range too, and has no piece between
-/// two cuts. The gap there is the point's own, on the sampled sheet and on the bump sheet read as
-/// its own net: nothing looked at was once said to be nothing off. The same on a surface that has
-/// proved nothing yet and on one that has proved every piece.
-#[test]
-fn a_pcurves_gap_at_one_parameter_is_the_points_own() {
-    use crate::{Aim, pcurve_edge_gap, pcurve_net_proof};
-    use scx_curve::{Curve, Curve2, Line, Line2};
-    use scx_num::vector2d::Vec2;
-    let (fresh, base) = (
-        || sampled_blind(&bump_sheet(1.0), 1.0, boxed(0.0, 0.0, 1.0, 1.0)),
-        bump_sheet(1.0),
-    );
-    let aim = Aim::Width(1e-7);
-    let line = |v: f64, z: f64| {
-        let flat = Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).unwrap();
-        let edge = Line::through(
-            Point3::new(0.0, 100.0 * v, z),
-            Point3::new(100.0, 100.0 * v, z),
-        )
-        .unwrap();
-        (Curve2::Line(flat), Curve::Line(edge))
-    };
-    let warm = fresh();
-    let every = Extent1d::new(0.0, 1.0).unwrap();
-    for v in [0.1, 0.24, 0.255, 0.275, 0.29, 0.31, 0.6] {
-        assert!(pcurve_net_proof(&warm, &line(v, 1.0).0, &every).is_some());
-    }
-    for (u, v, high) in [
-        (0.275, 0.275, true),
-        (0.6, 0.275, false),
-        (0.0, 0.275, false),
-        (0.275, 1.0, false),
-    ] {
-        let here = Extent1d::point(u).unwrap();
-        let cold = fresh();
-        let mut before = None;
-        for s in [&cold, &warm] {
-            let (pc, c) = line(v, 1.0);
-            let off = s
-                .point(Point2::new(u, v))
-                .distance(Point3::new(100.0 * u, 100.0 * v, 1.0));
-            assert_eq!(off > 0.3, high, "{u} {v}: {off}");
-            let mut budget = Budget::unlimited();
-            let gap = pcurve_edge_gap(s, &pc, &c, &here, aim, &mut budget, &Stop::new()).unwrap();
-            assert!(
-                gap.lower() <= off && off <= gap.upper(),
-                "{u} {v}: {off} {gap:?}"
-            );
-            let (pad, work) = pcurve_net_proof(s, &pc, &here).unwrap();
-            assert!(pad >= off - 1e-9 && work > 0, "{u} {v}: {off} {pad} {work}");
-            assert_eq!(pad > 0.3, high, "{u} {v}: {pad}");
-            assert!(work <= budget.used());
-            let got = (gap, pad, work, budget.used());
-            assert_eq!(*before.get_or_insert(got), got, "{u} {v}");
-        }
-        let (pc, c) = line(v, 0.0);
-        let off = base
-            .point(Point2::new(u, v))
-            .distance(Point3::new(100.0 * u, 100.0 * v, 0.0));
-        let mut budget = Budget::unlimited();
-        let gap = pcurve_edge_gap(&base, &pc, &c, &here, aim, &mut budget, &Stop::new()).unwrap();
-        assert!(
-            gap.lower() <= off && off <= gap.upper(),
-            "{u} {v}: {off} {gap:?}"
-        );
-        assert!(gap.width() <= 1e-7, "{u} {v}: {gap:?}");
-        assert_eq!(gap.lower() > 0.3, high, "{u} {v}: {gap:?}");
-    }
-}
-
 /// Row PF7071 (review 1222yP): a net whose weights are one number is read as the rational
 /// surface it is, made of its stored products. The unit square at `z = 0` moved by `d =
 /// 1.00003`, its written net the square at `z = d`: at weight 1 it is the offset. At `2^-1060`
@@ -3415,54 +3214,6 @@ fn a_pole_row_placed_onto_the_origin_is_not_taken_for_a_line() {
                 assert!(!s.may_collapse(uv, 0.4 * across).unwrap(), "{case}");
                 assert!(s.may_collapse(uv, 2.0 * across).unwrap(), "{case}");
             }
-        }
-    }
-}
-
-/// PF9436: an enclosure from the base's breaks alone is the one from the fit's whole source, bit
-/// for bit, and [`Offset::jet_beside`] refuses a box of no width on an inner break only, on an
-/// offset read either way.
-#[test]
-fn an_enclosure_needs_the_breaks_and_no_joints() {
-    let base = bend_then_straight();
-    let d = base.domain();
-    let over = |p: ParamDomain| match p {
-        ParamDomain::Bounded(e) => (e.min(), e.max()),
-        _ => panic!("a bounded net"),
-    };
-    let ((u0, u1), (v0, v1)) = (over(d.u), over(d.v));
-    let whole = boxed(u0, v0, u1, v1);
-    let plain = try_offset(&base, 0.1, whole, 1e-3).unwrap();
-    for o in [plain.reversed(ParamAxis::U), plain] {
-        let own = o.over();
-        let source = Source::new(o.def(), own).unwrap();
-        let inner = source.breaks(ParamAxis::U).to_vec();
-        assert!(!inner.is_empty());
-        let (lo, hi) = (own.min(), own.max());
-        let v = 0.5 * (lo.y + hi.y);
-        let mut read = 0;
-        for i in 0..8_u8 {
-            let at = |k: f64| lo.x + (hi.x - lo.x) * k / 8.0;
-            let (a, b) = (at(f64::from(i)), at(f64::from(i) + 1.0));
-            for uv in [
-                boxed(a, v, b, v),
-                boxed(a, lo.y, b, hi.y),
-                boxed(a, lo.y, a, hi.y),
-            ] {
-                let full = crate::approximate::jet_of(&Source::new(o.def(), uv).unwrap(), uv);
-                let same = |x: Option<crate::patch::Jet>, y: Option<crate::patch::Jet>| {
-                    assert_eq!(format!("{x:?}"), format!("{y:?}"));
-                };
-                same(o.defining_jet(uv), full);
-                if !inner.contains(&uv.min().x) || uv.min().x < uv.max().x {
-                    same(o.jet_beside(uv), full);
-                    read += 1;
-                }
-            }
-        }
-        assert!(read > 0);
-        for &k in &inner {
-            assert!(o.jet_beside(boxed(k, lo.y, k, hi.y)).is_none(), "{k}");
         }
     }
 }

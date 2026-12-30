@@ -78,11 +78,6 @@ pub(crate) struct FaceCells {
 }
 
 impl FaceCells {
-    /// Whether the boundary's cell is filled.
-    pub(crate) fn has_boundary(&self) -> bool {
-        self.boundary.get().is_some()
-    }
-
     /// Whether no cell is filled or seeded: a reset would change nothing.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
@@ -107,11 +102,6 @@ impl FaceCells {
     /// to carry.
     pub(crate) fn can_seed(&self) -> bool {
         self.boundary.get().is_some() || self.seed.is_some()
-    }
-
-    /// What an edit left for the first reads.
-    pub(crate) fn seed(&self) -> Option<&Seed> {
-        self.seed.as_deref()
     }
 
     /// Whether an edit left a seed.
@@ -198,7 +188,7 @@ impl FaceCells {
 /// from the loops, so an edit that changes any loop refills it, and the cell reads the record
 /// alone like the others.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct UvExtent(pub(crate) Option<Extent2d>, pub(crate) u64);
+pub(crate) struct UvExtent(pub(crate) Option<Extent2d>);
 
 impl FaceCell for UvExtent {
     fn slot(cells: &FaceCells) -> &OnceLock<Box<Self>> {
@@ -206,12 +196,7 @@ impl FaceCell for UvExtent {
     }
 
     fn fill(rec: &FaceRecord) -> Self {
-        let mut budget = scx_num::budget::Budget::unlimited();
-        let extent = rec
-            .find_uv_extent(&mut budget, &scx_num::budget::Stop::new())
-            .ok()
-            .flatten();
-        Self(extent, budget.used())
+        Self(rec.find_uv_extent())
     }
 }
 
@@ -227,7 +212,7 @@ impl FaceCell for Boundary {
     }
 
     fn fill(rec: &FaceRecord) -> Self {
-        Self::made(rec, rec.cells.seed())
+        Self::made(rec, rec.cells.seed.as_deref())
     }
 }
 

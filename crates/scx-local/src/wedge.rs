@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Origin};
+use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Origin, Origins};
 use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -310,12 +310,12 @@ pub(crate) fn heal_by_wedge(
     let mut budget = cx.budget();
     cx.rest_on_nets(body);
     let class = |p: Point3, budget: &mut _| {
-        scx_bodyq::classify_witness_under(body, p, cx.settings.proofs, budget, cx.stop).map_err(
-            |e| match e {
+        scx_bodyq::classify_point_under(body, p, cx.settings.proofs, budget, cx.stop).map_err(|e| {
+            match e {
                 scx_bodyq::BodyqError::Cancelled => Some(LocalError::Stopped),
                 _ => None,
-            },
-        )
+            }
+        })
     };
     match class(w.middle, &mut budget) {
         Ok(PointClass::On(_)) => {}
@@ -338,8 +338,7 @@ pub(crate) fn heal_by_wedge(
         return Ok(None);
     };
     let ring_list: Vec<&Vec<usize>> = rings.iter().map(|(_, r)| r).collect();
-    let made = scx_make::polyhedron(&pts, &ring_list, cx);
-    let Some(made) = crate::plug::made(made, cx)? else {
+    let Ok(made) = scx_make::polyhedron(&pts, &ring_list, cx) else {
         return Ok(None);
     };
     // The wedge's faces lie on the neighbours' planes: their pieces are those neighbours.
@@ -396,7 +395,49 @@ pub(crate) fn operand_as(
     changes: &mut Changes,
     map: impl Fn(scx_brep::Operand, Entity) -> Vec<Origin>,
 ) {
-    changes.map_operand_origins(map);
+    let map = |o: &Origin| match *o {
+        Origin::Operand(op, x) => {
+            let named = map(op, x);
+            if named.is_empty() {
+                vec![Origin::Free]
+            } else {
+                named
+            }
+        }
+        o => vec![o],
+    };
+    let fix = |os: &mut Origins| *os = Origins::new(os.iter().flat_map(map).collect());
+    let taken = |t: &mut Vec<Origin>| {
+        let mut out: Vec<Origin> = t.iter().flat_map(map).collect();
+        out.sort_unstable();
+        out.dedup();
+        *t = out;
+    };
+    changes.faces.created.iter_mut().for_each(|(_, os)| fix(os));
+    changes.edges.created.iter_mut().for_each(|(_, os)| fix(os));
+    changes
+        .vertices
+        .created
+        .iter_mut()
+        .for_each(|(_, os)| fix(os));
+    changes
+        .faces
+        .merged
+        .iter_mut()
+        .for_each(|m| taken(&mut m.taken));
+    changes
+        .edges
+        .merged
+        .iter_mut()
+        .for_each(|m| taken(&mut m.taken));
+    changes
+        .vertices
+        .merged
+        .iter_mut()
+        .for_each(|m| taken(&mut m.taken));
+    changes.faces.coincident.clear();
+    changes.edges.coincident.clear();
+    changes.vertices.coincident.clear();
 }
 
 #[cfg(test)]

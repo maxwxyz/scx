@@ -49,7 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FirstUses, LoopRecord, Origin,
+    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin,
 };
 use scx_num::extent1d::Extent1d;
 use scx_num::invert::Inversion;
@@ -85,7 +85,7 @@ pub(crate) fn resolve_loops_crossing_themselves(
     let mut read = BTreeMap::new();
     for &f in faces {
         let now = made.as_ref().map_or(body, |d| &d.body);
-        let Some(verdict) = crate::replace::one_loop_verdict(now, f, cx.stop)? else {
+        let Some(verdict) = crate::replace::one_loop_verdict(now, f) else {
             continue;
         };
         if verdict != Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f }) {
@@ -142,7 +142,7 @@ fn resolve_face(
         let Some(face) = draft.face(f) else {
             return Ok(None);
         };
-        super::self_crossings(face, 0, res, &mut budget, stop, false)?
+        super::self_crossings(face, res, &mut budget, stop, false)?
     };
     // Two crossings a lens.
     if found.len() < 2 || !found.len().is_multiple_of(2) {
@@ -350,18 +350,13 @@ fn resolve_face(
         budget: &mut budget,
         stop,
         calls: 0,
-        balls: BTreeMap::new(),
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),
-        touching: BTreeMap::new(),
-        moves: crate::replace::Moves::default(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
-        traced: Vec::new(),
         feet: crate::feet::Feet::default(),
-        first: FirstUses::default(),
         sampled: None,
         fits: BTreeMap::new(),
         definitions: Vec::new(),
@@ -369,16 +364,11 @@ fn resolve_face(
         proposed: None,
         grown: None,
         riding: BTreeMap::new(),
-        rounds: BTreeMap::new(),
         noded: Vec::new(),
-        turns: BTreeMap::new(),
         node_runs: Vec::new(),
-        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,
-        passing: false,
-        stage: crate::replace::Stage::Final,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
     };
@@ -477,7 +467,6 @@ fn resolve_face(
         gone.extend(lens_edges);
     }
     let calls = work.calls;
-    work.note_traces(&mut draft);
     let mut written: Vec<FaceId> = vec![f];
     for (k, lp) in kept.iter().enumerate() {
         let uses: Vec<EdgeUse> = lp

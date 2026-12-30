@@ -58,7 +58,6 @@ use std::sync::Arc;
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -66,7 +65,6 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Extrusion, Generator, Plane, Surface};
 
-use super::polygon::{clip, dedup};
 use super::section::Order;
 use super::{Contact, Intersection, IntersectionCurve, Overlap};
 
@@ -115,7 +113,7 @@ pub(super) fn in_plane(
     // The plane uv of `G(u)` (the surface at `v = 0`, `E` added per `v` below).
     let base = |u: f64| uv(s.point(Point2::new(u, 0.0)));
     let cuts = joints(&e.generator(), u0, u1);
-    let to_uv = |u: f64, v: f64| se.clamp_point(Point2::new(u, v));
+    let to_uv = |u: f64, v: f64| clamp(Point2::new(u, v), se);
     let out = region(&base, &cuts, [u0, u1], (ev, [v0, v1]), &to_uv, pe, tol)?;
     Some(if out.is_empty() {
         Intersection::Empty
@@ -180,7 +178,7 @@ fn region(
             if !keep {
                 continue;
             }
-            let on_b: Vec<Point2> = dedup(clipped.iter().map(|&q| pe.clamp_point(q)).collect());
+            let on_b: Vec<Point2> = dedup(clipped.iter().map(|&q| clamp(q, pe)).collect());
             let on_a = on_b
                 .iter()
                 .map(|&q| {
@@ -277,10 +275,7 @@ pub(super) fn across(
         v: [se.min().y, se.max().y],
         v_at: 0.0,
         off: 0.0,
-        held: 0.0,
-        read: 0.0,
         swapped: false,
-        net: None,
     };
     meet(&sweep, plane, pe, tol, order)
 }
@@ -304,44 +299,6 @@ pub(super) fn ruled(
     tol: f64,
     order: Order,
 ) -> Option<Intersection> {
-    ruled_by(n, se, |sweep| meet(sweep, plane, pe, tol, order))
-}
-
-/// Where the net `n`, read as the extrusion it is ([`ruled`]), comes to a plane along its sweep
-/// within `tol` on rulings the extents may keep: those rulings, whatever is there not decided.
-///
-/// Asked only where the net as read is within `tol` of the extrusion: farther off, what the
-/// extrusion's rulings do says nothing of the net (a sheet whose far row is lifted 1 mm more than its
-/// near one has its own reading 1 mm off).
-pub(super) fn may_meet(
-    n: &NurbsSurface<3>,
-    se: &Extent2d,
-    plane: &Plane,
-    pe: &Extent2d,
-    tol: f64,
-) -> Vec<[Point3; 2]> {
-    ruled_by(n, se, |sweep| {
-        (sweep.read <= tol && parallel::along(sweep, plane))
-            .then(|| parallel::may_meet(sweep, plane, pe, tol))
-    })
-    .unwrap_or_default()
-}
-
-/// Whether the net `n` is an extrusion ([`ruled`]) along the plane: what [`ruled`] leaves open there it
-/// does not prove, and no other closed form of the same rulings is asked (PF7402).
-pub(super) fn is_along(n: &NurbsSurface<3>, se: &Extent2d, plane: &Plane, tol: f64) -> bool {
-    ruled_by(n, se, |sweep| {
-        Some(sweep.read <= tol && parallel::along(sweep, plane))
-    })
-    .unwrap_or(false)
-}
-
-/// `f` of the extrusion the net `n` is over `se` ([`ruled`]), `None` where it is not one.
-fn ruled_by<T>(
-    n: &NurbsSurface<3>,
-    se: &Extent2d,
-    f: impl FnOnce(&Sweep<'_>) -> Option<T>,
-) -> Option<T> {
     let (gen_axis, sweep_axis, swapped) = if n.degree(ParamAxis::V) == 1 {
         (ParamAxis::U, ParamAxis::V, false)
     } else if n.degree(ParamAxis::U) == 1 {
@@ -370,25 +327,7 @@ fn ruled_by<T>(
             Some(w) => Some(*w.get(r, c)?),
             None => None,
         };
-        // where the net is evaluated: its stored numerators over the weight, which its control point
-        // need not be to the last bit (PF6749)
-        let p = match (n.weighted_points(), w) {
-            (Some(net), Some(w)) => net.get(r, c)?.map(|x| x / w),
-            _ => *n.points().get(r, c)?,
-        };
-        Some((p, w))
-    };
-    // The same point in intervals, from the numerators and the weight as stored: at a far overrun the
-    // rounding of that division is grown with the rest (PF8537).
-    let stored = |i: usize, j: usize| -> Option<[Ivl; 3]> {
-        let (r, c) = if swapped { (j, i) } else { (i, j) };
-        Some(match (n.weighted_points(), n.weights()) {
-            (Some(net), Some(ws)) => {
-                let w = Ivl::from(*ws.get(r, c)?);
-                net.get(r, c)?.map(|x| Ivl::from(x).div_ulp(w))
-            }
-            _ => n.points().get(r, c)?.map(Ivl::from),
-        })
+        Some((*n.points().get(r, c)?, w))
     };
     let (first, _) = at(0, 0)?;
     let (last, _) = at(0, cols - 1)?;
@@ -398,12 +337,9 @@ fn ruled_by<T>(
     let mut weights = n.weights().map(|_| Vec::with_capacity(count));
     let mut off = 0.0_f64;
     let mut drift = 0.0_f64;
-    // The farthest gap and the largest drift, outward bounds of the net as stored.
-    let (mut held, mut slid) = (0.0_f64, 0.0_f64);
     let (mut lows, mut highs) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for i in 0..count {
         let (b, wb) = at(i, 0)?;
-        let foot = stored(i, 0)?;
         for (j, &g) in places.iter().enumerate().skip(1) {
             let (t, wt) = at(i, j)?;
             if let (Some(wb), Some(wt)) = (wb, wt) {
@@ -411,10 +347,6 @@ fn ruled_by<T>(
                     return None;
                 }
                 drift = drift.max((wt / wb - 1.0).abs());
-                if wt.to_bits() != wb.to_bits() {
-                    let part = Ivl::from(wt).div_ulp(Ivl::from(wb));
-                    slid = slid.max(part.sub_ulp(Ivl::from(1.0)).mag());
-                }
             }
             for ((lo, hi), (x, y)) in lows.iter_mut().zip(highs.iter_mut()).zip(t.iter().zip(b)) {
                 *lo = lo.min(*x).min(y);
@@ -422,11 +354,6 @@ fn ruled_by<T>(
             }
             let gap = Vec3::new(t[0] - b[0], t[1] - b[1], t[2] - b[2]) - along * (g - lo);
             off = off.max(gap.length());
-            let up = Ivl::from(g).sub_ulp(Ivl::from(lo));
-            let ([hx, hy, hz], [fx, fy, fz]) = (stored(i, j)?, foot);
-            let [x, y, z] = [(hx, fx, along.x), (hy, fy, along.y), (hz, fz, along.z)]
-                .map(|(h, f, e)| h.sub_ulp(f).sub_ulp(Ivl::from(e).mul_ulp(up)).mag());
-            held = held.max(norm3_upper([x, y, z]));
         }
         if let (Some(ws), Some(w)) = (weights.as_mut(), wb) {
             ws.push(w);
@@ -438,57 +365,15 @@ fn ruled_by<T>(
     // weights by at most the relative `drift` moves the combination's coefficients by at most
     // `2 drift / (1 - drift)` in sum, so the point by that times the net's diameter
     // (`diam`, enclosing the translates too, which lie within `off` of the net's points).
-    let (us, vs) = ([se.min().x, se.max().x], [se.min().y, se.max().y]);
-    let (u, v) = if swapped { (vs, us) } else { (us, vs) };
-    // Past an end of the knots the end's own piece runs on, `past` of its length at most, and is
-    // no convex combination of its two columns: a row's distance from its translate, linear
-    // between them, grows to `1 + 2 past` of what it is at the columns, and so does its weight's
-    // from the first column's. There the unequal weights also slide the point along its row by up
-    // to `2 past drift / (1 - drift)` of the net's diameter (row PF8537).
-    let (head, tail) = (places.get(..2)?, places.get(places.len() - 2..)?);
-    let (&[a, b], &[y, z]) = (
-        <&[f64; 2]>::try_from(head).ok()?,
-        <&[f64; 2]>::try_from(tail).ok()?,
-    );
-    let past = ((a - v[0]) / (b - a)).max((v[1] - z) / (z - y)).max(0.0) * (1.0 + REL_SLACK);
-    let grown = 1.0 + 2.0 * past;
-    drift *= grown;
-    slid *= grown * (1.0 + REL_SLACK);
-    if !(drift <= 1e-9 && slid <= 2e-9 && held.is_finite() && past.is_finite()) {
+    if drift > 1e-9 {
         return None;
     }
     let ([l0, l1, l2], [h0, h1, h2]) = (lows, highs);
     let diam = Vec3::new(h0 - l0, h1 - l1, h2 - l2).length() + off;
-    let share = |drift: f64| 2.0 * drift / (1.0 - drift) * diam * (1.0 + 3.0 * past);
-    off = grown * off + share(drift);
-    let read = off;
-    // The same of the net as stored: every decision reads this one. What it has over the figure read
-    // in doubles is a rounding of the net's points where the sweep is asked near its knots, and is no
-    // distance to state on its own; grown past that it is the net's as any other.
-    let held = (grown * held + share(slid)) * (1.0 + REL_SLACK);
-    let size = [l0, l1, l2, h0, h1, h2]
-        .map(f64::abs)
-        .into_iter()
-        .fold(0.0, f64::max);
-    if held - off > 32.0 * f64::EPSILON * size {
-        off = held;
-    }
-    // The first row from the same numerators, which `w P` taken again need not give.
-    let knots = n.knot_vector(gen_axis).clone();
-    let c = match (weights, n.weighted_points()) {
-        (Some(weights), Some(net)) => {
-            let row = |i: usize| {
-                if swapped {
-                    net.get(0, i)
-                } else {
-                    net.get(i, 0)
-                }
-            };
-            let row = (0..count).map(|i| row(i).copied()).collect::<Option<_>>()?;
-            NurbsCurve::from_homogeneous(knots, row, weights).ok()?
-        }
-        _ => NurbsCurve::new(knots, bottom, None).ok()?,
-    };
+    off += 2.0 * drift / (1.0 - drift) * diam;
+    let c = NurbsCurve::new(n.knot_vector(gen_axis).clone(), bottom, weights).ok()?;
+    let (us, vs) = ([se.min().x, se.max().x], [se.min().y, se.max().y]);
+    let (u, v) = if swapped { (vs, us) } else { (us, vs) };
     let sweep = Sweep {
         generator: &c,
         along,
@@ -496,12 +381,9 @@ fn ruled_by<T>(
         v: v.map(|v| v - lo),
         v_at: lo,
         off,
-        held: held.max(off),
-        read,
         swapped,
-        net: Some(n),
     };
-    f(&sweep)
+    meet(&sweep, plane, pe, tol, order)
 }
 
 /// A NURBS generator swept along a vector: `S = G(u) + v along` over `u` and `v`, within
@@ -515,15 +397,7 @@ struct Sweep<'a> {
     /// The surface's own sweep parameter at `v = 0`.
     v_at: f64,
     off: f64,
-    /// `off` with the rounding it was read by, an outward bound of the surface as stored: what a
-    /// decision reads, where `off` is what an answer states.
-    held: f64,
-    /// `off` as read in doubles alone. A net this calls an extrusion and `held` does not is one
-    /// for no closed form, and proved apart from nothing.
-    read: f64,
     swapped: bool,
-    /// The net the sweep was read from.
-    net: Option<&'a NurbsSurface<3>>,
 }
 
 /// The section of `sweep` by `plane` over `pe`: [`parallel::parallel`] where the sweep runs
@@ -583,9 +457,6 @@ fn carried(
     let (mut v_lo, mut v_hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut in_plane_extent = true;
     let mut slack = 0.0_f64;
-    // How far a written point may be from its own ruling: one product and one sum of each
-    // coordinate, whatever the height itself was rounded by.
-    let mut ruling = 0.0_f64;
     for (i, q) in c.points().iter().enumerate() {
         let q = Point3::new(q[0], q[1], q[2]);
         let (on, v) = carry(q);
@@ -593,7 +464,6 @@ fn carried(
             return None;
         }
         pts.push([on.x, on.y, on.z]);
-        ruling = ruling.max(8.0 * f64::EPSILON * (q.to_vec().length() + on.to_vec().length()));
         // The basis function `N_i` lives on `[t_i, t_(i+p+1)]`.
         let (lo, hi) = (*knots.get(i)?, *knots.get(i + p + 1)?);
         if hi <= u0 || lo >= u1 {
@@ -617,17 +487,15 @@ fn carried(
         let w = on - p0;
         in_plane_extent &= pe.contains_point(Point2::new(w.dot(*f.x()), w.dot(*f.y())), 0.0);
     }
-    // Every point of the sweep is `|ne| |v - v*(u)|` from the plane, the surface as stored within
-    // `held` of it, and the heights read to `slack`.
+    // Every point of the sweep is `|ne| |v - v*(u)|` from the plane, the surface within
+    // `off` of it.
     let away = ne.abs() * (v_lo - v1).max(v0 - v_hi);
-    if away > tol + sweep.held + slack {
+    if away > tol + sweep.off {
         return Some(Intersection::Empty);
     }
-    if !(slack + sweep.held <= tol && v0 <= v_lo && v_hi <= v1 && in_plane_extent) {
+    if !(slack + sweep.off <= tol && v0 <= v_lo && v_hi <= v1 && in_plane_extent) {
         return None;
     }
-    // How far closing the curve moves it.
-    let mut closed = 0.0_f64;
     let mut weights = weights.map(<[f64]>::to_vec);
     if closes(c, [u0, u1], slack) {
         // A generator that closes on itself to `P`'s rounding (a net round a whole turn whose
@@ -636,48 +504,14 @@ fn carried(
         // the `slack` the answer already carries, so the section closes to the bit as the
         // closed forms' whole conics do, and is read as closed (PF1735: else its two ends
         // were one cut and the whole loop a stub).
-        let at = |p: &[f64; 3]| Point3::new(p[0], p[1], p[2]);
-        if let Some([first, .., last]) = weights.as_deref_mut() {
-            // The last point's share of the curve changes by no more than its weight does, in
-            // parts of it, and moves the curve by that much of the points' spread.
-            let part = (*last - *first).abs() / last.min(*first);
-            let from = pts.last().map(at)?;
-            let spread = (pts.iter().map(|p| at(p).distance(from))).fold(0.0, f64::max);
-            closed += 2.0 * part * spread;
+        if let [first, .., last] = pts.as_mut_slice() {
             *last = *first;
         }
-        if let [first, .., last] = pts.as_mut_slice() {
-            closed += at(first).distance(at(last));
+        if let Some([first, .., last]) = weights.as_deref_mut() {
             *last = *first;
         }
     }
     let curve = NurbsCurve::new(KnotVector::new(p, knots.to_vec()).ok()?, pts, weights).ok()?;
-    // Both curves are evaluated from their stored numerators over the weights, and a product may
-    // lose what its point holds (a weight near the least double): what that moves either.
-    let read = evaluated(&curve);
-    let stored = apart(&read, curve.points()).max(apart(&evaluated(c), c.points()));
-    // What the curve as written is proved within, of the two walls and of their crossing: nothing
-    // to state where the surface is the sweep and the curve its projection to a rounding, exact as
-    // every closed form's. The curve lies in the hull of its points as evaluated, so it is no
-    // farther from the plane than they are, and it is one curve of the sweep's moved by no more
-    // than they are off their rulings.
-    let (near, walls) = if sweep.off > 0.0 || closed > 0.0 || stored > ruling {
-        let side = sweep.held + ruling + closed + stored;
-        let flat = read.iter().fold(0.0_f64, |most, &p| {
-            let long = p.to_vec().length() + p0.to_vec().length();
-            most.max(n.dot(p - p0).abs() + 8.0 * f64::EPSILON * long)
-        });
-        let walls = side.max(flat) * (1.0 + REL_SLACK);
-        if !read.iter().all(|p| p.is_finite()) || walls.is_nan() || walls > tol {
-            return None;
-        }
-        (
-            crossing_shift(side + flat, along.length(), ne)?,
-            Some(walls),
-        )
-    } else {
-        (0.0, None)
-    };
     let forward = match order {
         Order::PlaneSecond => ne < 0.0,
         Order::PlaneFirst => ne > 0.0,
@@ -691,45 +525,12 @@ fn carried(
         vec![IntersectionCurve {
             // The curve is on the swept generator (to `P`'s rounding, as every closed
             // form's), the surface asked within `off` of that sweep: the pin's
-            // `curve_source_deviation`, zero for an extrusion's own sweep. The surface's own
-            // section is farther from it than that where the plane leans (PF8537).
-            near: Length::from_mm(near),
-            on_surfaces: walls.map(Length::from_mm),
+            // `curve_source_deviation`, zero for an extrusion's own sweep.
+            near: Length::from_mm(sweep.off),
             ..IntersectionCurve::new(Curve::Nurbs(Arc::new(curve)), span, Contact::Transversal)
         }],
         Vec::new(),
     ))
-}
-
-/// The control points `c` is evaluated from: its stored numerators over its weights, which its
-/// control points need not be (PF6749).
-fn evaluated(c: &NurbsCurve<3>) -> Vec<Point3> {
-    let at = |p: [f64; 3]| Point3::new(p[0], p[1], p[2]);
-    match (c.weighted_points(), c.weights()) {
-        (Some(q), Some(w)) => q.iter().zip(w).map(|(q, w)| at(q.map(|x| x / w))).collect(),
-        _ => c.points().iter().map(|&p| at(p)).collect(),
-    }
-}
-
-/// The farthest of `read` from its own of `points`.
-fn apart(read: &[Point3], points: &[[f64; 3]]) -> f64 {
-    (read.iter().zip(points))
-        .map(|(q, p)| q.distance(Point3::new(p[0], p[1], p[2])))
-        .fold(0.0, f64::max)
-}
-
-/// How far the crossing of a surface and a plane may stand from a curve, at most (row PF8537). The
-/// surface is within some `a` of a sweep along `E` (`long` its length, `n . E = ne`), the curve
-/// within `b` of the sweep, ruling for ruling, and within `d` of the plane; `off` is `a + b + d`.
-/// The surface's point on a ruling is the curve's moved by `w`, `|w| <= a + b`, and by the step
-/// along `E` that puts it on the plane: `w - E (n . w) / ne`, an oblique projection of `w`, whose
-/// norm is `|E| / |ne|`, and `d |E| / |ne|` more. So it is `off` over the cosine of the plane's
-/// lean, twice `off` at 60 degrees. Rounded outward; `None` where the plane is along the sweep to
-/// rounding, or the figure is past the doubles.
-fn crossing_shift(off: f64, long: f64, ne: f64) -> Option<f64> {
-    let least = ne.abs() - REL_SLACK * long;
-    let far = off * long / least * (1.0 + REL_SLACK);
-    (least > 0.0 && far.is_finite()).then_some(far)
 }
 
 /// Whether the generator `c`, asked over `[u0, u1]`, is a closed curve to `slack`: the span
@@ -869,6 +670,41 @@ fn pieces(
     Some(out)
 }
 
+/// The convex polygon `poly` cut to the rectangle `e` grown by `slack`.
+fn clip(poly: &[Point2], e: &Extent2d, slack: f64) -> Vec<Point2> {
+    let (lo, hi) = (e.min(), e.max());
+    let mut poly = poly.to_vec();
+    for (on_y, bound, sign) in [
+        (false, lo.x - slack, -1.0),
+        (false, hi.x + slack, 1.0),
+        (true, lo.y - slack, -1.0),
+        (true, hi.y + slack, 1.0),
+    ] {
+        let side = |p: Point2| sign * (if on_y { p.y } else { p.x } - bound);
+        poly = half(&poly, side);
+        if poly.is_empty() {
+            break;
+        }
+    }
+    poly
+}
+
+/// The convex polygon `poly` cut to `side(p) <= 0`.
+fn half(poly: &[Point2], side: impl Fn(Point2) -> f64) -> Vec<Point2> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+        let (fp, fq) = (side(p), side(q));
+        if fp <= 0.0 {
+            out.push(p);
+        }
+        if (fp < 0.0 && fq > 0.0) || (fp > 0.0 && fq < 0.0) {
+            let t = fp / (fp - fq);
+            out.push(p + (q - p) * t);
+        }
+    }
+    out
+}
+
 /// The signed area of a polygon (shoelace).
 fn polygon_area(poly: &[Point2]) -> f64 {
     0.5 * poly
@@ -878,8 +714,21 @@ fn polygon_area(poly: &[Point2]) -> f64 {
         .sum::<f64>()
 }
 
-pub(super) mod near;
-pub(super) mod parallel;
+fn clamp(p: Point2, e: &Extent2d) -> Point2 {
+    let (lo, hi) = (e.min(), e.max());
+    Point2::new(p.x.clamp(lo.x, hi.x), p.y.clamp(lo.y, hi.y))
+}
+
+/// `poly` without a vertex equal to the one before it (round the turn).
+fn dedup(mut poly: Vec<Point2>) -> Vec<Point2> {
+    poly.dedup();
+    while poly.len() > 1 && poly.first() == poly.last() {
+        poly.pop();
+    }
+    poly
+}
+
+mod parallel;
 
 #[cfg(test)]
 mod tests;

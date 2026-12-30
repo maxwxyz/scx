@@ -1,19 +1,16 @@
 # Written for solidcorex.
 [package]
 name = "scx-p21"
-description = "STEP Part 21 read and write, Part 42 entities as plain data, units and product structure"
+description = "solidcorex layer 1: STEP Part 21 read and write, Part 42 entities as plain data, units and product structure"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish = ["crates-io"]
-repository = "https://github.com/tangency-labs/scx"
-include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
+publish.workspace = true
 
 # Only the layer below.
 [dependencies]
-scx-base = { path = "../scx-base", version = "=0.3.0" }
-scx-num = { path = "../scx-num", version = "=0.3.0" }
+scx-num = { path = "../scx-num" }
 
 [lints]
 workspace = true

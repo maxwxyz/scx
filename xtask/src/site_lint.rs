@@ -49,8 +49,7 @@ use syn::visit::{self, Visit};
 
 use crate::ledger::{DOCS, TABLE, kinds};
 use crate::pin_ledger::{child_dir, is_test, mod_file};
-use crate::read;
-use crate::syntax::parse;
+use crate::{Role, layer_roles, read};
 
 /// The fork methods whose first argument is a site and last the sampled arm.
 const FORKS: &[&str] = &[
@@ -81,11 +80,6 @@ pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
         "spline_pcurve",
         "PcurveEdgeGap's fit-search Sample arm: no span proved, a span taken on its samples as the pin's test_span_accuracy, the fit stating the pin's sampled raise 2 s (row PF4445); its one fork is pcurve_gap_under's",
     ),
-    (
-        "scx-blend/src/cone_wall.rs",
-        "rails_off",
-        "the gap of a sampled net's rails from their continued walls, read at stations under Sample only: the rails' own debt covers it, and Defer encloses it as Prove does (row PF9155)",
-    ),
 ];
 
 /// Modules named `sampled` that hold debt (A) code, no site's arm, by file (L8): their
@@ -111,7 +105,7 @@ pub(crate) const DEBT_MODULES: &[(&str, &str)] = &[
 
 /// What a scan of library code finds.
 #[derive(Default)]
-pub(super) struct Found {
+struct Found {
     /// Fork calls by site kind: where.
     forks: BTreeMap<String, Vec<String>>,
     /// Acceptance points by site kind: the function each stands in, and where.
@@ -121,7 +115,6 @@ pub(super) struct Found {
 
 /// One library crate's walk.
 struct Scan<'f> {
-    parsed: &'f mut dyn FnMut(&Path, &syn::File),
     crates: PathBuf,
     file: PathBuf,
     dir: PathBuf,
@@ -197,12 +190,15 @@ impl Scan<'_> {
     }
 
     fn module(&mut self, file: PathBuf) {
-        let ast = match parse(&file) {
-            Ok(a) => a,
+        let text = match read(&file) {
+            Ok(t) => t,
             Err(e) => return self.found.errors.push(e),
         };
+        let ast = match syn::parse_file(&text) {
+            Ok(a) => a,
+            Err(e) => return self.found.errors.push(format!("{}: {e}", file.display())),
+        };
         if is_test(&ast.attrs) {
-            (self.parsed)(&file, &ast);
             return;
         }
         let dir = child_dir(&file);
@@ -211,8 +207,6 @@ impl Scan<'_> {
         if !self.rel().starts_with("scx-num/src/cert") {
             self.visit_file(&ast);
         }
-        // Children first, so the ledger can use their findings in this module.
-        (self.parsed)(&self.file, &ast);
         self.file = file;
         self.dir = dir;
     }
@@ -659,32 +653,7 @@ fn faults(
 /// its own unit tests are exempt, as all test code is from the site lints.
 const DENY_DROP: &str = "#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]";
 
-pub(super) fn scan(
-    crates: &Path,
-    krate: &str,
-    parsed: &mut dyn FnMut(&Path, &syn::File),
-) -> Result<Found, String> {
-    let mut found = Found::default();
-    let mut s = Scan {
-        parsed,
-        crates: crates.to_path_buf(),
-        file: PathBuf::new(),
-        dir: PathBuf::new(),
-        mods: Vec::new(),
-        fns: Vec::new(),
-        found: &mut found,
-    };
-    let lib = crates.join(krate).join("src/lib.rs");
-    s.module(lib.clone());
-    if !read(&lib)?.lines().any(|l| l.trim() == DENY_DROP) {
-        found.errors.push(format!(
-            "{krate}/src/lib.rs: library code denies a dropped must-use value: add `{DENY_DROP}`"
-        ));
-    }
-    Ok(found)
-}
-
-pub(super) fn check(root: &Path, scans: Result<Vec<Found>, String>) -> Result<String, String> {
+pub(crate) fn check(root: &Path) -> Result<String, String> {
     let docs = root.join(DOCS);
     let doc = |name: &str| read(&docs.join(format!("{name}.md")));
     let sites: BTreeMap<String, (String, String)> = kinds(&read(&root.join(TABLE))?, doc)?
@@ -692,16 +661,31 @@ pub(super) fn check(root: &Path, scans: Result<Vec<Found>, String>) -> Result<St
         .filter(|k| !k.pending())
         .map(|k| Ok((k.name.clone(), (k.unused.clone(), doc(&k.name)?))))
         .collect::<Result<_, String>>()?;
+    let mut libs: Vec<String> = layer_roles(root)?
+        .roles
+        .into_iter()
+        .filter(|(_, r)| matches!(r, Role::Library(_)))
+        .map(|(c, _)| c)
+        .collect();
+    libs.sort();
     let crates = root.join("crates");
     let mut found = Found::default();
-    for s in scans? {
-        for (k, v) in s.forks {
-            found.forks.entry(k).or_default().extend(v);
+    for krate in &libs {
+        let mut s = Scan {
+            crates: crates.clone(),
+            file: PathBuf::new(),
+            dir: PathBuf::new(),
+            mods: Vec::new(),
+            fns: Vec::new(),
+            found: &mut found,
+        };
+        s.module(crates.join(krate).join("src/lib.rs"));
+        let lib = crates.join(krate).join("src/lib.rs");
+        if !read(&lib)?.lines().any(|l| l.trim() == DENY_DROP) {
+            found
+                .errors
+                .push(format!("{krate}/src/lib.rs: library code denies a dropped must-use value: add `{DENY_DROP}`"));
         }
-        for (k, v) in s.accepts {
-            found.accepts.entry(k).or_default().extend(v);
-        }
-        found.errors.extend(s.errors);
     }
     let mut errors = std::mem::take(&mut found.errors);
     errors.extend(faults(&found, &sites, |k, t| test_exists(&crates, k, t)));
@@ -725,7 +709,6 @@ mod tests {
     fn scanned(rel: &str, text: &str) -> Found {
         let mut found = Found::default();
         let mut s = Scan {
-            parsed: &mut |_, _| {},
             crates: PathBuf::new(),
             file: PathBuf::from(rel),
             dir: PathBuf::new(),
@@ -909,7 +892,6 @@ mod tests {
         let (debt, _) = DEBT_MODULES[0];
         let mut found = Found::default();
         let mut s = Scan {
-            parsed: &mut |_, _| {},
             crates: PathBuf::new(),
             file: PathBuf::from(debt),
             dir: PathBuf::new(),

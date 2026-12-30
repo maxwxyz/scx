@@ -88,7 +88,6 @@ fn an_empty_edit_keeps_slots_notes_and_origins() {
         how: op::Removal::Rounded,
         area: 1.0,
         bound: 0.0,
-        owed: None,
     });
     s.draft.note(Basis::Sampled {
         owed: Owed::CrossPairs,
@@ -221,13 +220,7 @@ fn fill(body: &Brep, s: &Ids) {
     assert_eq!(f.bounding_box(), None);
     // The uv extent's cell, filled by the first read, answers what the record's own search
     // finds, every read.
-    let found = f
-        .record()
-        .find_uv_extent(
-            &mut scx_num::budget::Budget::unlimited(),
-            &scx_num::budget::Stop::new(),
-        )
-        .unwrap();
+    let found = f.record().find_uv_extent();
     assert_eq!((f.uv_extent(), f.uv_extent()), (found, found));
     // The enclosure holds the extent and lies within the uv box, where there is one.
     if let (Some(e), Some(loose)) = (found, f.uv_box()) {
@@ -246,21 +239,6 @@ fn fill(body: &Brep, s: &Ids) {
 
 fn face_cells_empty(t: &tables::Tables, f: FaceId) -> bool {
     t.faces.get(f).unwrap().cells.is_empty()
-}
-
-#[test]
-fn a_closed_form_extent_does_not_charge_on_a_warm_read() {
-    use scx_num::budget::{Budget, Stop};
-
-    let sh = sheet();
-    let (body, _) = sh.draft.finish(&Document::default()).unwrap();
-    let face = body.face(sh.face).unwrap();
-    let mut spent = Budget::new(0);
-    assert!(spent.charge(1).is_err());
-    let stop = Stop::new();
-    let cold = face.uv_enclosure_within(&mut spent, &stop).unwrap();
-    assert_eq!(face.uv_enclosure_within(&mut spent, &stop).unwrap(), cold);
-    assert_eq!(spent.used(), 1);
 }
 
 #[test]
@@ -569,7 +547,6 @@ fn a_removed_feature_s_contact_follows_the_body() {
         how: op::Removal::Collapsed,
         area: 1.0,
         bound: 1e-5,
-        owed: None,
     };
     let doc = Document::default();
     let named = |b: &Brep, i| b.removed_along(i).collect::<Vec<_>>();
@@ -733,7 +710,6 @@ fn a_contact_needs_the_two_walls_it_was_noted_at() {
         how: op::Removal::Collapsed,
         area: 1.0,
         bound: 1e-5,
-        owed: None,
     };
     let at = |z: f64| {
         let on = Frame::new(

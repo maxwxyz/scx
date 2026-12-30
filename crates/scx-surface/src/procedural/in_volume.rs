@@ -33,12 +33,12 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_net, negated, placed,
-    through_flip, unflipped,
+    through_flip,
 };
 use super::series::{Ser, SeriesPoint};
 use super::{Procedural, ProceduralError};
 use crate::Surface;
-use crate::approximate::{ApproximateError, Ended, SurfaceAim, SurfaceFn, approximate};
+use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
 use crate::error::SurfaceError;
 use crate::volume_map::{Image, NotExact, Uv, VolumeMap};
 
@@ -82,7 +82,7 @@ impl InVolume {
             place: &Affine::IDENTITY,
             flip: [false, false],
         };
-        let source = Source::new(def, over).map_err(ProceduralError::Fit)?;
+        let source = Source::new(def, over);
         let fit = approximate(
             &source,
             &SurfaceAim {
@@ -116,7 +116,7 @@ impl InVolume {
     /// definition cut at its base's breaks (the fit's own enclosures,
     /// [`crate::approximate::jet_of`]); `None` where a part is not enclosed.
     pub(crate) fn defining_jet(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
-        crate::approximate::jet_of(&Source::new(self.def(), uv).ok()?, uv)
+        crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
     }
 
     /// A net of the definition over `over` alone (a box of this surface's uv inside
@@ -136,7 +136,7 @@ impl InVolume {
         within: f64,
     ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
         let fit = approximate(
-            &Source::new(self.def(), over).map_err(ProceduralError::Fit)?,
+            &Source::new(self.def(), over),
             &SurfaceAim {
                 within,
                 degrees: (3, 3),
@@ -232,15 +232,8 @@ impl InVolume {
         super::series::jet::<D>(&(self.def(), side), uv)
     }
 
-    /// The base, and the box of its own parameters that `uv` is.
-    pub(crate) fn on_base(&self, uv: Extent2d) -> Option<(&Surface, Extent2d)> {
-        Some((&self.base, unflipped(uv, self.flip)?))
-    }
-
     /// The base's domain, each flipped direction negated.
     pub(crate) fn domain(&self) -> UvDomain {
-        #[cfg(test)]
-        super::base::visits::note([1, 0]);
         let d = self.base.domain();
         let [fu, fv] = self.flip;
         UvDomain::new(
@@ -334,23 +327,17 @@ struct Source<'a> {
 impl<'a> Source<'a> {
     /// The definition over `over`, a box of the surface's uv: the base's breaks inside it,
     /// read through the flips.
-    ///
-    /// # Errors
-    ///
-    /// [`ApproximateError::Domain`] where they cannot be told.
-    fn new(def: Def<'a>, over: Extent2d) -> Result<Self, ApproximateError> {
+    fn new(def: Def<'a>, over: Extent2d) -> Self {
         let [fu, fv] = def.flip;
-        let cut = |axis, along, flip| {
-            through_flip(along, flip, |o| breaks(def.base, axis, o)).ok_or(ApproximateError::Domain)
-        };
-        Ok(Self {
+        let cut = |axis, along, flip| through_flip(along, flip, |o| breaks(def.base, axis, o));
+        Self {
             def,
             over,
             breaks: [
-                cut(ParamAxis::U, over.x_interval(), fu)?,
-                cut(ParamAxis::V, over.y_interval(), fv)?,
+                cut(ParamAxis::U, over.x_interval(), fu),
+                cut(ParamAxis::V, over.y_interval(), fv),
             ],
-        })
+        }
     }
 }
 

@@ -7,13 +7,7 @@ use scx_trim_gap_bound::surface::Surface;
 
 const SAMPLES: usize = 200_000;
 
-fn row<S: Surface>(
-    case: &str,
-    p: &Problem<S>,
-    sampled: f64,
-    method: Method,
-    stop: Stop,
-) -> Outcome {
+fn row<S: Surface>(case: &str, p: &Problem<S>, sampled: f64, method: Method, stop: Stop) -> Outcome {
     let o = p.certify(method, stop);
     let stop_s = match stop {
         Stop::Tight => "tight".to_string(),
@@ -34,12 +28,7 @@ fn row<S: Surface>(
 
 fn offset_rows<S: Surface>(case: &str, p: &Problem<S>) {
     let (s, _) = p.sampled_max(SAMPLES);
-    for m in [
-        Method::Centred,
-        Method::Second,
-        Method::Lipschitz,
-        Method::Direct,
-    ] {
+    for m in [Method::Centred, Method::Second, Method::Lipschitz, Method::Direct] {
         row(case, p, s, m, Stop::Tight);
     }
     for m in [Method::Centred, Method::Second] {
@@ -51,27 +40,12 @@ fn offset_rows<S: Surface>(case: &str, p: &Problem<S>) {
 fn main() {
     println!("# section offset");
     println!("case\tmethod\tstop\tbound\tsampled\tratio\tpieces\tops\tms\tresolved");
-    offset_rows(
-        "bezier d=0.05 trim5 edge7",
-        &cases::bezier_offset(0.05, 5, 7),
-    );
-    offset_rows(
-        "bezier d=0.05 trim20 edge28",
-        &cases::bezier_offset(0.05, 20, 28),
-    );
-    offset_rows(
-        "bezier d=-0.2 trim5 edge7",
-        &cases::bezier_offset(-0.2, 5, 7),
-    );
+    offset_rows("bezier d=0.05 trim5 edge7", &cases::bezier_offset(0.05, 5, 7));
+    offset_rows("bezier d=0.05 trim20 edge28", &cases::bezier_offset(0.05, 20, 28));
+    offset_rows("bezier d=-0.2 trim5 edge7", &cases::bezier_offset(-0.2, 5, 7));
     offset_rows("torus d=0.5 trim6 edge9", &cases::torus_offset(0.5, 6, 9));
-    offset_rows(
-        "torus d=-0.99 trim6 edge9",
-        &cases::torus_offset(-0.99, 6, 9),
-    );
-    offset_rows(
-        "torus d=-1 (cusp) trim6 edge9",
-        &cases::torus_offset(-1.0, 6, 9),
-    );
+    offset_rows("torus d=-0.99 trim6 edge9", &cases::torus_offset(-0.99, 6, 9));
+    offset_rows("torus d=-1 (cusp) trim6 edge9", &cases::torus_offset(-1.0, 6, 9));
 
     println!("# section pole");
     println!("case\tmethod\tstop\tbound\tsampled\tratio\tpieces\tops\tms\tresolved");
@@ -79,13 +53,7 @@ fn main() {
         let p = cases::sphere_offset(0.1, delta, 8, 11);
         let (s, _) = p.sampled_max(SAMPLES);
         for m in [Method::Centred, Method::Second] {
-            row(
-                &format!("sphere d=0.1 delta={delta:e}"),
-                &p,
-                s,
-                m,
-                Stop::Tight,
-            );
+            row(&format!("sphere d=0.1 delta={delta:e}"), &p, s, m, Stop::Tight);
         }
     }
 

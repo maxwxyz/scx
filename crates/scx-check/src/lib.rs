@@ -103,7 +103,6 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod clearance;
-mod crease_turn;
 mod cross;
 mod curves;
 mod error;
@@ -117,8 +116,6 @@ mod largest_gap;
 mod loops;
 mod nest;
 mod nest_loops;
-mod outward;
-mod pinched_walls;
 mod radial;
 mod rolled;
 mod sampled;
@@ -131,7 +128,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use core::f64::consts::TAU;
-use scx_brep::op::{Cx, Done, Outcome, Report, Scratch};
+use scx_brep::op::{Cx, Outcome, Report, Scratch};
 use scx_brep::{
     Brep, Changes, ContractProof, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, ShellId,
     Since, UseGeom,
@@ -152,15 +149,11 @@ pub use findings::{
     TrimFault, Undecided, VanishingTouch, Why, check, check_edit, check_feature, check_proved,
     check_since, edge_gaps, faces_cross, faces_cross_except, faces_cross_lifted, faces_cross_new,
     faces_cross_of, faces_cross_of_capped, faces_cross_pairs, faces_cross_pairs_marched,
-    faces_cross_since, faces_since, faces_touch_pairs, gaps, lifts_by_samples, loops_cross,
-    pairs_since, pairs_taken, radius_failures, radius_failures_read, shapes, trim_shape,
-    tube_clearance, vertex_clearance,
+    faces_cross_since, faces_since, gaps, lifts_by_samples, loops_cross, pairs_since, pairs_taken,
+    radius_failures, radius_failures_read, shapes, trim_shape, tube_clearance, vertex_clearance,
 };
-pub use knee::{Knee, knees_pass, reads_knees, true_knee};
+pub use knee::{Knee, reads_knees, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
-pub use loops::loops_crossed;
-pub use nest::{Placed, shells_placed};
-pub use nest_loops::loops_unnested;
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).
 pub use scx_brep::Contacts;
@@ -251,47 +244,6 @@ impl<C> Featured<C> {
             report,
         }
     }
-
-    /// Proves `done`'s body with [`contract`] and returns it as [`Featured`] alongside `done`'s
-    /// changes and report.
-    ///
-    /// # Errors
-    ///
-    /// As [`contract`].
-    pub fn prove(
-        done: Done<C>,
-        cx: &mut Cx<'_>,
-        contacts: Contacts,
-    ) -> Result<Self, ContractError> {
-        let Done {
-            body,
-            changes,
-            report,
-        } = done;
-        let proved = contract(&body, cx, contacts)?;
-        Ok(Self::new(proved, changes, report))
-    }
-
-    /// Proves `done`'s body with [`contract_since`] against `base` and returns it as
-    /// [`Featured`] alongside `done`'s changes and report.
-    ///
-    /// # Errors
-    ///
-    /// As [`contract_since`].
-    pub fn prove_since(
-        base: &Brep,
-        done: Done<C>,
-        cx: &mut Cx<'_>,
-        contacts: Contacts,
-    ) -> Result<Self, ContractError> {
-        let Done {
-            body,
-            changes,
-            report,
-        } = done;
-        let proved = contract_since(&body, base, cx, contacts)?;
-        Ok(Self::new(proved, changes, report))
-    }
 }
 
 /// The enclosure [`Proved::volume`] gives: the solid regions' shells' certified volumes,
@@ -321,25 +273,10 @@ fn solid_volume(body: &Brep, shells: &BTreeMap<ShellId, SignedVolume>) -> Ivl {
 /// undecided at its cap, the budget, the stop flag).
 pub fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError> {
     let mut budget = cx.budget();
-    contract_with_budget(body, cx, contacts, &mut budget)
-}
-
-/// As [`contract`], spending the caller's remaining work across this check
-/// and any earlier steps of the same operation.
-///
-/// # Errors
-///
-/// The same as [`contract`].
-pub fn contract_with_budget(
-    body: &Brep,
-    cx: &mut Cx<'_>,
-    contacts: Contacts,
-    budget: &mut Budget,
-) -> Result<Proved, ContractError> {
-    structure(body, &Reach::ALL, contacts, budget)?;
+    structure(body, &Reach::ALL, contacts, &mut budget)?;
     bounded(body, None)?;
-    let known = outward(body, None, cx.scratch, budget, cx.stop).map_err(contract_mass)?;
-    nest::nested(body, &known, None, budget, cx.stop)?;
+    let known = outward(body, None, cx.scratch, &mut budget, cx.stop).map_err(contract_mass)?;
+    nest::nested(body, &known, None, &mut budget, cx.stop)?;
     keep(body, contacts, &known);
     Ok(Proved {
         body: body.clone(),
@@ -814,8 +751,7 @@ fn along(
         .filter(|(_, p)| !p.tied() && w.lens_theta(p).is_none())
         .map(|(k, _)| k)
         .collect();
-    // The contract takes no flag from its caller: its budget alone ends it.
-    match w.certify(&ask, budget, &Stop::new()) {
+    match w.certify(&ask, budget) {
         radial::Verdict::Kept => Ok(()),
         radial::Verdict::Swapped { .. } => {
             Err(ContractError::Broken(Breach::EdgeNotRadial { edge: id }))

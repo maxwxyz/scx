@@ -79,7 +79,6 @@ use scx_surface::{Cylinder, Surface};
 use crate::TraceError;
 use crate::chain::{Chain, Measured, Reading, curve_of, decide_sides};
 use crate::closed;
-use crate::link_edge::LinkEdge;
 use crate::size::Size;
 
 /// How much wider than the tangent plane's loop the proof's uv box is tried: room for the
@@ -119,11 +118,9 @@ pub(super) fn joint_sections(
     // each pair's two ends, the corner's and its neighbour's, with their planes
     let mut pairs: Vec<[(usize, usize, EndPlane); 2]> = Vec::new();
     for (k, link) in links.iter().enumerate() {
-        let own = link.along(body)?;
-        // where its reading is; the faces are the same along a pair
-        let (e, _) = own.middle(body)?;
+        let e = link.sole();
         // cheap first: a corner has a cylinder face
-        if !body.edge_faces(e).iter().any(|f| is_cylinder(body, *f)) {
+        if !faces_of(body, e).iter().any(|f| is_cylinder(body, *f)) {
             continue;
         }
         let Some(m) = measured.get(k) else {
@@ -134,7 +131,7 @@ pub(super) fn joint_sections(
         let rolled = super::rolls_onto(
             body,
             chain,
-            &own,
+            e,
             (joins, beside),
             [None; 2],
             size_of(e).scale().mm(),
@@ -147,7 +144,7 @@ pub(super) fn joint_sections(
                 continue;
             };
             // a link joined to itself (a closed rim) has no neighbour
-            if link.covers(*x) {
+            if *x == e {
                 continue;
             }
             let Some((kx, xlink)) = links.iter().enumerate().find(|(_, l)| l.covers(*x)) else {
@@ -162,7 +159,7 @@ pub(super) fn joint_sections(
             let xrolled = super::rolls_onto(
                 body,
                 chain,
-                &LinkEdge::of(body, xlink.pieces())?,
+                *x,
                 (jx, bx),
                 [None; 2],
                 size_of(*x).scale().mm(),
@@ -175,7 +172,7 @@ pub(super) fn joint_sections(
             };
             let Some(plane) = corner_section(
                 body,
-                own.at_end(end),
+                e,
                 m,
                 &size_of(e),
                 section,
@@ -228,9 +225,8 @@ pub(super) fn joint_sections(
 /// Whether the neighbour `x` of corner link `e` has one face of its own (not `e`'s) and
 /// that face is a cylinder or a plane, the walls [`axis_in_plane`] reads.
 fn wall_kind(body: &Brep, x: EdgeId, e: EdgeId) -> bool {
-    let corner = body.edge_faces(e);
-    let own: Vec<FaceId> = body
-        .edge_faces(x)
+    let corner = faces_of(body, e);
+    let own: Vec<FaceId> = faces_of(body, x)
         .into_iter()
         .filter(|f| !corner.contains(f))
         .collect();
@@ -242,6 +238,12 @@ fn same_plane(a: EndPlane, b: EndPlane) -> bool {
     a.0 == b.0 && (a.1 == b.1 || a.1 == -b.1)
 }
 
+/// The faces along `e`.
+fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
+    body.edge(e)
+        .map_or_else(Vec::new, |edge| edge.fins().map(|f| f.face).collect())
+}
+
 fn is_cylinder(body: &Brep, f: FaceId) -> bool {
     body.face(f)
         .is_some_and(|x| matches!(x.surface(), Surface::Cylinder(_)))
@@ -250,7 +252,7 @@ fn is_cylinder(body: &Brep, f: FaceId) -> bool {
 /// A round link's supports at its middle reading: its faces' own surfaces on their sides
 /// and the ball's offsets off them. `None` for what this does not cover: a law, a cusp, a
 /// chamfer measured on curves, a side rolled over onto a face beyond.
-pub(super) fn supports_of(
+fn supports_of(
     body: &Brep,
     e: EdgeId,
     m: &Measured,
@@ -306,7 +308,7 @@ fn corner_section(
         return Ok(None);
     };
     let (curve, [ta, tb]) = curve_of(body, e)?;
-    let own = super::edge_piece(body, &e.into(), curve, [ta, tb]);
+    let own = super::edge_piece(body, e, curve, [ta, tb]);
     let curve = own.as_ref().unwrap_or(curve);
     let jet = if end == 0 {
         curve.jet::<1>(ta, Approach::Above)
@@ -352,9 +354,8 @@ fn neighbour_section(
     (p, n): EndPlane,
     aim: f64,
 ) -> Result<Option<EndPlane>, TraceError> {
-    let corner = body.edge_faces(e);
-    let own: Vec<FaceId> = body
-        .edge_faces(x)
+    let corner = faces_of(body, e);
+    let own: Vec<FaceId> = faces_of(body, x)
         .into_iter()
         .filter(|f| !corner.contains(f))
         .collect();

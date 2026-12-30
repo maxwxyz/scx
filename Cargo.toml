@@ -2,7 +2,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/scx-base",
     "crates/scx-num",
     "crates/scx-field",
     "crates/scx-field-eval",
@@ -46,7 +45,6 @@ members = [
     "crates/scx-deform",
     "crates/scx-step",
     "crates/scx-iges",
-    "crates/scx-qif",
     "crates/scx-frames",
     "crates/scx-cadir",
     "crates/scx-cadir-model",
@@ -78,11 +76,9 @@ members = [
 # their own workspaces too, so the interpreter and the window crates stay out of this lock file
 # and build; nothing here depends on them. Its solidcore comparison (`crates/scx-lab-pin`,
 # PF5730) links the pin, so it is a workspace of its own as well.
-# The fuzz targets (`crates/scx-fuzz`) run on a schedule, never in a build of this workspace.
-exclude = ["crates/scx-pin-record", "crates/scx-bench", "crates/scx-lab", "crates/scx-lab-view", "crates/scx-lab-pin", "crates/scx-fuzz", ".scx-pin"]
+exclude = ["crates/scx-pin-record", "crates/scx-bench", "crates/scx-lab", "crates/scx-lab-view", "crates/scx-lab-pin", ".scx-pin"]
 # scx-difftest is built only when asked for (`-p scx-difftest`).
 default-members = [
-    "crates/scx-base",
     "crates/scx-num",
     "crates/scx-field",
     "crates/scx-field-eval",
@@ -126,7 +122,6 @@ default-members = [
     "crates/scx-deform",
     "crates/scx-step",
     "crates/scx-iges",
-    "crates/scx-qif",
     "crates/scx-frames",
     "crates/scx-cadir",
     "crates/scx-cadir-model",
@@ -150,7 +145,7 @@ default-members = [
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
-version = "0.3.0"
+version = "0.1.0"
 rust-version = "1.100"
 publish = false
 
