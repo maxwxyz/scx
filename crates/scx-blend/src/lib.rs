@@ -137,6 +137,7 @@ mod end_read;
 mod end_sheet;
 mod end_tight;
 mod ends;
+mod ends_clear;
 mod ends_shown;
 mod enters_past_end;
 mod error;
