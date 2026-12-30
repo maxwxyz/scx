@@ -466,6 +466,9 @@ fn on_budget(
     let Some(found) = found.filter(|r| r.reach != Reach::Clear) else {
         return Ok(Tilted::Plain);
     };
+    // Keep the plain move for a corner cut. Only an explicit stop that runs out
+    // on a side needs the oblique clip, even where the choices share a path below.
+    let allow_askew = mode == AtPlate::Stop && found.reach == Reach::Under && !found.sides_keep;
     let mode = match (tilt, mode) {
         (Tilt::Draft, AtPlate::AsBefore) => AtPlate::Stop,
         (_, mode) => mode,
@@ -488,7 +491,7 @@ fn on_budget(
     }
     // At the plate's face itself the two choices are one.
     if mode == AtPlate::Stop || found.reach == Reach::Open {
-        let done = clipped(body, cap, target, Near::Boss, cx, budget)?;
+        let done = clipped(body, cap, target, Near::Boss { allow_askew }, cx, budget)?;
         return Ok(match done {
             Some(done) => made(done),
             None if mode == AtPlate::Stop => Tilted::Stopping(cap),
