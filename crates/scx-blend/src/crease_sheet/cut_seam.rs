@@ -114,6 +114,35 @@ fn ends<'a>(
     })
 }
 
+/// Whether a face of the end's run goes on over a smooth edge into the end face at the chain's end:
+/// the foot goes on along that face from there, and it cuts no section.
+fn goes_on(
+    body: &Brep,
+    end: &End<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let size = end.run.blend().size().length().mm();
+    let faces: Vec<FaceId> = (end.run.pieces().faces(body))
+        .chain(end.run.faces())
+        .collect();
+    for e in body.vertex(end.vertex).iter().flat_map(|v| v.edges()) {
+        cx.stop.check()?;
+        budget.charge(1)?;
+        let own = e.fins().any(|f| faces.contains(&f.face));
+        if !own || e.fins().all(|f| f.face != end.face) {
+            continue;
+        }
+        match crate::sides(body, e.id(), size, budget, cx.stop) {
+            Err(TraceError::Smooth { .. }) => return Ok(true),
+            Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(TraceError::Stopped) => return Err(InsertError::Stopped),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a smooth edge of a face the end's run lies on ends on the end face near the chain's end,
 /// where the foot could cross its line.
 // perf: the end is marched only beside such an edge
@@ -521,7 +550,7 @@ pub(crate) fn parted_end(
             continue;
         };
         for end in ends(body, plan, planned, trace).iter().flatten() {
-            if !beside_a_seam(body, end, planned, budget, cx)? {
+            if !beside_a_seam(body, end, planned, budget, cx)? || goes_on(body, end, budget, cx)? {
                 continue;
             }
             let Some(out) = past(body, end, budget, cx)? else {
@@ -591,7 +620,9 @@ pub(crate) fn cut_seam(
     let mut to = [None; 2];
     for (slot, end) in to.iter_mut().zip(ends(body, &rolled, planned, trace)) {
         let Some(end) = end else { continue };
-        *slot = past(body, &end, budget, cx)?.map(|p| p.to);
+        if !goes_on(body, &end, budget, cx)? {
+            *slot = past(body, &end, budget, cx)?.map(|p| p.to);
+        }
     }
     let Some(sheet) = sheet_of(body, &rolled, to, budget, cx)? else {
         return Err(refused);
