@@ -24,7 +24,9 @@ use scx_offset::{Join, OffsetError, shell};
 use scx_stitch::{Want, stitch};
 use scx_surface::Surface;
 
-use crate::sc_b12::{at, counts, mm, p3, patch_in, polygon, rel, sound, vol, with_cx};
+use crate::sc_b12::{
+    at, counts, cut, cylinder, mm, p3, patch_in, polygon, rel, sound, vol, with_cx,
+};
 
 type P2 = [f64; 2];
 
@@ -292,6 +294,44 @@ fn the_faces_given_keep_their_nets() {
         let made = hollow(&b, t, Settings::new()).unwrap();
         assert_eq!(counts(&made), [27, 72, 48], "wall {t}");
         assert_eq!(nets(&made), 12, "wall {t}");
+    }
+}
+
+/// A bore along the bar is no plane, so the sides are moved on their nets, which go on along their
+/// end tangents; and so they are where no net may be made a plane.
+#[test]
+fn flat_nets_go_on_in_their_plane_where_the_body_is_not_all_flat() {
+    let bar = bar(
+        &[0.35],
+        &WHOLE,
+        &[On::Net(UNEVEN[0], UNEVEN[1])],
+        [On::Plane; 2],
+    );
+    let rod = cylinder([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], 3.0, LONG + 2.0);
+    let bored = cut(&bar, &rod);
+    let ring = |t: f64| area(t) - core::f64::consts::PI * (3.0 - t) * (3.0 - t);
+    for c in PLACES {
+        let (bar, bored) = (moved(&bar, c), moved(&bored, c));
+        for (t, proofs) in [
+            (-0.8, Proofs::Prove),
+            (-0.8, Proofs::Sample),
+            (0.8, Proofs::Prove),
+            (0.8, Proofs::Sample),
+        ] {
+            let case = format!("wall {t}, at {c:?}, {proofs:?}");
+            let settings = Settings::new().with_proofs(proofs);
+            let made = hollow(&bored, t, settings);
+            let made = made.unwrap_or_else(|e| panic!("bored, {case}: {e:?}"));
+            let want = (ring(t) * (LONG + t) - ring(0.0) * LONG).abs();
+            assert!(rel(vol(&made), want) < 1e-10, "bored, {case}");
+            sound(&case, &made);
+            let settings = settings.with_geometry_promotion_disabled(true);
+            let made = hollow(&bar, t, settings);
+            let made = made.unwrap_or_else(|e| panic!("kept nets, {case}: {e:?}"));
+            assert!(rel(vol(&made), wall(t)) < 1e-10, "kept nets, {case}");
+            corners(&case, &made, &WHOLE, c, t);
+            sound(&case, &made);
+        }
     }
 }
 
