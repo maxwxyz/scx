@@ -11,11 +11,16 @@
 //! 1. the floor's net is carried on past its face and the part split by it ([`split`]): what is
 //!    under it is the part without the wall;
 //! 2. the edges, found again there, are blended as asked, and what the blend took is that part
-//!    less the blended one;
+//!    less the blended one. Where a wall's foot only touches the edges, the blend's face ends there
+//!    ([`BlendOptions`]): the wall takes the whole of its width, and the face runs on over the seams
+//!    of the faces it is between, as it does where they lie elsewhere;
 //! 3. what it took is split by each near wall's net carried on through the floor, and the piece in
 //!    front of the wall kept;
 //! 4. that piece is taken from the part itself, each of those walls on its net carried on, so the
 //!    wall's face grows down to the blend and no edge is left at its foot.
+//!
+//! A hole that touches two walls parts its floor in two faces. Those the same net carries, at the same
+//! parameters, are carried on as one ([`on_one_net`]), and their walls are all cut with.
 //!
 //! Nothing but what the blend took in front of the walls leaves the part, so what stands behind
 //! a wall or on the floor is the part's, untouched. **Proved** at the end ([`Taken::holds`]): every
@@ -43,12 +48,13 @@ use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use crate::carry_on::{concave_edge, own, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::past_opening::{edge_middle_along, edges_through, faces_of, op};
-use crate::round_into_wall::{Pick, carried, followed, joined_on, picks};
-use crate::{BlendAsk, BlendOptions, EdgeOverflow};
+use crate::round_into_wall::{Pick, carried, followed, joined_on, picks, vertex_near};
+use crate::{BlendAsk, BlendOptions, EdgeOverflow, NetGoal};
 
 /// A NURBS face beside picked edges, and what stands on it.
 struct Floor {
@@ -68,6 +74,8 @@ struct Taken {
     cuts: Vec<FaceId>,
     /// The walls carried on, each with its net.
     walls: Vec<(FaceId, Surface)>,
+    /// The part's faces on the floor's net carried on.
+    floor: Vec<FaceId>,
     work: u64,
 }
 
@@ -101,7 +109,7 @@ pub(crate) fn blend_beside_net_walls(
         }
     }
     for floor in &floors {
-        let made = blend_on(floor, body, asks, opts, &each, cx)?;
+        let made = blend_on((floor, &floors), body, asks, opts, &each, cx)?;
         if made.is_some() {
             return Ok(made);
         }
@@ -111,13 +119,13 @@ pub(crate) fn blend_beside_net_walls(
     Ok(None)
 }
 
-/// [`blend_beside_net_walls`] on one of its floors.
+/// [`blend_beside_net_walls`] on the first of `floor`, one of them all.
 ///
 /// # Errors
 ///
 /// As there.
 fn blend_on(
-    floor: &Floor,
+    floor: (&Floor, &[Floor]),
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -141,11 +149,12 @@ fn blend_on(
     };
     let left = crate::crease::solids(&cut.body);
     let made = joined_on(&taken.made, &cut.changes, &cut.body);
-    let kept = cut.changes.faces.kept(floor.face);
+    let faces = &cut.changes.faces;
+    let kept: Vec<FaceId> = taken.floor.iter().flat_map(|f| faces.kept(*f)).collect();
     if left == 0
         || left > crate::crease::solids(body)
         || !each.iter().all(|p| made.iter().any(|m| m.edge == p.edge))
-        || !taken.holds(&cut.body, &cut.changes, &made, floor.face)
+        || !taken.holds(&cut.body, &cut.changes, &made, &kept)
         || keeps_feet(opts) && !rests_on_floor(body, each, (&cut.body, &made), &kept)
     {
         return Ok(None);
@@ -275,8 +284,9 @@ fn floors(body: &Brep, each: &[Pick], cx: &mut Cx<'_>) -> Result<Vec<Floor>, Ins
     Ok(found.into_iter().map(|(_, floor)| floor).collect())
 }
 
-/// What the blend takes from the part under `floor`, in front of its walls (the module docs, 1 to
-/// 3). `None` where a step gives nothing.
+/// What the blend takes from the part under `floor`, one of `floors`, in front of its walls and of
+/// those of the others that are parts of it (the module docs, 1 to 3). `None` where a step gives
+/// nothing.
 ///
 /// # Errors
 ///
@@ -286,7 +296,7 @@ fn taken(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     each: &[Pick],
-    floor: &Floor,
+    (floor, floors): (&Floor, &[Floor]),
     cx: &mut Cx<'_>,
 ) -> Result<Option<Taken>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
@@ -312,9 +322,20 @@ fn taken(
     let Some(net) = carried_on(body, floor.face, all.size().length(), tol) else {
         return Ok(None);
     };
-    let Some(part) = on_surfaces(body, &[(floor.face, net.clone())], cx) else {
+    // a hole that touches two walls parts the floor between them, each part maybe on its own net
+    let parts = on_one_net(body, &net, floor.under, tol);
+    let on: Vec<(FaceId, Surface)> = parts.iter().map(|f| (*f, net.clone())).collect();
+    let Some(part) = on_surfaces(body, &on, cx) else {
         return Ok(None);
     };
+    let walls: Vec<(EdgeId, FaceId)> = core::iter::once(floor)
+        .chain(
+            floors
+                .iter()
+                .filter(|x| x.face != floor.face && parts.contains(&x.face)),
+        )
+        .flat_map(|x| x.walls.iter().copied())
+        .collect();
     let Some(low) = side_of(&part, &net, floor.under, cx)? else {
         return Ok(None);
     };
@@ -332,11 +353,22 @@ fn taken(
             _ => return Ok(None),
         }
     }
-    let Some((moved, moved_opts)) =
+    let Some((moved, mut moved_opts)) =
         carried(body, &low.body, &low.changes, asks, opts, each, &found, tol)
     else {
         return Ok(None);
     };
+    // where a wall's foot ends on the edges it only touches them, and cuts the blend off to nothing
+    let feet = walls.iter().filter_map(|&(foot, _)| body.edge(foot));
+    moved_opts.pinched = (feet.flat_map(scx_brep::Edge::ends))
+        .filter(|v| picked.contains(v))
+        .filter_map(|v| vertex_near(&low.body, body.vertex(v)?.point(), tol))
+        .collect();
+    // a net within the tolerance stands to one side of the blend all round: a chamfer of 4 on a rim of
+    // radius 5 then takes up to 1.6e-4 too much, a tenth of the tolerance 2.5e-5
+    if asks.iter().all(|a| matches!(a.section, Section::Chord)) {
+        moved_opts.net_goal = NetGoal::Tenth;
+    }
     let earlier = crate::plan::Earlier::default();
     let done = match crate::insert::blend_seams(&low.body, &moved, &moved_opts, earlier, cx) {
         Ok(done) => done,
@@ -368,9 +400,10 @@ fn taken(
         made,
         cuts: Vec::new(),
         walls: Vec::new(),
+        floor: parts,
         work,
     };
-    for &(foot, wall) in &floor.walls {
+    for (foot, wall) in walls {
         if out.walls.iter().any(|(w, _)| *w == wall) {
             continue;
         }
@@ -406,10 +439,10 @@ fn taken(
 impl Taken {
     /// Whether `out`, the part less this by the edit `changes`, is the blend cut off by the walls
     /// and nothing else: every face that came of this is one of `made` or on a wall carried on, and
-    /// every edge the cut made has one of `made` beside it or such a wall and no part of `floor`.
+    /// every edge the cut made has one of `made` beside it or such a wall and none of `floor`.
     /// (A wall that leans away from the edge comes back under it, and ends below on the edge's
     /// other face.)
-    fn holds(&self, out: &Brep, changes: &Changes, made: &[MadeFace], floor: FaceId) -> bool {
+    fn holds(&self, out: &Brep, changes: &Changes, made: &[MadeFace], floor: &[FaceId]) -> bool {
         let tool = Operand::from_raw(1);
         let cut = |o: &Origin| {
             let on = |c: &FaceId| *o == Origin::Operand(tool, Entity::Face(*c));
@@ -420,7 +453,6 @@ impl Taken {
         for (w, _) in &self.walls {
             walls.extend(changes.faces.kept(*w));
         }
-        let floor = changes.faces.kept(floor);
         for (f, from) in &changes.faces.created {
             if from.iter().any(cut) {
                 walls.push(*f);
@@ -470,6 +502,26 @@ fn carried_on(body: &Brep, face: FaceId, reach: f64, tol: f64) -> Option<Surface
     let grown = n.lengthened(to).ok()?;
     let within = grown.apart_repeating(n, n.domain())?;
     (within <= tol).then(|| Surface::Nurbs(Arc::new(grown)))
+}
+
+/// The faces of `body`, their material on the side `under`, that the net `on` runs through at their
+/// own parameters, to within `tol`: a face on it needs no new pcurves.
+fn on_one_net(body: &Brep, on: &Surface, under: FaceSide, tol: f64) -> Vec<FaceId> {
+    let Surface::Nurbs(grown) = on else {
+        return Vec::new();
+    };
+    let holds = |f: &scx_brep::Face<'_>| {
+        let Surface::Nurbs(n) = f.surface() else {
+            return false;
+        };
+        // perf: one point first, the bound over the whole net only where that is on it
+        let (d, at) = (n.domain(), n.domain().min());
+        d.is_contained_by(&grown.domain(), 0.0)
+            && (f.surface().point(at) - on.point(at)).length() <= tol
+            && grown.apart_repeating(n, d).is_some_and(|by| by <= tol)
+            && material(body, f.id()) == Some(under)
+    };
+    body.faces().filter(holds).map(scx_brep::Face::id).collect()
 }
 
 /// The domain of [`carried_on`].

@@ -26,8 +26,8 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_bodyq::nurbs_twin;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::Scope;
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Scope, Undecided, Why};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
@@ -329,20 +329,61 @@ fn blended_on_nets(
 }
 
 /// [`blended_on_nets`] under both proofs takes `want` off, to `near`: one solid the full check
-/// finds nothing on, every face still a net or the blend's own.
+/// finds nothing on, every face still a net or the blend's own, and as many of them as the same blend
+/// of `b` itself has: a seam under the blend parts none of its faces.
+///
+/// The check may leave open how a round stands to a wall it touches: the round's face then meets
+/// itself at the touch, at either end of a net that records no period, and the check reads a face there
+/// on one sheet only (`scx-check`, "One chart for both passes"). A chamfer crosses the wall there.
 fn nets_leave(
+    at: &str,
+    b: &Brep,
+    rim: impl Fn(Point3) -> bool,
+    blend: (bool, f64),
+    took: (f64, f64),
+) {
+    nets_leave_with(0, at, b, rim, blend, took);
+}
+
+/// [`nets_leave`], with `more` faces than the same blend of `b` itself has.
+fn nets_leave_with(
+    more: usize,
     at: &str,
     b: &Brep,
     rim: impl Fn(Point3) -> bool,
     blend: (bool, f64),
     (want, near): (f64, f64),
 ) {
+    let (rounded, size) = blend;
+    let edges = on_floor(b, &rim);
+    let plain = if rounded {
+        round(b, &edges, size)
+    } else {
+        chamfer(b, &edges, size)
+    };
+    let plain = plain.unwrap_or_else(|e| panic!("{at}, {blend:?}: {e:?}"));
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let at = format!("{at}, {blend:?}, {proofs:?}");
         let (nets, made) =
             blended_on_nets(b, &rim, blend, proofs).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert_eq!(
+            made.faces().len(),
+            plain.faces().len() + more,
+            "{at}: faces"
+        );
         let report = unpromoted(proofs, |cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
-        assert!(report.is_clean(), "{at}: {report:?}");
+        assert!(report.list.is_empty(), "{at}: {report:?}");
+        let open = |u: &Undecided| {
+            let Undecided::FacesCross { a, b, why, .. } = u else {
+                return false;
+            };
+            let own = |f: &FaceId| {
+                made.face(*f)
+                    .is_some_and(|f| matches!(f.surface(), Surface::Procedural(_)))
+            };
+            rounded && (own(a) || own(b)) && *why == Why::AtAllowance
+        };
+        assert!(report.undecided.iter().all(open), "{at}: {report:?}");
         if proofs == Proofs::Prove {
             assert!(report.unchecked.is_empty(), "{at}: {report:?}");
         }
@@ -416,26 +457,30 @@ fn hole([x, y]: [f64; 2], seam: [f64; 2]) -> Brep {
 /// (#1085), refused before (`FaceClosesToPoint` where it touches the wall's foot, `IntoMaterial` 1
 /// off it), as the blend cut off by the wall was built from the floor's plane and the wall's
 /// ruling only. It leaves `left`, as on the plain part, with the hole's seam in the open, where
-/// [`cylinder`] puts it, at the touch and across from it.
+/// [`cylinder`] puts it, at the touch, across from it and 30 degrees to either side of both.
 fn the_steps_rim_on_nets_leaves(y: f64, blend: (bool, f64), left: f64) {
     let (rounded, size) = blend;
     let want = taken_beside_flat(5.0, size, rounded, 20.0 - y);
     // the block, the wall and the hole
     let base = 12_000.0 + 4000.0 - 125.0 * PI;
     assert!((base - want - left).abs() < 1e-6, "{y} {blend:?}: {want}");
-    for (seam, in_line) in [
-        ([1.0, 0.0], false),
-        ([fmath::cos(SEAM_ANGLE), fmath::sin(SEAM_ANGLE)], false),
-        ([0.0, 1.0], true),
-        ([0.0, -1.0], true),
+    let turned = |degrees: f64| {
+        let a = degrees.to_radians();
+        [fmath::cos(a), fmath::sin(a)]
+    };
+    for seam in [
+        [1.0, 0.0],
+        turned(SEAM_ANGLE.to_degrees()),
+        [0.0, 1.0],
+        [0.0, -1.0],
+        turned(60.0),
+        turned(120.0),
+        turned(240.0),
+        turned(300.0),
     ] {
-        // the fitted blend is within the zone, 1e-6, of the true one, so what it takes is off by at
-        // most that over its area: with the seam in line with the touch the chamfer 4 is 1.2e-4 off
-        let area = 2.0 * PI * (5.0 + 0.5 * size) * size * 2.0_f64.sqrt();
-        let near = if in_line { 1e-6 * area } else { 1e-4 };
         let at = format!("hole at {y}, seam {seam:?}");
         let rim = on_circle([20.0, y], 5.0);
-        nets_leave(&at, &step(y, seam), rim, blend, (want, near));
+        nets_leave(&at, &step(y, seam), rim, blend, (want, 1e-4));
     }
 }
 
@@ -489,19 +534,31 @@ fn a_rim_blend_on_nets_is_cut_off_by_a_pockets_side_a_boss_and_two_walls() {
         ),
         &block([25.0, 0.0, 0.0], [15.0, 30.0, 10.0]),
     );
-    for (c, size) in [([19.0, 14.0], 3.0), ([20.0, 15.0], 2.0)] {
-        // the two walls' angles meet past the corner of their feet, a root of two times as far
+    // the seam in the open, at either touch and across from one
+    let open = [0.6, 0.31];
+    let at_touch = [open, [0.0, 1.0], [1.0, 0.0], [-1.0, 0.0]];
+    for (c, size, seams) in [
+        ([19.0, 14.0], 3.0, &at_touch[..1]),
+        ([20.0, 15.0], 2.0, &at_touch[..]),
+        // past the corner of the feet at the floor, where a round is refused
+        ([20.0, 15.0], 4.0, &at_touch[..1]),
+    ] {
+        // the two walls' angles meet from the corner of their feet on, a root of two times as far
         let from = 20.0 - c[1];
         let covered = |rho: f64| {
             let w = 2.0 * fmath::acos((from / rho).min(1.0));
             2.0 * w - (w - 0.5 * PI).max(0.0)
         };
-        assert!(5.0 + size < from * 2.0_f64.sqrt() + 1e-9);
         for rounded in [false, true] {
+            if rounded && 5.0 + size > from * 2.0_f64.sqrt() {
+                continue;
+            }
             let want = taken_beside(5.0, size, rounded, from, covered);
-            let b = cut(&corner, &hole(c, [0.6, 0.31]));
-            let at = format!("corner {c:?}");
-            nets_leave(&at, &b, on_circle(c, 5.0), (rounded, size), (want, 1e-4));
+            for &seam in seams {
+                let b = cut(&corner, &hole(c, seam));
+                let at = format!("corner {c:?}, seam {seam:?}");
+                nets_leave(&at, &b, on_circle(c, 5.0), (rounded, size), (want, 1e-4));
+            }
         }
     }
 }
@@ -556,6 +613,10 @@ fn taken_under_leaning(a: f64, s: f64, from: f64, lean: f64) -> f64 {
 /// A wall that leans over the hole, and one that leans away from it: this one, carried on through
 /// the floor, comes back under it and ends on the hole's side. Both blended with the rim 1 off its
 /// foot.
+///
+/// The second takes the whole width of the blend where the rim has no vertex. The blend's face is
+/// still in two parts there, met at the hole's seam, where the plain part's is one: only at a vertex of
+/// the rim is it ended yet (#1085).
 #[test]
 fn a_rim_chamfer_on_nets_is_cut_off_by_a_leaning_wall() {
     for (top, lean) in [(17.0, -0.3), (24.0, 0.4)] {
@@ -572,7 +633,8 @@ fn a_rim_chamfer_on_nets_is_cut_off_by_a_leaning_wall() {
         let b = cut(&with_wall, &hole([20.0, 14.0], [0.6, 0.31]));
         let want = taken_under_leaning(5.0, 3.0, 6.0, lean);
         let rim = on_circle([20.0, 14.0], 5.0);
-        nets_leave(&format!("top {top}"), &b, rim, (false, 3.0), (want, 1e-4));
+        let (at, more) = (format!("top {top}"), usize::from(lean > 0.0));
+        nets_leave_with(more, &at, &b, rim, (false, 3.0), (want, 1e-4));
     }
 }
 
