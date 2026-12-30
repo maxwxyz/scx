@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+use scx_base::union_find::Sets;
 use scx_boolean::{BooleanError, Cut, Imprinted, imprint_curves};
 use scx_brep::op::{Cx, Done, Event, Report, carried, settle};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
@@ -616,6 +617,70 @@ impl Pin {
         Ok(cut)
     }
 
+    /// The shaft rail runs all round or from the rim back to it. In either
+    /// case there must be two sides. A partial cut across the cylinder's seam
+    /// can leave the strip by the rim in separate faces, one on each lip.
+    fn shaft_strip(
+        &self,
+        cut: &Imprinted,
+        wall: Wall,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<FaceId>, InsertError> {
+        let bad = || self.refused();
+        let mut sides = Sets::default();
+        let mut beside = BTreeMap::new();
+        for region in &cut.regions {
+            stop.check()?;
+            budget.charge(1)?;
+            let face = cut.done.body.face(region.face).ok_or_else(bad)?;
+            for u in face.uses() {
+                stop.check()?;
+                budget.charge(1)?;
+                // An old edge used twice by this one shaft was a seam. The
+                // imprint keeps its id on one piece and derives the others
+                // from the edge. A new rail derives from the face instead.
+                let edge = u.edge().id();
+                let from = cut.done.changes.edges.origins(edge);
+                if from.is_none_or(|o| matches!(o.as_slice(), [Origin::Edge(_)]))
+                    && let Some(other) = beside.insert(edge, region.face)
+                {
+                    sides.join(other, region.face);
+                }
+            }
+        }
+
+        let (mut strip, mut rest) = (None, None);
+        let mut gone = Vec::new();
+        for region in &cut.regions {
+            stop.check()?;
+            budget.charge(1)?;
+            // At a shaft foot P the ball centre P + r radial lies on
+            // the offset plane. Only the side towards the rim is removed.
+            let v = region.inside - self.origin;
+            let axis = wall.axes[0];
+            let radial = (v - axis * v.dot(axis)).normalized().ok_or_else(bad)?;
+            let off = wall.gap + (v + radial.as_vec() * wall.r).dot(wall.normal) - wall.r;
+            if !off.is_finite() || off.abs() <= cut.done.body.resolution().zone().mm() {
+                return Err(bad());
+            }
+            let side = if off < 0.0 {
+                gone.push(region.face);
+                &mut strip
+            } else {
+                &mut rest
+            };
+            let root = sides.root(region.face);
+            if side.replace(root).is_some_and(|other| other != root) {
+                return Err(bad());
+            }
+        }
+        if strip.is_none() || rest.is_none() || strip == rest {
+            return Err(bad());
+        }
+        Ok(gone)
+    }
+
     fn build(
         &self,
         body: &Brep,
@@ -634,30 +699,7 @@ impl Pin {
                 return Err(bad());
             };
             let cut = self.imprint(&imprint.body, self.shaft, &band.shaft_cuts, budget, cx)?;
-            // A complete loop or one arc from the rim back to it. Additional
-            // pieces (a rail through a hole, for instance) are not this band.
-            if cut.regions.len() != 2 {
-                return Err(bad());
-            }
-            for region in &cut.regions {
-                cx.stop.check()?;
-                budget.charge(1)?;
-                // At a shaft foot P the ball centre P + r radial lies on
-                // the offset plane. Only the side towards the rim is removed.
-                let v = region.inside - self.origin;
-                let axis = wall.axes[0];
-                let radial = (v - axis * v.dot(axis)).normalized().ok_or_else(bad)?;
-                let off = wall.gap + (v + radial.as_vec() * wall.r).dot(wall.normal) - wall.r;
-                if !off.is_finite() || off.abs() <= body.resolution().zone().mm() {
-                    return Err(bad());
-                }
-                if off < 0.0 {
-                    gone.push(region.face);
-                }
-            }
-            if gone.len() != 2 {
-                return Err(bad());
-            }
+            gone.extend(self.shaft_strip(&cut, wall, budget, cx.stop)?);
             pay_pass(&cut.done.body, budget, cx.stop)?;
             imprint = imprint.then(cut.done);
         }
