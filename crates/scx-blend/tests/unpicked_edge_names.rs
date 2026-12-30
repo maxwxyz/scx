@@ -84,18 +84,22 @@ fn blended(case: &str, b: &Brep, asks: &[BlendAsk], proofs: Proofs) -> Blended {
 
 /// What a blend of 8, a round or a chamfer, takes off one piece that ends at a bore, `long` from its
 /// far end to the bore's axis: at each `y` the height it takes over the length left of the piece, up to
-/// the bore's wall at `y = 2 + 5 sin(u)`, by Simpson's rule in `u`.
+/// the bore's wall, `sqrt((7 - y) (y + 3))` before the axis. By Simpson's rule in `t` with
+/// `y = 7 sin(t)^2`: a round stands upright at `y = 0` and the wall at `y = 7`, so in `y` the heights
+/// and lengths have a root there, which the rule converges slowly at, and in `t` they have none.
 fn beside(round: bool, long: f64) -> f64 {
-    let high = |y: f64| {
-        if round {
-            8.0 - (64.0 - fmath::powi(8.0 - y, 2)).sqrt()
+    let across = |t: f64| {
+        let (s, c) = (fmath::sin(t), fmath::cos(t));
+        let y = 7.0 * s * s;
+        let high = if round {
+            8.0 - s * (7.0 * (16.0 - y)).sqrt()
         } else {
             8.0 - y
-        }
+        };
+        high * c * (7.0 * (y + 3.0)).sqrt() * 14.0 * s * c
     };
-    let across = |u: f64| high(2.0 + 5.0 * fmath::sin(u)) * fmath::powi(5.0 * fmath::cos(u), 2);
-    let (low, n) = (-fmath::asin(0.4), 2000);
-    let step = (FRAC_PI_2 - low) / f64::from(n);
+    let n = 1000;
+    let step = FRAC_PI_2 / f64::from(n);
     let bore: f64 = (0..=n)
         .map(|i| {
             let weight = if i == 0 || i == n {
@@ -103,7 +107,7 @@ fn beside(round: bool, long: f64) -> f64 {
             } else {
                 f64::from(2 + 2 * (i % 2))
             };
-            weight * across(low + f64::from(i) * step)
+            weight * across(f64::from(i) * step)
         })
         .sum();
     let section = if round { 64.0 - 16.0 * PI } else { 32.0 };
@@ -190,7 +194,9 @@ fn itself(case: &str, b: &Brep, done: &Blended, at: [f64; 3], ends: [[f64; 3]; 2
 fn an_edge_the_blend_does_not_reach_keeps_its_name_piece_by_piece() {
     let half = half();
     let (l, r) = (20.0 - half, 20.0 + half);
-    assert!((beside(false, 20.0) - 495.909_087_5).abs() < 1e-6);
+    // the chamfer in closed form
+    let closed = 7.0 * half - 6.0 * (12.5 * (FRAC_PI_2 + fmath::asin(0.4)) + half);
+    assert!((beside(false, 20.0) - (32.0 * 20.0 + closed)).abs() < 1e-9);
     for (first, seam) in [false, true]
         .into_iter()
         .flat_map(|f| SEAMS.map(|s| (f, s)))
