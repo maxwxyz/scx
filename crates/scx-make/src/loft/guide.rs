@@ -1514,7 +1514,7 @@ fn beside_joint(
 
 /// Gives `each` the joints of `rail` within `tol` of its point at `t` that turn by more than
 /// [`CORNER`], up from `t` and then down, with their turns, until it says that it is done.
-fn joints(
+pub(super) fn joints(
     rail: &NurbsCurve<3>,
     t: f64,
     tol: f64,
