@@ -13,11 +13,13 @@
 use std::sync::Arc;
 
 use scx_bodyq::{Tangency, tangent_all_along};
+use std::f64::consts::FRAC_PI_2;
+
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord,
     RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Curve, Curve2, Ellipse, Line, Line2};
+use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -26,9 +28,9 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
-use scx_surface::{Cylinder, Plane, Surface, pcurve_of};
+use scx_surface::{Cylinder, Plane, Surface, Torus, pcurve_of};
 use scx_testkit::bodies::made::{ExtrudeFaces, Span, extrude};
 
 pub fn doc() -> Document {
@@ -425,6 +427,169 @@ pub fn tilted_sheet(tilt: f64, r: f64) -> (Brep, EdgeId) {
     (body, rim.unwrap())
 }
 
+/// A curve from one parameter to another.
+type Side = (Curve, f64, f64);
+
+/// A face beside a rail: its surface, its sides from the rail's two ends, and its far side from the
+/// first one's end to the second's.
+type Beside = (Surface, [Side; 2], Side);
+
+fn straight(p: Point3, along: Vec3) -> Side {
+    (Curve::Line(Line::new(p, along).unwrap()), 0.0, 1.0)
+}
+
+/// The circle's arc about `o` from `lo` to `hi`, its angle from `x` towards `y`.
+fn arc(o: Point3, [x, y]: [Vec3; 2], r: f64, lo: f64, hi: f64) -> Side {
+    let f = Frame::new(o, x.cross(y), x).unwrap();
+    let c = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+    (Curve::Circle(c), lo, hi)
+}
+
+/// The cylinder of radius `r` whose axis is stored by the point `o`, its seam towards `seam`.
+fn rod(o: Point3, axis: Vec3, seam: Vec3, r: f64, sense: Sense) -> Surface {
+    let f = Frame::new(o, axis, seam).unwrap();
+    Surface::Cylinder(Cylinder::new(f, Length::from_mm(r), sense).unwrap())
+}
+
+/// The sheet of two faces on a rail, and the rail. The first face lies left of the rail, seen
+/// from the side its normal points to, and the second one right of it.
+fn on_a_rail(rail: &Side, faces: &[Beside; 2]) -> (Brep, EdgeId) {
+    let mut s = Sheet::new();
+    let ends = [rail.1, rail.2].map(|t| s.vertex(rail.0.point(t)));
+    let edge = |s: &mut Sheet, (c, lo, hi): &Side, ends| s.edge(c.clone(), *lo, *hi, ends);
+    let shared = edge(&mut s, rail, ends);
+    for ((surface, sides, far), turn) in faces.iter().zip([true, false]) {
+        let tips = [0, 1].map(|i| s.vertex(sides[i].0.point(sides[i].2)));
+        let [one, two] = [0, 1].map(|i| edge(&mut s, &sides[i], [ends[i], tips[i]]));
+        // the face left of this loop, or of it turned round
+        let round = [
+            (one, Sense::Forward),
+            (edge(&mut s, far, tips), Sense::Forward),
+            (two, Sense::Reversed),
+            (shared, Sense::Reversed),
+        ];
+        s.face(surface.clone(), &round, turn);
+    }
+    let body = s.d.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+    let shared = body
+        .edges()
+        .find(|e| e.fins().len() == 2)
+        .map(scx_brep::Edge::id);
+    (body, shared.unwrap())
+}
+
+/// A strip of floor and the round of radius `r` rising from its long edge, a rail at `at` along
+/// `axis`: the round's normal there is `off` radians from the floor's, `up`. The round's axis is
+/// stored by `stored`, or by its point beside `at`. Returns the sheet and the rail.
+pub fn railed_round(
+    at: Point3,
+    [axis, up]: [Vec3; 2],
+    r: f64,
+    off: f64,
+    stored: Option<Point3>,
+) -> (Brep, EdgeId) {
+    let (side, long) = (axis.cross(up), axis * 0.4);
+    let o = at + side * (r * fmath::sin(off)) + up * (r * fmath::cos(off));
+    // the seam at the top, outside the patch; the normal towards the axis, as the floor's is
+    let round = rod(stored.unwrap_or(o), axis, up, r, Sense::Reversed);
+    let floor = Surface::Plane(Plane::new(Frame::new(at, up, side).unwrap()));
+    // the round's quarter from the rail up to `(1, 0)` of its section
+    let down = side * -fmath::sin(off) - up * fmath::cos(off);
+    let quarter = |o: Point3| arc(o, [down, down.cross(axis)], r, 0.0, FRAC_PI_2 - off);
+    let (quarters, out) = ([quarter(o), quarter(o + long)], side * -0.1);
+    let top = quarters[0].0.point(FRAC_PI_2 - off);
+    let faces = [
+        (
+            floor,
+            [straight(at, out), straight(at + long, out)],
+            straight(at + out, long),
+        ),
+        (round, quarters, straight(top, long)),
+    ];
+    on_a_rail(&straight(at, long), &faces)
+}
+
+/// Two rounds, of 0.02 and 0.05, in one another along the rail through the origin along `axis`,
+/// tangent there, `up` towards their axes; each axis stored `slid` from its point beside the
+/// origin.
+pub fn nested_rounds([axis, up]: [Vec3; 2], slid: Vec3) -> (Brep, EdgeId) {
+    let (at, long, side) = (Point3::ORIGIN, axis * 0.4, axis.cross(up));
+    let face = |r: f64, way: f64| {
+        let o = at + up * r;
+        let part = |o: Point3| arc(o, [up * -1.0, side * way], r, 0.0, 1.0);
+        let sides = [part(o), part(o + long)];
+        let far = straight(sides[0].0.point(1.0), long);
+        (rod(o + slid, axis, up, r, Sense::Forward), sides, far)
+    };
+    on_a_rail(&straight(at, long), &[face(0.02, 1.0), face(0.05, -1.0)])
+}
+
+/// A wall of radius 0.05 about `axis` through the origin and the round of 0.02 that turns in from
+/// its rim, their normals `off` apart there. The wall's axis is stored by `stored`.
+pub fn rimmed_wall([axis, x]: [Vec3; 2], off: f64, stored: Point3) -> (Brep, EdgeId) {
+    let (at, y, big, r) = (Point3::ORIGIN, axis.cross(x), 0.05, 0.02);
+    let (major, low) = (big - r * fmath::cos(off), axis * -(r * fmath::sin(off)));
+    let ends = [0.0, 1.0].map(|t| x * fmath::cos(t) + y * fmath::sin(t));
+    let tube = Torus::new(
+        Frame::new(at + low, axis, x * -1.0).unwrap(),
+        Length::from_mm(major),
+        Length::from_mm(r),
+        Sense::Forward,
+    );
+    let around = |o: Point3, r: f64| arc(o, [x, y], r, 0.0, 1.0);
+    let down = axis * -0.1;
+    let faces = [
+        (
+            Surface::Torus(tube.unwrap()),
+            ends.map(|e| arc(at + low + e * major, [e, axis], r, off, FRAC_PI_2)),
+            around(at + low + axis * r, major),
+        ),
+        (
+            rod(stored, axis, x * -1.0, big, Sense::Forward),
+            ends.map(|e| straight(at + e * big, down)),
+            around(at + down, big),
+        ),
+    ];
+    on_a_rail(&around(at, big), &faces)
+}
+
+/// A rod of radius 0.02 along `axis` that goes on at the origin as a bend of radius 0.05 towards
+/// `x`. The rod's axis is stored by `stored`.
+pub fn bent_rod([axis, x]: [Vec3; 2], stored: Point3) -> (Brep, EdgeId) {
+    let (at, y, big, r) = (Point3::ORIGIN, axis.cross(x), 0.05, 0.02);
+    let (centre, back) = (at + x * big, x * -1.0);
+    let bend = Torus::new(
+        Frame::new(centre, y, x).unwrap(),
+        Length::from_mm(big),
+        Length::from_mm(r),
+        Sense::Forward,
+    );
+    // the part of the tube from 0.2 to 1.2 round it, bent by 0.5
+    let (span, turn) = ([0.2, 1.2], 0.5);
+    let ring = |o: Point3, e: Vec3| arc(o, [e, y], r, span[0], span[1]);
+    let e = back * fmath::cos(turn) + axis * fmath::sin(turn);
+    let down = axis * -0.1;
+    let faces = [
+        (
+            rod(stored, axis, x, r, Sense::Forward),
+            span.map(|v| {
+                let p = at + (back * fmath::cos(v) + y * fmath::sin(v)) * r;
+                straight(p, down)
+            }),
+            ring(at + down, back),
+        ),
+        (
+            Surface::Torus(bend.unwrap()),
+            span.map(|v| {
+                let (o, r) = (centre + y * (r * fmath::sin(v)), big + r * fmath::cos(v));
+                arc(o, [back, axis], r, 0.0, turn)
+            }),
+            ring(centre + e * big, e),
+        ),
+    ];
+    on_a_rail(&ring(at, back), &faces)
+}
+
 fn nurbs_line() -> Curve {
     // a straight line along x from 0 to 4 at an uneven speed: quadratic, interior knots
     let pts: Vec<[f64; 3]> = [0.0, 0.5, 2.0, 3.0, 4.0]
@@ -636,7 +801,7 @@ pub fn plane_into_bezier_in(profile: &[[f64; 2]], spans: usize) -> (Brep, EdgeId
     let back =
         Curve::Line(Line::new(pt([4.0, end[1], end[2]]), Vec3::new(-4.0, 0.0, 0.0)).unwrap());
     let ends = [rim(0.0, true), rim(4.0, false), back];
-    floor_and_patch(&patch, &shared, &ends, [end[1], end[2]])
+    floor_and_patch(&patch, [0.0, 1.0], &shared, &ends)
 }
 
 /// The plane `z = 0` over `[0, 4] x [0, 4]` and a patch 2 wide from its edge along x, level but for its middle: `S(u, v) = (4 u, -2 v, 2 v s(u))`, `s` linear
@@ -668,40 +833,88 @@ pub fn plane_beside_a_tilt_in_the_middle(slope: f64) -> (Brep, EdgeId, FaceId) {
     };
     let shared = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
     let ends = [side(0.0, -2.0, 2.0), side(4.0, 0.0, -2.0), far];
-    floor_and_patch(&patch, &shared, &ends, [-2.0, 0.0])
+    floor_and_patch(&patch, [0.0, 1.0], &shared, &ends)
 }
 
-/// The plane `z = 0` over `[0, 4] x [0, 4]` and `patch`, over `[0, 1]` both ways, whose side
-/// `v = 0` is the floor's edge along x, `shared` that edge's pcurve on it, and whose side `v = 1`
-/// ends at `(y, z) = far`. `rims` are its other sides over `[0, 1]`: `u = 0` run back to the
-/// floor, `u = 1` run out from it, `v = 1` run back in x. Returns the sheet, the shared edge and
-/// the patch's face.
+/// The plane `z = 0` and a patch 2 wide from its edge along x over `u` in `over`, flat but for a
+/// bump: `S(u, v) = (4 u, -2 v, 0.04 v^k 64 s^3 (1 - s)^3)`, `s` running from 0 to 1 over `bump`
+/// and the height 0 outside it. Along the edge the height's derivatives across it below the `k`th
+/// are 0, and the `k`th is `0.04 k! / 2^k` at the bump's middle, its largest, where `s = 1/2`.
+pub fn plane_beside_a_bump(k: usize, bump: [f64; 2], over: [f64; 2]) -> (Brep, EdgeId) {
+    let mut cuts = vec![0.0, bump[0], bump[1], 1.0];
+    cuts.dedup();
+    let mut knots = vec![0.0; 7];
+    let mut rows = vec![];
+    for w in cuts.windows(2) {
+        for i in usize::from(!rows.is_empty())..=6 {
+            let x = 4.0 * (w[0] + (w[1] - w[0]) * i as f64 / 6.0);
+            let up = |j| {
+                if w[0] == bump[0] && i == 3 && j == k {
+                    0.04 * 3.2
+                } else {
+                    0.0
+                }
+            };
+            rows.extend((0..=k).map(|j| [x, -2.0 * j as f64 / k as f64, up(j)]));
+        }
+        knots.extend([w[1]; 6]);
+    }
+    knots.push(1.0);
+    let net = NurbsSurface::<3>::new(
+        KnotVector::new(6, knots).unwrap(),
+        KnotVector::new(k, [vec![0.0; k + 1], vec![1.0; k + 1]].concat()).unwrap(),
+        Net::new(rows.len() / (k + 1), k + 1, rows).unwrap(),
+        None,
+    )
+    .unwrap();
+    let [lo, hi] = over;
+    let side = |u| net.iso(ParamAxis::U, u).unwrap();
+    let back = net.iso(ParamAxis::V, 1.0).unwrap();
+    let back = back.trimmed(Extent1d::new(lo, hi).unwrap()).unwrap();
+    let rims = [side(lo).reversed(), side(hi), back.reversed()];
+    let rims = rims.map(|c| Curve::Nurbs(Arc::new(c)));
+    let shared = Line2::new(Point2::new(lo, 0.0), Vec2::new(hi - lo, 0.0)).unwrap();
+    let patch = Surface::Nurbs(Arc::new(net));
+    let (body, e, _) = floor_and_patch(&patch, over, &Curve2::Line(shared), &rims);
+    (body, e)
+}
+
+/// The plane `z = 0`, 4 deep, and `patch` over `u` in `over`, `v` in `[0, 1]`, `x = 4 u`, whose
+/// side `v = 0` is the floor's edge along x, `shared` that edge's pcurve on it. `rims` are its other sides, a NURBS curve over its domain and
+/// any other over `[0, 1]`: the least `u` run back to the floor, the greatest run out from it,
+/// `v = 1` run back in x. Returns the sheet, the shared edge and the patch's face.
 fn floor_and_patch(
     patch: &Surface,
+    over: [f64; 2],
     shared: &Curve2,
     rims: &[Curve; 3],
-    far: [f64; 2],
 ) -> (Brep, EdgeId, FaceId) {
     let floor = Surface::Plane(Plane::new(Frame::WORLD));
     let line2 = |o: [f64; 2], d: [f64; 2]| {
         Curve2::Line(Line2::new(Point2::new(o[0], o[1]), Vec2::new(d[0], d[1])).unwrap())
     };
+    let [x0, x1] = over.map(|u| 4.0 * u);
+    let spans = rims.each_ref().map(|c| match c {
+        Curve::Nurbs(n) => [n.domain().min(), n.domain().max()],
+        _ => [0.0, 1.0],
+    });
+    let [[_, near_end], _, [back_start, _]] = spans;
     let body = first_finished(|ta, tb| {
         let mut s = Sheet::new();
-        let a = s.vertex(pt([0.0, 0.0, 0.0]));
-        let b = s.vertex(pt([4.0, 0.0, 0.0]));
-        let fa = s.vertex(pt([4.0, 4.0, 0.0]));
-        let fb = s.vertex(pt([0.0, 4.0, 0.0]));
-        let pa = s.vertex(pt([4.0, far[0], far[1]]));
-        let pb = s.vertex(pt([0.0, far[0], far[1]]));
+        let a = s.vertex(pt([x0, 0.0, 0.0]));
+        let b = s.vertex(pt([x1, 0.0, 0.0]));
+        let fa = s.vertex(pt([x1, 4.0, 0.0]));
+        let fb = s.vertex(pt([x0, 4.0, 0.0]));
+        let pa = s.vertex(rims[1].point(spans[1][1]));
+        let pb = s.vertex(rims[0].point(spans[0][0]));
         let [near, out, back] = rims.clone();
         let e = s.line(a, b);
         let f1 = s.line(b, fa);
         let f2 = s.line(fa, fb);
         let f3 = s.line(fb, a);
-        let p1 = s.edge(out, 0.0, 1.0, [b, pa]);
-        let p2 = s.edge(back, 0.0, 1.0, [pa, pb]);
-        let p3 = s.edge(near, 0.0, 1.0, [pb, a]);
+        let p1 = s.edge(out, spans[1][0], spans[1][1], [b, pa]);
+        let p2 = s.edge(back, spans[2][0], spans[2][1], [pa, pb]);
+        let p3 = s.edge(near, spans[0][0], spans[0][1], [pb, a]);
         s.face(
             floor.clone(),
             &[
@@ -716,9 +929,13 @@ fn floor_and_patch(
             patch.clone(),
             vec![
                 (e, Sense::Reversed, shared.clone()),
-                (p3, Sense::Reversed, line2([0.0, 1.0], [0.0, -1.0])),
-                (p2, Sense::Reversed, line2([1.0, 1.0], [-1.0, 0.0])),
-                (p1, Sense::Reversed, line2([1.0, 0.0], [0.0, 1.0])),
+                (p3, Sense::Reversed, line2([over[0], near_end], [0.0, -1.0])),
+                (
+                    p2,
+                    Sense::Reversed,
+                    line2([over[1] + back_start, 1.0], [-1.0, 0.0]),
+                ),
+                (p1, Sense::Reversed, line2([over[1], 0.0], [0.0, 1.0])),
             ],
             tb,
         );

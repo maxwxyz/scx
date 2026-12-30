@@ -2,8 +2,11 @@
 //! Repository checks, run as `cargo xtask <command>`:
 //!
 //! - `layers`: every workspace crate is listed in `layers.txt`, and a library depends
-//!   (normal, build or dev) only on libraries listed above it and on the external crates
-//!   `layers.txt` `[external]` names (none today). The differential-test crates may
+//!   (normal, build or dev) only on libraries listed above it and on the outside crates
+//!   `layers.txt` `[external]` approves for it by name, in the approved kind, version and
+//!   features and from crates.io only; every outside crate the libraries' normal and build
+//!   dependencies pull in is on `[external-locked]` at its locked version, and a library that
+//!   names no outside crate reaches none (`external.rs`). The differential-test crates may
 //!   depend on any library, alone on the pinned solidcore (`solidcore`, `solidcore-record`,
 //!   `solidcore-convert`, `solidcore-step`, `solidcore-ops`, `cad-values`, `solidcore-tess`) and on the `[difftest-external]` crates as
 //!   dev-dependencies only; tool crates depend on no
@@ -42,6 +45,8 @@
 //!   back to `cargo test` with a warning.
 //! - `tests --no-run`: build every test binary of the selection and run none (CI, when the same tree
 //!   already passed; it keeps the build disks current).
+//! - `tests --list FILE`: build them and write the list `cargo nextest run --binaries-metadata` takes to FILE;
+//!   `tests --doc`: the doctests alone. CI's `tests-build` uses both (docs/02-testing.md 8a, "Four machines").
 //! - `lint` and `tests [crate ... | --except crate ...]`: the two halves of `fast`, which CI runs
 //!   as separate jobs (`tests` shards by crate; `--except` takes the rest, with xtask's
 //!   tests, so named shards and one `--except` shard together run all of `fast`).
@@ -52,7 +57,7 @@
 //!   or `cargo test` with a warning when nextest is missing). With
 //!   `--changed-since`, the three slow tests (`SLOW_DIFF`, minutes each) run only when a file
 //!   changed since `REV` (the working tree against it) is one their subject can change:
-//!   `scx-algo`, `scx-nurbs`, `scx-nurbs-surface`, `scx-num`, `scx-testkit` (their exact
+//!   `scx-algo`, `scx-base`, `scx-nurbs`, `scx-nurbs-surface`, `scx-num`, `scx-testkit` (their exact
 //!   references), the difftest crate's files for them and the manifests. The skipped tests are
 //!   named in the output; CI runs every test every push.
 //! - `corpus fetch | verify [prefix ...]`: the STEP corpus (research 74 §7): every file of
@@ -73,6 +78,8 @@
 //!   `tests/` directory (`test_programs.rs`); `lint` fails on a test file it does not list.
 //! - `located`: the `lint` rule alone that an error naming a place implements
 //!   `scx_brep::Located` (PF5415, `located_lint.rs`).
+//! - `publish-manifests`: write what the manifests of the published crates have to say, and their
+//!   licence copies; `lint` checks it. `release VERSION`: prepare a release commit (`publish.rs`).
 //! - `solidcore-bugs`: slugs used in code or documents with no entry in the catalogue of
 //!   solidcore's bugs (`docs/12-solidcore-bugs.md`), and entries nothing names (`bugs.rs`). Run
 //!   by hand, outside the gate.
@@ -85,15 +92,18 @@
 //! as `layers.txt` `[tool-external]` allows.
 
 mod api;
+mod base_lint;
 mod bugs;
 mod corpus;
 mod display_lint;
+mod external;
 mod json;
 mod ledger;
 mod located_lint;
 mod parity;
 mod pin_cases;
 mod pin_ledger;
+mod publish;
 mod sc_calls;
 mod site_lint;
 mod test_programs;
@@ -138,12 +148,14 @@ fn main() -> ExitCode {
         Some("api") => api::run(&root, args.get(1..).unwrap_or(&[])),
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("pin-ledger") => pin_ledger::run(&root, args.get(1..).unwrap_or(&[])),
+        Some("publish-manifests") => publish::write(&root),
+        Some("release") => publish::release(&root, args.get(1..).unwrap_or(&[])),
         Some("solidcore-bugs") => bugs::run(&root),
         Some("located") => located_lint::check(&root),
         Some("parity-table") => parity::run(&root, args.get(1..).unwrap_or(&[])),
         Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | lint-static | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | lint-static | diff [--changed-since rev] | tests [--no-run | --list FILE | --doc] [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | publish-manifests | release <version> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -189,6 +201,9 @@ enum Role {
     /// The case lab's solidcore comparison (PF5730): what a lab crate may depend on and the
     /// pinned solidcore; nothing depends on it; never published.
     LabPin,
+    /// The fuzz targets of the file readers: may depend on any library, and on a test kit for
+    /// its tests, on no crate outside the workspace; nothing depends on it; never published.
+    Fuzz,
     Tool,
 }
 
@@ -210,12 +225,15 @@ struct Manifest {
     publish: Option<String>,
 }
 
-/// `layers.txt`: the crates in order and the external crates libraries may use.
+/// `layers.txt`: the crates in order and the outside crates each may use.
 struct Layers {
     roles: Vec<(String, Role)>,
-    /// `[external]`: crates outside the workspace a library or tool may depend on
-    /// (empty today).
-    external: Vec<String>,
+    /// `[external]`: each crate outside the workspace a library or test kit may use, with the
+    /// crates approved to use it and the approved form of the use.
+    external: Vec<external::Approved>,
+    /// `[external-locked]`: every outside crate, name and locked version, that the libraries'
+    /// normal and build dependencies pull in.
+    locked: Vec<(String, String)>,
     /// `[bench-external]`: crates outside the workspace a bench crate alone may use, as a
     /// dev-dependency only (the timing harness).
     bench_external: Vec<String>,
@@ -281,6 +299,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
     let mut section = String::new();
     let mut out: Vec<(String, Role)> = Vec::new();
     let mut external = Vec::new();
+    let mut locked = Vec::new();
     let mut bench_external = Vec::new();
     let mut difftest_external = Vec::new();
     let mut tool_external = Vec::new();
@@ -307,17 +326,29 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
             "bench" => Role::Bench,
             "lab" => Role::Lab,
             "lab-pin" => Role::LabPin,
+            "fuzz" => Role::Fuzz,
             "tool" => Role::Tool,
+            "external-locked" => {
+                locked.push(external::parse_locked(line)?);
+                continue;
+            }
             "external" | "bench-external" | "difftest-external" | "tool-external"
             | "lab-external" => {
-                if PINNED.contains(&line) {
+                let approved = (section == "external")
+                    .then(|| external::Approved::parse(line))
+                    .transpose()?;
+                let named = approved.as_ref().map_or(line, |a| &a.name);
+                if PINNED.contains(&named) {
                     return Err(format!(
-                        "layers.txt: [{section}] may not name {line} \
+                        "layers.txt: [{section}] may not name {named} \
                          (only the difftest, bench and lab-pin crates use it)"
                     ));
                 }
+                if let Some(a) = approved {
+                    external.push(a);
+                    continue;
+                }
                 match section.as_str() {
-                    "external" => external.push(line.to_string()),
                     "bench-external" => bench_external.push(line.to_string()),
                     "tool-external" => tool_external.push(line.to_string()),
                     "lab-external" => lab_external.push(line.to_string()),
@@ -349,6 +380,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
     Ok(Layers {
         roles: out,
         external,
+        locked,
         bench_external,
         difftest_external,
         tool_external,
@@ -472,90 +504,132 @@ fn own_workspace_lints(root: &Path) -> Result<String, String> {
     }
 }
 
+/// A dependency table's kind and, for a subtable, the dependency key. A target
+/// qualifier can precede any of the three kinds.
+fn dependency_table(section: &str) -> Option<(Kind, Option<&str>)> {
+    let mut parts = section.split('.').map(str::trim);
+    let kind = parts.find_map(|part| match part {
+        "dependencies" => Some(Kind::Normal),
+        "dev-dependencies" => Some(Kind::Dev),
+        "build-dependencies" => Some(Kind::Build),
+        _ => None,
+    })?;
+    Some((kind, parts.next().map(manifest_name)))
+}
+
+fn manifest_name(value: &str) -> &str {
+    value.trim().trim_matches(['"', '\''])
+}
+
+fn package_field<'a>((key, value): (&str, &'a str)) -> Option<&'a str> {
+    (manifest_name(key) == "package").then(|| manifest_name(value))
+}
+
 /// A member's package name, the crate names it depends on (every dependency table) and
 /// its `publish` setting.
 fn manifest_deps(manifest: &str) -> Manifest {
-    let mut section = String::new();
     let mut out = Manifest::default();
-    let kind_of = |section: &str| {
-        if section.contains("dev-dependencies") {
-            Kind::Dev
-        } else if section.contains("build-dependencies") {
-            Kind::Build
-        } else {
-            Kind::Normal
-        }
-    };
-    for raw in manifest.lines() {
-        let line = strip_comment(raw).trim();
-        if line.is_empty() {
+    let mut lines = manifest
+        .lines()
+        .map(strip_comment)
+        .map(str::trim)
+        .peekable();
+    while let Some(header) = lines.next() {
+        let Some(section) = header.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
             continue;
-        }
-        if line.starts_with('[') {
-            section = line.trim_matches(|c| c == '[' || c == ']').to_string();
-            // `[dependencies.foo]`: the first table that matches, as `dependencies.` is
-            // inside the other two.
-            let table = ["dev-dependencies.", "build-dependencies.", "dependencies."]
-                .into_iter()
-                .find_map(|t| section.find(t).map(|pos| pos + t.len()));
-            if let Some(dep) = table.and_then(|start| section.get(start..)) {
-                out.deps
-                    .push((dep.trim_matches('"').to_string(), kind_of(&section)));
+        };
+        let mut fields = std::iter::from_fn(|| lines.next_if(|line| !line.starts_with('[')))
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key.trim(), value.trim()));
+        if section.trim() == "package" {
+            for (key, value) in fields {
+                match key {
+                    "name" => out.name = Some(manifest_name(value).to_string()),
+                    "publish" => out.publish = Some(value.to_string()),
+                    _ => {}
+                }
             }
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        let Some((kind, subtable)) = dependency_table(section) else {
             continue;
         };
-        let key = key.trim();
-        if section == "package" && key == "name" {
-            out.name = Some(value.trim().trim_matches('"').to_string());
+        if let Some(alias) = subtable {
+            let name = fields.find_map(package_field).unwrap_or(alias);
+            out.deps.push((name.to_string(), kind));
+            continue;
         }
-        if section == "package" && key == "publish" {
-            out.publish = Some(value.trim().to_string());
+        // Dotted fields of one dependency can straddle another dependency. Keep the
+        // first-seen order and let only a package field override the key.
+        let mut names: Vec<(&str, &str)> = Vec::new();
+        for (key, value) in fields {
+            let (alias, package) = if let Some((alias, field)) = key.split_once('.') {
+                (alias, package_field((field, value)))
+            } else {
+                let package = value.strip_prefix('{').and_then(|table| {
+                    table
+                        .trim_end_matches('}')
+                        .split(',')
+                        .filter_map(|f| f.split_once('='))
+                        .find_map(package_field)
+                });
+                (key, package)
+            };
+            let alias = manifest_name(alias);
+            if let Some((_, name)) = names.iter_mut().find(|(a, _)| *a == alias) {
+                if let Some(package) = package {
+                    *name = package;
+                }
+            } else {
+                names.push((alias, package.unwrap_or(alias)));
+            }
         }
-        if section.ends_with("dependencies") {
-            let dep = key.split('.').next().unwrap_or(key).trim_matches('"');
-            let renamed = value
-                .split_once("package")
-                .and_then(|(_, p)| p.split('"').nth(1))
-                .map(str::to_string);
-            out.deps.push((
-                renamed.unwrap_or_else(|| dep.to_string()),
-                kind_of(&section),
-            ));
-        }
+        out.deps
+            .extend(names.into_iter().map(|(_, name)| (name.to_string(), kind)));
     }
     out
 }
 
 fn layers(root: &Path) -> Result<String, String> {
     let layers = layer_roles(root)?;
-    let mut crates = Vec::new();
     let mut errors = String::new();
     let members = workspace_members(root)?;
-    for member in members.iter().chain(&own_workspaces(root)?) {
-        let text = read(&root.join(member).join("Cargo.toml"))?;
-        let manifest = manifest_deps(&text);
-        let Some(name) = manifest.name.as_deref() else {
-            return Err(format!("{member}/Cargo.toml has no package name"));
-        };
+    // The members as cargo reads them: an inherited or renamed dependency under its own name.
+    let packages = external::packages(root)?;
+    let mut crates: Vec<Manifest> = packages.iter().map(external::Package::manifest).collect();
+    for manifest in &crates {
         // A workspace member never links the pin (80 QK14): only the crates outside the
         // workspace do, so no build of the workspace needs the pin checkout.
-        if members.contains(member) {
-            for (dep, _) in &manifest.deps {
-                if PINNED.contains(&dep.as_str()) {
-                    let _ = writeln!(
-                        errors,
-                        "{name} may not depend on {dep} (a workspace member builds without \
-                         the pin; the crates that link it are their own workspaces, `exclude`)"
-                    );
-                }
+        for (dep, _) in &manifest.deps {
+            if PINNED.contains(&dep.as_str()) {
+                let _ = writeln!(
+                    errors,
+                    "{} may not depend on {dep} (a workspace member builds without \
+                     the pin; the crates that link it are their own workspaces, `exclude`)",
+                    manifest.name.as_deref().unwrap_or_default()
+                );
             }
+        }
+    }
+    // Read by hand: cargo does not load a manifest that links the pin where it is not checked out.
+    for own in own_workspaces(root)? {
+        let manifest = manifest_deps(&read(&root.join(&own).join("Cargo.toml"))?);
+        let Some(name) = manifest.name.as_deref() else {
+            return Err(format!("{own}/Cargo.toml has no package name"));
+        };
+        let role = layers.roles.iter().find(|(n, _)| n == name).map(|r| r.1);
+        if matches!(role, Some(Role::Library(_) | Role::Testkit)) {
+            let _ = writeln!(
+                errors,
+                "{name} is a library or test kit: it is a workspace member, where its outside \
+                 crates are checked, not a workspace of its own"
+            );
         }
         crates.push(manifest);
     }
     errors.push_str(&check_layers(&layers, &crates));
+    errors.push_str(&external::check(root, &layers, &packages)?);
+    errors.push_str(&unused_tools(&layers, &crates));
     let mut magics: Vec<(String, String)> = Vec::new();
     for member in &members {
         let src = root.join(member).join("src");
@@ -583,12 +657,13 @@ fn layers(root: &Path) -> Result<String, String> {
 }
 
 /// Every breach of the order, one per line (empty when there is none). A library depends
-/// only on libraries above it in `layers.txt` and on crates `[external]` names; the
+/// only on libraries above it in `layers.txt` and on crates `[external]` approves for it; the
 /// difftest crates also on the libraries, the pinned solidcore and (as dev-dependencies)
 /// `[difftest-external]` crates; a bench crate on the
 /// libraries, the pinned solidcore and (as dev-dependencies) `[bench-external]` crates; a
-/// test kit on the libraries; a tool on no workspace crate and only on `[external]` and
-/// (as normal dependencies) `[tool-external]` crates.
+/// test kit on the libraries and on crates `[external]` approves for it; a tool on no workspace
+/// crate and only on `[tool-external]` crates, as normal dependencies; a fuzz crate on the
+/// libraries, and on a test kit for its tests, alone (`[external]` approves nothing for it).
 /// A test kit is a dev-dependency only (of a library, difftest or bench crate); nothing
 /// depends on a bench crate. Neither is ever published. A `[family]` crate is a library and
 /// depends (in any table) on no other `[family]` crate: a user takes one feature family
@@ -607,12 +682,15 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
             let _ = writeln!(errors, "{name} is not listed in layers.txt");
             continue;
         };
-        if matches!(role, Role::Testkit | Role::Bench | Role::Lab | Role::LabPin)
-            && manifest.publish.as_deref() != Some("false")
+        if matches!(
+            role,
+            Role::Testkit | Role::Bench | Role::Lab | Role::LabPin | Role::Fuzz
+        ) && manifest.publish.as_deref() != Some("false")
         {
             let what = match role {
                 Role::Testkit => "a test kit",
                 Role::Lab | Role::LabPin => "a lab crate",
+                Role::Fuzz => "a fuzz crate",
                 _ => "a bench crate",
             };
             let _ = writeln!(
@@ -648,14 +726,24 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     (Role::Library(me), Some(Role::Library(it))) => it < me,
                     // The lab's viewer is built on the lab's library (PF5698).
                     (
-                        Role::Difftest | Role::Testkit | Role::Bench | Role::Lab | Role::LabPin,
+                        Role::Difftest
+                        | Role::Testkit
+                        | Role::Bench
+                        | Role::Lab
+                        | Role::LabPin
+                        | Role::Fuzz,
                         Some(Role::Library(_)),
                     )
                     | (Role::Lab | Role::LabPin, Some(Role::Lab)) => true,
                     // The lab's viewer computes the comparison in-process (PF5889).
                     (Role::LabPin, Some(Role::LabPin)) => name == "scx-lab-view",
                     (
-                        Role::Library(_) | Role::Difftest | Role::Bench | Role::Lab | Role::LabPin,
+                        Role::Library(_)
+                        | Role::Difftest
+                        | Role::Bench
+                        | Role::Lab
+                        | Role::LabPin
+                        | Role::Fuzz,
                         Some(Role::Testkit),
                     ) => *kind == Kind::Dev,
                     _ => false,
@@ -663,7 +751,7 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
             } else if PINNED.contains(&dep.as_str()) {
                 matches!(role, Role::Difftest | Role::Bench | Role::LabPin)
                     && !PIN_FREE.contains(&name)
-            } else if layers.external.iter().any(|e| e == dep) {
+            } else if external::approves(&layers.external, dep, name) {
                 true
             } else if role == Role::Tool {
                 *kind == Kind::Normal && layers.tool_external.iter().any(|e| e == dep)
@@ -685,6 +773,8 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     " (it builds without the pin: only scx-pin-record links the pinned solidcore)"
                 } else if PINNED.contains(&dep.as_str()) {
                     " (only the difftest, bench and lab-pin crates may use the pinned solidcore)"
+                } else if layers.external.iter().any(|a| a.name == *dep) {
+                    " (layers.txt [external] approves it for other crates only)"
                 } else if layers.bench_external.iter().any(|e| e == dep) {
                     " (a [bench-external] crate is a dev-dependency of a bench crate only)"
                 } else if layers.difftest_external.iter().any(|e| e == dep) {
@@ -713,6 +803,28 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
     for b in &layers.base {
         if !matches!(role_of(b), Some(Role::Library(_))) {
             let _ = writeln!(errors, "layers.txt [base] lists {b}, not a library");
+        }
+    }
+    errors
+}
+
+/// Each outside crate a role section names that no crate uses, one per line: like
+/// `[external]`, those lists hold what is used, never what may be wanted later.
+fn unused_tools(layers: &Layers, crates: &[Manifest]) -> String {
+    let mut errors = String::new();
+    for (section, names) in [
+        ("bench-external", &layers.bench_external),
+        ("difftest-external", &layers.difftest_external),
+        ("tool-external", &layers.tool_external),
+        ("lab-external", &layers.lab_external),
+    ] {
+        for name in names {
+            if !crates.iter().any(|m| m.deps.iter().any(|(d, _)| d == name)) {
+                let _ = writeln!(
+                    errors,
+                    "layers.txt [{section}] lists {name}, which no crate uses"
+                );
+            }
         }
     }
     errors
@@ -1258,6 +1370,7 @@ const SLOW_DIFF: &[&str] = &[
 ];
 const SLOW_DIFF_PATHS: &[&str] = &[
     "crates/scx-algo/",
+    "crates/scx-base/",
     "crates/scx-nurbs/",
     "crates/scx-nurbs-surface/",
     "crates/scx-num/",
@@ -1470,42 +1583,164 @@ fn check_workspace_format(root: &Path) -> Result<(), String> {
     cargo_parallel(root, jobs)
 }
 
+/// Share syntax only within the three independent walks of one crate.
+mod syntax {
+    use super::{
+        Report, Role, checked, layer_roles, ledger, located_lint, parallel, read, site_lint,
+    };
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    pub(super) fn parse(path: &Path) -> Result<syn::File, String> {
+        syn::parse_file(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub(super) fn libraries(root: &Path) -> Result<Vec<String>, String> {
+        let mut libs: Vec<_> = layer_roles(root)?
+            .roles
+            .into_iter()
+            .filter(|(_, r)| matches!(r, Role::Library(_)))
+            .map(|(name, _)| name)
+            .collect();
+        libs.sort();
+        Ok(libs)
+    }
+
+    pub(super) fn checks(root: &Path, width: usize) -> Result<Vec<Report>, String> {
+        let libs = checked(|| libraries(root));
+        let located = checked(|| located_lint::scoped_crates(root));
+        // Reassemble in the original sorted order, including the first error of each walk.
+        let names: BTreeSet<_> = libs.iter().chain(&located).flatten().collect();
+        let crates = root.join("crates");
+        let scans = parallel(&names.into_iter().collect::<Vec<_>>(), width, |&name| {
+            // No syntax outlives this job. Drop the previous crate's source map too.
+            proc_macro2::extra::invalidate_current_thread_spans();
+            let lib = libs.as_ref().is_ok_and(|v| v.contains(name));
+            let scoped = located.as_ref().is_ok_and(|v| v.contains(name));
+            let mut files = scoped.then(|| checked(|| located_lint::Files::new(root, name)));
+            let mut modules = Ok(ledger::Modules::default());
+            let site = lib.then(|| {
+                checked(|| {
+                    site_lint::scan(&crates, name, &mut |file, ast| {
+                        // A panic in one visitor must not prevent the others from finishing.
+                        if let Ok(m) = &mut modules
+                            && let Err(e) = checked(|| {
+                                m.record(&crates, file, ast);
+                                Ok(())
+                            })
+                        {
+                            modules = Err(e);
+                        }
+                        if let Some(Ok(f)) = &mut files
+                            && let Err(e) = checked(|| {
+                                f.record(root, name, file, ast);
+                                Ok(())
+                            })
+                        {
+                            files = Some(Err(e));
+                        }
+                    })
+                })
+            });
+            let ledger = lib.then(|| checked(|| ledger::scan(&crates, name, &modules?)));
+            let places = files.map(|files| checked(|| files?.scan(root, name)));
+            (site, ledger, places)
+        })?;
+        let mut sites = Vec::new();
+        let mut entries = Vec::new();
+        let mut places = Vec::new();
+        for (s, e, p) in scans {
+            sites.extend(s);
+            entries.extend(e);
+            places.extend(p);
+        }
+        Ok(vec![
+            (
+                "sample sites",
+                checked(|| {
+                    site_lint::check(root, libs.clone().and_then(|_| sites.into_iter().collect()))
+                }),
+            ),
+            (
+                "ledger",
+                checked(|| {
+                    libs?;
+                    ledger::check(root, entries.into_iter().collect::<Result<_, _>>()?)
+                }),
+            ),
+            (
+                "located errors",
+                checked(|| {
+                    located?;
+                    located_lint::report(root, places.into_iter().collect::<Result<_, _>>()?)
+                }),
+            ),
+        ])
+    }
+}
+
 type Check = fn(&Path) -> Result<String, String>;
 
-/// Runs the named checks, `width` at a time, and prints their reports in the order given. Every
-/// check runs to its end; the error names each one that failed or panicked.
-fn run_checks(root: &Path, checks: &[(&str, Check)], width: usize) -> Result<(), String> {
+/// Runs at most `width` jobs at once and returns the answers in input order.
+fn parallel<T: Sync, U: Send + Sync>(
+    items: &[T],
+    width: usize,
+    work: impl Fn(&T) -> U + Sync,
+) -> Result<Vec<U>, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let next = AtomicUsize::new(0);
-    let results: Vec<std::sync::OnceLock<Result<String, String>>> =
-        checks.iter().map(|_| std::sync::OnceLock::new()).collect();
+    let results: Vec<std::sync::OnceLock<U>> =
+        items.iter().map(|_| std::sync::OnceLock::new()).collect();
     std::thread::scope(|scope| {
-        for _ in 0..width.clamp(1, checks.len().max(1)) {
+        for _ in 0..width.clamp(1, items.len().max(1)) {
             // The main thread's stack size: the syntax scans recurse.
             std::thread::Builder::new()
                 .stack_size(8 * 1024 * 1024)
                 .spawn_scoped(scope, || {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
-                        let (Some((_, check)), Some(slot)) = (checks.get(i), results.get(i)) else {
+                        let (Some(item), Some(slot)) = (items.get(i), results.get(i)) else {
                             return;
                         };
-                        // The panic's own message and place are already on stderr.
-                        let result = std::panic::catch_unwind(|| check(root))
-                            .unwrap_or_else(|_| Err("panicked".to_string()));
-                        slot.get_or_init(|| result);
+                        slot.get_or_init(|| work(item));
                     }
                 })
                 .map_err(|e| format!("lint worker: {e}"))?;
         }
         Ok::<_, String>(())
     })?;
+    results
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .ok_or_else(|| "lint worker: did not run".to_string())
+        })
+        .collect()
+}
+
+type Report = (&'static str, Result<String, String>);
+
+/// A panic's own message and place are already on stderr.
+fn checked<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err("panicked".to_string()))
+}
+
+/// Finish every check, then report in the order given, naming every failure.
+fn run_checks(
+    root: &Path,
+    checks: &[(&'static str, Check)],
+    width: usize,
+    mut reports: Vec<Report>,
+) -> Result<(), String> {
+    reports.extend(parallel(checks, width, |&(name, check)| {
+        (name, checked(|| check(root)))
+    })?);
     let mut failed = Vec::new();
-    for ((name, _), result) in checks.iter().zip(results) {
-        match result.into_inner() {
-            Some(Ok(report)) => println!("{report}"),
-            Some(Err(e)) => failed.push(format!("{name}: {e}")),
-            None => failed.push(format!("{name}: did not run")),
+    for (name, result) in reports {
+        match result {
+            Ok(report) => println!("{report}"),
+            Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
     if failed.is_empty() {
@@ -1548,22 +1783,22 @@ fn lint_static(root: &Path) -> Result<String, String> {
 
 /// The checks of `lint` that read files only (rustfmt reads the files outside the workspace).
 fn static_checks(root: &Path) -> Result<(), String> {
-    // The three long syntax scans first, so none of them starts last.
-    let checks: [(&str, Check); 12] = [
-        ("sample sites", site_lint::check),
-        ("ledger", ledger::check),
-        ("located errors", located_lint::check),
+    let width = lint_width();
+    let reports = syntax::checks(root, width)?;
+    let checks: [(&str, Check); 11] = [
         ("fmt outside the workspace", fmt_own_workspaces),
         ("solidcraft calls", sc_calls::check),
         ("layers", layers),
         ("display", display_lint::check),
         ("headers", headers),
+        ("published crates", publish::check),
         ("own workspaces' lints", own_workspace_lints),
         ("composed reports", composed_reports),
         ("values", value_lint::check),
+        ("base imports", base_lint::check),
         ("test programs", test_programs::check),
     ];
-    run_checks(root, &checks, lint_width())
+    run_checks(root, &checks, width, reports)
 }
 
 /// The tier-1 tests of `fast`. `crates` names the crates to test (default every library and test
@@ -1571,9 +1806,7 @@ fn static_checks(root: &Path) -> Result<(), String> {
 /// (the CI shards) adds them only when `crates` is `--except ...`, so the shards together run
 /// exactly what `fast` runs.
 fn tests(root: &Path, args: &[String], extras: bool) -> Result<String, String> {
-    // `--no-run` builds every test binary and runs none (CI keeps its build disks current with it).
-    let no_run = args.iter().any(|a| a == "--no-run");
-    let crates: Vec<String> = args.iter().filter(|a| *a != "--no-run").cloned().collect();
+    let (part, crates) = tests_part(args)?;
     let crates = crates.as_slice();
     let all = || -> Result<Vec<String>, String> {
         Ok(layer_roles(root)?
@@ -1602,9 +1835,9 @@ fn tests(root: &Path, args: &[String], extras: bool) -> Result<String, String> {
         }
     }
     if nextest_available(root) {
-        tests_nextest(root, &libs, extras, no_run)?;
-    } else if no_run {
-        return Err("tests --no-run needs cargo-nextest".to_string());
+        tests_nextest(root, &libs, extras, &part)?;
+    } else if part != TestsPart::All {
+        return Err("tests --no-run, --list and --doc need cargo-nextest".to_string());
     } else {
         println!("{NO_NEXTEST}");
         tests_cargo(root, &libs, extras)?;
@@ -1689,6 +1922,44 @@ fn build_key(manifest: &str) -> Vec<String> {
     key
 }
 
+/// What `tests` does of its work. CI's job `tests` does it in parts (docs/02-testing.md 8a, "Four machines").
+#[derive(Debug, PartialEq)]
+enum TestsPart {
+    /// Build and run every test, then the doctests.
+    All,
+    /// `--no-run`: build every test binary and run none (CI keeps its build disks current with it).
+    Build,
+    /// `--list FILE`: build them and write the merged list `nextest --binaries-metadata` takes to FILE.
+    List(PathBuf),
+    /// `--doc`: the doctests alone.
+    Docs,
+}
+
+/// The part named in the arguments of `tests`, and the arguments that are left (the crates).
+fn tests_part(args: &[String]) -> Result<(TestsPart, Vec<String>), String> {
+    let mut part = None;
+    let mut rest = Vec::new();
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        let named = match a.as_str() {
+            "--no-run" => TestsPart::Build,
+            "--doc" => TestsPart::Docs,
+            "--list" => match args.next() {
+                Some(file) if !file.starts_with("--") => TestsPart::List(PathBuf::from(file)),
+                _ => return Err("tests: --list needs a file".to_string()),
+            },
+            _ => {
+                rest.push(a.clone());
+                continue;
+            }
+        };
+        if part.replace(named).is_some() {
+            return Err("tests: --no-run, --list and --doc exclude each other".to_string());
+        }
+    }
+    Ok((part.unwrap_or(TestsPart::All), rest))
+}
+
 /// One cargo build of tests: the packages it selects and its target selection.
 struct Build {
     packages: Vec<String>,
@@ -1702,8 +1973,13 @@ struct Build {
 /// --binaries-metadata` runs every test of every build in one pool of `NEXTEST_TEST_THREADS`
 /// (default: the cores), so a long single-threaded test never leaves the rest of the machine idle
 /// and no two pools oversubscribe it. The doctests, which nextest does not run, follow as one
-/// `cargo test --doc` per build.
-fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Result<(), String> {
+/// `cargo test --doc` per build. `part` says which of these steps to take.
+fn tests_nextest(
+    root: &Path,
+    libs: &[String],
+    extras: bool,
+    part: &TestsPart,
+) -> Result<(), String> {
     use std::collections::BTreeMap;
     let mut by_features: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
     for lib in libs {
@@ -1731,6 +2007,14 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Re
                 targets: vec!["--tests"],
             }),
         }
+    }
+    if *part == TestsPart::Docs {
+        let failed = doctests(root, libs, &builds);
+        return if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        };
     }
     let cargo_bin = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let mut merged: Option<json::Value> = None;
@@ -1764,13 +2048,17 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Re
             None => merged = Some(list),
         }
     }
-    if no_run {
+    if *part == TestsPart::Build {
         // listing built every test binary: nothing more to do
         return Ok(());
     }
     let Some(merged) = merged else {
         return Ok(());
     };
+    if let TestsPart::List(file) = part {
+        return fs::write(root.join(file), merged.write())
+            .map_err(|e| format!("{}: {e}", file.display()));
+    }
     let target = match merged
         .get("rust-build-meta")
         .and_then(|m| m.get("target-directory"))
@@ -1785,8 +2073,18 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Re
     let run = cargo(root, &["nextest", "run", "--binaries-metadata", &list_arg]);
     let _ = fs::remove_file(&list);
     let mut failed: Vec<String> = run.err().into_iter().collect();
-    // The doctests: one `cargo test --doc` per build (the same features), each over all cores.
-    for b in &builds {
+    failed.extend(doctests(root, libs, &builds));
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
+}
+
+/// The doctests: one `cargo test --doc` per build (the same features), each over all cores. Returns what failed.
+fn doctests(root: &Path, libs: &[String], builds: &[Build]) -> Vec<String> {
+    let mut failed = Vec::new();
+    for b in builds {
         let docs: Vec<&String> = b
             .packages
             .iter()
@@ -1804,11 +2102,7 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool, no_run: bool) -> Re
             failed.push(e);
         }
     }
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(failed.join("; "))
-    }
+    failed
 }
 
 /// The tests of `libs` under `cargo test`, when nextest is missing: each crate keeps its own `-p`
@@ -1897,6 +2191,30 @@ mod tests {
     }
 
     #[test]
+    fn the_parts_of_tests_exclude_each_other() {
+        let of = |a: &[&str]| tests_part(&a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+        let crates = |c: &[&str]| c.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert_eq!(of(&[]), Ok((TestsPart::All, vec![])));
+        assert_eq!(
+            of(&["--except", "a", "--no-run"]),
+            Ok((TestsPart::Build, crates(&["--except", "a"])))
+        );
+        assert_eq!(
+            of(&["--list", "f", "a"]),
+            Ok((TestsPart::List(PathBuf::from("f")), crates(&["a"])))
+        );
+        assert_eq!(of(&["--doc"]), Ok((TestsPart::Docs, vec![])));
+        for bad in [
+            &["--list"][..],
+            &["--list", "--doc"],
+            &["--doc", "--no-run"],
+            &["--doc", "--doc"],
+        ] {
+            assert!(of(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn format_parts_hold_every_package_once() {
         let packages: Vec<(u64, String)> =
             (0..11).map(|i| (i / 3 * 100, format!("p{i:02}"))).collect();
@@ -1924,12 +2242,12 @@ mod tests {
         ];
         for width in [0, 1, 2, 9] {
             assert_eq!(
-                run_checks(root, &checks, width),
+                run_checks(root, &checks, width, Vec::new()),
                 Err("two: a bad line\nthree: panicked\nfive: another".to_string())
             );
-            assert_eq!(run_checks(root, &checks[..1], width), Ok(()));
+            assert_eq!(run_checks(root, &checks[..1], width, Vec::new()), Ok(()));
         }
-        assert_eq!(run_checks(root, &[], 4), Ok(()));
+        assert_eq!(run_checks(root, &[], 4, Vec::new()), Ok(()));
     }
 
     use super::*;
@@ -2056,6 +2374,80 @@ mod tests {
             m.deps,
             [("a".to_string(), Kind::Dev), ("b".to_string(), Kind::Build)]
         );
+    }
+
+    #[test]
+    fn renamed_dependencies_have_one_entry_in_every_spelling() {
+        for (table, kind) in [
+            ("dependencies", Kind::Normal),
+            ("dev-dependencies", Kind::Dev),
+            ("build-dependencies", Kind::Build),
+        ] {
+            for declaration in [
+                format!("[{table}]\nn = {{ package = \"scx-num\", path = \"../scx-num\" }}"),
+                format!("[{table}.n]\npath = \"../scx-num\"\npackage = \"scx-num\""),
+                format!("[{table}]\nn.package = \"scx-num\"\nn.path = \"../scx-num\""),
+            ] {
+                let m = manifest_deps(&declaration);
+                assert_eq!(m.deps, [("scx-num".to_string(), kind)], "{declaration}");
+            }
+        }
+    }
+
+    #[test]
+    fn dotted_fields_share_a_key_only_within_their_table() {
+        let m = manifest_deps(
+            "[dependencies]\nn.path = \"../scx-num\"\nb.path = \"../b\"\n\
+             n.package = \"scx-num\"\nb.optional = true\n\
+             local = { path = \"../package\", features = [\"x\"] }\n\
+             [target.'cfg(unix)'.dev-dependencies]\nn.path = \"../n\"\n\
+             [target.'cfg(windows)'.build-dependencies.n]\npackage = \"c\"\npath = \"../c\"",
+        );
+        assert_eq!(
+            m.deps,
+            [
+                ("scx-num".to_string(), Kind::Normal),
+                ("b".to_string(), Kind::Normal),
+                ("local".to_string(), Kind::Normal),
+                ("n".to_string(), Kind::Dev),
+                ("c".to_string(), Kind::Build),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_renamed_testkit_is_still_only_a_dev_dependency_of_the_lab() {
+        let layers = parse_layers("scx-num\n[testkit]\nscx-testkit\n[lab]\nscx-lab\n").unwrap();
+        let check = |declaration: &str| {
+            let mut members = crates(&[("scx-num", &[]), ("scx-testkit", &[])]);
+            members.push(manifest_deps(&format!(
+                "[package]\nname = \"scx-lab\"\npublish = false\n{declaration}"
+            )));
+            check_layers(&layers, &members)
+        };
+        assert_eq!(
+            check("[dependencies.n]\npackage = \"scx-num\"\npath = \"../scx-num\""),
+            ""
+        );
+        // The alias itself names an allowed library.
+        for table in ["dependencies", "dev-dependencies"] {
+            for declaration in [
+                format!("[{table}.scx-num]\npackage = \"scx-testkit\"\npath = \"../scx-testkit\""),
+                format!(
+                    "[{table}]\nscx-num.path = \"../scx-testkit\"\nscx-num.package = \"scx-testkit\""
+                ),
+            ] {
+                let errors = check(&declaration);
+                if table == "dependencies" {
+                    assert!(
+                        errors.contains("scx-lab may not depend on scx-testkit"),
+                        "{errors}"
+                    );
+                } else {
+                    assert_eq!(errors, "");
+                }
+            }
+        }
     }
 
     /// Manifests: each dependency `"x"` is normal, `"dev:x"` a dev-dependency; every crate
@@ -2257,6 +2649,51 @@ mod tests {
     }
 
     #[test]
+    fn a_fuzz_crate_uses_the_libraries_and_no_crate_outside() {
+        let l = parse_layers(&format!(
+            "{LAYERS}[fuzz]\nf\n[external]\nproptest: version 1; dev; default features; no features; \
+             used by a\n[lab-external]\nrhai\n"
+        ))
+        .unwrap();
+        let base = [
+            ("a", &["dev:proptest"][..]),
+            ("b", &["a"][..]),
+            ("d", &[][..]),
+            ("k", &[][..]),
+            ("m", &[][..]),
+            ("t", &[][..]),
+        ];
+        // Allowed: a library, and the test kit for its tests.
+        let mut good = base.to_vec();
+        good.push(("f", &["a", "b", "dev:k"][..]));
+        assert_eq!(check_layers(&l, &crates(&good)), "");
+        // The breaking cases: the kit in its own code, the pin, any crate outside the repository
+        // (a library's dev-dependency too), a library on it, and a manifest that lets it be
+        // published.
+        let mut bad = crates(&[
+            ("a", &["dev:f"]),
+            ("b", &[]),
+            ("d", &[]),
+            ("k", &[]),
+            ("m", &[]),
+            ("t", &[]),
+            ("f", &["k", "solidcore", "dev:proptest", "rhai"]),
+        ]);
+        if let Some(m) = bad.iter_mut().find(|m| m.name.as_deref() == Some("f")) {
+            m.publish = None;
+        }
+        let e = check_layers(&l, &bad);
+        assert!(e.contains("a may not depend on f\n"), "{e}");
+        for dep in ["k", "solidcore", "proptest", "rhai"] {
+            assert!(e.contains(&format!("f may not depend on {dep}")), "{e}");
+        }
+        assert!(
+            e.contains("f is a fuzz crate: its manifest must say"),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn a_test_kit_is_a_dev_dependency_never_published() {
         let l = parse_layers(LAYERS).unwrap();
         // The breaking cases: a normal dependency on the kit, a tool on it, the kit on
@@ -2284,7 +2721,7 @@ mod tests {
     fn a_library_may_not_depend_outside_the_workspace() {
         let l = parse_layers(LAYERS).unwrap();
         // The breaking case: a library on the pinned solidcore, or on any crate the
-        // (empty) allow-list does not name; a library below on one above.
+        // allow-list does not name; a library below on one above.
         let bad = crates(&[
             ("a", &["solidcore", "b", "solidcore-record"]),
             ("b", &["rand"]),
@@ -2308,7 +2745,8 @@ mod tests {
             "{e}"
         );
         assert!(e.contains("t may not depend on a\n"), "{e}");
-        let allowed = parse_layers(&format!("{LAYERS}rand\n")).unwrap();
+        let rand = "version 1; normal; default features; no features; used by";
+        let allowed = parse_layers(&format!("{LAYERS}rand: {rand} b\n")).unwrap();
         let e = check_layers(
             &allowed,
             &crates(&[
@@ -2321,8 +2759,25 @@ mod tests {
             ]),
         );
         assert_eq!(e, "");
-        assert!(parse_layers(&format!("{LAYERS}solidcore\n")).is_err());
-        assert!(parse_layers(&format!("{LAYERS}solidcore-record\n")).is_err());
+        // Approved for another library is not approved for this one.
+        let other = parse_layers(&format!("{LAYERS}rand: {rand} a\n")).unwrap();
+        let e = check_layers(&other, &bad);
+        assert!(
+            e.contains("b may not depend on rand (layers.txt [external] approves it for other"),
+            "{e}"
+        );
+        for pinned in ["solidcore", "solidcore-record"] {
+            let e = parse_layers(&format!("{LAYERS}{pinned}: {rand} b\n")).err();
+            assert!(e.is_some_and(|e| e.contains("may not name")), "{pinned}");
+        }
+    }
+
+    #[test]
+    fn a_role_s_outside_crate_is_one_in_use() {
+        let l = parse_layers(LAYERS).unwrap();
+        assert_eq!(unused_tools(&l, &crates(&[("m", &["dev:criterion"])])), "");
+        let e = unused_tools(&l, &crates(&[("m", &[])]));
+        assert!(e.contains("[bench-external] lists criterion"), "{e}");
     }
 
     #[test]
@@ -2380,7 +2835,8 @@ mod tests {
         let e = check_layers(&l2, &with(&[]));
         assert!(e.contains("c may not depend on a (a [base] crate"), "{e}");
         // Not on a crate outside the workspace, even one [external] allows libraries.
-        let l3 = parse_layers(&format!("{with_c}proptest\n[base]\na\nb\n")).unwrap();
+        let proptest = "proptest: version 1; dev; no default features; no features; used by b";
+        let l3 = parse_layers(&format!("{with_c}{proptest}\n[base]\na\nb\n")).unwrap();
         let outside: [&'static [&'static str]; 2] = [&["proptest"], &["dev:proptest"]];
         for deps in outside {
             let e = check_layers(&l3, &with(deps));

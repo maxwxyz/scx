@@ -1,0 +1,110 @@
+points 1
+pin 0b976da3bc
+
+point one_level
+  note One shelf, its two inner edges rounded 2.
+  mode sample
+  param cut off
+  param inner 2.0
+  param levels one
+  param nurbs off
+  param rims 0.0
+  param which all
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point one_level_nurbs
+  note NURBS twin of one_level: One shelf, its two inner edges rounded 2.
+  mode sample
+  param cut off
+  param inner 2.0
+  param levels one
+  param nurbs on
+  param rims 0.0
+  param which all
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point one_level_5
+  note One shelf at the design's size: 23567.767170 by an integral outside the kernels, which scx's body meets.
+  mode sample
+  param cut off
+  param inner 5.0
+  param levels one
+  param nurbs off
+  param rims 0.0
+  param which all
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point three_levels
+  note Three levels at 0.5 build. How they are joined: each level is its column (20 high) and shelf in one union; the first and second levels are joined, then the third to that, before one blend rounds all six edges. The app reported this size refused.
+  mode sample
+  param cut off
+  param inner 0.5
+  param levels three
+  param nurbs off
+  param rims 0.0
+  param which all
+  pin {"area":11232.949236486145,"edges":48,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":69723.41661265637}
+  expect match
+
+point design
+  note Three levels rounded 5, where neighbouring rounds touch along a line, then cut in half: 41323.855419 by an integral outside the kernels, which scx's body meets.
+  mode sample
+  param cut on
+  param inner 5.0
+  param levels three
+  param nurbs off
+  param rims 0.0
+  param which all
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point rims
+  note The shelves' rims rounded 2 on inner rounds of 4.9, just short of touching: 41144.218547 by an integral outside the kernels, which scx's body meets. solidcore stops at the inner rounds before.
+  mode sample
+  param cut on
+  param inner 4.9
+  param levels three
+  param nurbs off
+  param rims 2.0
+  param which all
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point rims_nurbs
+  note NURBS twin of rims: The shelves' rims rounded 2 on inner rounds of 4.9, just short of touching: 41144.218547 by an integral outside the kernels, which scx's body meets. solidcore stops at the inner rounds before.
+  mode sample
+  param cut on
+  param inner 4.9
+  param levels three
+  param nurbs on
+  param rims 2.0
+  param which all
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point rims_touching
+  note The design's second round: the inner rounds of 5 touch along a line and the shelf's wall narrows to a point there. 41171.458820 by an integral outside the kernels, which scx's body meets. solidcore stops at the inner rounds before.
+  mode sample
+  param cut on
+  param inner 5.0
+  param levels three
+  param nurbs off
+  param rims 2.0
+  param which all
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point rims_touching_nurbs
+  note NURBS twin of rims_touching: The design's second round: the inner rounds of 5 touch along a line and the shelf's wall narrows to a point there. 41171.458820 by an integral outside the kernels, which scx's body meets. solidcore stops at the inner rounds before.
+  mode sample
+  param cut on
+  param inner 5.0
+  param levels three
+  param nurbs on
+  param rims 2.0
+  param which all
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead

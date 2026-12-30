@@ -137,6 +137,9 @@ pub struct NurbsSurface<const D: usize> {
     /// ([`NurbsSurface::boundary_collapsed`] at reach 0), by [`Boundary::ALL`]'s order, kept
     /// at its first ask; a clone copies them.
     pole_sides: [OnceLock<bool>; 4],
+    /// Whether the surface's two ends along u and along v were found the same to the bit when its
+    /// period there was recorded ([`NurbsSurface::steps_at_cut`]).
+    cut_shut: [bool; 2],
     /// The canal surface the net was proved on ([`NurbsSurface::with_proved_canal`], a net
     /// opened from a pin record's exact round), read only by its offset; every new surface
     /// is built without one, and a clone shares it.
@@ -146,6 +149,63 @@ pub struct NurbsSurface<const D: usize> {
     /// [`NurbsSurface::steps`]; every other new surface is built without one, and a clone
     /// shares it.
     ruled_from: Option<Arc<RuledFrom<D>>>,
+    /// The surface with a period this one is a piece of ([`NurbsSurface::as_piece_of`]), whose own
+    /// formula encloses it; every other new surface is built without one, and a clone shares it.
+    piece_of: Option<Arc<Self>>,
+    /// What is known of each natural side beside its numbers, by [`Boundary::ALL`]'s order. Every new
+    /// surface is built with [`SideOrigin::Unstated`] ones.
+    sides: [SideOrigin<D>; 4],
+}
+
+/// What a net knows of one of its sides beside the side's numbers, which cannot tell a point written
+/// as rounded products from a very short edge (row `PF7215`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum SideOrigin<const D: usize> {
+    /// Nothing: the side is what its numbers show.
+    #[default]
+    Unstated,
+    /// The whole side is this point, and its homogeneous points are the point's products with the
+    /// weights, rounded: known from the net this one was cut or edited from
+    /// ([`NurbsSurface::with_poles_of`]), or stated by the writer of a record
+    /// ([`NurbsSurface::with_stated_points`]).
+    Point([f64; D]),
+    /// The side is one point to rounding in a net read from a file that does not say whether it is one: a
+    /// record saved before records stated such points (row `PF7215`), or a file of another system (row
+    /// `PF8525`; [`NurbsSurface::with_older_sides`]). It may be a point or a very short edge. Only the offset
+    /// reads it as a pole, as an estimate that owes `Owed::LegacyPole`; it is never taken as proof
+    /// that the side has no width, never rewritten as a point, and never becomes [`Self::Point`].
+    Older,
+}
+
+impl<const D: usize> SideOrigin<D> {
+    /// The point the side is known to be.
+    #[must_use]
+    pub const fn point(self) -> Option<[f64; D]> {
+        match self {
+            Self::Point(p) => Some(p),
+            Self::Unstated | Self::Older => None,
+        }
+    }
+
+    /// This where it is [`Self::Older`]: what an edit that does not keep a side's point keeps.
+    #[must_use]
+    pub const fn older(self) -> Self {
+        match self {
+            Self::Older => Self::Older,
+            Self::Unstated | Self::Point(_) => Self::Unstated,
+        }
+    }
+
+    /// What is known of a side joined end to end from this one and `other`: the point both are, or
+    /// [`Self::Older`] where either is.
+    #[must_use]
+    pub fn joined(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Older, _) | (_, Self::Older) => Self::Older,
+            (Self::Point(a), Self::Point(b)) if a == b => self,
+            _ => Self::Unstated,
+        }
+    }
 }
 
 /// How a surface was run on ruled ([`NurbsSurface::extended_over`]), in one call or in several:
@@ -171,6 +231,41 @@ pub struct KnotLine {
     pub times: usize,
 }
 
+/// The furthest copy of a net from its own that its lines are told on, in whole periods: to here a
+/// number of turns and the ones beside it are whole numbers of `f64`, and a parameter's is found
+/// to within the one step that corrects it ([`ParamDomain::turns`]).
+const FURTHEST_COPY: f64 = (1_u64 << 50) as f64;
+
+/// The most copies one range may meet for their lines to be listed.
+const MOST_COPIES: i64 = 4096;
+
+/// Where the line of the knot `own` (above the domain's start) lies on the copy `m` whole periods
+/// `p` from the net's own, whose domain is `[a, b]`. The ends of the net's own copy are its
+/// knots, bit for bit.
+pub(crate) fn line_on([a, b]: [f64; 2], p: f64, own: f64, m: f64) -> f64 {
+    if m == 0.0 {
+        own
+    } else if own < b {
+        own + m * p
+    } else if m == -1.0 {
+        a
+    } else {
+        a + (m + 1.0) * p
+    }
+}
+
+/// The knot span of one direction that holds a parameter, on the copy of the surface the
+/// parameter is on ([`NurbsSurface::copy_span`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CopySpan {
+    /// The span, by its index in the knots of the net it was asked for
+    /// ([`NurbsSurface::formula`]'s for [`NurbsSurface::copy_span`]).
+    pub span: usize,
+    /// The whole periods the copy lies from the net's own: nought on it, and along a direction
+    /// without a period.
+    pub turns: f64,
+}
+
 impl<const D: usize> PartialEq for NurbsSurface<D> {
     fn eq(&self, other: &Self) -> bool {
         self.u == other.u
@@ -185,7 +280,7 @@ impl<const D: usize> PartialEq for NurbsSurface<D> {
 // it had them.
 #[expect(
     clippy::missing_fields_in_debug,
-    reason = "the patch tree, the hulls, the middles and the pole sides are caches, the canal a proof about the net, and the surface run on from how the net was made, not the surface"
+    reason = "the patch tree, the hulls, the middles and the pole sides are caches, the canal a proof about the net, and the surface run on from and what is known of its sides how the net was made, not the surface"
 )]
 impl<const D: usize> fmt::Debug for NurbsSurface<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -207,19 +302,12 @@ struct Rational<const D: usize> {
     weighted: Net<[f64; D]>,
 }
 
-/// Whether `q` is `w p` exactly. The residual of a product is itself exact only clear of
-/// underflow, so a smaller product that is not zero by a zero factor is not shown to be.
-fn exact_product(w: f64, p: f64, q: f64) -> bool {
-    if p == 0.0 || w == 1.0 {
-        return q == p;
-    }
-    let (product, rest) = scx_num::eft::two_prod(w, p);
-    product == q && rest == 0.0 && product.abs() > 1e-250 && product.is_finite()
-}
-
 impl<const D: usize> NurbsSurface<D> {
     /// The surface with control points `points` on the knots `u` (rows) and `v` (columns);
     /// rational with `weights`, a net of the same shape.
+    ///
+    /// For a net of its own: nothing is known of its sides beside their numbers. A net made from
+    /// another surface's is made by [`Self::remade`], which asks what was known of that one's sides.
     pub fn new(
         u: KnotVector,
         v: KnotVector,
@@ -246,17 +334,56 @@ impl<const D: usize> NurbsSurface<D> {
             points,
             rational,
             period: [None; 2],
+            cut_shut: [false; 2],
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
             canal: None,
             ruled_from: None,
+            piece_of: None,
+            sides: [SideOrigin::Unstated; 4],
         })
     }
 
+    /// [`Self::new`] for a net made from another surface's, or from several: `sides` is what those know
+    /// of the sides that are this net's, by [`Boundary::ALL`]'s order
+    /// ([`Self::side_origins`]), [`SideOrigin::Unstated`] for a side that is none of theirs.
+    /// A [`SideOrigin::Older`] side must be handed over even where the numbers are written anew: they may
+    /// round onto one point, and would then read as a proof (row `PF7215`). A [`SideOrigin::Point`] the
+    /// new numbers contradict is dropped ([`Self::with_stated_sides`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::new`].
+    pub fn remade(
+        u: KnotVector,
+        v: KnotVector,
+        points: Net<[f64; D]>,
+        weights: Option<Net<f64>>,
+        sides: [SideOrigin<D>; 4],
+    ) -> Result<Self> {
+        Ok(Self::new(u, v, points, weights)?.with_stated_sides(sides))
+    }
+
+    /// [`Self::remade`] from homogeneous points, as [`Self::from_homogeneous`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::from_homogeneous`].
+    pub fn remade_homogeneous(
+        u: KnotVector,
+        v: KnotVector,
+        weighted: Net<[f64; D]>,
+        weights: Net<f64>,
+        sides: [SideOrigin<D>; 4],
+    ) -> Result<Self> {
+        Ok(Self::from_homogeneous(u, v, weighted, weights)?.with_stated_sides(sides))
+    }
+
     /// The rational surface with homogeneous control points `(weighted[i][j],
-    /// weights[i][j])`, that is `P[i][j] = weighted[i][j] / weights[i][j]`.
+    /// weights[i][j])`, that is `P[i][j] = weighted[i][j] / weights[i][j]`. As [`Self::new`], for a
+    /// net of its own; one made from another surface's is made by [`Self::remade_homogeneous`].
     pub fn from_homogeneous(
         u: KnotVector,
         v: KnotVector,
@@ -277,23 +404,32 @@ impl<const D: usize> NurbsSurface<D> {
             points,
             rational: Some(Rational { weights, weighted }),
             period: [None; 2],
+            cut_shut: [false; 2],
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
             canal: None,
             ruled_from: None,
+            piece_of: None,
+            sides: [SideOrigin::Unstated; 4],
         })
     }
 
     /// The surface from parts an edit built from a valid surface, which satisfy every check
     /// of [`Self::new`] by construction: nothing is checked again. `rational` is the weights
     /// and the homogeneous points `w P`, each the shape of `points`.
+    ///
+    /// `sides` is what the source knew of the sides that are still this net's, asked of every edit so
+    /// that none forgets it (row `PF7215`): [`SideOrigin::Older`] on every surviving side, whatever its
+    /// numbers round to, and [`SideOrigin::Point`] only where every homogeneous point is still the
+    /// point's rounded product with the weight, which is not checked here.
     pub(crate) fn from_valid_parts(
         u: KnotVector,
         v: KnotVector,
         points: Net<[f64; D]>,
         rational: Option<(Net<f64>, Net<[f64; D]>)>,
+        sides: [SideOrigin<D>; 4],
     ) -> Self {
         Self {
             u,
@@ -301,12 +437,15 @@ impl<const D: usize> NurbsSurface<D> {
             points,
             rational: rational.map(|(weights, weighted)| Rational { weights, weighted }),
             period: [None; 2],
+            cut_shut: [false; 2],
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
             canal: None,
             ruled_from: None,
+            piece_of: None,
+            sides,
         }
     }
 
@@ -342,6 +481,8 @@ impl<const D: usize> NurbsSurface<D> {
                 self.v.clone(),
                 self.points.clone(),
                 Some((weights, weighted)),
+                // the products are scaled exactly
+                self.sides,
             )
             .with_periods_of(self.period)
         })
@@ -402,6 +543,32 @@ impl<const D: usize> NurbsSurface<D> {
         self.pole_sides.get(k)
     }
 
+    /// What is known of each side beside its numbers, by [`Boundary::ALL`]'s order (row `PF7215`).
+    #[must_use]
+    pub const fn side_origins(&self) -> &[SideOrigin<D>; 4] {
+        &self.sides
+    }
+
+    /// The points the sides are known to be ([`SideOrigin::Point`]).
+    pub(crate) fn pole_points(&self) -> [Option<[f64; D]>; 4] {
+        self.sides.map(SideOrigin::point)
+    }
+
+    /// This surface with `sides` known of its sides: every homogeneous point of a side stated to be a
+    /// point must be its rounded product with the weight.
+    pub(crate) const fn with_side_origins(mut self, sides: [SideOrigin<D>; 4]) -> Self {
+        self.sides = sides;
+        self
+    }
+
+    /// Writes the control point at `(i, j)` as `a`, a rounding from what it was, its homogeneous point
+    /// kept: only on a net just made, before anything is read from it.
+    pub(crate) fn set_point(&mut self, i: usize, j: usize, a: [f64; D]) {
+        if let Some(p) = self.points.row_mut(i).and_then(|row| row.get_mut(j)) {
+            *p = a;
+        }
+    }
+
     /// The cell of the surface's hulls ([`NurbsSurface::hulls`]).
     pub(crate) const fn hulls_cell(&self) -> &OnceLock<Option<Arc<Kept>>> {
         &self.hulls
@@ -444,12 +611,53 @@ impl<const D: usize> NurbsSurface<D> {
         }
     }
 
+    /// This surface as a piece of `whole`, cut from its copies along a direction with a period
+    /// ([`NurbsSurface::copies_about`]) at lines [`NurbsSurface::knot_lines`] writes: each span of
+    /// it is a span of `whole` moved by whole periods, on the same rows. The knots written round
+    /// where the periods do, so the piece's own formula is a rounding off, and on a span hardly
+    /// longer than the rounding more than one (row `PF7502`); [`NurbsSurface::copy_span`] then
+    /// names the span and the turns of `whole`, whose formula takes the exact move, enclosed.
+    #[must_use]
+    pub fn as_piece_of(mut self, whole: Arc<Self>) -> Self {
+        self.piece_of = Some(whole);
+        self
+    }
+
+    /// The surface whose formula and knots a [`CopySpan`] of this one is read on: the one it is a
+    /// piece of ([`NurbsSurface::as_piece_of`]), else itself.
+    #[must_use]
+    pub fn formula(&self) -> &Self {
+        self.piece_of.as_deref().unwrap_or(self)
+    }
+
     /// The surface with the periods `[u, v]` of the one it is an image of: the same parameters,
     /// or the same up to a sign or an exchange. A curve on it may run on past the domain's end
     /// as on that one, so the period goes with the parameters and is not proved again.
-    pub(crate) const fn with_periods_of(mut self, [u, v]: [Option<f64>; 2]) -> Self {
+    pub(crate) fn with_periods_of(mut self, [u, v]: [Option<f64>; 2]) -> Self {
         self.period = [u, v];
+        self.cut_shut = [
+            u.is_some() && self.ends_alike(ParamAxis::U),
+            v.is_some() && self.ends_alike(ParamAxis::V),
+        ];
         self
+    }
+
+    /// Whether the net's first and last rows across `axis` are its ends and the same to the bit:
+    /// points, weights and homogeneous points. Read where a period is recorded, on a net just made or
+    /// just proved closed, whose rows were gone over for that.
+    fn ends_alike(&self, axis: ParamAxis) -> bool {
+        fn rows<P: PartialEq>(net: &Net<P>, axis: ParamAxis) -> bool {
+            match axis {
+                ParamAxis::U => net.row(0) == net.row(net.nrows().saturating_sub(1)),
+                ParamAxis::V => net.rows().all(|r| r.first() == r.last()),
+            }
+        }
+        self.knot_vector(axis).is_clamped()
+            && rows(&self.points, axis)
+            && self
+                .rational
+                .as_ref()
+                .is_none_or(|r| rows(&r.weights, axis) && rows(&r.weighted, axis))
     }
 
     /// The surface without a period in u (`[0]`) or v (`[1]`) where `open` says so: the same
@@ -469,14 +677,28 @@ impl<const D: usize> NurbsSurface<D> {
         self.period
     }
 
+    /// Whether the surface may step at the cut of `axis`, where one copy of it meets the next: its
+    /// two ends are not the same to the bit. A period is proved with such a step allowed
+    /// ([`NurbsSurface::cut_gap`]). `false` for a direction without a period. Found when the period
+    /// is recorded, so nothing is read here.
+    #[must_use]
+    pub const fn steps_at_cut(&self, axis: ParamAxis) -> bool {
+        let ([pu, pv], [u, v]) = (&self.period, &self.cut_shut);
+        match axis {
+            ParamAxis::U => pu.is_some() && !*u,
+            ParamAxis::V => pv.is_some() && !*v,
+        }
+    }
+
     /// Records the period of `axis` ([`NurbsSurface::with_period`], which proves it).
     pub(crate) fn set_period(&mut self, axis: ParamAxis, period: f64) {
         let k = match axis {
             ParamAxis::U => 0,
             ParamAxis::V => 1,
         };
-        if let Some(slot) = self.period.get_mut(k) {
-            *slot = Some(period);
+        let shut = self.ends_alike(axis);
+        if let (Some(slot), Some(kept)) = (self.period.get_mut(k), self.cut_shut.get_mut(k)) {
+            (*slot, *kept) = (Some(period), shut);
         }
     }
 
@@ -488,6 +710,17 @@ impl<const D: usize> NurbsSurface<D> {
         self.period(axis)
             .and_then(|p| ParamDomain::periodic(p, d.min()))
             .unwrap_or(ParamDomain::Bounded(d))
+    }
+
+    /// Whether whole periods along `axis` take a range onto all of the net's own knots: the
+    /// domain's start and the period make its stored last knot, to the bit. Where the period
+    /// rounded they end short of it or past it, and a range [`ParamDomain::wrapped`] moves home
+    /// misses what lies between: the last spans, where they are short beside the domain's start.
+    /// A range within the knots as it is needs no period. True along an axis with none.
+    #[must_use]
+    pub fn period_meets_knots(&self, axis: ParamAxis) -> bool {
+        let d = self.knot_vector(axis).domain();
+        self.period(axis).is_none_or(|p| d.min() + p == d.max())
     }
 
     /// `t` on `side` taken into the domain of `axis` by whole periods where the surface
@@ -527,6 +760,29 @@ impl<const D: usize> NurbsSurface<D> {
         (x, side)
     }
 
+    /// How far at most a parameter of `lo..hi` along `axis` moved home ([`NurbsSurface::home`]) is
+    /// from the same one moved by whole periods exactly, a period further or nearer where it comes
+    /// out past an end of the domain. `None` without a period.
+    ///
+    /// The point at a parameter is read where it was moved to, so along a span shorter than this it
+    /// is any of the span's, or of the next one's: a bound on the surface over `lo..hi` on another
+    /// copy holds the net's own over the range moved home and this much more, both ways. Always
+    /// more than the parameter is off by, so the range so widened has some width wherever one of
+    /// its parameters comes out in the domain.
+    ///
+    /// `home` rounds `t - a`, the period added to a remainder below nought, and `a` added again,
+    /// each by half an ulp at most; the period itself is the domain's length rounded so. The
+    /// halves are counted whole, which covers this sum's own rounding. A move rounded once from its
+    /// exact place ([`ParamDomain::turned_to`]) is off by less.
+    #[must_use]
+    pub fn home_off(&self, axis: ParamAxis, lo: f64, hi: f64) -> Option<f64> {
+        let p = self.period(axis)?;
+        let (a, b) = self.knot_vector(axis).ends();
+        let far = (lo - a).abs().max((hi - a).abs());
+        let off = f64::EPSILON * (far + p + a.abs().max(b.abs()));
+        off.is_finite().then_some(off)
+    }
+
     /// The distinct knots of `axis` strictly inside `(lo, hi)`, lowest first, as a range on
     /// any copy of the surface reads them (PF826). Without a period, the knot vector's own
     /// breakpoints. Along a direction with a period, each copy's too, a whole number of
@@ -535,40 +791,178 @@ impl<const D: usize> NurbsSurface<D> {
     /// smoothly). The two ends of the net's own copy are given as its knots, bit for bit.
     ///
     /// The range is a face's or a box's, a few periods at most: the iterator walks every
-    /// copy from `lo`'s to `hi`'s.
+    /// copy from `lo`'s to `hi`'s. `None` where the lines cannot be told ([`NurbsSurface::copies_met`],
+    /// or an end is `NaN`): a caller that proves something of a range without lines has no proof
+    /// there.
     pub fn knot_lines(
         &self,
         axis: ParamAxis,
         lo: f64,
         hi: f64,
-    ) -> impl Iterator<Item = KnotLine> + '_ {
+    ) -> Option<impl Iterator<Item = KnotLine> + '_> {
+        Some(self.knot_line_steps(axis, lo, hi)?.flatten())
+    }
+
+    /// [`NurbsSurface::knot_lines`] with each distinct knot the walk reads, `None` for one that is
+    /// not a line of the range: a caller that bounds its work counts them, as the lines alone do not
+    /// say how many knots were passed over between two.
+    pub fn knot_line_steps(
+        &self,
+        axis: ParamAxis,
+        lo: f64,
+        hi: f64,
+    ) -> Option<impl Iterator<Item = Option<KnotLine>> + '_> {
+        if lo.is_nan() || hi.is_nan() {
+            return None;
+        }
         let kv = self.knot_vector(axis);
         let (a, b) = kv.ends();
-        let period = self
-            .period(axis)
-            .filter(|p| *p > 0.0 && lo.is_finite() && hi.is_finite());
-        // Each end's copy as `ParamDomain::turns` finds it: the quotient's own floor is a copy
-        // off where it rounds across a whole number, and the cut just above `lo` was missed.
-        let domain = self.param_domain(axis);
-        let (first, last) = match (period, domain.turns(lo), domain.turns(hi)) {
-            (Some(_), Some(first), Some(last)) => (first, last),
-            _ => (0.0, 0.0),
+        let period = self.period(axis);
+        let copies = match period {
+            None => 0..=0,
+            Some(_) => self.copies_met(axis, lo, hi)?,
         };
-        let copies = core::iter::successors(Some(first), move |&m| (m < last).then_some(m + 1.0));
-        copies.flat_map(move |m| {
-            kv.breakpoints().filter_map(move |(own, times)| {
+        Some(copies.flat_map(move |m| {
+            let m = m as f64;
+            kv.breakpoints().map(move |(own, times)| {
                 let at = match period {
                     None => own,
                     // A copy's start is the one below's end, listed there.
                     Some(_) if own == a => return None,
-                    Some(_) if m == 0.0 => own,
-                    Some(_) if own == b && m == -1.0 => a,
-                    Some(p) if own == b => a + (m + 1.0) * p,
-                    Some(p) => own + m * p,
+                    Some(p) => line_on([a, b], p, own, m),
                 };
                 (lo < at && at < hi).then_some(KnotLine { at, own, times })
             })
+        }))
+    }
+
+    /// The copies of the surface from the one `lo` is on to the one `hi` is on along `axis`, each as
+    /// its whole periods from the net's own (row `PF7502`). `None` without a period, and where they
+    /// cannot be told one by one: an end not finite, one so many periods out
+    /// that whole numbers of turns run together in `f64`, or more than a few thousand
+    /// copies between them.
+    #[must_use]
+    pub fn copies_met(
+        &self,
+        axis: ParamAxis,
+        lo: f64,
+        hi: f64,
+    ) -> Option<core::ops::RangeInclusive<i64>> {
+        // Each end's copy as `ParamDomain::turns` finds it: the quotient's own floor is a copy
+        // off where it rounds across a whole number, and the cut just above `lo` was missed.
+        let (first, last) = (self.turns_to(axis, lo)?, self.turns_to(axis, hi)?);
+        let (first, last) = (first as i64, last as i64);
+        (last - first < MOST_COPIES).then_some(first..=last)
+    }
+
+    /// The whole periods `t` lies from the net's own copy, where that is a number it can be told
+    /// from its neighbours by ([`FURTHEST_COPY`]).
+    fn turns_to(&self, axis: ParamAxis, t: f64) -> Option<f64> {
+        let turns = self.param_domain(axis).turns(t)?;
+        (turns.abs() <= FURTHEST_COPY).then_some(turns)
+    }
+
+    /// The knot span that holds `t` along `axis`, from `side` at a knot line, on the copy of the
+    /// surface `t` is on: the piece the surface is at `t`, wherever `t` lies along a direction it
+    /// repeats in. The lines are where [`NurbsSurface::knot_lines`] writes them, so a parameter
+    /// on one is on it here too. Without a period [`KnotVector::span`], the end spans past the
+    /// domain's ends; `None` where `t` is not finite, or too many periods out for its copy to be told
+    /// ([`NurbsSurface::copies_met`]).
+    ///
+    /// The span is one of [`NurbsSurface::formula`], whose formula takes the parameter moved back by
+    /// the turns ([`NurbsSurface::turned_home`]). Past the last line of a piece
+    /// ([`NurbsSurface::as_piece_of`]) it is the piece's end span carried on.
+    #[must_use]
+    pub fn copy_span(&self, axis: ParamAxis, t: f64, side: Approach) -> Option<CopySpan> {
+        let on = self.row_span(axis, t, side)?;
+        let Some(whole) = &self.piece_of else {
+            return Some(on);
+        };
+        // a span's lower knot is a line of the whole surface, written alike on both
+        let from = *self.knot_vector(axis).knots().get(on.span)?;
+        let of = whole.row_span(axis, from, Approach::Above)?;
+        Some(CopySpan {
+            span: of.span,
+            turns: of.turns + on.turns,
         })
+    }
+
+    /// [`NurbsSurface::copy_span`] by this net's own knots and rows, a piece's too.
+    #[must_use]
+    pub fn row_span(&self, axis: ParamAxis, t: f64, side: Approach) -> Option<CopySpan> {
+        let kv = self.knot_vector(axis);
+        let own = |span: usize| CopySpan { span, turns: 0.0 };
+        let (a, b) = kv.ends();
+        let inside = match side {
+            Approach::Above => a <= t && t < b,
+            Approach::Below => a < t && t <= b,
+        };
+        let Some(p) = self.period(axis).filter(|_| !inside) else {
+            return kv.span(t, side).ok().map(own);
+        };
+        // The quotient may be one copy off at a line that rounds: the lines as written decide.
+        let mut m = self.turns_to(axis, t)?;
+        let (start, end) = (line_on([a, b], p, b, m - 1.0), line_on([a, b], p, b, m));
+        if t < start || (t == start && side == Approach::Below) {
+            m -= 1.0;
+        } else if t > end || (t == end && side == Approach::Above) {
+            m += 1.0;
+        }
+        if m == 0.0 {
+            return kv.span(t, side).ok().map(own);
+        }
+        let first = kv.degree();
+        let knots = kv.knots();
+        let within = knots.get(first..knots.len().checked_sub(first)?)?;
+        let at = |k: f64| {
+            if k <= a {
+                line_on([a, b], p, b, m - 1.0)
+            } else {
+                line_on([a, b], p, k.min(b), m)
+            }
+        };
+        let below = within.partition_point(|&k| match side {
+            Approach::Above => at(k) <= t,
+            Approach::Below => at(k) < t,
+        });
+        Some(CopySpan {
+            span: first + below.checked_sub(1)?,
+            turns: m,
+        })
+    }
+
+    /// `x` along `axis`, on the copy `turns` whole periods from the net's own, on the net's own
+    /// ([`ParamDomain::turned_back`]): what the formula of a [`CopySpan`] takes.
+    #[must_use]
+    pub fn turned_home(&self, axis: ParamAxis, turns: f64, x: Ivl) -> Ivl {
+        if turns == 0.0 {
+            return x;
+        }
+        self.formula().param_domain(axis).turned_back(x, turns)
+    }
+
+    /// How far at most the line [`NurbsSurface::knot_lines`] writes at `line` is from its knot
+    /// moved by whole periods exactly, by which points are read ([`NurbsSurface::home`]): between
+    /// the two a point is on the line's other side. Nought where the line does not round, and
+    /// `None` where `line` is no line's place.
+    #[must_use]
+    pub fn line_off(&self, axis: ParamAxis, line: f64) -> Option<f64> {
+        let knots = self.formula().knot_vector(axis).knots();
+        // from the span on each side: at a cut the two are on two copies
+        let side = |side: Approach| {
+            let on = self.copy_span(axis, line, side)?;
+            let knot = *knots.get(match side {
+                Approach::Above => on.span,
+                Approach::Below => on.span + 1,
+            })?;
+            let own = self.turned_home(axis, on.turns, Ivl::from(line));
+            if own.lo == knot && own.hi == knot {
+                return Some(0.0);
+            }
+            let off = (own - Ivl::from(knot)).mag();
+            (off <= 8.0 * f64::EPSILON * line.abs().max(knot.abs())).then_some(off)
+        };
+        Some(side(Approach::Below)?.max(side(Approach::Above)?))
     }
 
     /// The control points `P[i][j]`.
@@ -643,7 +1037,7 @@ impl<const D: usize> NurbsSurface<D> {
         w.iter().all(|&x| x == first).then(|| {
             // an exact product is no distance apart (a weight of 1, or a power of two)
             let exact = |q: &[f64; D], p: &[f64; D]| {
-                (q.iter().zip(p)).all(|(&q, &p)| exact_product(first, p, q))
+                (q.iter().zip(p)).all(|(&q, &p)| scx_num::eft::exact_product(first, p, q))
             };
             let gap = (weighted.points().iter().zip(self.points.points()))
                 .filter(|(q, p)| !exact(q, p))
@@ -659,8 +1053,12 @@ impl<const D: usize> NurbsSurface<D> {
                 hulls: OnceLock::new(),
                 middles: OnceLock::new(),
                 pole_sides: Default::default(),
+                // (equal rows of points and weights are equal rows of points)
+                cut_shut: self.cut_shut,
                 canal: None,
                 ruled_from: None,
+                piece_of: None,
+                sides: self.sides.map(SideOrigin::older),
             });
             (net, gap)
         })
@@ -673,6 +1071,9 @@ impl<const D: usize> NurbsSurface<D> {
     /// A point equal to the one it replaces keeps its homogeneous point `w P` bit for bit, so
     /// the surface is unchanged wherever only such points reach. Made again from `P` and `w`
     /// it could differ by a rounding: `(1.5 / 0.71) * 0.71 > 1.5` in `f64`.
+    ///
+    /// A side none of whose points changes keeps all that is known of it, and one with a point moved
+    /// keeps [`SideOrigin::Older`]: moved alike, its points can round onto one.
     pub fn with_points(&self, points: Net<[f64; D]>) -> Result<Self> {
         check_net(&self.u, &self.v, &points, |row, col| NetCause::NotFinite {
             row,
@@ -692,11 +1093,18 @@ impl<const D: usize> NurbsSurface<D> {
                 Some((weights.clone(), weighted))
             }
         };
+        let mut sides = self.sides;
+        for (origin, side) in sides.iter_mut().zip(Boundary::ALL) {
+            if !self.same_side(&points, side) {
+                *origin = origin.older();
+            }
+        }
         Ok(Self::from_valid_parts(
             self.u.clone(),
             self.v.clone(),
             points,
             rational,
+            sides,
         ))
     }
 
@@ -793,7 +1201,7 @@ impl<const D: usize> fmt::Display for NurbsSurface<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     use scx_nurbs::NurbsError;
     use scx_testkit::data::SurfaceData;
     use scx_testkit::nurbs::Side;
@@ -1045,6 +1453,7 @@ mod tests {
         let closed = open.clone().with_period(ParamAxis::U).unwrap();
         let at = |s: &NurbsSurface<3>, lo: f64, hi: f64| -> Vec<(f64, f64)> {
             s.knot_lines(ParamAxis::U, lo, hi)
+                .unwrap()
                 .map(|k| (k.at, k.own))
                 .collect()
         };
@@ -1068,9 +1477,173 @@ mod tests {
         // The multiplicity: an inner knot once, a copy's end its degree and one.
         let times: Vec<usize> = closed
             .knot_lines(ParamAxis::U, -1.5, 1.5)
+            .unwrap()
             .map(|k| k.times)
             .collect();
         assert_eq!(times, vec![1, 3, 1]);
-        assert_eq!(closed.knot_lines(ParamAxis::U, f64::NAN, 1.0).count(), 0);
+        for s in [&open, &closed] {
+            assert!(s.knot_lines(ParamAxis::U, f64::NAN, 1.0).is_none());
+        }
+    }
+
+    /// Row `PF7502`: so many periods out that `m + 1` is `m` in `f64`, no copy can be told from the
+    /// next. The lines are refused there, not listed for ever and not said to be none; nearer they
+    /// are the copies' own, on both sides.
+    #[test]
+    fn lines_too_far_out_to_tell_are_refused() {
+        let flat = |knots| KnotVector::new(1, knots).unwrap();
+        let points = [0.0, 1.0, 0.0]
+            .iter()
+            .flat_map(|&x| [0.0, 1.0].map(|z| [x, 0.0, z]))
+            .collect();
+        let net = Net::new(3, 2, points).unwrap();
+        let s = NurbsSurface::new(
+            flat(vec![0.0, 0.0, 0.5, 1.0, 1.0]),
+            flat(vec![0.0, 0.0, 1.0, 1.0]),
+            net,
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let lines = |lo: f64, hi: f64| -> Option<Vec<f64>> {
+            Some(s.knot_lines(ParamAxis::U, lo, hi)?.map(|l| l.at).collect())
+        };
+        let far = (1_u64 << 53) as f64;
+        for [lo, hi] in [
+            [far, far + 2.0],
+            [-far - 2.0, -far],
+            [far + 2.0; 2],
+            [-far - 2.0; 2],
+            [1e300, 1e300],
+            [0.0, 1e6],
+            [-1e6, 0.0],
+            [0.0, f64::INFINITY],
+        ] {
+            assert_eq!(lines(lo, hi), None, "{lo} {hi}");
+            assert_eq!(s.copies_met(ParamAxis::U, lo, hi), None, "{lo} {hi}");
+        }
+        for t in [far + 2.0, -far - 2.0, 1e300, -1e300] {
+            for side in [Approach::Below, Approach::Above] {
+                assert_eq!(s.copy_span(ParamAxis::U, t, side), None, "{t}");
+            }
+        }
+        // 4096 copies are listed, one more is not
+        let met = |hi: f64| s.copies_met(ParamAxis::U, 0.25, hi);
+        assert_eq!((met(4095.25), met(4096.25)), (Some(0..=4095), None));
+        let near = (1_u64 << 49) as f64;
+        for m in [near, -near] {
+            assert_eq!(lines(m + 0.25, m + 1.25), Some(vec![m + 0.5, m + 1.0]));
+            let on = s.copy_span(ParamAxis::U, m + 0.75, Approach::Above);
+            assert_eq!(on.map(|c| (c.span, c.turns)), Some((2, m)));
+        }
+    }
+
+    /// Row `PF7502`: a parameter's span is found on the copy it is on, with the lines where
+    /// [`NurbsSurface::knot_lines`] writes them (periods whose copies round among them), and its
+    /// place on the net's own copy is the one points are read at.
+    #[test]
+    fn a_span_is_found_on_the_copy_the_parameter_is_on() {
+        for (a, by) in [(0.0, 1.0), (0.1, 0.1), (-7.3, 0.7), (1e3, 1.0 / 3.0)] {
+            let u = [0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0].map(|k| a + k * by);
+            let ring = [[2.0, 0.0], [2.0, 3.0], [-2.0, 3.0], [-2.0, 0.0], [2.0, 0.0]];
+            let points = ring
+                .iter()
+                .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]));
+            let s = NurbsSurface::new(
+                kv(2, &u),
+                kv(1, &[0.0, 0.0, 1.0, 1.0]),
+                Net::new(5, 2, points.collect()).unwrap(),
+                None,
+            )
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+            let span = |t: f64, side| {
+                let on = s.copy_span(ParamAxis::U, t, side).unwrap();
+                (on.turns, on.span)
+            };
+            let lines: Vec<f64> = s
+                .knot_lines(ParamAxis::U, a - 7.5 * by, a + 13.5 * by)
+                .unwrap()
+                .map(|l| l.at)
+                .collect();
+            assert_eq!(lines.len(), 21);
+            for (i, &t) in lines.iter().enumerate() {
+                // the first line is the second inner knot of the copy three below
+                let place = |i: usize| (((i + 1) / 3) as f64 - 3.0, 2 + (i + 1) % 3);
+                assert_eq!(span(t, Approach::Below), place(i), "{t}");
+                assert_eq!(span(t.next_down(), Approach::Above), place(i), "{t}");
+                assert_eq!(span(t, Approach::Above), place(i + 1), "{t}");
+                assert_eq!(span(t.next_up(), Approach::Below), place(i + 1), "{t}");
+                let (turns, _) = span(t, Approach::Above);
+                let own = s.turned_home(ParamAxis::U, turns, Ivl::from(t));
+                let (home, _) = s.home(ParamAxis::U, t, Approach::Above);
+                // a line that rounds down is a hair before the place it is of, on the copy below
+                let off = own.mid() - home;
+                let p = s.period(ParamAxis::U).unwrap();
+                let off = off - (off / p).round() * p;
+                assert!(off.abs() < 1e-14 * (1.0 + t.abs()), "{t}: {off:e}");
+            }
+            let long = s.copies_about(ParamAxis::U, -3..=3, 0).unwrap();
+            let kept: Vec<f64> = long
+                .knot_lines(ParamAxis::U, a - 7.5 * by, a + 11.5 * by)
+                .unwrap()
+                .map(|l| l.at)
+                .collect();
+            assert_eq!(kept, lines[..kept.len()]);
+        }
+    }
+
+    /// Row `PF7502`: a line moved by a period rounds, and by a span hardly longer than that the
+    /// copied net is off the surface. Proofs on a piece read the surface's own formula, and points
+    /// are read on the side of the written line they are asked from.
+    #[test]
+    fn a_piece_s_formula_is_the_surface_s_where_its_knots_round() {
+        let narrow = 0.1 + 1.0 / f64::from(1_u32 << 18) / f64::from(1_u32 << 18);
+        let ring = [[0.0, 5.0], [0.0, 0.0], [10.0, 0.0], [0.0, 5.0]];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]));
+        let s = NurbsSurface::new(
+            kv(1, &[0.0, 0.0, 0.1, narrow, 1.0, 1.0]),
+            kv(1, &[0.0, 0.0, 1.0, 1.0]),
+            Net::new(4, 2, points.collect()).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let copies = s.copies_about(ParamAxis::U, 0..=2, 1).unwrap();
+        let piece = copies.clone().as_piece_of(Arc::new(s.clone()));
+        let (line, next) = (0.1 + 1.0, narrow + 1.0);
+        assert!(s.line_off(ParamAxis::U, line).unwrap() > 0.0);
+        assert_eq!(s.line_off(ParamAxis::U, 0.1), Some(0.0));
+        assert_eq!(s.line_off(ParamAxis::U, 1.05), None);
+        let over = |t: f64, side| {
+            let on = piece.copy_span(ParamAxis::U, t, side).unwrap();
+            assert_eq!(Some(on), s.copy_span(ParamAxis::U, t, side), "{t}");
+            let u = piece.turned_home(ParamAxis::U, on.turns, Ivl::from(t));
+            let of = piece.formula();
+            let at = [u, Ivl::from(0.5)];
+            let jet = of.partials_over_piece::<0>([on.span, 1], at, crate::About::Middle);
+            jet.unwrap().get(0, 0).unwrap()
+        };
+        let mut most = 0.0_f64;
+        for t in [1.05, line, 0.5 * (line + next), next, 1.7] {
+            // on a line that rounds a point may be on either side of it: both pieces are asked
+            let (below, above) = (over(t, Approach::Below), over(t, Approach::Above));
+            for side in [Approach::Below, Approach::Above] {
+                let p = s.point([t, 0.5], [side, Approach::Above]).unwrap();
+                let q = copies.point([t, 0.5], [side, Approach::Above]).unwrap();
+                for (((b, a), p), q) in below.iter().zip(above).zip(p).zip(q) {
+                    let x = b.hull(a);
+                    assert!(x.lo - 1e-12 <= p && p <= x.hi + 1e-12, "{t}: {p} {x:?}");
+                    most = most.max((p - q).abs());
+                }
+            }
+        }
+        // read as it is, the copied net is this far off
+        assert!(most > 1e-5 && most < 1e-3, "{most:e}");
     }
 }

@@ -28,6 +28,8 @@
 //! - a curve's direction where it has no speed at an end, `D = C' / |t - t0|`, read from the
 //!   end span's control points with no cancellation ([`NurbsCurve::lead`]), and whether its
 //!   curvature there is finite ([`NurbsCurve::end_turn`]);
+//! - a curve run by the square of its parameter from an end, as the curve of half the degree it
+//!   runs along ([`NurbsCurve::run_by_square`]);
 //! - [`CompatibleCurves`]: curves of one knot vector (a surface's net lines, skinning
 //!   sections), with the curve edits applied to all of them at once, bit for bit.
 //!
@@ -58,6 +60,7 @@ pub mod arc_length;
 mod basis;
 pub mod bezier;
 pub mod bezier_chain;
+pub mod bezier_net;
 pub mod circle_deviation;
 mod coarse;
 mod compatible;
@@ -71,6 +74,7 @@ mod eval_over;
 mod extend;
 pub mod extend_by;
 pub mod fit;
+mod homogeneous;
 mod knots;
 mod lead;
 pub mod length;
@@ -89,6 +93,7 @@ mod runs;
 mod shape;
 pub mod short_runs;
 pub mod span_tree;
+mod squared;
 pub mod step;
 mod trim;
 pub mod weight_zeros;
@@ -101,6 +106,8 @@ pub use conic::{CircularArc, ConicDegree, ConicError, EllipseAngle, EllipticalAr
 pub use curve::{NurbsCurve, less_point, weights_near_one};
 pub use curves::{CompatibleCurves, Homogeneous};
 pub use error::NurbsError;
+pub use eval_over::numerator_off;
+pub use homogeneous::homogeneous_near_one;
 pub use knots::{Approach, KnotVector};
 pub use reduce::DegreeReduction;
 pub use reduce_points::PointReduction;

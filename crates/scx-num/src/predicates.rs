@@ -81,6 +81,26 @@ pub fn orient2d(a: Point2, b: Point2, c: Point2) -> Ordering {
     orient2d_exact(a, b, c)
 }
 
+/// Orientation of the directed edge `a b` against `q + (ε, ε²)` for
+/// infinitesimal positive ε. Use the same perturbation on every edge of a
+/// projected mesh to assign boundary hits consistently. For finite input
+/// only a zero-length edge returns `Equal`.
+#[must_use]
+pub fn orient2d_perturbed(a: Point2, b: Point2, q: Point2) -> Ordering {
+    // After the constant determinant, the coefficients are ay - by and
+    // bx - ax. Comparing the operands directly avoids overflow.
+    orient2d(a, b, q).then_with(|| {
+        // Opposite signed zeros are the same coordinate.
+        if a.y != b.y {
+            a.y.total_cmp(&b.y)
+        } else if a.x != b.x {
+            b.x.total_cmp(&a.x)
+        } else {
+            Ordering::Equal
+        }
+    })
+}
+
 /// Stages B and C of [`orient2d`]; `None` when neither proves the sign.
 fn orient2d_adapt(a: Point2, b: Point2, c: Point2, detsum: f64) -> Option<Ordering> {
     let (acx, bcx) = (a.x - c.x, b.x - c.x);
@@ -405,6 +425,49 @@ pub fn dot_sign(a: Point3, b: Point3, v: Vec3) -> Ordering {
     )
 }
 
+/// Exact sign of `(a - origin) · (b - origin)` for finite points. A right
+/// angle or a zero arm gives `Equal`, an acute angle gives `Greater`.
+/// Forming a rounded direction before calling [`dot_sign`] can lose the
+/// sign even when the dot product with that rounded vector is exact.
+#[must_use]
+pub fn angle_dot_sign(origin: Point3, a: Point3, b: Point3) -> Ordering {
+    let (x, dx) = two_sum(b.x, -origin.x);
+    let (y, dy) = two_sum(b.y, -origin.y);
+    let (z, dz) = two_sum(b.z, -origin.z);
+    if dx == 0. && dy == 0. && dz == 0. {
+        return dot_sign(origin, a, Vec3::new(x, y, z));
+    }
+    let term = |o, p, q| X::difference(p, o).mul(&X::difference(q, o));
+    sign(
+        &term(origin.x, a.x, b.x)
+            .add(&term(origin.y, a.y, b.y))
+            .add(&term(origin.z, a.z, b.z)),
+    )
+}
+
+/// Exact sign of `(numerator - weight * origin) · (b - origin)` for finite inputs.
+/// For positive weight this is the sign of [`angle_dot_sign`] with first
+/// endpoint `numerator / weight`, without rounding that quotient or the
+/// translated numerator. A zero arm gives `Equal`.
+#[must_use]
+pub fn homogeneous_angle_dot_sign(
+    origin: Point3,
+    numerator: Point3,
+    weight: f64,
+    b: Point3,
+) -> Ordering {
+    if weight.to_bits() == 1_f64.to_bits() {
+        return angle_dot_sign(origin, numerator, b);
+    }
+    let r = X::of(weight);
+    let term = |o, h, q| X::of(h).sub(&r.mul(&X::of(o))).mul(&X::difference(q, o));
+    sign(
+        &term(origin.x, numerator.x, b.x)
+            .add(&term(origin.y, numerator.y, b.y))
+            .add(&term(origin.z, numerator.z, b.z)),
+    )
+}
+
 /// Whether `(b - a) × v` is exactly zero: `b - a` parallel to `v` (or either zero). Exact:
 /// a component whose float value clears its rounding bound proves `false` at once; the
 /// rest are decided in the crate's expansions.
@@ -622,10 +685,28 @@ impl<const N: usize> Dx<N> {
 mod tests {
     #![allow(clippy::float_cmp)]
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
+    }
+
+    #[test]
+    fn infinitesimal_orientation_breaks_only_ties() {
+        let o = p(0., 0.);
+        let x = p(1., 0.);
+        let y = p(0., 1.);
+        assert_eq!(orient2d_perturbed(o, x, o), Ordering::Greater);
+        assert_eq!(orient2d_perturbed(o, y, y), Ordering::Less);
+        assert_eq!(orient2d_perturbed(o, o, x), Ordering::Equal);
+        assert_eq!(orient2d_perturbed(o, p(-0., -0.), x), Ordering::Equal);
+        let q = p(0.5, 0.5);
+        assert_eq!(orient2d_perturbed(x, y, q), Ordering::Less);
+        assert_eq!(orient2d_perturbed(y, x, q), Ordering::Greater);
+        assert_eq!(
+            orient2d_perturbed(o, x, p(0., -f64::from_bits(1))),
+            Ordering::Less
+        );
     }
 
     #[test]
@@ -966,6 +1047,74 @@ mod tests {
             d[0] * w[1] - d[1] * w[0],
         ];
         (dot.cmp(&0), cross == [0; 3])
+    }
+
+    #[test]
+    fn homogeneous_angles_match_integer_products() {
+        let mut rng = Rng::new(0x51a9e);
+        for _ in 0..10_000 {
+            let (o, h, b) = (lattice(&mut rng), lattice(&mut rng), lattice(&mut rng));
+            let r = lattice(&mut rng)[0];
+            // Each term is below 2^107 in units of 2^-60.
+            let dot = (0..3)
+                .map(|i| {
+                    (i128::from(h[i]) - i128::from(r) * i128::from(o[i])) * i128::from(b[i] - o[i])
+                })
+                .sum::<i128>();
+            assert_eq!(
+                homogeneous_angle_dot_sign(at(o), at(h), r as f64, at(b)),
+                dot.cmp(&0)
+            );
+        }
+    }
+
+    #[test]
+    fn homogeneous_angles_keep_product_residuals_and_extreme_exponents() {
+        let x = |a| q3(a, 0., 0.);
+        // Both 1/10 and 10 * 0.1 round to an apparent tie.
+        let check = |b| homogeneous_angle_dot_sign(x(0.1), x(1.), 10., x(b));
+        assert_eq!(check(0.), Ordering::Greater);
+        assert_eq!(check(0.1), Ordering::Equal);
+        assert_eq!(check(1.), Ordering::Less);
+        let tiny = f64::from_bits(1);
+        assert_eq!(
+            homogeneous_angle_dot_sign(x(tiny), x(0.), tiny, x(0.)),
+            Ordering::Greater
+        );
+        let m = f64::MAX;
+        // The first two products overflow in binary64 and cancel exactly.
+        let o = q3(m / 2., m / 2., 0.);
+        let b = q3(m, 0., tiny);
+        for z in [-tiny, 0., tiny] {
+            assert_eq!(homogeneous_angle_dot_sign(o, q3(0., 0., z), m, b), sgn(z));
+        }
+    }
+
+    #[test]
+    fn both_arms_of_an_angle_keep_their_subtraction_residuals() {
+        let mut rng = Rng::new(0xa461e);
+        for _ in 0..10_000 {
+            let (o, a, b) = (lattice(&mut rng), lattice(&mut rng), lattice(&mut rng));
+            let v = [0, 1, 2].map(|i| b[i] - o[i]);
+            assert_eq!(
+                angle_dot_sign(at(o), at(a), at(b)),
+                dot_cross_truth(o, a, v).0
+            );
+        }
+        let (o, a) = (q3(1., 0., 0.), q3(2., 1., 0.));
+        let tiny = f64::from_bits(1);
+        for t in [-tiny, 0., tiny] {
+            let b = q3(t, 1., 0.);
+            assert_eq!(dot_sign(o, a, b - o), Ordering::Equal);
+            assert_eq!(angle_dot_sign(o, a, b), sgn(t));
+            assert_eq!(angle_dot_sign(o, b, a), sgn(t));
+        }
+        let far = q3(-f64::MAX, 0., 0.);
+        assert_eq!(angle_dot_sign(o, o, far), Ordering::Equal);
+        assert_eq!(
+            angle_dot_sign(far, o, q3(f64::MAX, 0., 0.)),
+            Ordering::Greater
+        );
     }
 
     #[test]

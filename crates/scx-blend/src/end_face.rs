@@ -35,11 +35,6 @@ pub(crate) struct Ring {
     pub(crate) sides: [EdgeId; 2],
 }
 
-fn two_faces(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
-    let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
-    fs.try_into().ok()
-}
-
 /// The ring at `v` of the blended edges `blended`.
 pub(crate) fn ring(body: &Brep, v: VertexId, blended: [EdgeId; 2]) -> Option<Ring> {
     let vertex = body.vertex(v)?;
@@ -53,7 +48,7 @@ pub(crate) fn ring(body: &Brep, v: VertexId, blended: [EdgeId; 2]) -> Option<Rin
     let [x, y] = others.as_slice() else {
         return None;
     };
-    let [fa, fb] = blended.map(|e| two_faces(body, e));
+    let [fa, fb] = blended.map(|e| body.edge_face_pair(e));
     let (fa, fb) = (fa?, fb?);
     let shared: Vec<FaceId> = fa.iter().copied().filter(|f| fb.contains(f)).collect();
     let [common] = shared.as_slice() else {
@@ -64,15 +59,15 @@ pub(crate) fn ring(body: &Brep, v: VertexId, blended: [EdgeId; 2]) -> Option<Rin
     let side_of = |w: FaceId| {
         [*x, *y]
             .into_iter()
-            .find(|e| two_faces(body, *e).is_some_and(|p| p.contains(&w)))
+            .find(|e| body.edge_face_pair(*e).is_some_and(|p| p.contains(&w)))
     };
     let sides = [side_of(walls[0])?, side_of(walls[1])?];
     if sides[0] == sides[1] {
         return None;
     }
     let ends = [
-        other(two_faces(body, sides[0])?, walls[0])?,
-        other(two_faces(body, sides[1])?, walls[1])?,
+        other(body.edge_face_pair(sides[0])?, walls[0])?,
+        other(body.edge_face_pair(sides[1])?, walls[1])?,
     ];
     let end = ends[0];
     let all = [*common, walls[0], walls[1], end];
@@ -480,7 +475,11 @@ pub(crate) fn mitre(
     // P: the rails on T cross beside the vertex (the pin's `rails_cross_beside_vertex`)
     let (p, gap) = crossing(&ta, &tb, vertex, budget, stop)?;
     if gap.is_nan() || gap > reach {
-        return Err(refused(not_crossing(body, [fa.sole(), fb.sole()], v)));
+        return Err(refused(not_crossing(
+            body,
+            [fa.at_vertex(body, v), fb.at_vertex(body, v)],
+            v,
+        )));
     }
     // A and B: each rail on its wall ends on its side edge, on F (the pin's
     // `rail_end_on_side_edge`)
@@ -496,7 +495,10 @@ pub(crate) fn mitre(
     // the side edges are of the rounds' convexity (the pin's `same_convexity_edges`), read
     // at the rounds' width
     let size = (ta.end_point(a.2) - ends[0]).length();
-    for (blended, side) in [fa.sole(), fb.sole()].into_iter().zip(sides) {
+    for (blended, side) in [fa.at_vertex(body, v), fb.at_vertex(body, v)]
+        .into_iter()
+        .zip(sides)
+    {
         if character(body, side, size, budget, stop)?
             != character(body, blended, size, budget, stop)?
         {
@@ -548,7 +550,7 @@ pub(crate) fn mitre(
     ];
     for (((x, c), on), cut) in [a, b].into_iter().zip(on_t).zip([on_a, on_b]).zip(cuts) {
         let f = face_mut(all, x)?;
-        let (edge, surface) = (f.sole(), f.surface.clone());
+        let (edge, surface) = (f.lead(), f.surface.clone());
         let rail = f.rails.get_mut(c).ok_or(CornerError::Faces)?;
         let (t, d) = rail_foot(rail, p, budget, stop)?;
         if d.is_nan() || d > reach {

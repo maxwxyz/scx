@@ -80,8 +80,18 @@ struct SectorPatch {
     inside: f64,
     /// `l`, `m`, `n` at the particular solution, each piece's coefficients.
     at_particular: [Vec<Vec<f64>>; 3],
-    /// Their change per free unknown, `k * free + f`.
-    per_free: Vec<Vec<Vec<f64>>>,
+    /// Their change per free unknown: piece, coefficient, `l`, `m`, `n`, then unknown, the
+    /// last side by side as the scan reads them ([`Self::shares`]).
+    per_free: Vec<f64>,
+}
+
+impl SectorPatch {
+    /// The change of component `k` (`l`, `m`, `n`) of a piece's coefficient `i` per each of
+    /// the `free` unknowns.
+    fn shares(&self, free: usize, k: usize, piece: usize, i: usize) -> Option<&[f64]> {
+        let start = ((piece * self.coefficients + i) * 3 + k) * free;
+        self.per_free.get(start..start + free)
+    }
 }
 
 /// The sector rows of a fill (module docs), over `free` unknowns, built when a scan asks.
@@ -92,6 +102,8 @@ pub(crate) struct SectorRows {
     free: usize,
     slots: usize,
     patches: Vec<SectorPatch>,
+    /// One more row after them, `C t >= b` ([`Self::hold`]).
+    held: Option<(Vec<f64>, f64)>,
     built: AtomicUsize,
 }
 
@@ -114,6 +126,7 @@ impl SectorRows {
             free,
             slots: 0,
             patches: Vec::with_capacity(patches.len()),
+            held: None,
             built: AtomicUsize::new(0),
         };
         for ((patch, curv), &kernel) in patches.iter().zip(curvatures).zip(kernel) {
@@ -148,6 +161,15 @@ impl SectorRows {
         let [first, ..] = &at_particular;
         let coefficients = first.first().map_or(0, Vec::len);
         let count = first.len() * coefficients * weights.len();
+        let mut side_by_side = Vec::with_capacity(first.len() * coefficients * per_free.len());
+        for piece in 0..first.len() {
+            for i in 0..coefficients {
+                for unknown in &per_free {
+                    let c = unknown.get(piece).and_then(|c| c.get(i));
+                    side_by_side.push(*c.ok_or(defect("a sector's coefficients"))?);
+                }
+            }
+        }
         let start = self.slots;
         self.slots += count;
         self.patches.push(SectorPatch {
@@ -159,9 +181,24 @@ impl SectorRows {
             scale,
             inside: INSIDE * factor * scale,
             at_particular,
-            per_free,
+            per_free: side_by_side,
         });
         Ok(())
+    }
+
+    /// Asks `row . t >= b` too, a condition apart from the patches' bend; nothing where `row`
+    /// has no free height.
+    pub(crate) fn hold(&mut self, mut row: Vec<f64>, b: f64) {
+        let most = row.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        let free = row.len() == self.free && most > 0.0;
+        if !free || self.held.is_some() {
+            return;
+        }
+        for x in &mut row {
+            *x /= most;
+        }
+        self.held = Some((row, b / most));
+        self.slots += 1;
     }
 
     /// The patch holding `slot`, and the piece, coefficient and weights it names.
@@ -193,6 +230,21 @@ fn coefficient(pieces: &[Vec<Vec<f64>>], component: usize, piece: usize, i: usiz
         .unwrap_or(f64::NAN)
 }
 
+/// The slack `row . y - b` past its own rounding, as `qp` has it: not finite where a term or the sum
+/// of their sizes is past the doubles, whatever the terms themselves add up to.
+fn violation(row: &[f64], b: f64, y: &[f64]) -> f64 {
+    let mut slack = -b;
+    let mut size = b.abs();
+    for (&c, &yf) in row.iter().zip(y) {
+        let term = c * yf;
+        slack += term;
+        size += term.abs();
+    }
+    #[allow(clippy::cast_precision_loss)] // the count of unknowns
+    let rounding = (y.len() + 1) as f64 * f64::EPSILON * size;
+    slack + rounding
+}
+
 impl QpRows for SectorRows {
     fn slot_count(&self) -> usize {
         self.slots
@@ -203,6 +255,11 @@ impl QpRows for SectorRows {
     }
 
     fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        if let Some((row, b)) = self.held.as_ref().filter(|_| slot + 1 == self.slots) {
+            scratch.clear();
+            scratch.extend_from_slice(row);
+            return Some(*b);
+        }
         let (patch, piece, i, w) = self.locate(slot)?;
         self.built.fetch_add(1, Ordering::Relaxed);
         let mut cst = 0.0;
@@ -213,12 +270,15 @@ impl QpRows for SectorRows {
         scratch.clear();
         scratch.resize(self.free, 0.0);
         let mut dmax = 0.0_f64;
-        for (f, rf) in scratch.iter_mut().enumerate() {
-            let mut s = 0.0;
-            for (k, &wk) in w.iter().enumerate() {
-                s += patch.side * wk * coefficient(&patch.per_free, k * self.free + f, piece, i);
+        for (k, &wk) in w.iter().enumerate() {
+            for (rf, c) in scratch
+                .iter_mut()
+                .zip(patch.shares(self.free, k, piece, i)?)
+            {
+                *rf += patch.side * wk * c;
             }
-            *rf = s;
+        }
+        for s in scratch.iter() {
             dmax = dmax.max(s.abs());
         }
         // no free height in it: the certificate decides it (a NaN is no row either)
@@ -257,6 +317,16 @@ impl QpRows for SectorRows {
         let mut scratch = Vec::new();
         for patch in &self.patches {
             let mut slot = patch.start;
+            let turned: Vec<[f64; 3]> = patch
+                .weights
+                .iter()
+                .map(|w| w.map(|wk| patch.side * wk))
+                .collect();
+            let tame = patch
+                .weights
+                .iter()
+                .flatten()
+                .all(|x| x.is_finite() && x.abs() <= 2.0);
             let pieces = patch.at_particular.first().map_or(0, Vec::len);
             for piece in 0..pieces {
                 for i in 0..patch.coefficients {
@@ -270,8 +340,11 @@ impl QpRows for SectorRows {
                             regular &= c.is_finite() && c.abs() <= big;
                             *v = c;
                             *a = c.abs();
-                            for (f, &yf) in y.iter().enumerate() {
-                                let c = coefficient(&patch.per_free, k * self.free + f, piece, i);
+                            let Some(shares) = patch.shares(self.free, k, piece, i) else {
+                                regular = false;
+                                continue;
+                            };
+                            for (&c, &yf) in shares.iter().zip(y) {
                                 regular &= c.is_finite() && c.abs() <= big;
                                 raw_scale = raw_scale.max(c.abs());
                                 let term = yf * c;
@@ -280,7 +353,13 @@ impl QpRows for SectorRows {
                             }
                         }
                     }
-                    for w in &patch.weights {
+                    // the division by the row's size may underflow too: its absolute
+                    // error scales with that size, at most six times the largest
+                    // affine coefficient
+                    let underflow =
+                        operations * f64::MIN_POSITIVE * (1.0 + raw_scale) * (1.0 + y_size) * 8.0;
+                    regular &= tame;
+                    for w in &turned {
                         let current = slot;
                         slot += 1;
                         if taken.get(current).copied().ok_or(QpError::Defect)? {
@@ -289,48 +368,34 @@ impl QpRows for SectorRows {
                         let mut v = 0.0;
                         let mut a = patch.inside.abs();
                         if cheap {
-                            for (k, &wk) in w.iter().enumerate() {
-                                let weight = patch.side * wk;
-                                v += weight * value.get(k).copied().unwrap_or(f64::NAN);
-                                a += weight.abs() * magnitude.get(k).copied().unwrap_or(f64::NAN);
+                            for ((weight, value), size) in w.iter().zip(&value).zip(&magnitude) {
+                                v += weight * value;
+                                a += weight.abs() * size;
                             }
                             v -= patch.inside;
                         }
-                        // the division by the row's size may underflow too: its absolute
-                        // error scales with that size, at most six times the largest
-                        // affine coefficient
-                        let underflow = operations
-                            * f64::MIN_POSITIVE
-                            * (1.0 + raw_scale)
-                            * (1.0 + y_size)
-                            * 8.0;
                         let bound = 1.0e-10 * a + underflow;
-                        if regular
-                            && w.iter().all(|x| x.is_finite() && x.abs() <= 2.0)
-                            && v.is_finite()
-                            && a.is_finite()
-                            && v > bound
-                        {
+                        if regular && v.is_finite() && a.is_finite() && v > bound {
                             continue;
                         }
                         let Some(b) = self.row(current, &mut scratch) else {
                             continue;
                         };
-                        let mut slack = -b;
-                        let mut size = b.abs();
-                        for (&c, &yf) in scratch.iter().zip(y) {
-                            let term = c * yf;
-                            slack += term;
-                            size += term.abs();
-                        }
-                        #[allow(clippy::cast_precision_loss)] // the count of unknowns
-                        let rounding = (y.len() + 1) as f64 * f64::EPSILON * size;
-                        slack += rounding;
-                        if slack < -tol {
+                        let slack = violation(&scratch, b, y);
+                        if slack < -tol || !slack.is_finite() {
                             out.push((slack, current));
                         }
                     }
                 }
+            }
+        }
+        if let Some((row, b)) = &self.held {
+            let current = self.slots - 1;
+            let slack = violation(row, *b, y);
+            if !taken.get(current).copied().ok_or(QpError::Defect)?
+                && (slack < -tol || !slack.is_finite())
+            {
+                out.push((slack, current));
             }
         }
         Ok(out)

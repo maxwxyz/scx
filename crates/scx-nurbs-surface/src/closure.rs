@@ -27,19 +27,22 @@
 //! changed whether a surface was closed); and in [`periodic`] a partial with no direction on
 //! one side of the seam is not periodic (the pin answered `true` when `Unitize` failed).
 
+use core::convert::Infallible;
+use core::ops::Range;
 use std::sync::Arc;
 
 use scx_algo::geom::line::line_point_distance;
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::eft;
-use scx_num::interval::{Ivl, round_up};
-use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT, PI};
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::{Ivl, norm3_upper, round_up};
+use scx_num::math::{Affine, EFF_ZERO, EFF_ZERO_SQRT, PI};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 
-use crate::surface::check_knots;
-use crate::{Net, NurbsSurface, ParamAxis};
+use crate::surface::{check_knots, line_on};
+use crate::{Net, NurbsSurface, ParamAxis, SideOrigin};
 
 /// The basis of every answer here: read at samples.
 pub const BASIS: Basis = Basis::Sampled {
@@ -76,17 +79,39 @@ const STATED_CLOSURE: f64 = 1e-8;
 
 /// The copies of a periodic net as one net ([`NurbsSurface::repeated`]), and bounds at every
 /// parameter, with the weights in them, on how far it is from the net it was made of, each side
-/// of a knot by itself. All are zero where the net's end rows are equal to the bit.
+/// of a knot by itself. All are zero where the net's end rows are equal to the bit and every knot
+/// is moved by whole periods exactly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Repeated {
     /// The net, with no period along the axis.
     pub surface: NurbsSurface<3>,
     /// On the distance between the points.
     pub gap: f64,
-    /// On the distance between the first partials by `u` and by `v`.
+    /// On the distance between the first partials by `u` and by `v`, **side by side**: the
+    /// copies' on one side of a knot against the net's on the same side of it. Where `shift` is 0
+    /// that is at one parameter. Else it is not a bound at one parameter within `shift` of a knot
+    /// of full multiplicity, for the partial along the axis: there the copies may be past a corner
+    /// the net is still before. A caller that compares normals at one parameter must add the
+    /// copies' own jump at that knot, or decline.
     pub slopes: [f64; 2],
-    /// On the distance between the mixed partials.
+    /// On the distance between the mixed partials, side by side as `slopes`.
     pub twist: f64,
+    /// How far a knot of the copies is at most from the net's own moved by whole periods, which
+    /// rounds: how near a knot of full multiplicity `slopes` and `twist` are no bounds at one
+    /// parameter. Between the knot's two places, and nowhere else, the partial along the axis and
+    /// the mixed one differ besides by what they jump by at that knot of the copies. The points
+    /// and the partial across do not.
+    pub shift: f64,
+}
+
+/// Bounds on the points, the partials along the axis of the copies and across it, and the mixed
+/// partial.
+#[derive(Debug, Clone, Copy, Default)]
+struct Off {
+    gap: f64,
+    along: f64,
+    across: f64,
+    twist: f64,
 }
 
 /// How the first row of a net moves where the last stands in for it.
@@ -495,9 +520,25 @@ pub fn closed_exactly_axis(s: &NurbsSurface<3>) -> Option<(ParamAxis, f64)> {
     }
 }
 
-/// How far apart the rational curves on one knot vector with points `p`, weights `w` and points
-/// `q`, weights `v` are at most, at every parameter; `None` where the weights are not all
-/// positive, or one is apart from its twin by its whole size.
+/// Whether a net on `knots` read backward has the same basis: every knot and its twin from the
+/// other end sum to exactly what the two ends do. The sums are compared unrounded: distances from
+/// the ends rounded to doubles can agree where the knots are not each other's mirror, and across
+/// a narrow span that is no small difference.
+fn mirrored_knots(knots: &[f64]) -> bool {
+    let sum = |a: f64, b: f64| {
+        let (s, e) = eft::two_sum(a, b);
+        (s.is_finite() && e.is_finite()).then_some((s, e))
+    };
+    let ends = knots
+        .first()
+        .zip(knots.last())
+        .and_then(|(&a, &b)| sum(a, b));
+    let mut twins = knots.iter().zip(knots.iter().rev());
+    ends.is_some() && twins.all(|(&a, &b)| sum(a, b) == ends)
+}
+
+/// How far apart the rational curves on one knot vector with points `P`, weights `w` and points
+/// `Q`, weights `v` are at most, at every parameter; `None` where that is not finite.
 ///
 /// At a parameter the curves are `C = sum a_i P_i` and `D = sum b_i Q_i`, `a_i = N_i w_i / sum
 /// N_j w_j` and `b_i` the same with `v`, both convex weights (all positive). With `v_i = w_i
@@ -505,30 +546,118 @@ pub fn closed_exactly_axis(s: &NurbsSurface<3>) -> Option<(ParamAxis, f64)> {
 /// `|a_i - b_i| = a_i |E - e_i| / (1 + E) <= a_i 2 e / (1 - e)`. As `sum (a_i - b_i) = 0`,
 /// `C - D = sum a_i (P_i - Q_i) + sum (a_i - b_i) (Q_i - Q_0)`, of length at most
 /// `max |P_i - Q_i| + 2 e / (1 - e) max |Q_i - Q_0|`. Every step is rounded outward.
-fn weights_apart(p: &[[f64; 3]], w: &[f64], q: &[[f64; 3]], v: &[f64]) -> Option<f64> {
-    if w.len() != p.len() || v.len() != q.len() || p.len() != q.len() {
-        return None;
-    }
-    let f = share_moved(w, v)?;
-    let q0 = q.first()?;
-    let gap = most_apart(p, q);
-    let reach = q.iter().fold(0.0_f64, |m, b| m.max(apart(b, q0)));
-    let bound = Ivl::from(gap) + Ivl::from(f) * Ivl::from(reach);
+///
+/// Past an open end the shares `a_i` still add up to 1, but some are negative: with `sum |a_i|` at
+/// most `held` ([`held_by`]; 1 over the domain), `|E| <= held e`, and the bound is `held` times
+/// that with `(held + 1) e / (1 - held e)` in the place of `2 e / (1 - e)`.
+///
+/// Given the three, each at least what it is: `gap` for `max |P_i - Q_i|`, `share` for `2 e /
+/// (1 - e)` ([`share_moved`]) and `reach` for `max |Q_i - Q_0|`.
+fn weights_apart(gap: f64, share: f64, reach: f64, held: f64) -> Option<f64> {
+    let bound = Ivl::from(times(gap, held)) + Ivl::from(share) * Ivl::from(reach);
     bound.is_finite().then_some(bound.hi)
 }
 
+/// `x` times `held`, rounded up: `x` itself over the domain, where `held` is 1.
+fn times(x: f64, held: f64) -> f64 {
+    if held == 1.0 || x == 0.0 {
+        x
+    } else {
+        (Ivl::from(x) * Ivl::from(held)).hi
+    }
+}
+
+fn is_one(k: Ivl) -> bool {
+    (k.lo, k.hi) == (1.0, 1.0)
+}
+
+/// The least and the greatest of no weights ([`with_weight`]).
+const NO_WEIGHT: (f64, f64) = (f64::INFINITY, 0.0);
+
+/// The least and the greatest weight with `x` among them; `None` where `x` is not positive or not
+/// finite.
+fn with_weight((least, most): (f64, f64), x: f64) -> Option<(f64, f64)> {
+    (x > 0.0 && x.is_finite()).then(|| (least.min(x), most.max(x)))
+}
+
+/// `K` of [`held_by`], the most `sum |N_i|` is over the parameters `(lo, hi)`; exactly 1 inside
+/// the domain.
+fn bases_held(knots: &KnotVector, (lo, hi): (f64, f64)) -> Option<Ivl> {
+    let (first, last) = knots.ends();
+    let one = Ivl::from(1.0);
+    if first <= lo && hi <= last {
+        return Some(one);
+    }
+    let all = knots.knots();
+    let second = *all.get(all.partition_point(|&k| k <= first))?;
+    let before = *all.get(all.partition_point(|&k| k < last).checked_sub(1)?)?;
+    let past = |by: Ivl, span: Ivl| (by / span).hi.max(0.0);
+    let far = past(
+        Ivl::from(first) - Ivl::from(lo),
+        Ivl::from(second) - Ivl::from(first),
+    )
+    .max(past(
+        Ivl::from(hi) - Ivl::from(last),
+        Ivl::from(last) - Ivl::from(before),
+    ));
+    let step = one + Ivl::from(2.0) * Ivl::from(far);
+    Some((0..knots.degree()).fold(one, |k, _| k * step))
+}
+
+/// The most `sum |a_i|` is of the shares `a_i = N_i w_i / sum N_j w_j` that the poles have of a
+/// curve on `knots`, with `k` the most `sum |N_i|` is
+/// ([`bases_held`]) and weights from the least to the greatest of `w`: exactly 1 inside the domain,
+/// where none is negative. Past an open end the curve is its end span continued. That span's `N_i` are
+/// combinations of its Bernstein polynomials with parts from 0 to 1 that add up to 1 for each, so at
+/// `r` times the span's length past it `sum |N_i| <= K = (1 + 2 r)^p`, the negative ones at most
+/// `(K - 1) / 2` of it. With the greatest weight `m` times the least, `sum N_j w_j` is at least
+/// `((K + 1) - m (K - 1)) / 2` of the least, and `sum |a_i| <= 1 + 2 m (K - 1) / ((K + 1) -
+/// m (K - 1))`: `K` for equal weights. `None` where that has no bound, the weights being too far
+/// apart for it, and where the weights are not all positive. Rounded up.
+/// The same of a net, whose functions are the products of its two directions' and `k` the product of
+/// theirs.
+fn held_by(k: Ivl, w: Option<(f64, f64)>) -> Option<f64> {
+    let one = Ivl::from(1.0);
+    if is_one(k) {
+        return Some(1.0);
+    }
+    let m = w.map_or(one, |(least, most)| Ivl::from(most) / Ivl::from(least));
+    let (more, less) = (k - one, k + one);
+    let least = less - m * more;
+    if least.lo.is_nan() || least.lo <= 0.0 {
+        return None;
+    }
+    let held = one + Ivl::from(2.0) * m * more / least;
+    held.hi.is_finite().then_some(held.hi.max(1.0))
+}
+
 /// `2 e / (1 - e)` of [`weights_apart`], rounded up: how much of itself a pole's share of
-/// a curve moves by at most, between the weights `w` and `v`. Zero for equal weights; `None`
+/// a curve moves by at most, between the weights `w` and `v`; with `held` over 1, the bound there of
+/// what all the shares move by. Zero for equal weights; `None`
 /// where they are not all positive, or one is apart from its twin by its whole size.
-fn share_moved(w: &[f64], v: &[f64]) -> Option<f64> {
-    let e = weight_moved(w, v)?;
+fn share_moved(w: &[f64], v: &[f64], held: f64) -> Option<f64> {
+    share_of(weight_moved(w, v)?, held)
+}
+
+/// [`share_moved`] of rows whose weights are `e` of themselves apart at most ([`weight_moved`]).
+fn share_of(e: f64, held: f64) -> Option<f64> {
     if e == 0.0 {
         return Some(0.0);
     }
     if e >= 1.0 {
         return None;
     }
-    let f = Ivl::from(2.0) * Ivl::from(e) / (Ivl::from(1.0) - Ivl::from(e));
+    let (one, e) = (Ivl::from(1.0), Ivl::from(e));
+    let f = if held == 1.0 {
+        Ivl::from(2.0) * e / (one - e)
+    } else {
+        let held = Ivl::from(held);
+        let rest = one - held * e;
+        if rest.lo.is_nan() || rest.lo <= 0.0 {
+            return None;
+        }
+        held * (held + one) * e / rest
+    };
     f.is_finite().then_some(f.hi)
 }
 
@@ -550,28 +679,6 @@ fn weight_moved(w: &[f64], v: &[f64]) -> Option<f64> {
         e = e.max(r.mag());
     }
     Some(e)
-}
-
-/// [`weights_apart`] of the curves as evaluation reads them, the poles the quotients `x_i / w_i`
-/// and `y_i / v_i` of the stored homogeneous points, each enclosed: a stored point is its
-/// quotient rounded, and two quotients may round to one point. Zero for equal rows.
-fn quotients_apart(x: &[[f64; 3]], w: &[f64], y: &[[f64; 3]], v: &[f64]) -> Option<f64> {
-    if w.len() != x.len() || v.len() != y.len() || x.len() != y.len() {
-        return None;
-    }
-    let f = share_moved(w, v)?;
-    let (y0, v0) = (y.first()?, *v.first()?);
-    let (mut gap, mut reach) = (0.0_f64, 0.0_f64);
-    for ((a, &wa), (b, &wb)) in x.iter().zip(w).zip(y.iter().zip(v)) {
-        gap = gap.max(quotient_apart(a, wa, b, wb));
-        reach = reach.max(quotient_apart(b, wb, y0, v0));
-    }
-    let bound = Ivl::from(gap) + Ivl::from(f) * Ivl::from(reach);
-    bound.is_finite().then_some(if gap == 0.0 && f == 0.0 {
-        0.0
-    } else {
-        bound.hi
-    })
 }
 
 /// The distance between the points `a / w` and `b / v`, rounded up: the numerators' difference
@@ -603,6 +710,16 @@ fn apart(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     round_up((x * x + y * y + z * z).sqrt().hi)
 }
 
+/// The most a point of the box `a` and one of the box `b` are apart, rounded up; infinite where
+/// that is not known.
+fn boxes_apart(a: &[Ivl; 3], b: &[Ivl; 3]) -> f64 {
+    let ([ax, ay, az], [bx, by, bz]) = (*a, *b);
+    norm3_upper([ax - bx, ay - by, az - bz].map(|d| {
+        let m = d.mag();
+        if m.is_nan() { f64::INFINITY } else { m }
+    }))
+}
+
 /// The most two rows of points are apart, point by point, rounded up; nothing for equal rows.
 fn most_apart(p: &[[f64; 3]], q: &[[f64; 3]]) -> f64 {
     p.iter()
@@ -613,20 +730,113 @@ fn most_apart(p: &[[f64; 3]], q: &[[f64; 3]]) -> f64 {
 
 /// The first and the last row of `net` across `axis`.
 fn end_rows<P: Copy>(net: &Net<P>, axis: ParamAxis) -> Option<[Vec<P>; 2]> {
-    let (rows, cols) = (net.nrows(), net.ncols());
-    let row = |last: bool| -> Option<Vec<P>> {
-        match axis {
-            ParamAxis::U => {
-                let i = if last { rows.checked_sub(1)? } else { 0 };
-                (0..cols).map(|j| net.get(i, j).copied()).collect()
-            }
-            ParamAxis::V => {
-                let j = if last { cols.checked_sub(1)? } else { 0 };
-                (0..rows).map(|i| net.get(i, j).copied()).collect()
-            }
-        }
+    end_rows_over(net, axis, 0..row_len(net, axis))
+}
+
+/// How many points a row of `net` across `axis` has.
+fn row_len<P>(net: &Net<P>, axis: ParamAxis) -> usize {
+    match axis {
+        ParamAxis::U => net.ncols(),
+        ParamAxis::V => net.nrows(),
+    }
+}
+
+/// [`end_rows`], the points `over` of each alone.
+fn end_rows_over<P: Copy>(
+    net: &Net<P>,
+    axis: ParamAxis,
+    over: Range<usize>,
+) -> Option<[Vec<P>; 2]> {
+    let last = match axis {
+        ParamAxis::U => net.nrows(),
+        ParamAxis::V => net.ncols(),
+    }
+    .checked_sub(1)?;
+    let row = |i: usize| -> Option<Vec<P>> {
+        let at = |j: usize| match axis {
+            ParamAxis::U => net.get(i, j),
+            ParamAxis::V => net.get(j, i),
+        };
+        over.clone().map(|j| at(j).copied()).collect()
     };
-    Some([row(false)?, row(true)?])
+    Some([row(0)?, row(last)?])
+}
+
+/// The points of a cut's two rows read between two looks at the caller's limits
+/// ([`NurbsSurface::cut_gap_paid`]): a bound on the work done unasked, not a tolerance.
+const ROW: usize = 64;
+
+/// A row of `n` points in blocks of [`ROW`].
+fn blocks(n: usize) -> impl Iterator<Item = Range<usize>> {
+    (0..n).step_by(ROW).map(move |i| i..(i + ROW).min(n))
+}
+
+/// What a walk over a net's two end rows has found so far, each rounded up: how far a point of the
+/// first is from its twin in the last at most, and how far one of the last is from the last's own
+/// first, of the control points and of the quotients of the homogeneous points.
+#[derive(Default)]
+struct RowsApart {
+    points: [f64; 2],
+    quotients: [f64; 2],
+}
+
+impl RowsApart {
+    /// Reads the points `over` of the end rows of `n` across `axis`; the points' own reach only
+    /// where the weights have `moved`, and nothing for it is counted elsewhere. `None` where a row
+    /// has no such points.
+    fn read(
+        &mut self,
+        n: &NurbsSurface<3>,
+        axis: ParamAxis,
+        over: Range<usize>,
+        moved: bool,
+    ) -> Option<()> {
+        let last_first = |net: &Net<[f64; 3]>| {
+            Some(match axis {
+                ParamAxis::U => *net.get(net.nrows().checked_sub(1)?, 0)?,
+                ParamAxis::V => *net.get(0, net.ncols().checked_sub(1)?)?,
+            })
+        };
+        let [p, q] = end_rows_over(n.points(), axis, over.clone())?;
+        let [gap, reach] = &mut self.points;
+        *gap = gap.max(most_apart(&p, &q));
+        if moved {
+            let q0 = last_first(n.points())?;
+            *reach = q.iter().fold(*reach, |m, b| m.max(apart(b, &q0)));
+        }
+        let Some((w, weighted)) = n.weights().zip(n.weighted_points()) else {
+            return Some(());
+        };
+        let v0 = match axis {
+            ParamAxis::U => *w.get(w.nrows().checked_sub(1)?, 0)?,
+            ParamAxis::V => *w.get(0, w.ncols().checked_sub(1)?)?,
+        };
+        let y0 = last_first(weighted)?;
+        let [w, v] = end_rows_over(w, axis, over.clone())?;
+        let [x, y] = end_rows_over(weighted, axis, over)?;
+        let [gap, reach] = &mut self.quotients;
+        for ((a, &wa), (b, &wb)) in x.iter().zip(&w).zip(y.iter().zip(&v)) {
+            *gap = gap.max(quotient_apart(a, wa, b, wb));
+            *reach = reach.max(quotient_apart(b, wb, &y0, v0));
+        }
+        Some(())
+    }
+
+    /// The larger bound of the two readings ([`weights_apart`]), the weights' share moved by
+    /// `share`; nothing for rows equal to the bit.
+    fn bound(&self, share: f64, held: f64) -> Option<f64> {
+        let [points, quotients] = [self.points, self.quotients]
+            .map(|[gap, reach]| Some((gap, weights_apart(gap, share, reach, held)?)));
+        let ((p, of_points), (q, of_quotients)) = (points?, quotients?);
+        // no share moved: without the sum's outward rounding, which is no part of the points' own
+        let of_points = if share == 0.0 {
+            times(p, held)
+        } else {
+            of_points
+        };
+        let same = share == 0.0 && q == 0.0;
+        Some(of_points.max(if same { 0.0 } else { of_quotients }))
+    }
 }
 
 /// The rounding scale [`NurbsSurface::with_period`] proves a closure to: `1000 EFF_ZERO (1 +
@@ -641,6 +851,15 @@ fn largest(s: &NurbsSurface<3>) -> f64 {
         .points()
         .iter()
         .fold(0.0_f64, |m, p| m.max(max_abs(Vec3::from_array(*p))))
+}
+
+/// The box of all the poles of a net, and the least and the greatest of its weights
+/// ([`NurbsSurface::pole_box`]).
+#[derive(Clone, Copy, Debug)]
+pub struct PoleBox {
+    lo: [f64; 3],
+    hi: [f64; 3],
+    weights: Option<(f64, f64)>,
 }
 
 impl NurbsSurface<3> {
@@ -794,9 +1013,167 @@ impl NurbsSurface<3> {
             _ => None,
         };
         let v = self.knot_vector(ParamAxis::V).clone();
-        let moved =
-            Self::new(u, v, points, weights)?.with_periods_of([None, self.period(ParamAxis::V)]);
+        // the new seam is an inner line of the old net
+        let ([_, _, a2, a3], [_, _, b2, b3]) = (*above.side_origins(), *below.side_origins());
+        let unstated = SideOrigin::Unstated;
+        let sides = [unstated, unstated, a2.joined(b2), a3.joined(b3)];
+        let moved = Self::remade(u, v, points, weights, sides)?
+            .with_periods_of([None, self.period(ParamAxis::V)]);
         moved.with_period(axis)
+    }
+
+    /// The one net this surface and `next` are two pieces of, `next` running on past this one's
+    /// end along `axis`; `None` where that is not shown (row `PF9081`).
+    ///
+    /// Shown from the control points and knots alone, as a closure is: this one's last line across
+    /// and `next`'s first are one curve to [`NurbsSurface::with_period`]'s scale, and the partials
+    /// along `axis` leave that line the same way on both sides at every parameter of it
+    /// ([`NurbsSurface::smooth_at_cut`]'s proof), so it is no crease. Where `next` starts further
+    /// back, the two overlap (a piece is often cut a little past its face) and `next` is taken from
+    /// this one's end on.
+    ///
+    /// The net's parameters are both pieces' own, and at every parameter of either's domain it lies
+    /// within `within` (mm) of that piece, certified ([`NurbsSurface::apart_over`]): so the overlap
+    /// is one surface at the same parameters, whatever its knots and weights are written as, and a
+    /// gap or a move between the two along `axis` counts by what it does to the points, however far
+    /// out the net or its parameters lie. No scale of rounding stands for that bound. A `next` that
+    /// starts a rounding from this one's end has its first knots alone moved there: moved whole, as
+    /// many roundings as joints would add up in the period of a ring.
+    #[must_use]
+    pub fn run_on(&self, next: &Self, axis: ParamAxis, within: f64) -> Option<Self> {
+        let (to, from) = (self.knot_vector(axis).ends(), next.knot_vector(axis).ends());
+        // (a column of the one is a column of the other)
+        if [ParamAxis::U, ParamAxis::V].map(|a| self.degree(a))
+            != [ParamAxis::U, ParamAxis::V].map(|a| next.degree(a))
+            || self.knots(other(axis)) != next.knots(other(axis))
+            || from.0 <= to.0
+            || from.1 <= to.1
+        {
+            return None;
+        }
+        // a start within the rounding of the end is the end: no piece as short is cut off
+        let hair = EFF_ZERO * to.0.abs().max(to.1.abs()).max(from.1.abs());
+        let rest = if to.1 - from.0 > hair {
+            next.split(axis, to.1).ok()?.1
+        } else if from.0 - to.1 <= hair {
+            next.starting_at(axis, to.1)?
+        } else {
+            return None;
+        };
+        let scale = rounding_scale(self).max(rounding_scale(&rest));
+        let last = match axis {
+            ParamAxis::U => self.points().nrows() - 1,
+            ParamAxis::V => self.points().ncols() - 1,
+        };
+        let (after, before) = (rest.legs(axis, 0, 1)?, self.legs(axis, last, last - 1)?);
+        self.leg_factor(&after, &before)?;
+        let scale = scale.min(within);
+        let joined = self.joined(&rest, axis, scale).ok()?;
+        let joined = (joined.bound <= scale).then_some(joined.surface)?;
+        [self, next]
+            .into_iter()
+            .all(|own| {
+                let gap = joined.once().apart_over(&own.once(), own.domain());
+                gap.is_some_and(|gap| gap <= within)
+            })
+            .then_some(joined)
+    }
+
+    /// The net with its domain along `axis` starting at `t`, a rounding from where it does: only
+    /// its first knots move, so every other line of it, its end too, stays at its parameter, and a
+    /// ring put together from pieces has the length its ends say.
+    fn starting_at(&self, axis: ParamAxis, t: f64) -> Option<Self> {
+        let kv = self.knot_vector(axis);
+        let mut knots = kv.knots().to_vec();
+        knots.iter_mut().take(kv.degree() + 1).for_each(|k| *k = t);
+        self.laid(axis, KnotVector::new(kv.degree(), knots).ok()?, 1)
+    }
+
+    /// The net over its own domain, repeating nowhere.
+    fn once(&self) -> Self {
+        self.clone().with_periods_of([None; 2])
+    }
+
+    /// [`NurbsSurface::apart_over`] of two nets that may repeat: a bound on how far `other` lies
+    /// from this one at any parameter of `region`, each read there as evaluation reads it, its
+    /// copies past a cut and the step at the cut in the bound ([`NurbsSurface::repeated`]). That
+    /// step is taken over all of the region the other way, past the net's ends too, where its end
+    /// piece run on can widen it.
+    ///
+    /// `None` as there, and for a region more than a period past a net that repeats.
+    #[must_use]
+    pub fn apart_repeating(&self, other: &Self, region: Extent2d) -> Option<f64> {
+        let (mut a, mut b, mut off) = (self.clone(), other.clone(), 0.0);
+        let (mut lo, mut hi) = (region.min(), region.max());
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            // the region the other way, which this axis leaves as it is
+            let across = match axis {
+                ParamAxis::U => (lo.y, hi.y),
+                ParamAxis::V => (lo.x, hi.x),
+            };
+            let (l, h) = match axis {
+                ParamAxis::U => (&mut lo.x, &mut hi.x),
+                ParamAxis::V => (&mut lo.y, &mut hi.y),
+            };
+            let ends = |s: &Self| s.knot_vector(axis).ends();
+            // both take every parameter to the same one of their one domain
+            if a.period(axis).is_some() && a.period(axis) == b.period(axis) && ends(&a) == ends(&b)
+            {
+                (*l, *h) = ends(&a);
+                (a, b) = (a.open_along(axis), b.open_along(axis));
+                continue;
+            }
+            for s in [&mut a, &mut b] {
+                let (from, to) = ends(s);
+                let Some(period) = s.period(axis) else {
+                    continue;
+                };
+                if from <= *l && *h <= to {
+                    *s = s.open_along(axis);
+                } else if from - period <= *l && *h <= to + period {
+                    let (whole, past) = s.run_on_across(axis, across)?;
+                    let copies = whole.repeated(axis, -1..=1)?;
+                    off += past + copies.gap;
+                    *s = copies.surface;
+                } else {
+                    return None;
+                }
+            }
+        }
+        let region = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)?;
+        let gap = (a.apart_over(&b, region)? + off) * (1.0 + 4.0 * f64::EPSILON);
+        gap.is_finite().then_some(gap)
+    }
+
+    /// The net with its lines along `axis` run on over `across` the other way, where it does not
+    /// repeat that way, its period along `axis` kept, and a bound on how far that is from what
+    /// evaluation reads there ([`NurbsSurface::extended_within`]).
+    fn run_on_across(&self, axis: ParamAxis, across: (f64, f64)) -> Option<(Self, f64)> {
+        let other = match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        let ends = self.knot_vector(other).ends();
+        // (one that repeats that way is read on its own domain there, wherever the region is)
+        if self.period(other).is_some() || (ends.0 <= across.0 && across.1 <= ends.1) {
+            return Some((self.clone(), 0.0));
+        }
+        let own = self.knot_vector(axis).ends();
+        let over = match axis {
+            ParamAxis::U => Extent2d::from_bounds(own.0, across.0, own.1, across.1),
+            ParamAxis::V => Extent2d::from_bounds(across.0, own.0, across.1, own.1),
+        };
+        let (longer, past) = self.extended_within(over?).ok()?;
+        Some((longer.with_periods_of(self.periods()), past?))
+    }
+
+    /// The net without a period along `axis`.
+    fn open_along(&self, axis: ParamAxis) -> Self {
+        let [u, v] = self.periods();
+        self.clone().with_periods_of(match axis {
+            ParamAxis::U => [None, v],
+            ParamAxis::V => [u, None],
+        })
     }
 
     /// Whether the surface closes across its ends along `axis` as [`NurbsSurface::with_period`]
@@ -806,6 +1183,14 @@ impl NurbsSurface<3> {
     #[must_use]
     pub fn closes(&self, axis: ParamAxis) -> bool {
         self.closed_length(axis).is_some()
+    }
+
+    /// Whether the surface [`closes`](Self::closes) along `axis` with no crease at the cut
+    /// ([`NurbsSurface::with_smooth_periods`]' reading), whatever period it records: past
+    /// either end it goes on as its own other end.
+    #[must_use]
+    pub fn closes_smoothly(&self, axis: ParamAxis) -> bool {
+        self.closes(axis) && self.smooth_at_cut(axis)
     }
 
     /// The surface with its period in each direction [`NurbsSurface::with_period`] proves
@@ -850,8 +1235,9 @@ impl NurbsSurface<3> {
     /// The surface over its domain's copies `copies.start() ..= copies.end()` along `axis`, the
     /// domain itself being copy 0, as one net with no period there, and bounds on how far it is
     /// from this surface: what a caller that reads the knot spans of a box past the cut reads.
-    /// `None` where `axis` has no period, the range is empty, or the end rows' weights are too far
-    /// apart for a bound ([`NurbsSurface::cut_gap`]).
+    /// `None` where `axis` has no period, the range is empty, the end rows' weights are too far
+    /// apart for a bound ([`NurbsSurface::cut_gap`]), or a span is hardly longer than its knots
+    /// round by when moved.
     ///
     /// Each copy's first row is left out for the last row of the one before, the same curve to
     /// within the gap, so each cut is a knot of multiplicity equal to the degree.
@@ -865,6 +1251,8 @@ impl NurbsSurface<3> {
     /// over the least and `q = r - 1`, over `W`: `A_t` is at most `k r gap`, `A_s` `2 l r gap`,
     /// `A_ts` `2 k l r gap`, `W_t` `k q`, `W_s` `l q` and `W_ts` `2 k l q`. The quotient rule
     /// gives `k (r + q) gap` along, `l (2 r + q) gap` across, and the mixed one.
+    ///
+    /// The copies' knots may round, which moves the surface besides ([`NurbsSurface::knots_moved`]).
     ///
     /// Where the row's weights move too, by `d_j`, at most `e` times the new weight, the moved
     /// `A` is `N_0 sum B_j (v_j g_j + d_j (P_j - S)) / W`, `S` the surface: with `R` the net's
@@ -890,48 +1278,297 @@ impl NurbsSurface<3> {
             .knots()
             .get(p + 1..kv.knots().len().checked_sub(p + 1)?)?;
         let (a, b) = kv.ends();
-        let start = |k: i32| a + f64::from(k) * period;
-        let mut knots = vec![start(from); p + 1];
+        // `t` moved by `k` periods, and a bound on how far `at` is from where that is exactly
+        let moved = |t: f64, k: i32| t + f64::from(k) * period;
+        let off = |at: f64, t: f64, k: i32| {
+            let (by, low) = eft::two_prod(f64::from(k), period);
+            let (sum, rest) = eft::two_sum(t, by);
+            if at == sum && rest == 0.0 && low == 0.0 {
+                0.0
+            } else {
+                (Ivl::from(at) - Ivl::from(sum) - Ivl::from(rest) - Ivl::from(low)).mag()
+            }
+        };
+        let mut knots = vec![moved(a, from); p + 1];
+        let (mut shift, mut cut) = (off(moved(a, from), a, from), 0.0_f64);
         for k in from..=to {
-            let shift = f64::from(k) * period;
-            knots.extend(inner.iter().map(|t| t + shift));
-            knots.extend(core::iter::repeat_n(b + shift, p));
+            for &t in inner {
+                knots.push(moved(t, k));
+                shift = shift.max(off(moved(t, k), t, k));
+            }
+            let end = moved(b, k);
+            knots.extend(core::iter::repeat_n(end, p));
+            shift = shift.max(off(end, b, k));
+            if k < to {
+                cut = cut.max(off(end, b, k)).max(off(end, a, k + 1));
+            }
         }
-        knots.push(b + f64::from(to) * period);
+        knots.push(moved(b, to));
         let long = KnotVector::new(p, knots).ok()?;
-        let (u, v) = match axis {
-            ParamAxis::U => (long, self.knot_vector(ParamAxis::V).clone()),
-            ParamAxis::V => (self.knot_vector(ParamAxis::U).clone(), long),
-        };
-        let points = repeat(self.points(), axis, from..=to)?;
-        // The homogeneous points as they are stored: made again from `P` and `w` they round.
-        let rational = match self.weights().zip(self.weighted_points()) {
-            Some((w, x)) => Some((repeat(w, axis, from..=to)?, repeat(x, axis, from..=to)?)),
-            None => None,
-        };
-        check_knots(&u, &v).ok()?;
-        let mut s = Self::from_valid_parts(u, v, points, rational);
-        let [pu, pv] = self.periods();
-        s = s.with_periods_of(match axis {
-            ParamAxis::U => [None, pv],
-            ParamAxis::V => [pu, None],
-        });
+        let count = usize::try_from(i64::from(to) - i64::from(from) + 1).ok()?;
+        let s = self.laid(axis, long, count)?;
         let moved = if from == to {
             RowMoved::default()
         } else {
             self.row_moved(axis)?
         };
-        let (slopes, twist) = if moved.gap > 0.0 {
+        let rows = if moved.gap > 0.0 {
             self.row_moves(axis, moved)
         } else {
-            ([0.0; 2], 0.0)
+            Off::default()
+        };
+        // A cut's knot stands for the end of one copy and the start of the next, which a rounded
+        // period leaves up to `2 cut` apart: the way over the cut passes both.
+        let shift = if shift > 0.0 || cut > 0.0 {
+            round_up(shift.max(cut) + 2.0 * cut)
+        } else {
+            0.0
+        };
+        let off = if shift > 0.0 {
+            let by = self.knots_moved(axis, shift)?;
+            let sum = |a: f64, b: f64| if a > 0.0 { round_up(a + b) } else { b };
+            Off {
+                gap: sum(rows.gap, by.gap),
+                along: sum(rows.along, by.along),
+                across: sum(rows.across, by.across),
+                twist: sum(rows.twist, by.twist),
+            }
+        } else {
+            rows
         };
         Some(Repeated {
             surface: s,
-            gap: moved.gap,
-            slopes,
-            twist,
+            gap: off.gap,
+            slopes: match axis {
+                ParamAxis::U => [off.along, off.across],
+                ParamAxis::V => [off.across, off.along],
+            },
+            twist: off.twist,
+            shift,
         })
+    }
+
+    /// The surface over the copies `copies.start() ..= copies.end()` along `axis` as one net, for a
+    /// piece of it to be cut from. Its knots are the lines [`NurbsSurface::knot_lines`] writes, bit
+    /// for bit, and the copy `whole` keeps both its end rows: a cut past it has the row of the copy
+    /// before the cut, one before it the row of the copy after.
+    ///
+    /// Points are read on it as on any net. Its knots may round, so proofs do not read its own
+    /// formula: they read this surface's, moved by whole periods ([`NurbsSurface::piece_of`]).
+    /// `None` where `axis` has no period, its knots are not clamped, or the range is empty.
+    #[must_use]
+    pub fn copies_about(
+        &self,
+        axis: ParamAxis,
+        copies: core::ops::RangeInclusive<i32>,
+        whole: i32,
+    ) -> Option<Self> {
+        let period = self.period(axis)?;
+        let (from, to) = (*copies.start(), *copies.end());
+        let kv = self.knot_vector(axis);
+        if from > to || !kv.is_clamped() {
+            return None;
+        }
+        let p = kv.degree();
+        // A clamped vector's knots are `p + 1` at each end and the rest between.
+        let inner = kv
+            .knots()
+            .get(p + 1..kv.knots().len().checked_sub(p + 1)?)?;
+        let (a, b) = kv.ends();
+        let line = |own: f64, k: i32| line_on([a, b], period, own, f64::from(k));
+        let mut knots = vec![line(b, from.checked_sub(1)?); p + 1];
+        for k in from..=to {
+            knots.extend(inner.iter().map(|&t| line(t, k)));
+            knots.extend(core::iter::repeat_n(line(b, k), p));
+        }
+        knots.push(line(b, to));
+        self.laid_about(axis, KnotVector::new(p, knots).ok()?, copies, whole)
+    }
+
+    /// The net's rows across `axis` once for each of `copies` copies, one after the other on
+    /// `knots`, each copy's first row left out for the last of the one before, with no period along
+    /// `axis`: the control points, the weights and the homogeneous points as this net stores them
+    /// (made again from `P` and `w`, the homogeneous ones would round, and evaluation reads those).
+    /// `None` where `knots` is not of the degree or the length for them, or `copies` is 0.
+    #[must_use]
+    pub fn laid(&self, axis: ParamAxis, knots: KnotVector, copies: usize) -> Option<Self> {
+        let last = i32::try_from(copies).ok()?.checked_sub(1)?;
+        self.laid_about(axis, knots, 0..=last, 0)
+    }
+
+    /// [`NurbsSurface::laid`], the copy `whole` of `copies` keeping both its end rows.
+    fn laid_about(
+        &self,
+        axis: ParamAxis,
+        knots: KnotVector,
+        copies: core::ops::RangeInclusive<i32>,
+        whole: i32,
+    ) -> Option<Self> {
+        let p = self.degree(axis);
+        let points = repeat(self.points(), axis, copies.clone(), whole)?;
+        let rows = match axis {
+            ParamAxis::U => points.nrows(),
+            ParamAxis::V => points.ncols(),
+        };
+        if knots.degree() != p || knots.knots().len() != rows + p + 1 {
+            return None;
+        }
+        let rational = match self.weights().zip(self.weighted_points()) {
+            Some((w, x)) => Some((
+                repeat(w, axis, copies.clone(), whole)?,
+                repeat(x, axis, copies, whole)?,
+            )),
+            None => None,
+        };
+        let (u, v) = match axis {
+            ParamAxis::U => (knots, self.knot_vector(ParamAxis::V).clone()),
+            ParamAxis::V => (self.knot_vector(ParamAxis::U).clone(), knots),
+        };
+        check_knots(&u, &v).ok()?;
+        let [pu, pv] = self.periods();
+        // Whole lines, bit for bit: a side across them is each copy's own. The end lines may be the
+        // other end's, one curve with them to rounding.
+        let [u0, u1, v0, v1] = *self.side_origins();
+        let sides = match axis {
+            ParamAxis::U => [u0.joined(u1).older(), u0.joined(u1).older(), v0, v1],
+            ParamAxis::V => [u0, u1, v0.joined(v1).older(), v0.joined(v1).older()],
+        };
+        Some(
+            Self::from_valid_parts(u, v, points, rational, sides).with_periods_of(match axis {
+                ParamAxis::U => [None, pv],
+                ParamAxis::V => [pu, None],
+            }),
+        )
+    }
+
+    /// Bounds on how far the surface `S` is from `T`, itself with its knots along `axis` each
+    /// moved by at most `e` on its own, knots at one place together: at every parameter, and for
+    /// the partial along and the mixed one save between the two places of a knot of full
+    /// multiplicity ([`Repeated::shift`]). `None` where `e` is not small beside the shortest span.
+    /// The points jump at no knot: no surface's knots repeat past the degree.
+    ///
+    /// **Why.** At a parameter across, `S` is a function of the vector `n` of basis values along
+    /// `axis`, a convex combination: `S(n) = A(n) / W(n)`. Its derivative along a vector `h` of
+    /// sum 0 is `D[h] = sum h_i sum B_j w_ij (P_ij - S) / W`, at most `c |h|`, `c = 2 r R`, `|h|`
+    /// the sum of the sizes, `R` the net's reach from one of its points and `r` the largest
+    /// weight over the least. The weight's own is `W[h] / W`, at most `o |h|`, `o = (r - 1) / 2`,
+    /// and the second is `-(D[h] W[k] + D[k] W[h]) / W`. With `l` the degree over the least span
+    /// across, the partial across of `D[h]` is at most `d |h|`, `d = 4 l r r R`, and that of
+    /// `W[h] / W` at most `m |h|`, `m = l (r - 1) (1 + o)`.
+    ///
+    /// Let `h` be the least span, `g = h - 2 e` and `p` the degree. A parameter `u` in a span of
+    /// `T` has an `x` in the same span of `S` at most `e` away. There de Boor's `p` steps take
+    /// ratios `A / D <= 1` over spans, `D` at least `g`, `A` and `D` moved by at most `2 e`: each
+    /// ratio by at most `4 e / g`. So the values `n` move by at most `d0 = 8 p e / g`. Their
+    /// derivatives, `p` times differences of the values one degree lower over spans, move by at
+    /// most `d1 = 2 p (8 (p - 1) e / g + 2 e / h) / g`, and are at most `n1 = 2 p / h` and
+    /// `n2 = 4 p (p - 1) / h^2`. From `x` to `u` on `S` itself the way is at most `e`.
+    /// Together, with `y = d0 + e n1`:
+    ///
+    /// - the points: `c y`; the partial across: `d y`;
+    /// - the partial along: `f(c, 2 c o)`, and the mixed one: `f(d, 2 (d o + c m))`, where
+    ///   `f(a, b) = 3 (a d1 + b d0 n1) + e (a n2 + b n1^2)`.
+    ///
+    /// The first part of `f` is counted three times, so that a jump of `S` at a knot is one of `T`
+    /// there and no more than what is stated.
+    fn knots_moved(&self, axis: ParamAxis, e: f64) -> Option<Off> {
+        let kv = self.knot_vector(axis);
+        let h = (kv.knots().windows(2))
+            .filter_map(|w| match w {
+                [a, b] if b > a => Some(b - a),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min)
+            * (1.0 - f64::EPSILON);
+        let g = (h - 2.0 * e) * (1.0 - 2.0 * f64::EPSILON);
+        // Half the span left, so that no way passes two knots.
+        if !(g.is_finite() && g >= 0.5 * h) {
+            return None;
+        }
+        let p = kv.degree() as f64;
+        let reach = self.reach()?;
+        let r = self.weight_ratio();
+        let q = r - 1.0;
+        let l = self.rate_across(axis);
+        let (c, o) = (2.0 * r * reach, 0.5 * q);
+        let (d, m) = (4.0 * l * r * r * reach, l * q * (1.0 + o));
+        let d0 = 8.0 * p * e / g;
+        let d1 = 2.0 * p * (8.0 * (p - 1.0) * e / g + 2.0 * e / h) / g;
+        let (n1, n2) = (2.0 * p / h, 4.0 * p * (p - 1.0) / (h * h));
+        let y = d0 + e * n1;
+        let f = |a: f64, b: f64| 3.0 * (a * d1 + b * d0 * n1) + e * (a * n2 + b * n1 * n1);
+        // Sums and products of numbers that are not negative: each rounds by half an ulp.
+        let up = 1.0 + 128.0 * f64::EPSILON;
+        let off = Off {
+            gap: c * y * up,
+            along: f(c, 2.0 * c * o) * up,
+            across: d * y * up,
+            twist: f(d, 2.0 * (d * o + c * m)) * up,
+        };
+        [off.gap, off.along, off.across, off.twist]
+            .iter()
+            .all(|x| x.is_finite())
+            .then_some(off)
+    }
+
+    /// The net's reach from its first point, as evaluation reads its points: the largest distance,
+    /// from above.
+    // perf: read in plain numbers, their rounding added at the end. In enclosures it was most of
+    // the cost of a net's copies: 2.8M of 3.2M instructions on 40 by 40 rational points.
+    fn reach(&self) -> Option<f64> {
+        fn far(points: impl Iterator<Item = [f64; 3]> + Clone) -> Option<f64> {
+            let [x, y, z] = points.clone().next()?;
+            let (mut square, mut size) = (0.0_f64, 0.0_f64);
+            for [a, b, c] in points {
+                size = size.max(a.abs()).max(b.abs()).max(c.abs());
+                let (a, b, c) = (a - x, b - y, c - z);
+                square = square.max(a * a + b * b + c * c);
+            }
+            // Two quotients rounded by half an ulp each, three coordinates; the few roundings of
+            // the length; and squares lost under the least number.
+            let up = 1.0 + 8.0 * f64::EPSILON;
+            Some(square.sqrt() * up + 4.0 * f64::EPSILON * size + 1e-150)
+        }
+        match self.weights().zip(self.weighted_points()) {
+            None => far(self.points().points().iter().copied()),
+            Some((w, x)) => {
+                let all = x.points().iter().zip(w.points());
+                far(all.map(|(x, &w)| x.map(|c| c / w)))
+            }
+        }
+    }
+
+    /// The largest weight over the least; 1 without weights.
+    fn weight_ratio(&self) -> f64 {
+        self.weights().map_or(1.0, |w| {
+            let (lo, hi) = w
+                .points()
+                .iter()
+                .fold((f64::INFINITY, 0.0_f64), |(a, b), x| (a.min(*x), b.max(*x)));
+            hi / lo
+        })
+    }
+
+    /// The largest factor of a difference of neighbours among the first `n` rows across `axis` in
+    /// the partial along it.
+    fn rate(&self, axis: ParamAxis, n: usize) -> f64 {
+        let kv = self.knot_vector(axis);
+        let p = kv.degree();
+        let widths = kv.knots().iter().skip(1).zip(kv.knots().iter().skip(p + 1));
+        let least = widths
+            .take(n)
+            .map(|(a, b)| b - a)
+            .filter(|w| *w > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        p as f64 / least
+    }
+
+    /// [`NurbsSurface::rate`] over every row in the direction across `axis`.
+    fn rate_across(&self, axis: ParamAxis) -> f64 {
+        match other(axis) {
+            ParamAxis::U => self.rate(ParamAxis::U, self.points().nrows() - 1),
+            ParamAxis::V => self.rate(ParamAxis::V, self.points().ncols() - 1),
+        }
     }
 
     /// What putting the last row across `axis` in the first one's place moves
@@ -939,7 +1576,7 @@ impl NurbsSurface<3> {
     fn row_moved(&self, axis: ParamAxis) -> Option<RowMoved> {
         let gap = self.cut_gap(axis)?;
         let still = RowMoved { gap, weight: 0.0 };
-        let Some((w, x)) = self.weights().zip(self.weighted_points()) else {
+        let Some(w) = self.weights() else {
             return Some(still);
         };
         let [first, last] = end_rows(w, axis)?;
@@ -947,43 +1584,16 @@ impl NurbsSurface<3> {
         if e == 0.0 {
             return Some(still);
         }
-        let (&x0, &w0) = (x.points().first()?, w.points().first()?);
-        let reach = (x.points().iter().zip(w.points()))
-            .fold(0.0_f64, |m, (x, &w)| m.max(quotient_apart(x, w, &x0, w0)));
-        let weight = (Ivl::from(e) * Ivl::from(reach)).hi;
+        let weight = (Ivl::from(e) * Ivl::from(self.reach()?)).hi;
         let gap = (Ivl::from(gap) + Ivl::from(2.0) * Ivl::from(weight)).hi;
         gap.is_finite().then_some(RowMoved { gap, weight })
     }
 
-    /// The bounds on the first partials and the mixed one of [`NurbsSurface::repeated`], the
-    /// first row across `axis` having moved as `moved` says.
-    fn row_moves(&self, axis: ParamAxis, moved: RowMoved) -> ([f64; 2], f64) {
-        // The largest factor of a difference of neighbours among the first `n`.
-        let rate = |axis: ParamAxis, n: usize| {
-            let kv = self.knot_vector(axis);
-            let p = kv.degree();
-            let widths = kv.knots().iter().skip(1).zip(kv.knots().iter().skip(p + 1));
-            let least = widths
-                .take(n)
-                .map(|(a, b)| b - a)
-                .filter(|w| *w > 0.0)
-                .fold(f64::INFINITY, f64::min);
-            p as f64 / least
-        };
-        let net = self.points();
-        let across = other(axis);
-        let k = rate(axis, 1);
-        let l = match across {
-            ParamAxis::U => rate(across, net.nrows() - 1),
-            ParamAxis::V => rate(across, net.ncols() - 1),
-        };
-        let r = self.weights().map_or(1.0, |w| {
-            let (lo, hi) = w
-                .points()
-                .iter()
-                .fold((f64::INFINITY, 0.0_f64), |(a, b), x| (a.min(*x), b.max(*x)));
-            hi / lo
-        });
+    /// The bounds of [`NurbsSurface::repeated`] for the first row across `axis` having moved as
+    /// `moved` says.
+    fn row_moves(&self, axis: ParamAxis, moved: RowMoved) -> Off {
+        let (k, l) = (self.rate(axis, 1), self.rate_across(axis));
+        let r = self.weight_ratio();
         let q = r - 1.0;
         let up = moved.gap * (1.0 + 32.0 * f64::EPSILON);
         let (mut along, mut over) = (k * (r + q) * up, l * (2.0 * r + q) * up);
@@ -997,11 +1607,12 @@ impl NurbsSurface<3> {
             over += l * own * up;
             twist += k * l * mixed * up;
         }
-        let slopes = match axis {
-            ParamAxis::U => [along, over],
-            ParamAxis::V => [over, along],
-        };
-        (slopes, twist)
+        Off {
+            gap: moved.gap,
+            along,
+            across: over,
+            twist,
+        }
     }
 
     /// The most the surface at one end of `axis` is from the surface at the other, at every
@@ -1011,31 +1622,255 @@ impl NurbsSurface<3> {
     /// for end rows equal to the bit.
     ///
     /// The larger of two readings of a rational net's end rows: its control points, and the
-    /// quotients of the homogeneous points it stores, which evaluation reads
-    /// ([`quotients_apart`]).
+    /// quotients of the homogeneous points it stores, which evaluation reads: a stored point is
+    /// its quotient rounded, and two quotients may round to one point.
     ///
     /// `None` where the knots are not clamped (the rows are not the ends then) or the weights
     /// are too far apart for a bound ([`ends_within`]'s, with the weights in it).
+    ///
+    /// Over the other parameter's domain: a caller that reads the net past an open end of that asks
+    /// for [`NurbsSurface::cut_gap_over`].
     #[must_use]
     pub fn cut_gap(&self, axis: ParamAxis) -> Option<f64> {
-        if !self.knot_vector(axis).is_clamped() {
-            return None;
-        }
-        let [p, q] = end_rows(self.points(), axis)?;
-        let gap = match self.weights().zip(self.weighted_points()) {
-            None => most_apart(&p, &q),
-            Some((w, weighted)) => {
-                let [w, v] = end_rows(w, axis)?;
-                let [x, y] = end_rows(weighted, axis)?;
-                let of_points = if w == v {
-                    most_apart(&p, &q)
-                } else {
-                    weights_apart(&p, &w, &q, &v)?
-                };
-                of_points.max(quotients_apart(&x, &w, &y, &v)?)
+        let Ok(gap) = self.cut_gap_paid(axis, |_| Ok::<_, Infallible>(()));
+        gap
+    }
+
+    /// [`NurbsSurface::cut_gap`] for a caller with a limit on its work: a row may be hundreds of
+    /// thousands of points long. The rows are read in blocks of 64 points, and `pay` is asked before
+    /// each: for one unit the first time a block is read, and for none where a rational net's is
+    /// read again, its weights known.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `pay`; nothing more is read then.
+    pub fn cut_gap_paid<E>(
+        &self,
+        axis: ParamAxis,
+        pay: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<f64>, E> {
+        let (lo, hi) = self.knot_vector(axis.opposite()).ends();
+        self.cut_gap_over_paid(axis, (lo, hi), pay)
+    }
+
+    /// The box of all the net's poles and the range of its weights, which
+    /// [`NurbsSurface::box_past`] widens for any range of the net: read once for all of them. The
+    /// rounding of a stored point of a rational net is in it. `pay` is asked before each 1,024 poles
+    /// with how many numbers and points those are, the weights and the quotients counted; its error
+    /// ends the walk. `None` where the net has no such box: a weight is not positive.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s.
+    pub fn pole_box<E>(
+        &self,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<PoleBox>, E> {
+        const BLOCK: usize = 1 << 10;
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        let mut hold = |p: [Ivl; 3]| {
+            for ((lo, hi), x) in lo.iter_mut().zip(&mut hi).zip(p) {
+                *lo = lo.min(x.lo);
+                *hi = hi.max(x.hi);
             }
         };
-        gap.is_finite().then_some(gap)
+        let mut rational = (self.weights().zip(self.weighted_points()))
+            .map(|(w, of)| (w.points().chunks(BLOCK), of.points().chunks(BLOCK)));
+        let mut weights = rational.is_some().then_some(NO_WEIGHT);
+        for block in self.points().points().chunks(BLOCK) {
+            pay(block.len() * if rational.is_some() { 3 } else { 1 })?;
+            for p in block {
+                hold(p.map(Ivl::from));
+            }
+            let Some((w, of)) = &mut rational else {
+                continue;
+            };
+            for (&w, p) in w
+                .next()
+                .into_iter()
+                .flatten()
+                .zip(of.next().into_iter().flatten())
+            {
+                let Some(ends) = weights.and_then(|ends| with_weight(ends, w)) else {
+                    return Ok(None);
+                };
+                weights = Some(ends);
+                hold(p.map(|x| Ivl::from(x) / Ivl::from(w)));
+            }
+        }
+        Ok(Some(PoleBox { lo, hi, weights }))
+    }
+
+    /// The corners of a box that holds the net over `u` and `v`, past an open end too, from the box
+    /// of all its `poles` ([`NurbsSurface::pole_box`]), however many spans that is. The point there
+    /// is the poles' sum with shares that add up to 1, the negative ones at most `(held - 1) / 2` of
+    /// it ([`held_by`]), so it is at most that part of the poles' box past the box. A direction
+    /// that repeats is read on its copies. `None` where the weights leave no bound so far out, and
+    /// where it is not finite. `poles` must be this very net's: another net's box bounds nothing here,
+    /// and is not told.
+    #[must_use]
+    pub fn box_past(&self, poles: &PoleBox, u: (f64, f64), v: (f64, f64)) -> Option<[Point3; 2]> {
+        let of = |axis, over| match self.period(axis) {
+            Some(_) => Some(Ivl::from(1.0)),
+            None => bases_held(self.knot_vector(axis), over),
+        };
+        let k = of(ParamAxis::U, u)? * of(ParamAxis::V, v)?;
+        let past = (Ivl::from(held_by(k, poles.weights)?) - Ivl::from(1.0)) * Ivl::from(0.5);
+        let mut out = [poles.lo, poles.hi];
+        let [lo, hi] = &mut out;
+        for (lo, hi) in lo.iter_mut().zip(hi) {
+            let (a, b) = (Ivl::from(*lo), Ivl::from(*hi));
+            let by = Ivl::from((past * (b - a)).hi.max(0.0));
+            (*lo, *hi) = ((a - by).lo, (b + by).hi);
+            if !(lo.is_finite() && hi.is_finite()) {
+                return None;
+            }
+        }
+        Some(out.map(|[x, y, z]| Point3::new(x, y, z)))
+    }
+
+    /// [`NurbsSurface::cut_gap`] with the other parameter over `along`: past an open end of that
+    /// direction the net's end span runs on, and there the two ends of `axis` part from each other by
+    /// more than their rows do ([`held_by`]). On a last span of the length `2^-30` whose rows are
+    /// `g` apart at its end, they are `2 g` apart as far again. `None` where
+    /// [`NurbsSurface::cut_gap`] is, and where the end rows' weights leave no bound so far out.
+    #[must_use]
+    pub fn cut_gap_over(&self, axis: ParamAxis, along: (f64, f64)) -> Option<f64> {
+        let Ok(gap) = self.cut_gap_over_paid(axis, along, |_| Ok::<_, Infallible>(()));
+        gap
+    }
+
+    /// [`NurbsSurface::cut_gap_over`], paid for as [`NurbsSurface::cut_gap_paid`] says.
+    fn cut_gap_over_paid<E>(
+        &self,
+        axis: ParamAxis,
+        along: (f64, f64),
+        mut pay: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<f64>, E> {
+        if !self.knot_vector(axis).is_clamped() {
+            return Ok(None);
+        }
+        let across = axis.opposite();
+        let k = if self.period(across).is_some() {
+            Some(Ivl::from(1.0))
+        } else {
+            bases_held(self.knot_vector(across), along)
+        };
+        let Some(k) = k else {
+            return Ok(None);
+        };
+        let n = row_len(self.points(), axis);
+        // how far the weights are apart first: every point's part of the bound turns on it, and on
+        // the range of the first row's
+        let (mut moved, mut ends) = (0.0_f64, None);
+        if let Some(w) = self.weights() {
+            let mut range = NO_WEIGHT;
+            for over in blocks(n) {
+                pay(1)?;
+                let read = end_rows_over(w, axis, over).and_then(|[w, v]| {
+                    let range = w.iter().try_fold(range, |ends, &x| with_weight(ends, x))?;
+                    Some((weight_moved(&w, &v)?, range))
+                });
+                let Some((e, held)) = read else {
+                    return Ok(None);
+                };
+                (moved, range) = (moved.max(e), held);
+            }
+            ends = Some(range);
+        }
+        let Some(held) = held_by(k, ends) else {
+            return Ok(None);
+        };
+        let Some(share) = share_of(moved, held) else {
+            return Ok(None);
+        };
+        let mut rows = RowsApart::default();
+        for over in blocks(n) {
+            pay(u64::from(self.weights().is_none()))?;
+            if rows.read(self, axis, over, share > 0.0).is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(rows.bound(share, held))
+    }
+
+    /// How far the image of the surface under `map` is at most from the surface itself, read
+    /// straight or backward along each axis, whichever of the four is nearest: at every parameter,
+    /// rounded up. Under a reflection, how nearly the plane is a mirror of the whole net, its
+    /// parameters' start included: a ring whose start stands off the plane is its own mirror image
+    /// as a shape, and gets a wide bound here.
+    ///
+    /// `map` is taken as its stored coefficients say; the poles are the quotients of the stored
+    /// homogeneous points, as evaluation reads them, and they and their images are enclosed. An
+    /// affine map takes the surface to the one with its poles mapped, on the same weights, so
+    /// [`weights_apart`]'s bound holds. A reading backward along an axis is asked only where the
+    /// knots are exactly each other's mirror ([`mirrored_knots`]).
+    ///
+    /// `None` where no reading has a bound: a value that is not finite, or weights too far apart.
+    // perf: one pass over the control points for each reading
+    #[must_use]
+    pub fn image_gap(&self, map: &Affine) -> Option<f64> {
+        let (rows, cols) = (self.points().nrows(), self.points().ncols());
+        let ones = vec![1.0; rows * cols];
+        let own = self.weights().map_or(ones.as_slice(), Net::points);
+        let stored = self
+            .weighted_points()
+            .unwrap_or_else(|| self.points())
+            .points();
+        let poles: Vec<[Ivl; 3]> = stored
+            .iter()
+            .zip(own)
+            .map(|(p, &w)| p.map(|x| Ivl::from(x) / Ivl::from(w)))
+            .collect();
+        let (axes, shift) = (
+            [map.x_axis(), map.y_axis(), map.z_axis()].map(Vec3::to_array),
+            map.translation_part().to_array(),
+        );
+        let images: Vec<[Ivl; 3]> = poles
+            .iter()
+            .map(|p| {
+                let mut q = shift.map(Ivl::from);
+                for (a, &x) in axes.iter().zip(p) {
+                    for (q, &a) in q.iter_mut().zip(a) {
+                        *q = *q + x * Ivl::from(a);
+                    }
+                }
+                q
+            })
+            .collect();
+        let ways = |axis: ParamAxis| {
+            let even = mirrored_knots(self.knot_vector(axis).knots());
+            [Some(false), even.then_some(true)]
+        };
+        let mut least: Option<f64> = None;
+        for back_u in ways(ParamAxis::U).into_iter().flatten() {
+            for back_v in ways(ParamAxis::V).into_iter().flatten() {
+                let at = |i: usize, back: bool, n: usize| if back { n - 1 - i } else { i };
+                let mut net = Vec::with_capacity(rows * cols);
+                let mut w = Vec::with_capacity(rows * cols);
+                for i in 0..rows {
+                    for j in 0..cols {
+                        let k = at(i, back_u, rows) * cols + at(j, back_v, cols);
+                        net.push(*images.get(k)?);
+                        w.push(*own.get(k)?);
+                    }
+                }
+                let Some(share) = share_moved(own, &w, 1.0) else {
+                    continue;
+                };
+                let first = net.first()?;
+                let (mut gap, mut reach) = (0.0_f64, 0.0_f64);
+                for (p, q) in poles.iter().zip(&net) {
+                    gap = gap.max(boxes_apart(p, q));
+                    reach = reach.max(boxes_apart(q, first));
+                }
+                let bound = Ivl::from(gap) + Ivl::from(share) * Ivl::from(reach);
+                if bound.is_finite() {
+                    least = Some(least.map_or(bound.hi, |l| l.min(bound.hi)));
+                }
+            }
+        }
+        least
     }
 
     /// The parameters of `axis` at which the surface, taken as one sheet, is cut into faces:
@@ -1215,21 +2050,25 @@ fn joined<P: Copy>(a: &Net<P>, b: &Net<P>) -> crate::Result<Net<P>> {
     Net::new(points.len() / cols, cols, points)
 }
 
-/// `net` once for each of `copies` along `axis`, each copy's first row left out for the last of
-/// the one before.
+/// `net` once for each of `copies` along `axis`, one row at each cut between two: the last of the
+/// copy before it from the copy `whole` on, the first of the copy after it before `whole`.
 fn repeat<P: Copy>(
     net: &Net<P>,
     axis: ParamAxis,
     copies: core::ops::RangeInclusive<i32>,
+    whole: i32,
 ) -> Option<Net<P>> {
     let (rows, cols) = (net.nrows(), net.ncols());
     let along = match axis {
         ParamAxis::U => rows,
         ParamAxis::V => cols,
     };
+    let last = along.checked_sub(1)?;
     let mut line: Vec<usize> = vec![0];
-    for _ in copies {
-        line.extend(1..along);
+    for k in copies.clone() {
+        line.extend(1..last);
+        let own = k >= whole || k == *copies.end();
+        line.push(if own { last } else { 0 });
     }
     let pts = match axis {
         ParamAxis::U => line

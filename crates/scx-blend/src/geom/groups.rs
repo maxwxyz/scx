@@ -33,12 +33,15 @@
 //! no net: the faces left over form net groups as before.
 //!
 //! **Round groups** (row `PF7072`, [`rounds`]): the closed forms left over, a path of them on
-//! one pair of supports whose surfaces are one point set to the records' own rounding and well
-//! within the resolution, all that parts them over the band counted at once ([`form_gap`]) (a
-//! disc's rim in two edges, parted where the wall's seam or a bare vertex stands on it: two
-//! tori whose radii, read from each edge, differ in the last place). Each member keeps its own
+//! one pair of supports that are one blend by definition ([`one_blend`], row `PF9192`: the same
+//! faces, sides, section and asked size), or whose surfaces are one point set to the records' own
+//! rounding; both well within the resolution, all that parts them over the band counted at once
+//! ([`form_gap`]) (a disc's rim in two edges, parted where the wall's seam or a bare vertex stands
+//! on it: two tori whose radii, read from each edge, differ in the last place). Each member keeps its own
 //! run, ends and rails and is built on the first member's surface, how far that moved under its
-//! rails recorded on their uses ([`BlendFace`]'s `moved`); insert merges the faces
+//! rails recorded on their uses ([`BlendFace`]'s `moved`). A member whose edge has the two
+//! supports in the other order is turned to the first member's before that (row `PF9139`,
+//! [`Item::other_way`]): a chamfer's two distances go with their faces. Insert merges the faces
 //! across the Join ribs between them, so the round is one face that runs over the seam.
 //!
 //! **Cost.** One march over the group's span and one net in place of a net per member (the
@@ -51,6 +54,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::{Brep, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -60,7 +64,7 @@ use scx_surface::blend::{NetFit, Section, Size as BlendSize};
 
 use scx_curve::{Curve, Line};
 use scx_num::vector3d::Point3;
-use scx_surface::blend::ExactRound;
+use scx_surface::blend::{ExactRound, Support};
 use scx_surface::{Plane, Surface};
 
 use super::{BlendFace, CHECKS, Ctx, EndAt, GeomError, NetBy, Ready, run_on, spans_on};
@@ -71,28 +75,79 @@ use crate::{Leave, Run};
 pub(super) struct Item<'r> {
     pub(super) run: Cow<'r, Run>,
     pub(super) ready: Ready,
-    pub(super) leaves: &'r [Leave],
     pub(super) net: NetBy,
     pub(super) proofs: Proofs,
-    /// Whether the run's leaves owing a proof are recorded on its face's ends (a run's, not a
-    /// roll-on piece's).
-    pub(super) owes: bool,
+    /// What its face's ends owe where the crossings they are cut at owe a proof.
+    pub(super) owes: Vec<EndOwes>,
 }
 
-/// Each leave of `leaves` owing a proof recorded on `face`'s end it is at (its own end, or the
-/// other where the face's ends are `swapped` against its run's), on its rail (the other
-/// where `flip`: the face's supports are in the other order from its run's).
-pub(super) fn owe_leaves(face: &mut BlendFace, leaves: &[Leave], swapped: bool, flip: bool) {
-    for l in leaves {
-        let end = if swapped { 1 - l.end() } else { l.end() };
-        let rail = if flip { 1 - l.rail() } else { l.rail() };
-        if let (Some(owed), Some(slot)) = (
-            l.owed,
-            face.ends_owed.get_mut(rail).and_then(|e| e.get_mut(end)),
-        ) {
-            *slot = Some((owed, l.gap()));
+/// The proof owed at a face's end `end` on rail `rail`, by the run's own ends and rails, with
+/// the gap measured there.
+#[derive(Clone, Copy)]
+pub(super) struct EndOwes {
+    pub(super) rail: usize,
+    pub(super) end: usize,
+    pub(super) owed: Owed,
+    pub(super) gap: f64,
+}
+
+impl EndOwes {
+    /// What the leave `l` owes at the end it is at.
+    pub(super) fn of(l: &Leave) -> Option<Self> {
+        l.owed.map(|owed| Self {
+            rail: l.rail(),
+            end: l.end(),
+            owed,
+            gap: l.gap(),
+        })
+    }
+}
+
+/// Each of `owes` recorded on `face`'s end it is at (its own end, or the other where the
+/// face's ends are `swapped` against its run's), on its rail (the other where `flip`: the
+/// face's supports are in the other order from its run's).
+pub(super) fn owe_ends(face: &mut BlendFace, owes: &[EndOwes], swapped: bool, flip: bool) {
+    for o in owes {
+        let end = if swapped { 1 - o.end } else { o.end };
+        let rail = if flip { 1 - o.rail } else { o.rail };
+        if let Some(slot) = face.ends_owed.get_mut(rail).and_then(|e| e.get_mut(end)) {
+            // a debt of another kind stands beside it (f20 under Sample: a crossing decided with a
+            // gap of 1.8e-15 and the held length); of one kind, the widest gap is what counts
+            match slot.iter_mut().find(|(owed, _)| *owed == o.owed) {
+                Some((_, gap)) => *gap = gap.max(o.gap),
+                None => slot.push((o.owed, o.gap)),
+            }
         }
     }
+}
+
+/// Whether `faces`, one item's, carry every debt of its `owes` (row `PF6732`): each on a face, at the
+/// rail and end it names, of its kind and with no smaller a gap. A face's rails and ends may stand the
+/// other way round from its run's, all of one item's alike.
+pub(super) fn debts_kept(faces: &[BlendFace], owes: &[EndOwes]) -> bool {
+    let slots: Vec<_> = faces.iter().map(|f| f.ends_owed.clone()).collect();
+    owed_at(&slots, owes)
+}
+
+/// What a face's rail ends owe, by rail and end ([`BlendFace::ends_owed`]).
+pub(crate) type EndSlots = [[Vec<(Owed, f64)>; 2]; 2];
+
+/// [`debts_kept`] of the faces' [`BlendFace::ends_owed`].
+fn owed_at(faces: &[EndSlots], owes: &[EndOwes]) -> bool {
+    [(false, false), (true, false), (false, true), (true, true)]
+        .into_iter()
+        .any(|(swapped, flip)| {
+            owes.iter().all(|o| {
+                let end = if swapped { 1 - o.end } else { o.end };
+                let rail = if flip { 1 - o.rail } else { o.rail };
+                faces.iter().any(|slots| {
+                    let slot = slots.get(rail).and_then(|e| e.get(end));
+                    slot.is_some_and(|s| {
+                        s.iter().any(|(owed, gap)| *owed == o.owed && *gap >= o.gap)
+                    })
+                })
+            })
+        })
 }
 
 /// The faces of `items` built on one net per group (module docs), by item; `None` for an item
@@ -133,7 +188,8 @@ pub(super) fn shared(
     let taken: Vec<bool> = out.iter().map(Option::is_some).collect();
     let free =
         |i: usize| !taken.get(i).copied().unwrap_or(true) && items.get(i).is_some_and(eligible);
-    for path in paths(body, items, usize::MAX, free)
+    // a ring on one net keeps one seam, however many its supports have (row PF7158)
+    for path in paths(body, items, 1, free)
         .into_iter()
         .filter_map(|p| led_by_radial(body, items, p, tol))
     {
@@ -197,29 +253,34 @@ fn led_by_radial(
 /// Whether `run`'s spine leaves its edge's curve at either end of the edge's interval (by
 /// more than `tol`): the run is on its centre curve, not its edge.
 fn off_edge(body: &Brep, run: &Run, tol: f64) -> bool {
-    let Ok((curve, ends)) = crate::chain::curve_of(body, run.sole()) else {
+    [0, 1].iter().any(|&end| off_edge_at(body, run, end, tol))
+}
+
+/// [`off_edge`] at the edge's end `end` alone (0 its start).
+fn off_edge_at(body: &Brep, run: &Run, end: usize, tol: f64) -> bool {
+    let Ok((curve, ends)) = run.along(body).and_then(|e| e.curve(body)) else {
         return false;
     };
     let spine = run.blend().spine();
-    ends.iter()
-        .any(|&t| (spine.point(t) - curve.point(t)).length() > tol)
+    ends.get(end)
+        .is_some_and(|&t| (spine.point(t) - curve.point(t)).length() > tol)
 }
 
 /// How a group member's ends are read onto the joined spine ([`balls`]).
-#[derive(Clone, Copy)]
 enum Ends {
-    /// Through the joint's map ([`JoinedRun::t`]): a member on its edge.
+    /// Through the joint's map ([`JoinedRun::t`]): a member on its edge, or on its centre curve
+    /// where that is the piece joined (row PF7705).
     Joint,
-    /// By its balls' centres, at the ends away from its neighbours ([`centred`]).
-    Balls([Option<Point3>; 2]),
+    /// By its balls' centres, at the ends away from its neighbours ([`centred`]): its own
+    /// parameters there, increasing, each with its ball, none at an end toward a neighbour.
+    Balls(Vec<(f64, Option<Point3>)>),
 }
 
 /// The balls at the ends of the later member `m` (the group's `i`th) that are read onto the
-/// joined spine by their centres, where its run is on its centre curve, not its edge (row
-/// PF4568; [`off_edge`]): its own run's ball at each end away from its group neighbours,
-/// none at an end toward one. [`Ends::Joint`] for a member on its edge, read through the
-/// joint's map ([`JoinedRun::t`]); `None` where a ball is not found (the group is then not
-/// built on one net).
+/// joined spine by their centres, where its run is on its centre curve and the group on its edges
+/// (row PF4568; [`off_edge`]), or the other way about: its own run's ball at each end away from its
+/// group neighbours, none at an end toward one. `None` where a ball is not found (the group is then
+/// not built on one net).
 ///
 /// The pin's smooth sequence is one solver on one spine (`create_smooth_edge_sequence`,
 /// solidcore-blend `fillet_executive/p1.rs`), whose section at a station is its ball's centre
@@ -228,55 +289,53 @@ enum Ends {
 /// solvers meeting at one centre meet on one section, whatever their parameters. So the
 /// member's end away from its neighbours is read at the joined spine's section holding the
 /// ball its own run has there ([`centred`]), the section the link beyond holds (a moved
-/// joint, row PF1006); an end toward a neighbour stays at the joint, where both meet. Its
-/// interior is the joined run's own march.
+/// joint, row PF1006); an end toward a neighbour stays at the joint, where both meet. A rail that
+/// ends short of the other there (an end face not square to the edge) has its own section, read by
+/// its own ball (row PF9123: read between the other's and the joint's, a rail's end stood 0.012 off
+/// the flat it ends on). Its interior is the joined run's own march.
 ///
 /// # Errors
 ///
 /// The budget's.
-fn balls(
-    body: &Brep,
-    i: usize,
-    m: &Member,
-    it: &Item<'_>,
-    tol: f64,
-    budget: &mut Budget,
-) -> Result<Option<Ends>, GeomError> {
-    if i == 0 || !off_edge(body, &it.run, tol) {
-        return Ok(Some(Ends::Joint));
-    }
+fn balls(m: &Member, it: &Item<'_>, budget: &mut Budget) -> Result<Option<Ends>, GeomError> {
     let blend = it.run.blend();
     let along = it.ready.along;
-    let mut out = [None, None];
-    for (e, (slot, u)) in out.iter_mut().zip([along.min(), along.max()]).enumerate() {
+    let mut out = Vec::with_capacity(4);
+    for (e, u) in [along.min(), along.max()].into_iter().enumerate() {
         if m.from == Some(e) || m.to == Some(e) {
+            out.push((u, None));
             continue;
         }
-        budget.charge(1).map_err(GeomError::Exhausted)?;
-        let Ok(st) = blend.station_from(u, blend.supports().each_ref().map(|s| s.rail().point(u)))
-        else {
-            return Ok(None);
-        };
-        *slot = Some(st.centre());
+        let rails = it
+            .ready
+            .overs
+            .map(|o| if e == 0 { o.min() } else { o.max() });
+        for u in [u].into_iter().chain(rails) {
+            if out.iter().any(|&(w, _)| w == u) {
+                continue;
+            }
+            budget.charge(1).map_err(GeomError::Exhausted)?;
+            let feet = blend.supports().each_ref().map(|s| s.rail().point(u));
+            let Ok(st) = blend.station_from(u, feet) else {
+                return Ok(None);
+            };
+            out.push((u, Some(st.centre())));
+        }
     }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(Some(Ends::Balls(out)))
 }
 
-/// The map of the group's `i`th member (`along` its span) onto the joined spine of `jr` by its
-/// end `balls` ([`balls`]): two `(own, spine)` parameter pairs, an end with a ball at the
-/// joined spine's section holding it ([`closed::still::through`], on the member's side of its
-/// joint), an end with none at the joint's map. `None` where no such section is found.
-fn centred(
-    jr: &JoinedRun,
-    i: usize,
-    along: Extent1d,
-    balls: [Option<Point3>; 2],
-) -> Option<[(f64, f64); 2]> {
-    let us = [along.min(), along.max()];
-    let e = balls.iter().position(Option::is_none)?;
-    let joint = jr.t(i, *us.get(e)?)?;
-    let mut out = [(0.0, 0.0); 2];
-    for ((slot, &u), ball) in out.iter_mut().zip(&us).zip(balls) {
+/// The map of the group's `i`th member onto the joined spine of `jr` by its `balls` ([`balls`]):
+/// `(own, spine)` parameter pairs, increasing in the first, a ball's at the joined spine's section
+/// holding it ([`closed::still::through`], on the member's side of its joint), an end with none at
+/// the joint's map. `None` where no such section is found, or the sections do not follow one another
+/// as the balls do.
+fn centred(jr: &JoinedRun, i: usize, balls: &[(f64, Option<Point3>)]) -> Option<Vec<(f64, f64)>> {
+    let &(toward, _) = balls.iter().find(|(_, b)| b.is_none())?;
+    let joint = jr.t(i, toward)?;
+    let mut out = Vec::with_capacity(balls.len());
+    for &(u, ball) in balls {
         let lin = jr.t(i, u)?;
         let s = match ball {
             None => lin,
@@ -284,21 +343,31 @@ fn centred(
                 (s - joint) * (lin - joint) > 0.0
             })?,
         };
-        *slot = (u, s);
+        out.push((u, s));
     }
-    Some(out)
+    let rising = out.last()?.1 > out.first()?.1;
+    (out.windows(2))
+        .all(|w| matches!(w, [a, b] if (b.1 > a.1) == rising && a.1 != b.1))
+        .then_some(out)
 }
 
-/// The affine map through the two `(own, spine)` pairs `a`, or `jr`'s joint map of member `i`
-/// where none.
-fn read_on(jr: &JoinedRun, i: usize, a: Option<[(f64, f64); 2]>, u: f64) -> Option<f64> {
-    match a {
-        None => jr.t(i, u),
-        Some([(u0, s0), (u1, s1)]) => {
-            let d = u1 - u0;
-            (d != 0.0).then(|| s0 + (u - u0) * (s1 - s0) / d)
-        }
+/// `u` read through the `(own, spine)` pairs `a`: a pair's own where it is one, else on the line
+/// through the two about it, outside them all through the first and the last; or by `jr`'s joint map
+/// of member `i` where there are none.
+fn read_on(jr: &JoinedRun, i: usize, a: Option<&[(f64, f64)]>, u: f64) -> Option<f64> {
+    let Some(a) = a else {
+        return jr.t(i, u);
+    };
+    if let Some(&(_, s)) = a.iter().find(|p| p.0 == u) {
+        return Some(s);
     }
+    let about = a.windows(2).find_map(|w| match w {
+        [p, q] if p.0 < u && u < q.0 => Some((*p, *q)),
+        _ => None,
+    });
+    let ((u0, s0), (u1, s1)) = about.or_else(|| Some((*a.first()?, *a.last()?)))?;
+    let d = u1 - u0;
+    (d != 0.0).then(|| s0 + (u - u0) * (s1 - s0) / d)
 }
 
 /// A member of a group: its item, and its end toward the member before (none for the first).
@@ -326,7 +395,11 @@ fn eligible(it: &Item<'_>) -> bool {
         && r.ends.iter().all(|e| {
             matches!(
                 e,
-                EndAt::Join(..) | EndAt::Seam(..) | EndAt::Cut(..) | EndAt::Cuts(..)
+                EndAt::Join(..)
+                    | EndAt::Seam(..)
+                    | EndAt::Cut(..)
+                    | EndAt::Cuts(..)
+                    | EndAt::Corner(..)
             )
         })
 }
@@ -450,8 +523,8 @@ fn paths(
 
 /// Each group of `next` that closes on itself (every member linked at both ends, back to the
 /// first) unlinked at its Joins on a support's seam: its one face would be closed, and a
-/// closed face keeps its seam. At most `cuts` of a ring's Joins are unlinked: a round group's
-/// one closed form needs one seam however many its supports have.
+/// closed face keeps its seam. At most `cuts` of a ring's Joins are unlinked: a round or net
+/// group's one closed surface needs one seam however many its supports have.
 fn cut_rings_at_seams(next: &mut Links, cuts: usize) {
     for start in 0..next.len() {
         let mut ring = Vec::new();
@@ -498,8 +571,9 @@ pub(super) struct Grouped {
 }
 
 /// The round groups of `items` not in `built` (module docs): each member's closed form made
-/// the first member's, where all that changes over the two bands is within the records' own
-/// rounding, [`JOINT`] of the zone and the fit tolerance `tol`; any other keeps its own form
+/// the first member's, where the two are one blend by definition ([`one_blend`]) or all that
+/// changes over the two bands is within the records' own rounding, and in both within [`JOINT`] of
+/// the zone and the fit tolerance `tol`; any other keeps its own form
 /// and its Join, and is built as it always was.
 pub(super) fn rounds(
     body: &Brep,
@@ -547,13 +621,47 @@ pub(super) fn rounds(
                 continue;
             };
             let (on, supports) = lead.take().unwrap_or((a, fa));
-            // the supports in one order: the faces' normals and rails run alike
-            let (true, Some(over_a), Some(over_b)) = (supports == fb, over_a, over_b) else {
+            // the supports in one order: the faces' normals and rails run alike. Two edges of one
+            // rim, parted at a support's seam, can have their fins in opposite orders (row PF9139):
+            // the member is then turned to the group's order whole, before its face is built
+            let turned = match fb {
+                same if same == supports => None,
+                [x, y] if [y, x] == supports => {
+                    match items.get(next.item).and_then(Item::other_way) {
+                        Some(t) => Some(t),
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            let b = match turned.as_ref().map(|t| &t.ready.exact) {
+                None => b,
+                Some(Some((round, _))) => round.clone(),
+                Some(None) => continue,
+            };
+            let (Some(over_a), Some(over_b)) = (over_a, over_b) else {
                 continue;
             };
-            let Some(moved) = one_form(&on, &b, &over_a.union(over_b), allowed) else {
+            // two pieces of one blend by their definition are one form however their readings
+            // round (row PF9192); of any others the forms themselves must be one to rounding
+            let same = {
+                let own = items.get(next.item).map(|it| it.run.as_ref());
+                let member = turned.as_ref().map(|t| t.run.as_ref()).or(own);
+                let before = items.get(m.item).map(|it| it.run.as_ref());
+                before.zip(member).is_some_and(|(a, b)| one_blend(a, b))
+            };
+            let over = over_a.union(over_b);
+            let moved = if same {
+                form_gap(&on, &b, &over).filter(|gap| *gap <= allowed)
+            } else {
+                one_form(&on, &b, &over, allowed)
+            };
+            let Some(moved) = moved else {
                 continue;
             };
+            if let (Some(t), Some(slot)) = (turned, items.get_mut(next.item)) {
+                *slot = t;
+            }
             if let Some((r, _)) = items
                 .get_mut(next.item)
                 .and_then(|it| it.ready.exact.as_mut())
@@ -593,6 +701,39 @@ fn band(rails: &[Curve; 2], overs: [Extent1d; 2]) -> Option<Extent3d> {
         })
         .reduce(|a, b| Some(a?.union(b?)))??;
     held.expanded(0.5 * held.size().length())
+}
+
+/// Whether the closed forms of `a` and `b`, two links that meet at a [`EndAt::Join`] with their
+/// supports in one order, are one surface by what they are made from (row `PF9192`): the same two
+/// faces, each read as the same surface from the same side, one section, and one size as it was
+/// asked. No number read at a station takes part. A spindle torus's view is read off its face
+/// alone, so it is compared as it stands (row `PF11237`).
+///
+/// The closed form of such a blend is a function of those alone. Each link reads it at a station
+/// of its own edge, so two pieces of a rim, parted where a wall's seam stands on it, state it a few
+/// roundings apart, and whether that is over the rounding of the coordinates ([`one_form`]) is
+/// chance. A chamfer's distances are compared as asked ([`Run::held_at`]): the offsets that hold
+/// them on a wall that bends in the section are such a reading too, one for each link.
+///
+/// Two crossings of one pair of faces have one definition as well; [`form_gap`] says how far
+/// apart the forms are, and a gap that a joint may not have ([`JOINT`]) keeps them two.
+fn one_blend(a: &Run, b: &Run) -> bool {
+    let [x, y] = [a.blend(), b.blend()];
+    let size = match (a.held_at(), b.held_at()) {
+        (Some(p), Some(q)) => p == q,
+        (None, None) => x.size() == y.size(),
+        _ => false,
+    };
+    let read = |(s, t): (&Support, &Support)| {
+        let of = |s| Support::analytic(s).unwrap_or_else(|| Support::surface(s));
+        s.side() == t.side()
+            && of(s) == of(t)
+            && [s, t].iter().all(|s| s.leads().is_empty())
+            && s.spindle() == t.spindle()
+    };
+    size && x.section() == y.section()
+        && a.faces() == b.faces()
+        && x.supports().iter().zip(y.supports()).all(read)
 }
 
 /// How far, at most, any point of the closed form `b` over `over` stands from `a`, where the
@@ -891,9 +1032,7 @@ fn planar(
         )?;
         let mut face = super::one_face(&it.run, built)?;
         face.surface_group = [Some(key); 2];
-        if it.owes {
-            owe_leaves(&mut face, it.leaves, false, false);
-        }
+        owe_ends(&mut face, &it.owes, false, false);
         out.push(face);
     }
     Ok(Some(out))
@@ -903,7 +1042,9 @@ fn planar(
 /// for a law (its faces keep their own nets).
 fn scale_of(size: &BlendSize) -> Option<f64> {
     match size {
-        BlendSize::Constant(l) | BlendSize::ChordWidth(l) => Some(l.mm()),
+        BlendSize::Constant(l)
+        | BlendSize::ChordWidth(l)
+        | BlendSize::Angled { distance: l, .. } => Some(l.mm()),
         BlendSize::Offsets([a, b]) | BlendSize::Setbacks([a, b]) | BlendSize::Chords([a, b]) => {
             Some(a.mm().max(b.mm()))
         }
@@ -911,23 +1052,40 @@ fn scale_of(size: &BlendSize) -> Option<f64> {
     }
 }
 
+/// Whether a piece that ends at a corner keeps its own trace under Prove: what the joined trace
+/// owes, `joined`, is not what its own does. One change is taken: a chamfer held along its
+/// faces' sections, whose own trace is sampled as well ([`Owed::ChamferAlong`]) and stays
+/// recorded so, takes the sampled trace over a support's seam ([`Owed::TraceAtSeam`]), since a
+/// seam does not split a blend (row `PF9123`).
+fn keeps_its_trace(own: Option<Owed>, joined: Option<Owed>) -> bool {
+    own != joined && (own, joined) != (Some(Owed::ChamferAlong), Some(Owed::TraceAtSeam))
+}
+
 /// `ready` read on the joined spine through `map` (a member's own parameter to the spine's):
 /// its span, rails and ends' parameters mapped, and its ends swapped where the map runs
-/// backwards, so end 0 is the spine's lower, and its rails swapped where `flip` (its
-/// supports in the other order from the group's). With whether its ends were swapped.
+/// backwards, so end 0 is the spine's lower, and turned over where `flip` (its supports in the
+/// other order from the group's, [`Ready::other_way`]). With whether its ends were swapped.
 fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option<(Ready, bool)> {
+    // a member whose supports are the group's in the other order: turned to the group's first
+    let other;
+    let ready = if flip {
+        other = ready.other_way()?;
+        &other
+    } else {
+        ready
+    };
     let span = |x: Extent1d| -> Option<(Extent1d, bool)> {
         let (a, b) = (map(x.min())?, map(x.max())?);
         Some((Extent1d::new(a.min(b), a.max(b))?, a > b))
     };
     let (along, swapped) = span(ready.along)?;
     let [o0, o1] = ready.overs;
-    let mut overs = [span(o0)?.0, span(o1)?.0];
+    let overs = [span(o0)?.0, span(o1)?.0];
     let end = |e: &EndAt| -> Option<EndAt> {
         Some(match e {
             EndAt::Join(v, t) => EndAt::Join(*v, map(*t)?),
             EndAt::Seam(v, t) => EndAt::Seam(*v, map(*t)?),
-            EndAt::Cut(..) | EndAt::Cuts(..) => e.clone(),
+            EndAt::Cut(..) | EndAt::Cuts(..) | EndAt::Corner(_) => e.clone(),
             _ => return None,
         })
     };
@@ -941,12 +1099,6 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
     let (mut crossed, mut turned, mut ahead) = (ready.crossed, ready.turned, ready.ahead);
     let mut mixed = ready.mixed;
     let mut owed = ready.owed;
-    // a member whose supports are the group's in the other order: its rails swapped to the
-    // group's
-    if flip {
-        overs.swap(0, 1);
-        owed.swap(0, 1);
-    }
     if swapped {
         ends.swap(0, 1);
         crossed.swap(0, 1);
@@ -1024,6 +1176,51 @@ fn on_one_section(
     true
 }
 
+/// `path` as it is joined, and whether on its members' centre curves (row `PF7705`), read before
+/// anything is marched. A group with a member on its edge is joined along the edges, a member on
+/// its centre curve read onto them by its end's ball ([`balls`]). Where the first is on its centre
+/// curve, or the edge of the last ends before the plane that holds that ball (its round runs on past
+/// the edge into a corner), no spine along the edges carries the group: it is led by that member, on
+/// along the others' centres, as the pin's one solver of the sequence is on the supports' offsets'
+/// meeting.
+fn centre_led<'a>(
+    body: &Brep,
+    items: &[Item<'_>],
+    path: &'a [Member],
+    tol: f64,
+) -> (Cow<'a, [Member]>, bool) {
+    let run = |m: Option<&Member>| m.and_then(|m| items.get(m.item)).map(|it| &it.run);
+    let at = |m: Option<&Member>, joint: Option<usize>| {
+        joint.is_some_and(|end| run(m).is_some_and(|r| off_edge_at(body, r, end, tol)))
+    };
+    if at(path.first(), path.first().and_then(|m| m.to)) {
+        return (Cow::Borrowed(path), true);
+    }
+    let last = path.last();
+    let held = || -> Option<bool> {
+        let (m, it) = (last?, last.and_then(|m| items.get(m.item))?);
+        let (curve, _) = it.run.along(body).ok()?.curve(body).ok()?;
+        let along = it.ready.along;
+        let u = if m.from? == 0 {
+            along.max()
+        } else {
+            along.min()
+        };
+        let blend = it.run.blend();
+        let c = blend.spine().point(u);
+        Some(crate::closed::still::through(&curve.clone().into(), c, u, |_| true).is_some())
+    };
+    if !at(last, last.and_then(|m| m.from)) || held() != Some(false) {
+        return (Cow::Borrowed(path), false);
+    }
+    let path = path.iter().rev().map(|m| Member {
+        item: m.item,
+        from: m.to,
+        to: m.from,
+    });
+    (path.collect(), true)
+}
+
 /// The faces of the group `path` built on one net (module docs), in path order; `None` where
 /// the group's joined spine or march does not hold, or a member does not map onto it.
 #[allow(clippy::too_many_arguments)]
@@ -1037,6 +1234,8 @@ fn group(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<BlendFace>>, GeomError> {
+    let asked = path;
+    let (path, on_centres) = centre_led(body, items, asked, tol);
     let (Some(first), Some(last)) = (path.first(), path.last()) else {
         return Ok(None);
     };
@@ -1047,11 +1246,6 @@ fn group(
     let Some(size) = scale_of(m0.run.blend().size()) else {
         return Ok(None);
     };
-    let links: Vec<_> = path
-        .iter()
-        .skip(1)
-        .filter_map(|m| items.get(m.item).map(|it| it.run.sole()))
-        .collect();
     let k = path.len() - 1;
     // the march runs to the last member's far end, its own span's
     let far = last.from.map_or(1, |f| 1 - f);
@@ -1069,41 +1263,119 @@ fn group(
         let Some(it) = items.get(m.item) else {
             return Ok(None);
         };
-        let Some(b) = balls(body, i, m, it, tol, budget)? else {
+        // read by its balls where the piece joined for it is not its own spine
+        let b = if i == 0 || off_edge(body, &it.run, tol) == on_centres {
+            Some(Ends::Joint)
+        } else {
+            balls(m, it, budget)?
+        };
+        let Some(b) = b else {
             return Ok(None);
         };
         ends.push(b);
     }
-    let anchors = |jr: &JoinedRun, i: usize, along: Extent1d| -> Option<Option<_>> {
+    let anchors = |jr: &JoinedRun, i: usize| -> Option<Option<Vec<(f64, f64)>>> {
         match ends.get(i)? {
             Ends::Joint => Some(None),
-            Ends::Balls(b) => centred(jr, i, along, *b).map(Some),
+            Ends::Balls(b) => centred(jr, i, b).map(Some),
         }
     };
     let to = |jr: &JoinedRun| {
-        let a = anchors(jr, k, mk.ready.along)?;
-        Some((read_on(jr, k, a, far_u)?, read_on(jr, k, a, past_u)?))
+        let a = anchors(jr, k)?;
+        let a = a.as_deref();
+        let (far, past) = (read_on(jr, k, a, far_u)?, read_on(jr, k, a, past_u)?);
+        // the centres are marched only so far past the last link
+        let [lo, hi] = if on_centres {
+            jr.spine.ends()
+        } else {
+            [None, None]
+        };
+        let past = past.max(lo.unwrap_or(past)).min(hi.unwrap_or(past));
+        Some((far, past))
     };
     let typed = |cause| match cause {
         crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
         _ => GeomError::Stopped,
     };
-    let Some(jr) =
-        crate::trace::joined_run(body, &m0.run, end0, &links, to, size, tol, budget, stop)
-            .map_err(typed)?
+    let mut centres = Vec::with_capacity(k);
+    for m in path.iter().skip(1) {
+        let (Some(it), Some(from)) = (items.get(m.item), m.from) else {
+            return Ok(None);
+        };
+        let run = &it.run;
+        let curve = if on_centres {
+            let own = off_edge(body, run, tol);
+            let c = crate::trace::centres_from(body, run, from, own, tol, budget, stop);
+            let Some(c) = c.map_err(typed)? else {
+                return Ok(None);
+            };
+            Some(c)
+        } else {
+            None
+        };
+        // its supports in the first member's order
+        let [a, b] = run.blend().supports();
+        let turned = run.faces() != m0.run.faces();
+        let supports = if turned { [b, a] } else { [a, b] };
+        centres.push((run.lead(), supports, curve, run.trace_debts()));
+    }
+    let links: Vec<_> = centres
+        .iter()
+        .map(|(edge, supports, c, owes)| crate::trace::NextLink {
+            edge: *edge,
+            supports: *supports,
+            centres: c.as_ref(),
+            owes: *owes,
+        })
+        .collect();
+    let Some(mut jr) = crate::trace::joined_run(
+        body,
+        &m0.run,
+        end0,
+        &links,
+        (&mk.run, far),
+        to,
+        size,
+        tol,
+        budget,
+        stop,
+    )
+    .map_err(typed)?
     else {
         return Ok(None);
     };
+    // a corner is met on the pieces' nets (where two rounds touch, only a certified one carries
+    // its march), so where the caller asks for proofs a piece that ends at one is not given a
+    // joined trace that owes another debt than its own ([`keeps_its_trace`]), over a support's
+    // unrolled seam: neither for a proved one nor for a held chamfer's, which owes its rails
+    // alone. Only the main debt of each trace is compared: one the first piece's trace has already
+    // hides the seam's, and what the rim or an exit owes is not read (the faces record the rest,
+    // [`Run::joined_debts`])
+    // perf: the joined march is made before this is read off it
+    let owed = jr.run.sampled();
+    let at_corner = |m: &Member| {
+        items.get(m.item).is_some_and(|it| {
+            keeps_its_trace(it.run.sampled(), owed)
+                && it.proofs.proves()
+                && it.ready.ends.iter().any(|e| matches!(e, EndAt::Corner(_)))
+        })
+    };
+    if owed.is_some() && path.iter().any(at_corner) {
+        return Ok(None);
+    }
     // each member's ready read on the joined spine
     let mut members = Vec::with_capacity(path.len());
+    // the exact stations of a member that ends at a corner: its mitre ends on them (row PF2811)
+    let mut stations: Vec<f64> = Vec::new();
     for (i, m) in path.iter().enumerate() {
         let Some(it) = items.get(m.item) else {
             return Ok(None);
         };
         let flip = it.run.faces() != m0.run.faces();
-        let Some(a) = anchors(&jr, i, it.ready.along) else {
+        let Some(a) = anchors(&jr, i) else {
             return Ok(None);
         };
+        let a = a.as_deref();
         let Some(r) = mapped(&it.ready, flip, |u| read_on(&jr, i, a, u)) else {
             return Ok(None);
         };
@@ -1117,7 +1389,20 @@ fn group(
         if r.0.ahead.iter().zip(inner).any(|(a, i)| *a && i) {
             return Ok(None);
         }
+        if r.0.ends.iter().any(|e| matches!(e, EndAt::Corner(_))) {
+            for &t in it.run.stations() {
+                let Some(t) = read_on(&jr, i, a, t) else {
+                    return Ok(None);
+                };
+                if !stations.contains(&t) {
+                    stations.push(t);
+                }
+            }
+        }
         members.push((it, r, flip));
+    }
+    if !stations.is_empty() {
+        jr.run = jr.run.at_stations(stations, Vec::new());
     }
     // two members meeting at a join meet on one section, or are no pieces of one surface
     for i in 1..members.len() {
@@ -1141,6 +1426,9 @@ fn group(
     };
     let (along, group) = (wide, wide);
     let busy = m0.ready.busy.clone();
+    // a turn's solve reads the net at whichever member's corner it stands
+    let turned = members.iter().any(|(it, ..)| it.net == NetBy::Turn);
+    let net = if turned { NetBy::Turn } else { NetBy::Fit };
     let ctx = Ctx {
         body,
         run: &jr.run,
@@ -1152,7 +1440,7 @@ fn group(
         blend: jr.run.blend(),
         tol,
         fit,
-        net: m0.net,
+        net,
         proofs: m0.proofs,
         res,
         stop,
@@ -1172,10 +1460,26 @@ fn group(
         if !on {
             continue;
         }
-        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
+        // the planned end of the member whose end the group's is ([`super::planned_until`])
+        let planned_by = members
+            .iter()
+            .find(|(_, (r, _), _)| {
+                if end == 0 {
+                    r.along.min() <= along.min()
+                } else {
+                    r.along.max() >= along.max()
+                }
+            })
+            .and_then(|(_, (r, _), _)| r.ends.get(end));
+        let planes = match planned_by {
+            Some(e) => super::end_planes(body, e, tol, budget, stop)?,
+            None => Vec::new(),
+        };
+        let planned = (planes.as_slice(), jr.run.blend().spine().point(along.mid()));
+        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
         } else {
-            wide = spans_on(&jr.run, wide, along, end);
+            wide = spans_on(&jr.run, wide, along, end, planned);
         }
     }
     let on = Ctx {
@@ -1191,6 +1495,7 @@ fn group(
     for (it, (r, swapped), flip) in members {
         let Ready {
             ends,
+            caps,
             crossed,
             mixed,
             turned,
@@ -1209,34 +1514,173 @@ fn group(
             fills,
             ..on
         };
-        let mut face = mine.on_shared(&net, wide, along, overs, ends, Some(group), budget)?;
+        let mut face = mine.on_shared(&net, along, overs, (ends, caps), Some(group), budget)?;
         face.edges = it.run.pieces().clone();
         face.turned = turned;
         face.against = swapped;
         for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
             for (slot, owed) in slots.iter_mut().zip(owed) {
-                if slot.is_none() {
-                    *slot = owed.map(|o| (o, 0.0));
+                if slot.is_empty() {
+                    slot.extend(owed.map(|o| (o, 0.0)));
                 }
             }
         }
-        if it.owes {
-            owe_leaves(&mut face, it.leaves, swapped, flip);
-        }
+        owe_ends(&mut face, &it.owes, swapped, flip);
         out.push(face);
+    }
+    if path.first().map(|m| m.item) != asked.first().map(|m| m.item) {
+        out.reverse();
     }
     Ok(Some(out))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EndAt, Ready, on_one_section};
+    use super::{EndAt, Owed, Ready, keeps_its_trace, on_one_section};
     use scx_brep::{EdgeShape, VertexId};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::Point3;
     use scx_testkit::bodies::made;
+
+    /// Row `PF9123` (t2 1300S): at a corner under Prove a held chamfer's piece takes the sampled
+    /// trace over a seam, and every other change of the main debt keeps the piece on its own trace,
+    /// whichever of the two owes the other kind.
+    #[test]
+    fn at_a_corner_only_the_seam_s_trace_takes_a_held_chamfer_s_place() {
+        let kinds = [
+            None,
+            Some(Owed::ChamferAlong),
+            Some(Owed::TraceAtSeam),
+            Some(Owed::TraceContraction),
+            Some(Owed::SampledTrace),
+        ];
+        for own in kinds {
+            for joined in kinds {
+                let taken = own == joined
+                    || (own == Some(Owed::ChamferAlong) && joined == Some(Owed::TraceAtSeam));
+                assert_eq!(
+                    keeps_its_trace(own, joined),
+                    !taken,
+                    "{own:?} to {joined:?}"
+                );
+            }
+        }
+        for other in [Owed::TraceContraction, Owed::SampledTrace] {
+            assert!(keeps_its_trace(Some(Owed::ChamferAlong), Some(other)));
+            assert!(keeps_its_trace(Some(other), Some(Owed::TraceAtSeam)));
+        }
+        assert!(keeps_its_trace(None, Some(Owed::TraceAtSeam)));
+    }
+
+    /// t2 1245C: a debt is kept where its own rail and end carry it, of its kind and with its gap,
+    /// the faces' rails and ends either way round. The same end owing on two pieces is one debt, and
+    /// a smaller gap or another kind does not cover it.
+    #[test]
+    fn a_debt_is_kept_at_its_own_end() {
+        use super::{EndOwes, owed_at};
+        let owes = |rail, end, gap| EndOwes {
+            rail,
+            end,
+            owed: Owed::ChamferAlong,
+            gap,
+        };
+        let face = |at: &[(usize, usize, Owed, f64)]| {
+            let mut slots = super::EndSlots::default();
+            for &(rail, end, owed, gap) in at {
+                slots[rail][end].push((owed, gap));
+            }
+            slots
+        };
+        let along = Owed::ChamferAlong;
+        let two = [owes(0, 0, 1e-4), owes(0, 1, 2e-4)];
+        let (first, last) = ((0, 0, along, 1e-4), (0, 1, along, 2e-4));
+        assert!(owed_at(&[face(&[first]), face(&[last])], &two));
+        // one end twice, the other lost
+        assert!(!owed_at(&[face(&[first]), face(&[first])], &two));
+        assert!(!owed_at(&[face(&[first, (0, 1, along, 1e-4)])], &two));
+        assert!(!owed_at(
+            &[face(&[first, (0, 1, Owed::TraceAtSeam, 2e-4)])],
+            &two
+        ));
+        // the other way round, by its ends and by its rails
+        let swapped = [(0, 1, along, 1e-4), (0, 0, along, 2e-4)];
+        let flipped = [(1, 0, along, 1e-4), (1, 1, along, 2e-4)];
+        assert!(owed_at(&[face(&swapped)], &two) && owed_at(&[face(&flipped)], &two));
+        assert!(owed_at(&[], &[]));
+        // two kinds at one end are two debts
+        let crossing = EndOwes {
+            owed: Owed::LeaveCross,
+            ..owes(0, 1, 1e-15)
+        };
+        let both = [crossing, owes(0, 1, 0.0)];
+        let only = |owed| [face(&[(0, 1, owed, 1e-15)])];
+        assert!(!owed_at(&only(Owed::LeaveCross), &both) && !owed_at(&only(along), &both));
+        let two = (0, 1, Owed::LeaveCross, 1e-15);
+        assert!(owed_at(&[face(&[two, (0, 1, along, 0.0)])], &both));
+    }
+
+    /// Row `PF9192` (t2 1329B): a rim's chamfer of two unlike distances is one blend with itself,
+    /// from whichever face it is asked; with its distances exchanged and its supports as they were
+    /// it is another.
+    #[test]
+    fn unlike_distances_exchanged_are_another_blend() {
+        use scx_brep::op::PlainCx;
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::cert::Proofs;
+        use scx_surface::blend::Section;
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let mut cx = PlainCx::new();
+        let made = scx_make::cylinder(&Frame::WORLD, mm(10.0), mm(20.0), &mut cx.cx(&doc)).unwrap();
+        let (top, wall) = (made.faces.top, made.faces.wall);
+        let body = made.body;
+        let rim = body
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                [interval.min(), interval.mid()]
+                    .iter()
+                    .all(|t| (curve.point(*t).z - 20.0).abs() < 1e-9)
+            })
+            .unwrap()
+            .id();
+        let plan = |first: f64, second: f64, along| {
+            let size = crate::Chamfer::Distances {
+                first: mm(first),
+                second: mm(second),
+                along,
+            };
+            let ask = crate::BlendAsk {
+                edges: vec![rim],
+                size: crate::Size::Chamfer(size),
+                section: Section::Chord,
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let proofs = Proofs::Sample.into();
+            crate::plan::plan_under(&body, &[ask], mm(1e-5), &mut budget, &stop, proofs).unwrap()
+        };
+        let [one, same, other] = [
+            plan(0.4, 0.8, top),
+            plan(0.8, 0.4, wall),
+            plan(0.8, 0.4, top),
+        ];
+        let run = |p: &'_ crate::Plan| p.chains()[0].trace().unwrap().runs()[0].clone();
+        let [one, same, other] = [run(&one), run(&same), run(&other)];
+        let sides = |r: &crate::Run| {
+            r.blend()
+                .supports()
+                .each_ref()
+                .map(scx_surface::blend::Support::side)
+        };
+        assert_eq!(one.faces(), other.faces());
+        assert_eq!(sides(&one), sides(&other));
+        assert!(super::one_blend(&one, &same) && super::one_blend(&same, &one));
+        assert!(!super::one_blend(&one, &other) && !super::one_blend(&other, &one));
+    }
 
     /// A member of a group over `[lo, hi]` of the joined spine, ending at the joins `vs`.
     fn member([lo, hi]: [f64; 2], vs: [VertexId; 2]) -> Ready {

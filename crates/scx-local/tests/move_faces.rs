@@ -12,8 +12,9 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, plain, with_cx, with_nurbs_image};
-use scx_brep::op::Done;
-use scx_brep::{Brep, FaceId};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Done, Mm, WarningKind};
+use scx_brep::{Brep, Entity, FaceId};
 use scx_check::Class;
 use scx_local::{
     LocalError, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal, move_faces, remove_faces,
@@ -22,7 +23,7 @@ use scx_local::{
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -54,6 +55,13 @@ fn mv(b: &Brep, faces: &[FaceId], by: Motion) -> Result<Done<Moved>, LocalError>
 }
 
 /// Moves, then holds the result to the check, its volume and a second run's bytes.
+/// Whether `body` owes the answer of a search left undecided, `CrossingUndecided`.
+fn owes_a_crossing(body: &Brep) -> bool {
+    let owed = scx_num::cert::Owed::CrossingUndecided;
+    let owing = scx_num::cert::Basis::Sampled { owed };
+    body.noted().contains(&owing)
+}
+
 fn moved(b: &Brep, faces: &[FaceId], by: Motion, want: f64) -> Done<Moved> {
     let done = mv(b, faces, by).unwrap();
     close(vol(&done.body), want);
@@ -1447,7 +1455,7 @@ fn the_shift_in_a_turn_carries_both_parallel_ends() {
 /// Take the cylinder's axis for the direction in which it extends.
 #[test]
 fn a_short_seam_follows_both_ends_of_an_oblique_cylinder() {
-    let frame = scx_num::frame::Frame::new(
+    let frame = Frame::new(
         Point3::new(1000., -700., 300.),
         Vec3::new(1., 2., 3.),
         Vec3::new(1., 1., -1.),
@@ -1531,4 +1539,420 @@ fn turning_parallel_ends_checks_an_unoriented_solid() {
     ));
     let unchecked = m.body.edit().finish_unoriented(&doc()).unwrap().0;
     assert!(mv(&unchecked, &ids, by).is_ok());
+}
+
+/// The profile `pts` in the frame `at`, extruded `depth`.
+fn prism(pts: &[[f64; 2]], at: &Frame, depth: f64) -> Brep {
+    let p = |i: usize| {
+        let [x, y] = pts[i % pts.len()];
+        Point2::new(x, y)
+    };
+    let outer = (0..pts.len())
+        .map(|i| Segment::line(p(i), p(i + 1)))
+        .collect();
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    with_cx(|cx| scx_make::extrude(&region, at, Span::new(mm(0.0), mm(depth)), cx))
+        .unwrap()
+        .body
+}
+
+/// The one face of `b` that lies in the plane `y = h`.
+fn level(b: &Brep, h: f64) -> FaceId {
+    let mut on = b.faces().filter(|f| {
+        let e = f.bounding_box().unwrap();
+        e.min().y > h - 0.1 && e.max().y < h + 0.1
+    });
+    let f = on.next().unwrap().id();
+    assert!(on.next().is_none());
+    f
+}
+
+/// What `done` says was used up: the place, after, clear, others. Each names a face of `b`
+/// that is not in the result.
+fn used_up(b: &Brep, done: &Done<Moved>) -> Vec<([f64; 3], f64, f64, usize)> {
+    assert_eq!(done.report.closed, []);
+    done.report
+        .warnings
+        .iter()
+        .map(|w| {
+            let (
+                Entity::Face(f),
+                WarningKind::FaceUsedUp {
+                    at,
+                    after,
+                    clear,
+                    others,
+                },
+            ) = (w.entity, &w.kind)
+            else {
+                panic!("{w:?}")
+            };
+            assert!(b.face(f).is_some() && done.body.face(f).is_none());
+            let mm = |x: Option<Mm>| x.unwrap().mm();
+            (at.map(Mm::mm), mm(*after), mm(*clear), *others)
+        })
+        .collect()
+}
+
+fn near(got: ([f64; 3], f64, f64, usize), want: ([f64; 3], f64, f64, usize)) {
+    for (g, w) in got.0.iter().zip(want.0) {
+        assert!((g - w).abs() < 1e-9, "{got:?} is not {want:?}");
+    }
+    assert!((got.1 - want.1).abs() < 1e-9, "{got:?} is not {want:?}");
+    assert!((got.2 - want.2).abs() < 1e-9, "{got:?} is not {want:?}");
+    assert_eq!(got.3, want.3);
+}
+
+/// A 30 x 20 x 20 block, 20 high along `y`, with 5 mm chamfers on two opposite edges of its
+/// top. The top moved down 10 uses both up after 5: two events, as they do not touch. Each is
+/// shown on the edge the top and the side now share, 10 high, which stands 5 / sqrt 2 off the
+/// chamfer's plane. Moved down 4 it uses up neither.
+#[test]
+fn chamfers_a_top_moves_past_are_said_one_by_one() {
+    let house = [
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 15.0],
+        [25.0, 20.0],
+        [5.0, 20.0],
+        [0.0, 15.0],
+    ];
+    let b = prism(&house, &plain(), 20.0);
+    let top = level(&b, 20.0);
+    let done = moved(&b, &[top], Motion::Offset(mm(-10.0)), 6000.0);
+    let mut got = used_up(&b, &done);
+    got.sort_by(|p, q| p.0[0].total_cmp(&q.0[0]));
+    let clear = 5.0 / 2f64.sqrt();
+    assert_eq!(got.len(), 2);
+    near(got[0], ([0.0, 10.0, 10.0], 5.0, clear, 0));
+    near(got[1], ([30.0, 10.0, 10.0], 5.0, clear, 0));
+    // sections 30 x 15 and, over 15, a trapezium from 30 to 28 wide, 1 high
+    let short = moved(&b, &[top], Motion::Offset(mm(-4.0)), 20.0 * (450.0 + 29.0));
+    assert_eq!(used_up(&b, &short), []);
+}
+
+/// The same block chamfered on all four edges of its top: the chamfers meet at the corners,
+/// so the top moved down past them uses them up as one event, one face named and three more.
+#[test]
+fn four_chamfers_round_a_top_are_one_event() {
+    let house = |w: f64| {
+        [
+            [0.0, 0.0],
+            [w, 0.0],
+            [w, 15.0],
+            [w - 5.0, 20.0],
+            [5.0, 20.0],
+            [0.0, 15.0],
+        ]
+    };
+    let across = Frame::new(
+        Point3::new(30.0, 0.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::Z,
+    )
+    .unwrap();
+    let long = prism(&house(30.0), &plain(), 20.0);
+    let wide = prism(&house(20.0), &across, 30.0);
+    let b = with_cx(|cx| boolean(&long, &wide, BooleanOp::Intersect, cx))
+        .unwrap()
+        .body;
+    let top = level(&b, 20.0);
+    let done = moved(&b, &[top], Motion::Offset(mm(-10.0)), 6000.0);
+    let got = used_up(&b, &done);
+    assert_eq!(got.len(), 1);
+    let (at, after, clear, others) = got[0];
+    assert!((at[1] - 10.0).abs() < 1e-9, "{at:?}");
+    assert!((after - 5.0).abs() < 1e-9 && (clear - 5.0 / 2f64.sqrt()).abs() < 1e-9);
+    assert_eq!(others, 3);
+}
+
+/// A step 10 high raised exactly to the upper top: the riser is used up, clear 0, shown on
+/// the line it closed to. The tread is not named: it goes on in the top it joins.
+#[test]
+fn a_step_raised_flush_uses_up_its_riser_alone() {
+    let step = [
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let b = prism(&step, &plain(), 20.0);
+    let done = moved(&b, &[level(&b, 10.0)], Motion::Offset(mm(10.0)), 12000.0);
+    let got = used_up(&b, &done);
+    assert_eq!(got.len(), 1);
+    near(got[0], ([10.0, 20.0, 10.0], 10.0, 0.0, 0));
+}
+
+/// A cylinder of radius 11 and length `len` about `z`, its middle at the origin, cut by the
+/// planes `x = flat` and `y = 9.5`.
+fn cut_rod(len: f64, flat: f64) -> Brep {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::frame::Frame;
+
+    let at = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    with_cx(|cx| {
+        let stock = scx_make::cylinder(&at(0., 0., -len / 2.), mm(11.), mm(len), cx)
+            .unwrap()
+            .body;
+        let size = [mm(15. - flat), mm(24.5), mm(2. * len)];
+        let cutter = scx_make::block(&at(flat, -15., -len), size, cx).unwrap();
+        boolean(&stock, &cutter.body, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// [`cut_rod`] at `x = -9.5` with its round walls as rational nets, turned by `turn` about
+/// `(1, 2, 3)` and then moved by `by`; and its flat at `x = -9.5`.
+fn far_rod_on_nets(len: f64, turn: f64, by: Vec3) -> (Brep, FaceId) {
+    let source = cut_rod(len, -9.5);
+    let flat = source
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(s) if s.frame().z().as_vec().x.abs() > 0.99))
+        .unwrap()
+        .id();
+    let mut draft = source.edit();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    for face in source
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+    {
+        let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        draft.face_mut(face.id()).unwrap().surface =
+            Surface::Nurbs(std::sync::Arc::new(net).with_smooth_periods());
+        draft
+            .write_pcurves_fitting(
+                face.id(),
+                &doc(),
+                scx_brep::op::Proofs::Prove,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+    }
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), turn).unwrap();
+    draft.transform(&turn, &doc()).unwrap();
+    draft.transform(&Affine::translation(by), &doc()).unwrap();
+    (draft.finish(&doc()).unwrap().0, flat)
+}
+
+/// A straight crossing close to tangency. At a distant placement
+/// the field supplies fewer points to the proof of the same run.
+#[test]
+fn a_sparse_crossing_still_proves_the_shifted_flat_on_a_nurbs_wall() {
+    let (part, flat) = far_rod_on_nets(17., 0.23, Vec3::new(630000., -220500., 693000.));
+    for distance in [1.49, 1.499] {
+        let expected = cut_rod(17., -9.5 - distance);
+        let result = moved(&part, &[flat], Motion::Offset(mm(distance)), vol(&expected));
+        // whether an edge closes on the way is not decided (PF9162), and nothing else is open
+        assert!(owes_a_crossing(&result.body));
+        assert_eq!(result.body.noted().len(), 1, "{:?}", result.body.noted());
+        assert_eq!(result.changes.faces.kept(flat).len(), 1);
+        assert_eq!(result.body.faces().len(), expected.faces().len());
+        assert_eq!(result.body.edges().len(), expected.edges().len());
+        assert_eq!(result.body.vertices().len(), expected.vertices().len());
+    }
+}
+
+/// A replacement settles what it owes on its own result, inside the move. A caller that settles
+/// the notes since its own start again, as an operation about this one does, adds nothing: the
+/// debt is on the body once and warned of once.
+#[test]
+fn a_debt_of_the_replacement_is_settled_once() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::cert::{Basis, Owed};
+
+    let (part, flat) = far_rod_on_nets(17., 0.23, Vec3::ZERO);
+    let (d, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+    let settings = Settings::new();
+    let mark = scratch.owed_mark();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mut done = move_faces(&part, &[flat], Motion::Offset(mm(1.49)), &mut cx).unwrap();
+    let owed = Owed::CrossingUndecided;
+    let count = |done: &Done<Moved>| {
+        let noted = done.body.noted().iter();
+        let warned = done.report.warnings.iter();
+        (
+            noted.filter(|n| **n == Basis::Sampled { owed }).count(),
+            warned
+                .filter(|w| w.kind == WarningKind::Sampled { owed })
+                .count(),
+        )
+    };
+    assert_eq!(count(&done), (1, 1), "{:?}", done.report.warnings);
+    done.settle(&mut scratch, mark);
+    assert_eq!(count(&done), (1, 1), "{:?}", done.report.warnings);
+}
+
+/// The same crossing on walls up to a hundred times longer, at home and far out, in both
+/// proof modes. A straight run thins to one span however long the wall is, so the proof of
+/// that span may not cost more, or fail, for its length.
+#[test]
+fn a_long_net_wall_proves_the_shifted_flat_as_a_short_one_does() {
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+
+    for len in [60., 1700.] {
+        for by in [Vec3::ZERO, Vec3::new(630000., -220500., 693000.)] {
+            let (part, flat) = far_rod_on_nets(len, 0.23, by);
+            for distance in [1.49, 1.4999] {
+                let expected = cut_rod(len, -9.5 - distance);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let (d, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+                    let mut settings = Settings::new();
+                    settings.proofs = proofs;
+                    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+                    let by = Motion::Offset(mm(distance));
+                    let done = move_faces(&part, &[flat], by, &mut cx)
+                        .unwrap_or_else(|e| panic!("{len} {distance} {proofs:?}: {e:?}"));
+                    close(vol(&done.body), vol(&expected));
+                    assert!(owes_a_crossing(&done.body));
+                    if proofs == Proofs::Prove {
+                        assert_eq!(done.body.noted().len(), 1, "{:?}", done.body.noted());
+                    }
+                    assert_eq!(class(&done.body), Class::Solid);
+                    assert_eq!(done.body.faces().len(), expected.faces().len());
+                    assert_eq!(done.body.edges().len(), expected.edges().len());
+                    assert_eq!(done.body.vertices().len(), expected.vertices().len());
+                }
+            }
+        }
+    }
+}
+
+/// Carry the wall and a toroidal recess together. Their common edge
+/// ends on the fixed top. Moving down exposes more of that section
+/// than the original bounded intersection curve contains.
+#[test]
+fn a_carried_section_can_grow_past_its_old_end() {
+    let cut = |d: Vec3| {
+        with_cx(|cx| {
+            let base = Frame::new(Point3::new(-12., -12., -10.), Vec3::Z, Vec3::X).unwrap();
+            let at = Frame::new(Point3::new(0., 0., 9.) + d, Vec3::Z, Vec3::X).unwrap();
+            let block = scx_make::block(&base, [20.7 + d.x, 24., 20.].map(mm), cx)
+                .unwrap()
+                .body;
+            let tool = scx_make::torus(&at, mm(7.), mm(2.), cx).unwrap().body;
+            boolean(&block, &tool, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        })
+    };
+    let stock = cut(Vec3::new(0., 0., 0.));
+    let mut faces = stock
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => p.frame().z().as_vec().x > 0.99,
+            Surface::Torus(_) => true,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect::<Vec<_>>();
+    assert_eq!(faces.len(), 2);
+    for z in [-0.03, 0.2] {
+        let d = Vec3::new(0.1, 0.15, z);
+        let want = cut(d);
+        for _ in 0..2 {
+            let done = mv(&stock, &faces, Motion::Translate(d)).unwrap();
+            let b = &done.body;
+            let check = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+            assert!(check.is_clean() && check.class == Class::Solid);
+            close(vol(b), vol(&want));
+            assert_eq!(b.vertices().len(), want.vertices().len());
+            for v in want.vertices() {
+                assert!(b.vertices().any(|w| w.point().distance(v.point()) < 1e-6));
+            }
+            faces.reverse();
+        }
+    }
+}
+
+/// A wall across the whole ring meets the recess in two separate edges. Both outgrow their
+/// sections when the ring sinks, in one pair of faces. The volumes are integrated by slices
+/// outside the kernel.
+#[test]
+fn both_carried_sections_of_a_wall_across_a_ring_grow() {
+    let stock = with_cx(|cx| {
+        let base = Frame::new(Point3::new(-12., -12., -10.), Vec3::Z, Vec3::X).unwrap();
+        let at = Frame::new(Point3::new(0., 0., 9.), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&base, [15., 24., 20.].map(mm), cx)
+            .unwrap()
+            .body;
+        let tool = scx_make::torus(&at, mm(7.), mm(2.), cx).unwrap().body;
+        boolean(&block, &tool, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let picks = |b: &Brep| {
+        b.faces()
+            .filter(|f| match f.surface() {
+                Surface::Plane(p) => p.frame().z().as_vec().x > 0.99,
+                Surface::Torus(_) => true,
+                _ => false,
+            })
+            .map(scx_brep::Face::id)
+            .collect::<Vec<_>>()
+    };
+    let faces = picks(&stock);
+    let whole = vol(&stock);
+    for (z, want) in [(-0.5, 6_871.082_370_947), (0.5, 6_966.923_530_115)] {
+        let there = mv(&stock, &faces, Motion::Translate(Vec3::Z * z))
+            .unwrap()
+            .body;
+        close(vol(&there), want);
+        assert_eq!(class(&there), Class::Solid);
+        let back = mv(&there, &picks(&there), Motion::Translate(Vec3::Z * -z))
+            .unwrap()
+            .body;
+        close(vol(&back), whole);
+        assert_eq!(class(&back), Class::Solid);
+    }
+}
+
+/// The notch of #1014, its bevel in the inside corner x + y = 20.25: a wall and an end, both walls,
+/// or all three, moved to where the bevel closes or past it. This entry has no step in between. It
+/// refuses some of these moves by the gap that does not close, and for a wall and an end that turns
+/// on the order they are given in. `scx_offset::direct::move_faces` builds them all (scx-offset
+/// `closes_on_the_way`).
+#[test]
+fn an_inside_bevel_closing_between_moved_faces_is_refused_here() {
+    let section = [
+        (0., 0.),
+        (20., 0.),
+        (20., 10.),
+        (10.25, 10.),
+        (10., 10.25),
+        (10., 20.),
+        (0., 20.),
+    ];
+    let points: Vec<Point3> = [0., 20.]
+        .iter()
+        .flat_map(|&z| section.map(|(x, y)| Point3::new(x, y, z)))
+        .collect();
+    let mut loops = vec![(0..7).rev().collect(), (7..14).collect()];
+    loops.extend((0..7).map(|i| vec![i, (i + 1) % 7, (i + 1) % 7 + 7, i + 7]));
+    let b = with_cx(|cx| scx_make::polyhedron(&points, &loops, cx).unwrap().body);
+    let at = |i| b.faces().nth(i).unwrap().id();
+    let (wall, other, end) = (at(6), at(4), at(0));
+    for (picks, d) in [
+        (vec![wall, end], 0.5),
+        (vec![wall, other], 0.125),
+        (vec![wall, other, end], 0.5),
+    ] {
+        let got = mv(&b, &picks, Motion::Offset(mm(d)));
+        assert!(
+            matches!(
+                got,
+                Err(LocalError::Refused(LocalRefusal::Replace(
+                    ReplaceRefusal::GapDoesNotClose { .. }
+                )))
+            ),
+            "{picks:?}: {:?}",
+            got.err()
+        );
+    }
+    let by = Motion::Offset(mm(0.5));
+    moved(&b, &[end, wall], by, (400. - 9.5 * 10.) * 20.5);
+    moved(&b, &[wall, other], by, (400. - 9.5 * 9.5) * 20.);
 }

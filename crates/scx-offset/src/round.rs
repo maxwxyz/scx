@@ -63,13 +63,14 @@ use scx_blend::{BlendAsk, BlendOptions, Breaker, InsertError, Size, TurnChoice};
 use scx_bodyq::{BodyqError, ConvexAlong, TubeRegularity, convex_along, tube_regularity};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
+use scx_local::Offsetting;
 use scx_num::fmath::tan;
 use scx_num::units::Length;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::error::{JoinWhy, OffsetError, OffsetUnsupported};
-use crate::join::{Offset, extend, gate};
+use crate::join::{Offset, extend, gate_as};
 
 /// The angle (radians) below which two faces across an edge are tangent and their offsets
 /// do not part. A gap left unrounded below it is at most `d (1 / cos(a / 2) - 1)`, about
@@ -81,6 +82,7 @@ pub(crate) const SMOOTH: f64 = 1e-4;
 pub(crate) fn round(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     if let Some(face) = apex(body, asks) {
@@ -99,7 +101,7 @@ pub(crate) fn round(
     tubes_regular(body, &tubes, cx)?;
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();
     if tubes.is_empty() {
-        gate(&ext.body, cx)?;
+        gate_as(&mut ext.body, offsetting, cx)?;
         return Ok(ext);
     }
     // The extended join keeps the faces' topology (a change of it is refused above), but it
@@ -117,7 +119,9 @@ pub(crate) fn round(
             .filter(|&p| ext.body.edge(p).is_some())
             .collect();
         if kept.is_empty() {
-            let faces = fins(body, e).map_or_else(Vec::new, |[a, b]| vec![a, b]);
+            let faces = body
+                .edge_face_pair(e)
+                .map_or_else(Vec::new, |[a, b]| vec![a, b]);
             return Err(OffsetError::Unsupported(
                 OffsetUnsupported::TopologyChanges { faces, cause: None },
             ));
@@ -155,6 +159,9 @@ pub(crate) fn round(
         edge_overflow: scx_blend::EdgeOverflow::RollPast,
         // a tube that reaches a cavity is refused, below; only a blend asked for opens one
         voids: scx_blend::Voids::Keep,
+        // a tube ends on the face that stays carried on, level where it meets the edge or not: the
+        // points within `d` of the moved faces reach it (row PF9502), as the pin's
+        surface_extension: scx_blend::SurfaceExtension::Follow,
         ..BlendOptions::default()
     };
     let blended =
@@ -162,7 +169,7 @@ pub(crate) fn round(
             InsertError::BreaksThrough(b) => {
                 let faces = match b.by() {
                     Breaker::Round { edge, .. } => {
-                        fins(body, edge).map_or_else(Vec::new, Vec::from)
+                        body.edge_face_pair(edge).map_or_else(Vec::new, Vec::from)
                     }
                     Breaker::Fill { .. } => Vec::new(),
                 };
@@ -170,8 +177,8 @@ pub(crate) fn round(
             }
             e => OffsetError::Round(e),
         })?;
-    let done = blended.done;
-    gate(&done.body, cx)?;
+    let mut done = blended.done;
+    gate_as(&mut done.body, offsetting, cx)?;
     Ok(ext.then(done.kind()))
 }
 
@@ -205,17 +212,6 @@ fn apex(body: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
     })
 }
 
-/// The two faces of `e`, when it has two fins.
-pub(crate) fn fins(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
-    let edge = body.edge(e)?;
-    let mut it = edge.fins().map(|f| f.face);
-    let (a, b) = (it.next()?, it.next()?);
-    if it.next().is_some() {
-        return None;
-    }
-    Some([a, b])
-}
-
 /// The edges of `body` whose offsets part, each with its tube's radius and whether it lies
 /// out of the body (an outward offset), in id order.
 fn gaps(
@@ -234,7 +230,7 @@ fn gaps(
     let mut budget = cx.budget();
     for edge in body.edges() {
         let e = edge.id();
-        let Some([fa, fb]) = fins(body, e) else {
+        let Some([fa, fb]) = body.edge_face_pair(e) else {
             continue;
         };
         // A seam: one face both sides, it continues itself.

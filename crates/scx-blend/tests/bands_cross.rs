@@ -19,11 +19,12 @@ use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, Size, TurnChoice, blend, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -277,10 +278,29 @@ fn rim_round(rim: f64, r: f64) -> f64 {
     2.0 * PI * (rim * r * r * (1.0 - PI / 4.0) + r * r * r * (5.0 / 6.0 - PI / 4.0))
 }
 
+/// What both rounds of 2 on two rims of 3, axes `d` apart, would remove twice: the shallower of
+/// the two depths over the lens where their bands overlap. Beside the holes' middle plane that is
+/// the round about the farther axis, `2 - sqrt(4 - (5 - q)^2)` deep at `q` from it, over the arc
+/// of the circle of radius `q` past the plane.
+fn rounds_overlap(d: f64) -> f64 {
+    let c = 0.5 * d;
+    // q = c + s^2: the arc's half angle goes as the root of q - c
+    let part = |s: f64| {
+        let q = c + s * s;
+        let depth = 2.0 - (4.0 - (5.0 - q) * (5.0 - q)).sqrt();
+        depth * 2.0 * q * fmath::acos((c / q).min(1.0)) * 2.0 * s
+    };
+    2.0 * simpson(part, 0.0, (5.0 - c).sqrt())
+}
+
 /// Plain rounds and chamfers on two hole rims: the bands take `3 + 2` each from the axes, so
-/// they touch at 10 apart.
+/// they touch at 10 apart. Rounds that overlap there build what is inside both, a crease between
+/// the holes (rule B, docs/12 `equal-crossing-rounds-built-a-and-b`; the pin refuses them, and
+/// so did scx where the walk along the crease ended right beside the walls' seams, or a rail's
+/// touch on the other round's side was dropped by rounding, as at 9.38 and 8.49, row PF7507).
+/// At 9.99 the crease lies 6e-6 under the top. Chamfers that overlap are refused.
 #[test]
-fn the_blends_of_two_hole_rims_are_refused_where_their_bands_overlap() {
+fn rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused() {
     for d in [12.0, 10.1] {
         let (b, p) = two_holes(d);
         let out = builds(&format!("{d} apart"), &b, &both(p, &Ask::Round(2.0)), 1e-9);
@@ -297,13 +317,63 @@ fn the_blends_of_two_hole_rims_are_refused_where_their_bands_overlap() {
         &both(p, &Ask::Chamfer(2.0)),
         1e-9,
     );
-    for d in [9.99, 9.5] {
+    for d in [9.99, 9.985, 9.5, 9.38, 9.0, 8.49, 8.1] {
         let (b, p) = two_holes(d);
-        let fits = 0.5 * d - 3.0;
-        too_large(&format!("{d} apart"), &b, &both(p, &Ask::Round(2.0)), fits);
+        let out = run(&b, &both(p, &Ask::Round(2.0))).unwrap_or_else(|e| panic!("{d}: {e}"));
+        let want = 2.0 * rim_round(3.0, 2.0) - rounds_overlap(d);
+        let removed = vol(&b) - vol(&out);
+        assert!((removed - want).abs() < 1e-7, "{d}: {removed}, {want}");
+        sound(&format!("{d} apart"), &out);
     }
     let (b, p) = two_holes(9.5);
     too_large("chamfers 9.5 apart", &b, &both(p, &Ask::Chamfer(2.0)), 1.75);
+}
+
+/// What the rounds of `r` on two rims of radius 3, `d` apart, both take: at the depth
+/// `r (1 - cos t)` each takes the disc of radius `3 + r (1 - sin t)`, and two of them share a
+/// lens. `t` runs to where they part, as `e (1 - w^2)`, which leaves no root at that end.
+fn shared_by_rims(d: f64, r: f64) -> f64 {
+    let e = fmath::asin((3.0 + r - 0.5 * d) / r);
+    let lens = |rho: f64| {
+        let half = (0.5 * d / rho).min(1.0);
+        2.0 * rho * rho * (fmath::acos(half) - half * (1.0 - half * half).sqrt())
+    };
+    let at = |w: f64| {
+        let t = e * (1.0 - w * w);
+        lens(3.0 + r - r * fmath::sin(t)) * r * fmath::sin(t) * 2.0 * w * e
+    };
+    simpson(at, 0.0, 1.0)
+}
+
+/// Rounds of two hole rims 9.5 apart either side of 1.75, where their bands touch. Past it the
+/// bands cross on the top, each tangent to it there, and trim each other along a ridge under it:
+/// one solid, clean in both modes, that has lost what each round takes, the part both take once.
+/// The pin refuses these, and they were refused here while the two tori were (row `PF7255`).
+#[test]
+fn rounds_of_two_hole_rims_that_overlap_trim_each_other() {
+    let (b, p) = two_holes(9.5);
+    let whole = 6000.0 - 180.0 * PI;
+    for r in [1.7, 1.8, 2.0, 2.5] {
+        let both_take = if r > 1.75 {
+            shared_by_rims(9.5, r)
+        } else {
+            0.0
+        };
+        let truth = whole - 2.0 * rim_round(3.0, r) + both_take;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("round {r} {proofs:?}");
+            let (doc, stop) = (Document::default(), Stop::new());
+            let (settings, mut scratch) = (Settings::new().with_proofs(proofs), Scratch::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend(&b, &asks(&b, &both(p, &Ask::Round(r))), &mut cx);
+            let out = made.unwrap_or_else(|e| panic!("{case}: {e}")).done.body;
+            let v = vol(&out);
+            assert!((v - truth).abs() < 1e-6, "{case}: {v}, not {truth}");
+            // the block's six, two holes and two bands
+            assert_eq!(out.faces().count(), 10, "{case}");
+            sound(&case, &out);
+        }
+    }
 }
 
 /// The foot of a boss and an edge of the face it stands on: the bands touch at `3 + 2 + 2`
@@ -330,24 +400,18 @@ fn the_blends_of_a_boss_foot_and_an_edge_are_refused_where_their_bands_overlap()
 }
 
 /// Rounds whose bands meet on the face they share name the radius where the bands touch, in
-/// closed form: `d / 2 - 3` for two hole rims `d` apart, `(d - 3) / 2` for a boss foot `d`
-/// from an edge, to the bisection's last step and never past it (the pin's `bands_meet_at`,
+/// closed form: `(d - 3) / 2` for a boss foot `d` from an edge, to the bisection's last step and never past it (the pin's `bands_meet_at`,
 /// searched to twice the radius: `bug:bands-meet-between-stations`). The radius named
 /// builds.
 #[test]
 fn rounds_whose_bands_meet_name_the_radius_where_they_touch() {
-    for (case, (b, p), exact) in [
-        ("two holes", two_holes(9.5), 1.75),
-        ("boss by an edge", boss_by_edge(6.0), 1.5),
-    ] {
-        let of = both(p, &Ask::Round(2.0));
-        let fits = match run(&b, &of) {
-            Err(InsertError::TooLarge { fits, .. }) => fits,
-            other => panic!("{case}: {:?}", other.map(|b| vol(&b))),
-        };
-        assert!(fits <= exact && fits > exact - 1e-9, "{case}: {fits}");
-        builds(case, &b, &both(p, &Ask::Round(fits)), 1e-7);
-    }
+    let (b, p) = boss_by_edge(6.0);
+    let fits = match run(&b, &both(p, &Ask::Round(2.0))) {
+        Err(InsertError::TooLarge { fits, .. }) => fits,
+        other => panic!("{:?}", other.map(|b| vol(&b))),
+    };
+    assert!(fits <= 1.5 && fits > 1.5 - 1e-9, "{fits}");
+    builds("boss by an edge", &b, &both(p, &Ask::Round(fits)), 1e-7);
 }
 
 /// A law `[a, m, a]` is the parabola with those Bezier points: `a + 2 (m - a) s (1 - s)`.
@@ -433,7 +497,9 @@ fn laws_on_a_tapered_face_and_on_a_cylinder_are_refused_where_their_bands_overla
 
 /// Either side of the touch, by shares of the distance that makes two points one vertex:
 /// bands that overlap by more are refused, bands that clear each other by more build, and
-/// between the two each is refused or is the body its blends make alone.
+/// between the two each is refused or is the body its blends make alone. So are the rounds of
+/// two hole rims at any such overlap: their crease, where it is built, takes under 1e-12 from
+/// what each removes.
 #[test]
 fn blends_within_a_few_reaches_of_touching_build_right_or_are_refused() {
     const REACH: f64 = 4e-5;
@@ -449,7 +515,7 @@ fn blends_within_a_few_reaches_of_touching_build_right_or_are_refused() {
         ] {
             let case = format!("{name} {k}");
             let built = run(b, &of).is_ok();
-            if k.abs() >= 2.0 {
+            if k >= 2.0 || (k <= -2.0 && name != "holes") {
                 assert_eq!(built, k > 0.0, "{case}");
             }
             if built {

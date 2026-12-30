@@ -41,6 +41,7 @@ use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Alignment, Point3, Vec3};
@@ -48,8 +49,8 @@ use scx_surface::Surface;
 
 use crate::error::OffsetError;
 use crate::join::{Join, offset_body_by};
-use crate::shell::{Shelled, by_boolean};
-use crate::thin::{net_hull, outward_plane};
+use crate::shell::{Outer, Shelled, by_boolean};
+use crate::thin::{net_cover, net_hull, outward_plane};
 
 /// A face's plane: a point on it and its unit normal pointing away from the material.
 #[derive(Debug, Clone, Copy)]
@@ -98,6 +99,36 @@ fn conic_reach(o: f64, a: f64, b: f64, interval: Extent1d) -> Vec<(f64, f64)> {
     out
 }
 
+/// [`conic_reach`] with nothing left to a rounded angle. The ends are read where they are stored. At a
+/// turning angle the value is `o` and all of the amplitude, which no point of the conic is past, and
+/// not the value at the angle's copy in the arc: far round, the copy is a rounding off and a point
+/// beside it is higher. The arc has a turning angle unless no whole number of turns, each quantity
+/// enclosed, leads from it into the arc.
+fn conic_bound(o: f64, a: f64, b: f64, interval: Extent1d) -> Vec<(f64, f64)> {
+    use core::f64::consts::{PI, TAU};
+    use scx_num::fmath::{atan2, cos, hypot, sin};
+    let amp = hypot(a, b);
+    let slack = 8.0 * f64::EPSILON * (o.abs() + amp);
+    let (lo, hi) = (interval.min(), interval.max());
+    // the two constants are rounded down
+    let (half, whole) = (Ivl::new(PI, PI.next_up()), Ivl::new(TAU, TAU.next_up()));
+    let top = atan2(b, a);
+    let top = Ivl::checked(top, top);
+    let holds = |turn: Ivl| {
+        let turns = (Ivl::new(lo, hi) - turn) / whole;
+        // not finite counts as held
+        !(turns.is_finite() && turns.lo.ceil() > turns.hi.floor())
+    };
+    let at = |t: f64| o + a * cos(t) + b * sin(t);
+    let mut out = vec![(at(lo), slack), (at(hi), slack)];
+    for (turn, high) in [(top, amp), (top + half, -amp)] {
+        if holds(turn) {
+            out.push((o + high, slack));
+        }
+    }
+    out
+}
+
 /// Bounds on `u · q` over every point `q` of `face` (module docs), or `None` where the face
 /// or one of its edges is of a kind not read.
 pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
@@ -107,8 +138,24 @@ pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
 /// [`extent`] measured from the point `from`: the bounds of `u · (q - from)`, rounded at the
 /// size of the face and its distance from `from`, not at its distance from the origin.
 pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64, f64)> {
+    extent_by(face, u, false, |p| (u.dot(p - from), 0.0))
+}
+
+/// The bounds of [`extent_from`] with the height of a point along `u` as `height` reads it: a value
+/// and how far off it may be. With `enclosed` the arcs are read by [`conic_bound`], and what is added to
+/// a height, a radius or a net's run past its end, is given its rounding too.
+pub(crate) fn extent_by(
+    face: Face<'_>,
+    u: Vec3,
+    enclosed: bool,
+    mut height: impl FnMut(Point3) -> (f64, f64),
+) -> Option<(f64, f64)> {
+    // A circle's two turning terms are a dot, a product and a unit vector each: under 32 roundings.
+    let rough = if enclosed { 32.0 * f64::EPSILON } else { 0.0 };
+    let arc = if enclosed { conic_bound } else { conic_reach };
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    let mut take = |m: f64, r: f64| {
+    let mut take = |(m, off): (f64, f64), size: f64| {
+        let r = (off + size) * (1.0 + rough);
         lo = lo.min(m - r);
         hi = hi.max(m + r);
     };
@@ -116,28 +163,26 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => {
             for e in face.uses().map(scx_brep::Use::edge) {
                 match e.shape() {
-                    EdgeShape::Collapsed => take(u.dot(e.start().point() - from), 0.0),
+                    EdgeShape::Collapsed => take(height(e.start().point()), 0.0),
                     EdgeShape::Curve { curve, interval } => match curve {
                         Curve::Line(_) => {
-                            take(u.dot(e.start().point() - from), 0.0);
-                            take(u.dot(e.end().point() - from), 0.0);
+                            take(height(e.start().point()), 0.0);
+                            take(height(e.end().point()), 0.0);
                         }
                         Curve::Circle(c) => {
                             let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
                             let (r, s) = (c.radius().mm(), c.sense().sign());
-                            let o = u.dot(c.frame().origin() - from);
-                            for (m, h) in
-                                conic_reach(o, r * fx.dot(u), r * s * fy.dot(u), *interval)
-                            {
-                                take(m, h);
+                            let (o, off) = height(c.frame().origin());
+                            for (m, h) in arc(o, r * fx.dot(u), r * s * fy.dot(u), *interval) {
+                                take((m, off), h + rough * r);
                             }
                         }
                         Curve::Ellipse(c) => {
                             let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
                             let (a, b) = (c.semi_x().mm(), c.semi_y().mm() * c.sense().sign());
-                            let o = u.dot(c.frame().origin() - from);
-                            for (m, h) in conic_reach(o, a * fx.dot(u), b * fy.dot(u), *interval) {
-                                take(m, h);
+                            let (o, off) = height(c.frame().origin());
+                            for (m, h) in arc(o, a * fx.dot(u), b * fy.dot(u), *interval) {
+                                take((m, off), h + rough * (a.abs() + b.abs()));
                             }
                         }
                         _ => return None,
@@ -145,7 +190,7 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
                 }
             }
         }
-        Surface::Sphere(s) => take(u.dot(s.frame().origin() - from), s.radius().mm()),
+        Surface::Sphere(s) => take(height(s.frame().origin()), s.radius().mm()),
         Surface::Nurbs(s) => {
             let positive = s
                 .weights()
@@ -153,9 +198,9 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
             if !positive {
                 return None;
             }
-            let uv = face.uv_box()?.intersect(s.domain())?;
+            let (uv, pad) = net_cover(face, s)?;
             for p in net_hull(s, uv, 1)? {
-                take(u.dot(p - from), 0.0);
+                take(height(p), pad * u.length());
             }
         }
         _ => return None,
@@ -305,6 +350,7 @@ fn clear_beyond(body: &Brep, inside: &BTreeSet<FaceId>, s: Side, tol: f64) -> bo
 pub(crate) fn shell_without_consumed(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
@@ -323,7 +369,7 @@ pub(crate) fn shell_without_consumed(
         let Some(faces) = protrusion(on, opened, wall) else {
             break;
         };
-        let cut = match scx_local::delete_faces(on, &faces, cx) {
+        let cut = match scx_local::delete_picks_alone(on, &faces, cx) {
             Ok(d) => d,
             Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
             Err(_) => return Ok(None),
@@ -344,8 +390,216 @@ pub(crate) fn shell_without_consumed(
         Ok(o) => o,
         Err(e) => return kept(e),
     };
-    match by_boolean(body, &other, opened, thickness.mm(), before, cx) {
+    match by_boolean(outer, &other, thickness.mm(), before, cx) {
         Ok(done) => Ok(Some(done)),
         Err(e) => kept(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::Arc;
+
+    use scx_brep::op::{PlainCx, Proofs};
+    use scx_brep::{Document, Use, UseGeom};
+    use scx_curve::Curve2;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// The level sheet at height 1 over `x` from 0 to `8192 end` and `y` from -0.5 to 1.5, `x`
+    /// going 8192 for each unit of `u`, or of `v` where `swapped`.
+    fn sheet(end: f64, swapped: bool) -> Surface {
+        let knots = |e: f64| KnotVector::new(1, vec![0.0, 0.0, e, e]).unwrap();
+        let x = 8192.0 * end;
+        let (points, u, v) = if swapped {
+            let p = [[0.0, 1.5], [x, 1.5], [0.0, -0.5], [x, -0.5]];
+            (p, 1.0, end)
+        } else {
+            let p = [[0.0, -0.5], [0.0, 1.5], [x, -0.5], [x, 1.5]];
+            (p, end, 1.0)
+        };
+        let points = points.map(|[x, y]| [x, y, 1.0]).to_vec();
+        let net = Net::new(2, 2, points).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(u), knots(v), net, None).unwrap(),
+        ))
+    }
+
+    /// A face that runs on past the end of its net by a 2^-30 of the net's length, 7.6e-6, under
+    /// the zone a finished body allows, leaves the control points' hull by as much: its bound goes
+    /// as far, and no further than the net's size times that. One that ends on the end stops there.
+    #[test]
+    fn a_face_a_hair_past_the_end_of_its_net_is_bounded_as_far_as_it_goes() {
+        let doc = Document::default();
+        let over = 1.0 + 1.0 / 1_073_741_824.0;
+        for (swapped, reach) in [(false, over), (true, over), (false, 1.0), (true, 1.0)] {
+            let size = [8192.0 * reach, 1.0, 1.0].map(Length::from_mm);
+            let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let block = scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            let top = block
+                .faces()
+                .find(|f| f.uses().all(|u| u.start().point().z > 0.5))
+                .unwrap()
+                .id();
+            let mut d = block.edit();
+            d.face_mut(top).unwrap().surface = sheet(1.0 + 1.0 / 64.0, swapped);
+            d.write_pcurves_fitting(
+                top,
+                &doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let long = d.finish(&doc).unwrap().0;
+            let (_, hi) = extent(long.face(top).unwrap(), Vec3::X).unwrap();
+            assert!(hi >= 8192.0 * reach && hi < 8192.0 * reach + 1e-9, "{hi}");
+            // the same loop on the net that ends at 1
+            let mut d = long.edit();
+            d.face_mut(top).unwrap().surface = sheet(1.0, swapped);
+            let ended = d.finish(&doc).unwrap().0;
+            let read = extent(ended.face(top).unwrap(), Vec3::X);
+            let (_, hi) = read.unwrap();
+            let far = 8192.0 * reach;
+            assert!(hi >= far && hi < far + 1e-9, "swapped {swapped}: {hi}");
+        }
+    }
+
+    /// A net whose last span is `2^-22` long and 8192 wide, from a first that starts at -1: the end
+    /// `b = 1 + 2^-52` is not `-1 + (b + 1)`, which rounds to 1, 7.6e-6 short of it in space. The
+    /// bound reads the net up to `b` itself, for a face that ends there and for one that runs on
+    /// by as much again.
+    #[test]
+    fn a_face_to_the_end_of_a_short_last_span_is_bounded_to_the_end() {
+        let doc = Document::default();
+        let b = 1.0 + f64::EPSILON;
+        let knee = b - 1.0 / 4_194_304.0;
+        let past = 8192.0 / 1_073_741_824.0;
+        let line = |k: Vec<f64>| KnotVector::new(1, k).unwrap();
+        let (along, across) = (vec![-1.0, -1.0, knee, b, b], vec![0.0, 0.0, 1.0, 1.0]);
+        for (swapped, end, far) in [
+            (false, b, 8193.0),
+            (true, b, 8193.0),
+            (false, b + f64::EPSILON, 8193.0 + past),
+            (true, b + f64::EPSILON, 8193.0 + past),
+        ] {
+            let size = [far, 1.0, 1.0].map(Length::from_mm);
+            let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let block = scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            let top = block
+                .faces()
+                .find(|f| f.uses().all(|u| u.start().point().z > 0.5))
+                .unwrap()
+                .id();
+            let xs = [0.0, 1.0, 8193.0];
+            let net = if swapped {
+                let points = [1.0, 0.0].map(|y| xs.map(|x| [x, y, 1.0])).concat();
+                let net = Net::new(2, 3, points).unwrap();
+                NurbsSurface::new(line(across.clone()), line(along.clone()), net, None)
+            } else {
+                let points = xs.map(|x| [0.0, 1.0].map(|y| [x, y, 1.0])).concat();
+                let net = Net::new(3, 2, points).unwrap();
+                NurbsSurface::new(line(along.clone()), line(across.clone()), net, None)
+            };
+            // each side's image: along x with a corner at the knee, as the net goes
+            let image = |p: Point3| {
+                let u = if p.x < 0.5 {
+                    -1.0
+                } else if p.x < 2.0 {
+                    knee
+                } else {
+                    end
+                };
+                if swapped { [1.0 - p.y, u] } else { [u, p.y] }
+            };
+            let mut d = block.edit();
+            let edges: Vec<_> = block.face(top).unwrap().uses().map(Use::edge).collect();
+            let uses: Vec<_> = edges
+                .iter()
+                .map(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        panic!("a block's edge is a line");
+                    };
+                    let (t0, t1) = (interval.min(), interval.max());
+                    let (p0, p1) = (curve.point(t0), curve.point(t1));
+                    let (mut knots, mut points) = (vec![t0, t0], vec![image(p0)]);
+                    if (p1.x - p0.x).abs() > 1.0 {
+                        knots.push(t0 + (t1 - t0) * (1.0 - p0.x) / (p1.x - p0.x));
+                        points.push(image(Point3::new(1.0, p0.y, p0.z)));
+                    }
+                    knots.extend([t1, t1]);
+                    points.push(image(p1));
+                    let curve = NurbsCurve::new(line(knots), points, None).unwrap();
+                    UseGeom::Pcurve {
+                        curve: Curve2::Nurbs(Arc::new(curve)),
+                        interval: *interval,
+                    }
+                })
+                .collect();
+            d.edit_face(top, |r| {
+                r.surface = Surface::Nurbs(Arc::new(net.unwrap()));
+                let all = r.loops.iter_mut().flat_map(|l| &mut l.uses);
+                for (u, geom) in all.zip(uses) {
+                    u.geom = geom;
+                }
+            })
+            .unwrap();
+            let body = d.finish(&doc).unwrap().0;
+            let (lo, hi) = extent(body.face(top).unwrap(), Vec3::X).unwrap();
+            assert!(
+                lo <= 0.0 && hi >= far && hi < far + 1e-8,
+                "swapped {swapped}, to {far}: {lo} {hi}"
+            );
+        }
+    }
+
+    /// An arc a full 2^45 turns round, where the doubles are 1/32 apart: the angle of its top rounds to
+    /// one that is 2.2e-4 lower than the double beside it. [`conic_bound`] is over every double of the
+    /// arc, at the top as at the foot of the mirrored one, and [`conic_reach`] is not. Where no turning
+    /// angle is near, both are the ends.
+    #[test]
+    fn an_arc_far_round_is_bounded_at_its_turning_angle() {
+        use core::f64::consts::TAU;
+        use scx_num::fmath::{cos, sin};
+        let far = 35_184_372_088_832.0 * TAU;
+        let (o, a, b) = (-1.0 + 8e-5, cos(0.014), sin(0.014));
+        let arc = Extent1d::new(far - 0.5, far + 0.5).unwrap();
+        let ends = |read: Vec<(f64, f64)>| {
+            let lo = read.iter().map(|(m, h)| m - h);
+            let hi = read.iter().map(|(m, h)| m + h);
+            let least = lo.fold(f64::INFINITY, f64::min);
+            [least, hi.fold(f64::NEG_INFINITY, f64::max)]
+        };
+        let beside = o + a * cos(far + 0.03125) + b * sin(far + 0.03125);
+        assert!(beside > 4.2e-5);
+        assert!(ends(conic_reach(o, a, b, arc))[1] < -1.7e-4);
+        let up = ends(conic_bound(o, a, b, arc));
+        let down = ends(conic_bound(-o, -a, -b, arc));
+        for k in -16..=16 {
+            let t = far + f64::from(k) / 32.0;
+            let h = o + a * cos(t) + b * sin(t);
+            assert!(h <= up[1] && -h >= down[0], "{k}");
+        }
+        assert!((up[1] - 8e-5).abs() < 1e-12 && (down[0] + 8e-5).abs() < 1e-12);
+        // near home: over the top, past it, a quarter that starts on it, and over the foot
+        for (from, to, want) in [
+            (-0.5, 0.5, [cos(0.5), 1.0]),
+            (0.5, 1.0, [cos(1.0), cos(0.5)]),
+            (0.0, core::f64::consts::FRAC_PI_2, [0.0, 1.0]),
+            (3.0, 3.5, [-1.0, cos(3.5)]),
+        ] {
+            let read = ends(conic_bound(0.0, 1.0, 0.0, Extent1d::new(from, to).unwrap()));
+            for (r, w) in read.iter().zip(want) {
+                assert!((r - w).abs() < 1e-14, "{from} {to}: {read:?}");
+            }
+        }
     }
 }

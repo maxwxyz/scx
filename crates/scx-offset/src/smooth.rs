@@ -53,15 +53,13 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
-use scx_curve::arcs::Arcs;
-use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
+use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Cert, Claim, Method, Proofs, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
@@ -139,16 +137,7 @@ pub(crate) fn carry(
     };
     if asks.len() != body.faces().len()
         || asks.iter().any(|&(_, a)| a != d)
-        || body.faces().any(|f| {
-            !matches!(
-                f.surface(),
-                Surface::Plane(_)
-                    | Surface::Cylinder(_)
-                    | Surface::Cone(_)
-                    | Surface::Sphere(_)
-                    | Surface::Torus(_)
-            )
-        })
+        || body.faces().any(|f| !f.surface().is_analytic())
     {
         return Ok(None);
     }
@@ -240,7 +229,7 @@ pub(crate) fn carry(
                 let UseGeom::Pcurve { curve, interval } = &u.geom else {
                     return Ok(None);
                 };
-                let Some(mapped) = mapped(curve, &map) else {
+                let Some(mapped) = map.carried(curve) else {
                     return Ok(None);
                 };
                 u.geom = UseGeom::Pcurve {
@@ -308,16 +297,6 @@ pub(crate) fn moved_edges(
 ) -> (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>) {
     let tol = body.resolution().zone().mm();
     let mut records = BTreeMap::new();
-    let analytic = |s: &Surface| {
-        matches!(
-            s,
-            Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)
-        )
-    };
     let mut given = BTreeMap::new();
     // The images taken so far of each closed curve between two faces: the source curve, its
     // faces, and its image (one closed rim cut into several edges, #24625).
@@ -352,7 +331,8 @@ pub(crate) fn moved_edges(
         // the tubes' shared meridian, a section with no transverse branch: carried the same
         // way where the two faces' moves agree (row `PF4570`), decided below from the faces'
         // normals along the edge; any other pair is met.
-        let closed_pair = analytic(sa) && analytic(sb) && !one_surface(body, fa, fb, sa, sb);
+        let closed_pair =
+            sa.is_analytic() && sb.is_analytic() && !one_surface(body, fa, fb, sa, sb);
         let torus = matches!(sa, Surface::Torus(_)) || matches!(sb, Surface::Torus(_));
         if fa == fb || (closed_pair && !torus) {
             continue;
@@ -451,11 +431,11 @@ pub(crate) fn moved_edges(
             // The other face's surface first: it turns most edges down, and a closed form's
             // foot is cheap.
             let a = wa
-                .filter(|_| !analytic(sa))
+                .filter(|_| !sa.is_analytic())
                 .and_then(|w| moved_curve(curve, inner, &w, tol))
                 .filter(|c| on(c, sb, budget) && on(c, sa, budget));
             a.or_else(|| {
-                wb.filter(|_| !analytic(sb))
+                wb.filter(|_| !sb.is_analytic())
                     .and_then(|w| moved_curve(curve, inner, &w, tol))
                     .filter(|c| on(c, sa, budget) && on(c, sb, budget))
             })
@@ -1110,53 +1090,6 @@ fn moved_curve(
     }
 }
 
-/// A pcurve under the offset's uv map, where the image keeps its kind and parameter: any
-/// pcurve under the identity, a line under any map, and an angle line under a scaling of its
-/// height alone or of its angle with the angle's period (a cylinder's `u`), as
-/// `scx_brep`'s transform maps them.
-pub(crate) fn mapped(curve: &Curve2, map: &UvMap) -> Option<Curve2> {
-    if *map == UvMap::IDENTITY {
-        return Some(curve.clone());
-    }
-    let [[p, q], [r, s]] = map.matrix();
-    match curve {
-        Curve2::Line(l) => {
-            let d = l.direction();
-            Line2::new(
-                map.apply(l.origin()),
-                Vec2::new(p * d.x + q * d.y, r * d.x + s * d.y),
-            )
-            .ok()
-            .map(Curve2::Line)
-        }
-        Curve2::AngleLine(l) if q == 0.0 && r == 0.0 && map.offset() == [0.0, 0.0] => {
-            let (scale, other) = match l.axis() {
-                AngleAxis::U => (p, s),
-                AngleAxis::V => (s, p),
-            };
-            let arcs = l.arcs();
-            let arcs = if scale == 1.0 {
-                arcs
-            } else if arcs.is_turn() {
-                Arcs::try_turn(scale * arcs.length()).ok()?
-            } else {
-                return None;
-            };
-            AngleLine2::new(
-                arcs,
-                l.axis(),
-                l.start(),
-                l.sense(),
-                other * l.other(),
-                other * l.rate(),
-            )
-            .ok()
-            .map(Curve2::AngleLine)
-        }
-        _ => None,
-    }
-}
-
 /// Records `p` as vertex `v`'s new point, or checks it against the one recorded.
 fn put(ends: &mut BTreeMap<VertexId, Point3>, v: VertexId, p: Point3, tol: f64) -> bool {
     if let Some(q) = ends.get(&v) {
@@ -1171,7 +1104,8 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use super::*;
-    use scx_num::vector2d::Point2;
+    use scx_curve::Line2;
+    use scx_num::vector2d::{Point2, Vec2};
     use scx_nurbs_surface::{Net, NurbsSurface};
 
     /// The tube of radius `r` about z over the heights `[lo, hi]` as a net, its turn along `u`

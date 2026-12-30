@@ -39,8 +39,8 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{
-    Along, BodyqError, BodyqUnsupported, PointClass, classify_point_sampled, classify_point_under,
-    sides_along,
+    Along, BodyqError, BodyqUnsupported, PointClass, classify_witness_sampled,
+    classify_witness_under, sides_along,
 };
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, UvSide, VertexId,
@@ -68,8 +68,9 @@ use crate::contact::{Parts, pair_accuracy};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{Coincidence, FaceFace};
 use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
+use crate::guard::height_over;
 use crate::imprint::Imprint;
-use crate::plane_strip::plane_strip_class;
+use crate::plane_strip::{Between, plane_strip_class};
 
 #[cfg(test)]
 mod tests;
@@ -98,6 +99,12 @@ pub(crate) struct Classes {
     /// Each lone piece [`lies_on`] found [`Class::On`] a face of the other operand (no
     /// section bounds it, so the imprint drew no copy of it in that face): that face.
     pub(crate) lying: BTreeMap<FaceId, FaceId>,
+    /// The face of the other operand each piece read [`Class::On`] was found on: the proof's
+    /// own, [`Classes::lying`]'s among them. Edges alone name none: two pieces of one operand
+    /// may have the same (a flat wall and the dome over it, one circle: PF6526). A piece has
+    /// none where a point on an edge placed it and the faces there have different regions
+    /// beside them ([`Placed::alone`]), and where only its component's first piece was placed.
+    pub(crate) hosts: BTreeMap<FaceId, FaceId>,
     /// The other operand's face each piece of a coincident pair was read [`Class::On`] at its
     /// inside point (one point, which names a candidate: [`crate::film`] proves the piece).
     pub(crate) read_on: BTreeMap<FaceId, FaceId>,
@@ -108,11 +115,68 @@ pub(crate) struct Classes {
     /// The pieces [`strips`] read as one place, `a`'s then `b`'s: each pair a strip's
     /// faces, [`Class::On`] each other (PF2783 asks whether the selection drops them).
     pub(crate) strips: Vec<[FaceId; 2]>,
-    /// The same-side plane strip pairs [`strips`] set apart whose pieces both took their
-    /// witnesses' classes (PF5222), `a`'s then `b`'s, each with its index in
-    /// [`FaceFace::lying`]: where the selection keeps both, the lump between them, thinner
-    /// than the zone, is gone as a one-place strip's is ([`crate::build`]).
-    pub(crate) apart: Vec<([FaceId; 2], usize)>,
+    /// The farthest the two pieces of each pair [`strips`] read stand apart, in mm, as it proved
+    /// (PF6749): within the operands' coincidence, so past the zone where a face's own accuracy
+    /// widens that. What a strip left out moves the result by is stated with it.
+    pub(crate) strip_gaps: BTreeMap<[FaceId; 2], f64>,
+    /// The pairs of [`Classes::strips`] whose planes cross inside the strip, each plane before
+    /// the other on a part of it (PF9846).
+    pub(crate) crossed: BTreeSet<[FaceId; 2]>,
+    /// The same-side plane strip pairs [`strips`] set apart, each piece classified by itself
+    /// (PF5222). Where the selection keeps both and they bound a film between them, that is
+    /// gone as a one-place strip's is ([`crate::build`]), as thick as
+    /// [`Classes::strip_gaps`] says: past the zone where a face's own accuracy widens the
+    /// coincidence the strip was read in.
+    pub(crate) apart: Vec<Apart>,
+}
+
+/// A same-side plane strip pair of two places ([`Classes::apart`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Apart {
+    /// `a`'s piece, then `b`'s.
+    pub(crate) pieces: [FaceId; 2],
+    /// Every index in [`FaceFace::lying`] that bounds the strip.
+    pub(crate) lying: BTreeSet<usize>,
+    /// How a part of the strip stands the other way round ([`Contrary`]), where one does.
+    pub(crate) contrary: Option<Contrary>,
+}
+
+/// The part of a strip of two places where its planes stand in the order that is not the one its
+/// pieces are classified by ([`FlatGap::contrary`]). It is thinner than the resolution and goes with
+/// the rest, with a record of its own ([`crate::removed::contrary_parts`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Contrary {
+    /// How far apart the planes stand there at most, in mm.
+    pub(crate) gap: f64,
+    /// Whether `a`'s plane is the farther out of the materials there.
+    pub(crate) a_out: bool,
+}
+
+/// The face of the other operand a piece was placed on by a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Placed {
+    /// The face.
+    on: FaceId,
+    /// Whether it stands for every face the piece may lie on: `false` where the point lies on
+    /// an edge and another face there places the piece as well, with other regions beside it
+    /// ([`alike`]). The piece's class is the same on either; what lies beside it is not told.
+    alone: bool,
+}
+
+/// Whether `faces` of `body` all have the same two regions beside them, whichever way each
+/// faces: two pieces of one top do, the tops of two cells do not, nor a top and the wall between
+/// the cells that ends on it. A selection that asks which regions lie beside a piece may then
+/// read any of them.
+pub(crate) fn alike(body: &Brep, faces: impl IntoIterator<Item = FaceId>) -> bool {
+    let beside = |f: FaceId| {
+        body.face(f).map(|f| {
+            let [p, q] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().id());
+            (p.min(q), p.max(q))
+        })
+    };
+    let mut all = faces.into_iter().map(beside);
+    let first = all.next().flatten();
+    first.is_some() && all.all(|b| b == first)
 }
 
 /// How many edges' middles the fallback tries before a point inside the face.
@@ -147,7 +211,8 @@ impl<'l, 'f> Reading<'l, 'f> {
         Self(Rays::Sampled(licence))
     }
 
-    /// Where `p` lies against `body`, read this way.
+    /// Where the open piece or stretch `p` was taken from lies against `body`, read this way: on an
+    /// edge or a face, or in a region, never on a vertex.
     pub(crate) fn class(
         self,
         body: &Brep,
@@ -156,8 +221,8 @@ impl<'l, 'f> Reading<'l, 'f> {
         stop: &Stop,
     ) -> Result<PointClass, BodyqError> {
         match self.0 {
-            Rays::Sampled(licence) => classify_point_sampled(licence, body, p, budget, stop),
-            Rays::Certified(proofs) => classify_point_under(body, p, proofs, budget, stop),
+            Rays::Sampled(licence) => classify_witness_sampled(licence, body, p, budget, stop),
+            Rays::Certified(proofs) => classify_witness_under(body, p, proofs, budget, stop),
         }
     }
 }
@@ -257,13 +322,22 @@ fn classify_pieces(
                     Some(true) => theirs,
                     Some(false) => continue,
                     None => {
-                        let PointClass::On(Entity::Face(g)) = read
+                        match read
                             .class(other, q, budget, stop)
                             .map_err(|e| bodyq(e, side, p))?
-                        else {
-                            continue;
-                        };
-                        g
+                        {
+                            PointClass::On(Entity::Face(g)) => g,
+                            // On a seam of theirs, which has their region on both its sides: a
+                            // seam's place is the surface's, not the piece's (PF9820: the half
+                            // of a ball less the same ball cut a hair farther out, its middle on
+                            // the other's seam).
+                            PointClass::On(Entity::Edge(e))
+                                if seam_face(other, e) == Some(theirs) =>
+                            {
+                                theirs
+                            }
+                            _ => continue,
+                        }
                     }
                 };
                 let pair = match side {
@@ -288,13 +362,33 @@ fn classify_pieces(
             }
         }
     }
-    let (strip_pairs, strip_edges, apart) = strips(ops, ff, m, &owner)?;
+    let mut hosts = read_on.clone();
+    let mut beside = BTreeMap::new();
+    let Strips {
+        pairs: strip_pairs,
+        bounding: strip_edges,
+        apart,
+        gaps: strip_gaps,
+        crossed,
+    } = strips(
+        ops,
+        ff,
+        m,
+        (&owner, &read_on, &coincident),
+        &mut beside,
+        budget,
+        stop,
+    )?;
     let strip_faces = strip_pairs.iter().map(|&(pa, pb, _)| [pa, pb]).collect();
     for (pa, pb, same) in strip_pairs {
-        on.entry(pa).or_insert(Class::On { same });
-        on.entry(pb).or_insert(Class::On { same });
+        for [p, q] in [[pa, pb], [pb, pa]] {
+            on.entry(p).or_insert(Class::On { same });
+            if let Some(&(_, g)) = owner.get(&q) {
+                hosts.entry(p).or_insert(g);
+            }
+        }
     }
-    mouth_walls(ops, ff, m, &mut on, read, budget, stop)?;
+    mouth_walls(ops, ff, m, &mut on, &mut hosts, read, budget, stop)?;
     // Where the operands meet: an edge with fins of both, a cut, or an edge
     // of a piece on the other operand (it lies on the other operand too: the max rule's one
     // place, even where stage 4 left it no cut, as for a lying curve dropped as a touch).
@@ -358,34 +452,31 @@ fn classify_pieces(
     for &(root, c) in &welded {
         put(&mut answer, &owner, &mut set, root, c)?;
     }
-    // PF5222: each plane strip of a same-side pair `strips` set apart takes the class of the
-    // material just past it (the pin's `plane_strip_witness`, read at a common edge before
-    // the radial sector): the sections' sides beside it read past the strip, within the
-    // tolerance of both planes. A piece whose witness is not proved is seeded as any other.
-    let mut witnessed = BTreeSet::new();
+    // PF5222: each piece of a same-side plane pair `strips` set apart is in the region the other
+    // operand has on its side of the other piece's face ([`crate::plane_strip`]). The sections'
+    // sides beside it read past the strip, within the tolerance of both planes, and seed nothing.
+    let mut proved = BTreeSet::new();
     let mut apart_pairs = Vec::new();
-    for &(pair, i) in &apart {
-        let mut both = true;
-        for p in pair {
-            let Some(&(side, _)) = owner.get(&p) else {
-                both = false;
-                continue;
-            };
-            stop.check()?;
-            match plane_strip_class(ops, m, side, p, read, budget, stop)? {
-                Some(c) => {
-                    put(&mut answer, &owner, &mut set, p, c)?;
-                    witnessed.insert(set.root(p));
-                }
-                None => both = false,
-            }
+    let mut between = Between::new(ops);
+    for (pieces, (a_out, lying, contrary)) in apart {
+        let [Some(&(_, ga)), Some(&(_, gb))] = pieces.map(|p| owner.get(&p)) else {
+            return Err(BooleanError::Defect(BooleanDefect::Draft));
+        };
+        for (side, p) in Side::BOTH.into_iter().zip(pieces) {
+            let farther = a_out == (side == Side::A);
+            let c = plane_strip_class(&mut between, m, (side, p), [ga, gb], farther, budget, stop)?;
+            put(&mut answer, &owner, &mut set, p, c)?;
+            proved.insert(set.root(p));
         }
-        if both {
-            apart_pairs.push((pair, i));
-        }
+        apart_pairs.push(Apart {
+            pieces,
+            lying,
+            contrary: contrary.map(|gap| Contrary { gap, a_out: !a_out }),
+        });
     }
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
+    let mut unclear: Vec<(FaceId, Class)> = Vec::new();
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
         // A section folded into the lying piece it doubled (`PF2794`) is that piece's edge
         // now, which seeds nothing (below); so is a weld's curve (PF2785).
@@ -408,7 +499,7 @@ fn classify_pieces(
                 .filter(|f| {
                     side_of(f.face) == Some(side)
                         && !on.contains_key(&f.face)
-                        && !witnessed.contains(&set.root(f.face))
+                        && !proved.contains(&set.root(f.face))
                 })
                 .collect();
             if mine_fins.is_empty() {
@@ -453,12 +544,31 @@ fn classify_pieces(
             };
             let other = ops.of(side.other());
             for f in mine_fins {
-                let r = match f.sense {
-                    Sense::Forward => sides.left,
-                    Sense::Reversed => sides.right,
+                let [left, right] = sides.clear;
+                let (r, clear) = match f.sense {
+                    Sense::Forward => (sides.left, left),
+                    Sense::Reversed => (sides.right, right),
                 };
-                put(&mut answer, &owner, &mut set, f.face, class_of(other, r))?;
+                let class = class_of(other, r);
+                if clear {
+                    put(&mut answer, &owner, &mut set, f.face, class)?;
+                } else {
+                    unclear.push((f.face, class));
+                }
             }
+        }
+    }
+    // PF7411: a side the faces end on before they part there seeds only a component that no clear
+    // side does (two walls whose own seams are their touch). A classifiable edge midpoint can
+    // contradict it below, as it can any seed; where there is none, nothing does.
+    let seeded: BTreeSet<FaceId> = unclear
+        .iter()
+        .map(|&(f, _)| set.root(f))
+        .filter(|r| answer.contains_key(r))
+        .collect();
+    for (f, class) in unclear {
+        if !seeded.contains(&set.root(f)) {
+            put(&mut answer, &owner, &mut set, f, class)?;
         }
     }
     // Each seeded component checked by one point (§14.35): a seed that reads the wrong
@@ -473,9 +583,9 @@ fn classify_pieces(
         if welded.iter().any(|&(w, _)| set.root(w) == set.root(root)) {
             continue;
         }
-        // A strip's witness is its proof: the strip lies within the tolerance of the other
+        // A strip's class is proved by the pair: the strip lies within the tolerance of the other
         // operand's plane, where a point on its edges is sure of no side (PF5222).
-        if witnessed.contains(&set.root(root)) {
+        if proved.contains(&set.root(root)) {
             continue;
         }
         if matches!(seed, Class::On { .. }) {
@@ -501,7 +611,7 @@ fn classify_pieces(
         // `band_witness`, which `classify_remaining` reads before any point).
         let mut banded = None;
         for &f in faces {
-            banded = band_class(ops, m, side, f, read, budget, stop)?;
+            banded = band_class(&mut between, m, side, f, budget, stop)?;
             if banded.is_some() {
                 break;
             }
@@ -510,9 +620,24 @@ fn classify_pieces(
             put(&mut answer, &owner, &mut set, root, c)?;
             continue;
         }
+        // PF9323: a lone piece across a slit from a face of the other operand, all of it within the
+        // coincidence of that face: its side of the face where its height past rounding proves it.
+        if let &[f] = faces.as_slice()
+            && let Some(&g) = beside.get(&f)
+            && let Some(&(_, mine)) = owner.get(&f)
+        {
+            let q = inside(ops, m, side, f)?;
+            if let Some(c) = exact_side(ops, side, q, mine, g, budget, stop)? {
+                put(&mut answer, &owner, &mut set, root, c)?;
+                continue;
+            }
+        }
         let (c, on) = by_point(ops, m, side, faces, &met, read, budget, stop)?;
-        if let Some(g) = on {
+        if let Some(Placed { on: g, alone }) = on {
             lying.insert(root, g);
+            if alone {
+                hosts.insert(root, g);
+            }
         }
         put(&mut answer, &owner, &mut set, root, c)?;
     }
@@ -528,14 +653,18 @@ fn classify_pieces(
     for (p, g, c) in copies {
         class.insert(p, c);
         lying.insert(p, g);
+        hosts.insert(p, g);
     }
     Ok(Classes {
         owner,
         class,
         lying,
+        hosts,
         read_on,
         strip_edges,
         strips: strip_faces,
+        strip_gaps,
+        crossed,
         apart: apart_pairs,
     })
 }
@@ -767,13 +896,22 @@ fn welded(
 /// rim on one and at the second pin's own section of the bottom on the other, 1.3 zones
 /// apart. There the second pin's section seeded its wall out of the first operand and the
 /// mouth line seeded it in (`Defect(Seeds)`).
+///
+/// A wall runs on over an edge inside the crevice into the next piece of its face, which no mouth
+/// line need bound: where the plane ends in a corner inside the mouth, the corner's edge closes
+/// the crevice on that side, and the cylinder's seam on the touch line parts the wall there from
+/// the one the mouth's one line bounds (PF8417: read as a lone piece beside the plane's part
+/// outside the crevice, it was kept, `Defect(Build)`). Such a piece is read the same way. The walk
+/// crosses the operand's own edges alone: a section or a lying edge of any pair ends it, and so
+/// does a piece another face hosts.
 // perf: one inside point and one point query per piece of a crevice's pair a mouth line
-// bounds, only in a union that closed a crevice.
+// bounds or that such a wall runs on into, only in a union that closed a crevice.
 fn mouth_walls(
     ops: Operands<'_>,
     ff: &FaceFace,
     m: &Imprint,
     on: &mut BTreeMap<FaceId, Class>,
+    hosts: &mut BTreeMap<FaceId, FaceId>,
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -797,15 +935,38 @@ fn mouth_walls(
             let Some(pieces) = m.pieces.get(&(side, mine)) else {
                 continue;
             };
-            for &p in pieces {
-                if on.contains_key(&p) {
-                    continue;
-                }
-                let bounded = m.draft.face(p).is_some_and(|f| {
-                    f.uses()
-                        .any(|u| u.edge().is_some_and(|e| mouth.contains(&e.id())))
-                });
-                if !bounded {
+            let edges = |p: FaceId| -> Vec<EdgeId> {
+                m.draft
+                    .face(p)
+                    .map_or_default(|f| f.uses().map(|u| u.record().edge).collect())
+            };
+            let mut todo: Vec<FaceId> = pieces
+                .iter()
+                .copied()
+                .filter(|&p| edges(p).iter().any(|e| mouth.contains(e)))
+                .collect();
+            let mut read_of: BTreeSet<FaceId> = todo.iter().copied().collect();
+            let mut next = 0;
+            while let Some(&p) = todo.get(next) {
+                next += 1;
+                // The pieces across an edge of the operand's own from a wall. A section or an
+                // edge of the other operand (`m.cuts`) ends the wall: what lies past it is
+                // another face's to say.
+                let beyond = |read_of: &mut BTreeSet<FaceId>, todo: &mut Vec<FaceId>| {
+                    for e in edges(p)
+                        .into_iter()
+                        .filter(|e| m.cuts.binary_search(e).is_err())
+                    {
+                        for f in m.draft.edge(e).into_iter().flat_map(scx_brep::Edge::fins) {
+                            if pieces.contains(&f.face) && read_of.insert(f.face) {
+                                todo.push(f.face);
+                            }
+                        }
+                    }
+                };
+                // A wall read before runs on too, where it is this pair's.
+                let known = on.contains_key(&p);
+                if known && hosts.get(&p).is_some_and(|h| *h != theirs) {
                     continue;
                 }
                 stop.check()?;
@@ -817,19 +978,30 @@ fn mouth_walls(
                 // On the other face, or on its seam or an edge that only splits its surface
                 // (a cylinder's seam on the touch line, PF3562: a plane split across the line
                 // lets a third face's section seed the wall before the fallback reads it).
-                let on_theirs = match pc {
-                    PointClass::On(Entity::Face(g)) => g == theirs,
-                    PointClass::On(Entity::Edge(e)) => {
-                        seam_face(other, e) == Some(theirs)
-                            || split_face(other, e, |g| g == theirs)?.is_some()
-                    }
-                    _ => false,
+                let one = Placed {
+                    on: theirs,
+                    alone: true,
                 };
-                if !on_theirs {
+                let on_theirs = match pc {
+                    PointClass::On(Entity::Face(g)) => (g == theirs).then_some(one),
+                    PointClass::On(Entity::Edge(e)) if seam_face(other, e) == Some(theirs) => {
+                        Some(one)
+                    }
+                    PointClass::On(Entity::Edge(e)) => split_face(other, e, |g| g == theirs)?,
+                    _ => None,
+                };
+                let Some(at) = on_theirs else {
                     continue;
-                }
-                if let Some(c) = lies_on(ops, m, side, mine, p, theirs, false, budget, stop)? {
+                };
+                if known {
+                    beyond(&mut read_of, &mut todo);
+                } else if let Some(c) = lies_on(ops, m, side, mine, p, theirs, false, budget, stop)?
+                {
                     on.insert(p, c);
+                    if at.alone {
+                        hosts.insert(p, theirs);
+                    }
+                    beyond(&mut read_of, &mut todo);
                 }
             }
         }
@@ -962,7 +1134,7 @@ fn by_point(
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Class, Option<FaceId>), BooleanError> {
+) -> Result<(Class, Option<Placed>), BooleanError> {
     let first = *faces
         .first()
         .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
@@ -1019,7 +1191,7 @@ fn point_class(
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Class, Option<FaceId>)>, BooleanError> {
+) -> Result<Option<(Class, Option<Placed>)>, BooleanError> {
     if let Some(c) = by_middles(ops, m, side, faces, met, read, budget, stop)? {
         return Ok(Some((c, None)));
     }
@@ -1031,9 +1203,10 @@ fn point_class(
     let pc = read
         .class(other, q, budget, stop)
         .map_err(|x| bodyq(x, side, first))?;
-    let g = match pc {
+    let one = |on| Placed { on, alone: true };
+    let at = match pc {
         PointClass::In(r) => return Ok(Some((class_of(other, r), None))),
-        PointClass::On(Entity::Face(g)) => g,
+        PointClass::On(Entity::Face(g)) => one(g),
         // On a seam, an edge with one face on both sides, of a face whose pair stage 4 opened
         // at a pinch: on that face (PF2786: a mouth's piece on a plane within the zone of a
         // ball, its inside point on the ball's seam).
@@ -1041,7 +1214,7 @@ fn point_class(
             if let Some(g) = seam_face(other, e)
                 && opened_with(m, side, first, g) =>
         {
-            g
+            one(g)
         }
         // On a seam of the other, for a lone piece: on the seam's face where the whole piece
         // is, as for a point on that face below (PF4183: a union of two cylinders leaning a
@@ -1056,15 +1229,15 @@ fn point_class(
                     .find_map(|(k, ps)| ps.contains(&first).then_some(k))
                 && let Some(c) = lies_on(ops, m, side, mine, first, g, true, budget, stop)? =>
         {
-            return Ok(Some((c, Some(g))));
+            return Ok(Some((c, Some(one(g)))));
         }
         // On an edge that only splits the other's surface (a user's split along a crevice's
         // line, PF3561), of a face whose pair stage 4 opened at a pinch: on that face, as on
         // a seam (the middle of a crevice's strip on the cylinder lies on the split).
         PointClass::On(Entity::Edge(e))
-            if let Some(g) = split_face(other, e, |g| opened_with(m, side, first, g))? =>
+            if let Some(at) = split_face(other, e, |g| opened_with(m, side, first, g))? =>
         {
-            g
+            at
         }
         // On an edge or vertex of the other, a point says nothing of the side the piece lies
         // on (the pin's classify_remaining takes its next point, #6472): the piece's other
@@ -1099,10 +1272,11 @@ fn point_class(
     // A lone piece no section bounds, found on a face of the other: on it when the whole
     // piece is (the max rule's one place). So is a piece inside a mouth stage 4 opened
     // (PF2787), of more than one face where the quadric's seam runs across it.
+    let g = at.on;
     if (faces.len() == 1 || opened_with(m, side, first, g))
         && let Some(c) = lies_on(ops, m, side, mine, first, g, false, budget, stop)?
     {
-        return Ok(Some((c, Some(g))));
+        return Ok(Some((c, Some(at))));
     }
     match across(ops, m, side, first, read, budget, stop)? {
         Some(c) => Ok(Some((c, None))),
@@ -1153,14 +1327,7 @@ pub(crate) fn exact_side(
             crate::error::NurbsSite::SurfaceFoot,
         )
     };
-    let closed = matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    );
+    let closed = s.is_analytic();
     // An analytic kind's foot is its closed form, within the rounding of copies the bound
     // already holds (PF3843: a cone's wall just above the resolution at its base, thinning
     // to the apex it shares with the other's, every inside point within the coincidence).
@@ -1235,7 +1402,7 @@ fn split_face(
     body: &Brep,
     e: EdgeId,
     pick: impl Fn(FaceId) -> bool,
-) -> Result<Option<FaceId>, BooleanError> {
+) -> Result<Option<Placed>, BooleanError> {
     let Some(edge) = body.edge(e) else {
         return Ok(None);
     };
@@ -1245,11 +1412,14 @@ fn split_face(
     if !crate::mouth::split_of(body, edge, face)? {
         return Ok(None);
     }
-    Ok(edge.fins().map(|f| f.face).find(|&g| pick(g)))
+    let on = edge.fins().map(|f| f.face).find(|&g| pick(g));
+    let alone = alike(body, edge.fins().map(|f| f.face));
+    Ok(on.map(|on| Placed { on, alone }))
 }
 
 /// [`Class::On`] for the lone plane draft face `f` of `side` by [`lies_on`] against the plane
-/// faces of the other operand at its edge `e`, with the face that places it: `None` when none
+/// faces of the other operand at its edge `e`, with the first face that places it, and whether
+/// the others that do have the same regions beside them: `None` when none
 /// does, when two place it differently, or for a face or neighbour of another kind. Planes
 /// only: a curved sliver within the reach of a plane across an edge (a ball's zone under a
 /// bore's cap, `ops_cases`' clipped sphere at z -8) is no coincident face, and stays
@@ -1269,7 +1439,7 @@ fn on_edge_face(
     e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Class, Option<FaceId>)>, BooleanError> {
+) -> Result<Option<(Class, Option<Placed>)>, BooleanError> {
     let Some(&(_, mine)) = m
         .pieces
         .iter()
@@ -1287,6 +1457,7 @@ fn on_edge_face(
         return Ok(None);
     };
     let mut placed: Option<(Class, FaceId)> = None;
+    let mut by = Vec::new();
     for g in edge.fins().map(|fin| fin.face) {
         let Some(gs) = other.face(g).map(Face::surface) else {
             continue;
@@ -1309,8 +1480,10 @@ fn on_edge_face(
             Some((d, _)) if d == c => {}
             Some(_) => return Ok(None),
         }
+        by.push(g);
     }
-    Ok(placed.map(|(c, g)| (c, Some(g))))
+    let alone = alike(other, by);
+    Ok(placed.map(|(c, on)| (c, Some(Placed { on, alone }))))
 }
 
 /// Whether the draft face `f` of `side` runs along the other operand's face `g`: their
@@ -1882,7 +2055,8 @@ pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
 /// within coincidence of the other's surface ([`strip_gap`]); and the indices in
 /// [`FaceFace::lying`] of the lying pieces that bound one; and the plane pieces of pairs
 /// whose bodies run on into each other past them (outward normals agreeing), which are two
-/// places, each classified by its witness ([`crate::plane_strip`], PF5222).
+/// places, each classified by its side of the other ([`crate::plane_strip`], PF5222); and how far each
+/// pair of either sort stands apart at most.
 ///
 /// Two walls crossing at a small angle stay within coincidence of each other for a while on
 /// either side of the crossing. Where an edge of an operand lies in that while, it and the
@@ -1891,118 +2065,288 @@ pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
 /// (PF7302, [`ball_gap`]): kept as two, the tip of a slab and the ball's piece over it met along an edge
 /// of four faces, and in a section across that edge each passes through the other, so no order of the
 /// four about it is right (`Defect(Build)`).
-fn strips(
+///
+/// A piece `read_on` holds is one place with the face it names, and is no strip with another face of
+/// that operand (PF9323). A round's edge under a boss that hangs over it by a hair, the slit between
+/// them filled by a column: the column's end lies on the boss's underside, and over the slit's tip the
+/// round is within coincidence of it too. Read as one place with the round, the round's piece took the
+/// end's class and stood for a boundary, where it is inside the column. Such a piece goes to `beside`
+/// with the face it is across from, whose side of it is read exactly ([`exact_side`]).
+///
+/// A pair's reading is kept for every lying piece the two share, a pair that is no strip too: a
+/// rim in `n` pieces reads its two outlines once, not `n` times (PF9846). Each fin, pair and use
+/// is charged, and the stop asked, before it is read.
+pub(crate) fn strips(
     ops: Operands<'_>,
     ff: &FaceFace,
     m: &Imprint,
-    owner: &BTreeMap<FaceId, (Side, FaceId)>,
-) -> Result<(StripPairs, BTreeSet<usize>, ApartPairs), BooleanError> {
-    let mut out = BTreeSet::new();
-    let mut bounding = BTreeSet::new();
-    let mut apart = BTreeSet::new();
-    let edges = |f: FaceId| {
-        m.draft.face(f).map(|f| {
-            f.uses()
-                .filter_map(|u| Some(u.edge()?.id()))
-                .collect::<BTreeSet<_>>()
-        })
-    };
+    known: Known<'_>,
+    beside: &mut BTreeMap<FaceId, FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Strips, BooleanError> {
+    let mut out = Strips::default();
+    let mut outlines: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
+    let mut found: BTreeMap<[FaceId; 2], Found> = BTreeMap::new();
     for (i, (l, &e)) in ff.lying.iter().zip(&m.lying).enumerate() {
-        let (fa, fb) = match l.side {
-            Side::A => (None, Some(l.face)),
-            Side::B => (Some(l.face), None),
-        };
+        step(budget, stop)?;
         let Some(view) = e.and_then(|e| m.draft.edge(e)) else {
             continue;
         };
-        let of = |side: Side, only: Option<FaceId>| {
-            view.fins()
-                .filter_map(move |f| {
-                    let &(s, face) = owner.get(&f.face)?;
-                    (s == side && only.is_none_or(|o| o == face)).then_some((f.face, face))
-                })
-                .collect::<Vec<_>>()
-        };
-        for (pa, ga) in of(Side::A, fa) {
-            for (pb, gb) in of(Side::B, fb) {
-                let (Some(sa), Some(sb)) = (ops.a.face(ga), ops.b.face(gb)) else {
-                    continue;
-                };
-                // One of the two a cylinder, a plane against a ball, or both planes, read before the
-                // edges: no other pair is a strip.
-                let read = match (sa.surface(), sb.surface()) {
-                    (Surface::Cylinder(c), s @ (Surface::Cylinder(_) | Surface::Plane(_))) => {
-                        Read::Wall(c, pa, s)
-                    }
-                    (s @ Surface::Plane(_), Surface::Cylinder(c)) => Read::Wall(c, pb, s),
-                    (Surface::Plane(p), Surface::Sphere(k)) => Read::Ball([pa, pb], p, k),
-                    (Surface::Sphere(k), Surface::Plane(p)) => Read::Ball([pb, pa], p, k),
-                    // A pair stage 4 found coincident (one plane) is read as coincident
-                    // pieces, above: only planes crossing within coincidence are strips.
-                    (Surface::Plane(_), Surface::Plane(_))
-                        if ff.coincident.iter().any(|c| c.faces == [ga, gb]) =>
-                    {
-                        continue;
-                    }
-                    (Surface::Plane(p), Surface::Plane(q)) => Read::Flat(pa, p, q),
-                    _ => continue,
-                };
-                if edges(pa) != edges(pb) {
-                    continue;
+        let mut of: [Vec<FaceId>; 2] = Default::default();
+        for f in view.fins() {
+            step(budget, stop)?;
+            let Some(&(side, face)) = known.0.get(&f.face) else {
+                continue;
+            };
+            let [on_a, on_b] = &mut of;
+            // The lying edge is `l.side`'s, on the one face `l.face` of the other operand.
+            if side == l.side || face == l.face {
+                match side {
+                    Side::A => on_a.push(f.face),
+                    Side::B => on_b.push(f.face),
                 }
-                // Over the piece's own uv enclosure, not its pcurves' box: a rim charted on
-                // the cylinder through turned frames boxes 16 times wider than the 4e-3 strip
-                // it bounds, a gap of 3e-4 for 3.8e-6 (`PF2716`, SolidCraft's fuzz seed 185).
-                let gap = match read {
-                    Read::Wall(walk, piece, to) => m
-                        .draft
-                        .face(piece)
-                        .and_then(|f| strip_gap(walk, &f.uv_enclosure()?, to)),
-                    Read::Flat(piece, own, to) => flat_gap(&m.draft, piece, own, to),
-                    Read::Ball(pieces, plane, ball) => ball_gap(&m.draft, pieces, plane, ball),
+            }
+        }
+        let [on_a, on_b] = of;
+        for &pa in &on_a {
+            for &pb in &on_b {
+                step(budget, stop)?;
+                let pair = [pa, pb];
+                let read = if let Some(&read) = found.get(&pair) {
+                    read
+                } else {
+                    let read = read_pair(ops, m, known, pair, &mut outlines, budget, stop)?;
+                    found.insert(pair, read);
+                    read
                 };
-                let Some((gap, with)) = gap else {
-                    continue;
-                };
-                let flat = matches!(
-                    (sa.surface(), sb.surface()),
-                    (Surface::Plane(_), Surface::Plane(_))
-                );
-                if gap <= ops.coincidence(sa.accuracy(), sb.accuracy()) {
-                    let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
-                    let same = with == (backs[0] == backs[1]);
-                    // PF5222: two planes bounding their bodies on one side (outward normals
-                    // agreeing) cross with each body running on into the other past the
-                    // strip; the wedge between the two strips is one operand's material, so
-                    // they are not one place: each takes its witness's class
-                    // ([`crate::plane_strip`], the pin's `plane_strip_witness`).
-                    if same && flat {
-                        apart.insert(([pa, pb], i));
-                        continue;
+                match read {
+                    Found::Nothing | Found::Elsewhere(None) => {}
+                    Found::Elsewhere(Some((piece, across))) => {
+                        beside.insert(piece, across);
                     }
-                    out.insert((pa, pb, same));
-                    bounding.insert(i);
+                    Found::Apart {
+                        gap,
+                        a_out,
+                        contrary,
+                    } => {
+                        out.gaps.insert(pair, gap);
+                        let (_, lying, _) = out
+                            .apart
+                            .entry(pair)
+                            .or_insert_with(|| (a_out, BTreeSet::new(), contrary));
+                        lying.insert(i);
+                    }
+                    Found::OnePlace { gap, same, crosses } => {
+                        out.gaps.insert(pair, gap);
+                        if crosses {
+                            out.crossed.insert(pair);
+                        }
+                        out.pairs.insert((pa, pb, same));
+                        out.bounding.insert(i);
+                    }
                 }
             }
         }
     }
-    Ok((out, bounding, apart))
+    Ok(out)
 }
 
-/// Pieces of `a` and of `b` that are one strip, each with whether the operands' materials lie
-/// on one side of it.
-type StripPairs = BTreeSet<(FaceId, FaceId, bool)>;
+/// One unit of a walk, before its work: charged, and the stop asked.
+pub(crate) fn step(budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+    stop.check()?;
+    budget.charge(1)?;
+    Ok(())
+}
 
-/// Same-side plane strip pairs, `a`'s piece then `b`'s, each with its index in
-/// [`FaceFace::lying`] ([`strips`], PF5222).
-type ApartPairs = BTreeSet<([FaceId; 2], usize)>;
+/// What the pieces are known to be before the strips are read: each one's operand face, by side;
+/// the face of the other operand it was read on; and the face pairs stage 4 found coincident.
+pub(crate) type Known<'k> = (
+    &'k BTreeMap<FaceId, (Side, FaceId)>,
+    &'k BTreeMap<FaceId, FaceId>,
+    &'k BTreeSet<(FaceId, FaceId)>,
+);
+
+/// What one pair of pieces was read as ([`strips`]).
+#[derive(Debug, Clone, Copy)]
+enum Found {
+    /// No strip.
+    Nothing,
+    /// A strip of a piece already read on another face (PF9323): that piece's partner and the
+    /// face it is across from, where one of the two alone was.
+    Elsewhere(Option<(FaceId, FaceId)>),
+    /// One place, the most the two stand apart, whether the materials lie on one side, and
+    /// whether two planes cross inside it.
+    OnePlace { gap: f64, same: bool, crosses: bool },
+    /// Two places ([`Apart`]).
+    Apart {
+        gap: f64,
+        a_out: bool,
+        contrary: Option<f64>,
+    },
+}
+
+/// [`strips`]'s reading of the pieces `[pa, pb]`.
+fn read_pair(
+    ops: Operands<'_>,
+    m: &Imprint,
+    (owner, read_on, coincident): Known<'_>,
+    [pa, pb]: [FaceId; 2],
+    outlines: &mut BTreeMap<FaceId, BTreeSet<EdgeId>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, BooleanError> {
+    let (Some(&(_, ga)), Some(&(_, gb))) = (owner.get(&pa), owner.get(&pb)) else {
+        return Ok(Found::Nothing);
+    };
+    let (Some(sa), Some(sb)) = (ops.a.face(ga), ops.b.face(gb)) else {
+        return Ok(Found::Nothing);
+    };
+    // One of the two a cylinder, or one a plane, read before the edges: no other
+    // pair is a strip.
+    let read = match (sa.surface(), sb.surface()) {
+        (Surface::Cylinder(c), s @ (Surface::Cylinder(_) | Surface::Plane(_))) => {
+            Read::Wall(c, pa, s)
+        }
+        (s @ Surface::Plane(_), Surface::Cylinder(c)) => Read::Wall(c, pb, s),
+        (Surface::Plane(p), Surface::Sphere(k)) => Read::Ball([pa, pb], p, k),
+        (Surface::Sphere(k), Surface::Plane(p)) => Read::Ball([pb, pa], p, k),
+        // A pair stage 4 found coincident (one plane) is read as coincident
+        // pieces, above: only planes crossing within coincidence are strips.
+        (Surface::Plane(_), Surface::Plane(_)) if coincident.contains(&(ga, gb)) => {
+            return Ok(Found::Nothing);
+        }
+        (Surface::Plane(p), Surface::Plane(q)) => Read::Flat(pa, p, q),
+        (s, Surface::Plane(p)) => Read::Bent(s, pa, p),
+        (Surface::Plane(p), s) => Read::Bent(s, pb, p),
+        _ => return Ok(Found::Nothing),
+    };
+    for p in [pa, pb] {
+        if outlines.contains_key(&p) {
+            continue;
+        }
+        let Some(face) = m.draft.face(p) else {
+            return Ok(Found::Nothing);
+        };
+        let mut edges = BTreeSet::new();
+        for u in face.uses() {
+            step(budget, stop)?;
+            edges.extend(u.edge().map(scx_brep::Edge::id));
+        }
+        outlines.insert(p, edges);
+    }
+    let outline = outlines.get(&pa);
+    if outline != outlines.get(&pb) {
+        return Ok(Found::Nothing);
+    }
+    // Over the piece's own uv enclosure, not its pcurves' box: a rim charted on
+    // the cylinder through turned frames boxes 16 times wider than the 4e-3 strip
+    // it bounds, a gap of 3e-4 for 3.8e-6 (`PF2716`, SolidCraft's fuzz seed 185).
+    // A bent piece's strip is read at the reach its crossings were: the records of the
+    // rims beside the piece count too, as stage 4 counted them ([`piece_reach`]).
+    // Read at the faces' own, a dip past the zone under a rim recorded wider was
+    // no strip, and went with no record (PF6749).
+    let mut reach = ops.coincidence(sa.accuracy(), sb.accuracy());
+    let mut planes = None;
+    if !matches!(read, Read::Flat(..)) {
+        // The enclosures and the ball's radii walk the outline once more.
+        stop.check()?;
+        budget.charge(outline.map_or(0, BTreeSet::len) as u64)?;
+    }
+    let gap = match read {
+        Read::Wall(walk, piece, to) => m
+            .draft
+            .face(piece)
+            .and_then(|f| strip_gap(walk, &f.uv_enclosure()?, to)),
+        Read::Flat(piece, own, to) => {
+            planes = flat_gap(&m.draft, piece, own, to, budget, stop)?;
+            planes.map(|p| (p.gap, p.with))
+        }
+        Read::Ball(pieces, plane, ball) => ball_gap(&m.draft, pieces, plane, ball),
+        Read::Bent(s, piece, to) => m.draft.face(piece).and_then(|f| {
+            let uv = f.uv_enclosure()?;
+            reach = piece_reach(ops, sa, sb, &s.box_over(uv)?);
+            bent_gap(s, uv, to, reach)
+        }),
+    };
+    let Some((gap, with)) = gap else {
+        return Ok(Found::Nothing);
+    };
+    let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
+    let same = with == (backs[0] == backs[1]);
+    // Two planes bounding their bodies on one side are read at the feet of their
+    // corners, and past the reach only beyond rounding: stage 4 found both rims
+    // lying so, and far from the origin the rounding alone passes it (PF9846).
+    // The stated gap keeps the rounding.
+    let (gap, within) = match planes.filter(|_| same) {
+        Some(p) => (p.gap.max(p.apart), p.least <= reach),
+        None => (gap, gap <= reach),
+    };
+    if !within {
+        return Ok(Found::Nothing);
+    }
+    // PF9323: a piece found lying on another face of the other operand is one place
+    // with that face already, and the two faces of that operand bound a slit or a
+    // film of its own: the piece on the slit's far side has a side of its own.
+    let elsewhere = |p, g| read_on.get(&p).is_some_and(|&at| at != g);
+    match [elsewhere(pa, gb), elsewhere(pb, ga)] {
+        [false, false] => {}
+        [false, true] => return Ok(Found::Elsewhere(Some((pa, gb)))),
+        [true, false] => return Ok(Found::Elsewhere(Some((pb, ga)))),
+        [true, true] => return Ok(Found::Elsewhere(None)),
+    }
+    // PF5222: two planes bounding their bodies on one side (outward normals
+    // agreeing) cross with each body running on into the other past the
+    // strip; the wedge between the two strips is one operand's material, so
+    // they are not one place: each takes the class of its side of the other
+    // ([`crate::plane_strip`], the pin's `plane_strip_witness`).
+    // If the planes exchange sides *inside* the strip, no
+    // one class holds for either whole piece (#640).
+    // The shared outline and gap prove one place instead. So do planes
+    // no corner tells apart beyond rounding (PF9846).
+    if let Some(p) = planes.filter(|p| same && p.one_sided(ops.a.resolution().zone().mm())) {
+        // `sides` is told along `b`'s normal, which runs out of the materials where they are
+        // behind it.
+        let a_out = p.sides[0] == backs[1];
+        return Ok(Found::Apart {
+            gap,
+            a_out,
+            contrary: p.contrary(),
+        });
+    }
+    Ok(Found::OnePlace {
+        gap,
+        same,
+        crosses: planes.is_some_and(|p| p.crosses()),
+    })
+}
+
+/// What [`strips`] found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Strips {
+    /// Pieces of `a` and of `b` that are one strip, each with whether the operands' materials
+    /// lie on one side of it.
+    pub(crate) pairs: BTreeSet<(FaceId, FaceId, bool)>,
+    /// The lying pieces that bound one ([`Classes::strip_edges`]).
+    pub(crate) bounding: BTreeSet<usize>,
+    /// Same-side plane strip pairs that are two places, each with whether `a`'s plane stands
+    /// farther out of the materials than `b`'s at the corners that tell the two apart,
+    /// [`Apart::lying`], and how far a part of it stands the other way at most, where one does.
+    pub(crate) apart: BTreeMap<[FaceId; 2], (bool, BTreeSet<usize>, Option<f64>)>,
+    /// How far each pair of either sort stands apart at most ([`Classes::strip_gaps`]).
+    pub(crate) gaps: BTreeMap<[FaceId; 2], f64>,
+    /// [`Classes::crossed`].
+    pub(crate) crossed: BTreeSet<[FaceId; 2]>,
+}
 
 /// How a pair of pieces is read as a strip: a cylinder's piece against a plane or a
-/// cylinder, a plane's piece against a plane, or a plane's piece and a ball's.
+/// cylinder, a plane's piece against a plane, a plane's piece and a ball's, or a piece of any other
+/// surface against a plane.
 enum Read<'a> {
     Wall(&'a Cylinder, FaceId, &'a Surface),
     Flat(FaceId, &'a Plane, &'a Plane),
     Ball([FaceId; 2], &'a Plane, &'a Sphere),
+    Bent(&'a Surface, FaceId, &'a Plane),
 }
 
 /// The farthest any point of the plane's piece lies from the ball `ball`, and whether the two
@@ -2127,33 +2471,254 @@ fn from_point(l: &Line, t: f64, p: Point3) -> [Ivl; 3] {
     })
 }
 
-/// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`,
-/// and whether their normals agree. `None` where an edge of the piece is not a line.
+/// The cells a bent piece is read over at most ([`bent_gap`]).
+const BENT_CELLS: usize = 256;
+
+/// `(su x sv) . n` of `s` over `uv`, enclosed: of one sign where `s` faces one way along `n` there.
+fn facing_over(s: &Surface, uv: Extent2d, n: Vec3) -> Option<Ivl> {
+    let j = s.jet1_over(uv)?;
+    let minus = |a: Ivl, b: Ivl, c: Ivl, d: Ivl| a * b - c * d;
+    let x = minus(j.su.y, j.sv.z, j.su.z, j.sv.y);
+    let y = minus(j.su.z, j.sv.x, j.su.x, j.sv.z);
+    let z = minus(j.su.x, j.sv.y, j.su.y, j.sv.x);
+    Some(x * Ivl::from(n.x) + y * Ivl::from(n.y) + z * Ivl::from(n.z))
+}
+
+/// The farthest any point of `s` over `uv` lies from the plane `to`, and whether their normals
+/// agree; `None` where that is not proved within `reach`, or `s` is not proved to face one way
+/// along the plane's normal all over `uv`. For every surface but a plane, a cylinder and a ball,
+/// which have readings of their own: a net, a cone, a torus, a blend. The pin's `face_gap_to_plane`
+/// (#17118, and #25632 for a spline patch and a revolution) bounds the net cut to the face's extent
+/// and asks nothing of its folds.
+///
+/// A wall that dips into a plane by less than the coincidence and leaves it again crosses it in
+/// two lines, and between them the wall's strip and the plane's are one place, as a cylinder's
+/// are ([`strip_gap`]; PF6749: a cylinder on nets 5e-6 into a block's top). So are they between a
+/// spline wall's rim in the plane and its crossing beside it (PF7411). The bound is
+/// [`plane_far`]'s over each cell of `uv`, a cell halved across the direction it changes its
+/// height more along until it is within `reach`: over one box it is up to three times a dip's
+/// depth, over cells the depth itself but for the last cell's width.
+///
+/// It bounds the plane's strip from the wall's too, the two having the same edges. Facing one way
+/// everywhere (`su x sv` against the normal, enclosed over each cell), the wall set straight down
+/// on the plane folds nowhere, so each point of the plane has as many of the wall's over it as its
+/// boundary turns round it: none outside the plane's strip, one in it, and none or two in each of
+/// its holes. Counted by Euler's characteristic, `1 - k` for a piece with `k` holes, a hole with two
+/// over it leaves the wall more than a piece with those edges can have. So the wall covers the strip
+/// once, no farther off than the bound (but for the edges' own recorded gaps). A disc within the
+/// reach that folds over covers part of the plane three times, and the way it faces at one point says
+/// nothing of the rest (PF6749).
+// perf: one partials box a cell, for a bent piece and a plane's bounded by the same edges.
+fn bent_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, bool)> {
+    let plane = Surface::Plane(*to);
+    let normal = to.frame().z();
+    let mut cells = vec![uv];
+    let (mut gap, mut read) = (0.0_f64, 0);
+    let mut facing = None;
+    let along = |w: Vec3<Ivl>| {
+        w.x.times_point(normal.x) + w.y.times_point(normal.y) + w.z.times_point(normal.z)
+    };
+    while let Some(cell) = cells.pop() {
+        read += 1;
+        if read > BENT_CELLS {
+            return None;
+        }
+        let (far, j) = (plane_far(s, cell, &plane)?, s.jet1_over(cell)?);
+        let faces = facing_over(s, cell, normal.as_vec())?;
+        let side = if faces.lo > 0.0 {
+            Some(true)
+        } else if faces.hi < 0.0 {
+            Some(false)
+        } else {
+            None
+        };
+        if far <= reach && side.is_some() {
+            if facing.is_some_and(|f| Some(f) != side) {
+                return None;
+            }
+            (gap, facing) = (gap.max(far), side);
+            continue;
+        }
+        let (mid, [lo, hi]) = (cell.mid(), [cell.min(), cell.max()]);
+        let across_u = [
+            Extent2d::from_bounds(lo.x, lo.y, mid.x, hi.y)?,
+            Extent2d::from_bounds(mid.x, lo.y, hi.x, hi.y)?,
+        ];
+        let across_v = [
+            Extent2d::from_bounds(lo.x, lo.y, hi.x, mid.y)?,
+            Extent2d::from_bounds(lo.x, mid.y, hi.x, hi.y)?,
+        ];
+        // Past the reach, across the way the height changes more; within it the way it faces is not
+        // told, and the halves that tell it more closely.
+        let open = |halves: &[Extent2d; 2]| {
+            halves.iter().try_fold(0.0, |sum, &c| {
+                let faces = facing_over(s, c, normal.as_vec())?;
+                Some(sum + (faces.hi - faces.lo))
+            })
+        };
+        let by_u = if far <= reach {
+            open(&across_u)? <= open(&across_v)?
+        } else {
+            along(j.su).mag() * cell.x_length() >= along(j.sv).mag() * cell.y_length()
+        };
+        cells.extend(if by_u { across_u } else { across_v });
+    }
+    Some((gap, facing?))
+}
+
+/// Two plane pieces with the same outline ([`flat_gap`]). A crossing at a boundary alone
+/// leaves the strip on one side (PF5222).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FlatGap {
+    /// The farthest a corner, where the draft keeps it, lies from the other plane.
+    gap: f64,
+    /// Whether the planes' normals agree.
+    with: bool,
+    /// The farthest a corner's foot on either plane lies from the other plane, its rounding
+    /// added, and with the rounding taken off.
+    apart: f64,
+    least: f64,
+    /// Whether a corner puts the one plane before the other beyond rounding, and behind it.
+    sides: [bool; 2],
+    /// The farthest a corner that tells no order can stand from the other plane, rounding added.
+    unsure: f64,
+    /// The farthest a corner stands before the other plane, and behind it, by its height enclosed from
+    /// the numbers stored: 0 where it is not past what a corner on both planes may be stored off them.
+    seen: [f64; 2],
+}
+
+impl FlatGap {
+    /// Whether the planes cross inside the strip, each before the other on a part of it.
+    pub(crate) fn crosses(&self) -> bool {
+        self.seen.iter().all(|&s| s > 0.0)
+    }
+
+    /// How far the planes stand the other way at most, in a strip [`FlatGap::one_sided`].
+    pub(crate) fn contrary(&self) -> Option<f64> {
+        let [before, behind] = self.seen;
+        let other = if self.sides[0] { behind } else { before };
+        (other > 0.0).then_some(other)
+    }
+
+    /// Whether the corners prove one order of the two planes beyond the coarse rounding of any reading
+    /// of them, and none the other. A part of the strip may stand the other way ([`FlatGap::contrary`]),
+    /// under the resolution `zone`, or the pair is not read this way. Each piece takes the side of the
+    /// order proved, that part with it, and the part has its own record. Read as a crossing instead the
+    /// whole strip would be one place, and lose the wedge that is proved for one that is not.
+    pub(crate) fn one_sided(&self, zone: f64) -> bool {
+        self.sides[0] != self.sides[1] && self.unsure < zone
+    }
+}
+
+/// The signed heights of `x`'s feet, on the plane `own` over `to` and on `to` over `own` (the second
+/// taken along `to`'s normal), enclosed from the numbers stored: a coordinate far out that both a
+/// place and an origin have, or that the normal does not see, adds no error. And how far off both a
+/// place that is meant on them may be stored: each coordinate and origin's rounding, as far as the
+/// normals see it.
+fn heights(own: &Plane, to: &Plane, x: Point3) -> ([Ivl; 2], f64) {
+    let normal = |p: &Plane| {
+        let f = p.frame();
+        let n = f
+            .x()
+            .as_vec()
+            .map(Ivl::from)
+            .cross(f.y().as_vec().map(Ivl::from));
+        (n, n.norm())
+    };
+    let ((n, long), (m, own_long)) = (normal(to), normal(own));
+    let c = n.dot(m) / (long * own_long);
+    let b = height_over(to.frame(), x) / long;
+    let a = height_over(own.frame(), x) / own_long;
+    let v = c * b - a;
+    let v = if c.mid() < 0.0 { -v } else { v };
+    let size = |p: &Plane| {
+        let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+        n.x.abs() * (x.x.abs() + o.x.abs())
+            + n.y.abs() * (x.y.abs() + o.y.abs())
+            + n.z.abs() * (x.z.abs() + o.z.abs())
+    };
+    ([b - c * a, v], gamma(8) * (size(own) + size(to)))
+}
+
+/// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`.
+/// `None` where an edge of the piece is not a line.
 ///
 /// Bounded by lines, the piece is a polygon of its plane, and the distance from `to` is
 /// affine along it: its largest size is at a corner. Each corner's distance carries its
 /// rounding (the pin's `PlanePos::signed_distance` bound).
-fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<(f64, bool)> {
-    let face = draft.face(piece)?;
+pub(crate) fn flat_gap(
+    draft: &Draft,
+    piece: FaceId,
+    own: &Plane,
+    to: &Plane,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FlatGap>, BooleanError> {
+    let Some(face) = draft.face(piece) else {
+        return Ok(None);
+    };
     let origin = to.frame().origin();
     let normal = to.frame().z().as_vec();
+    let c = own.frame().z().dot(normal);
+    let base = own.frame().origin();
+    let (mut positive, mut negative) = (false, false);
+    let (mut apart, mut least, mut unsure) = (0.0_f64, 0.0_f64, 0.0_f64);
     let mut gap: f64 = 0.0;
+    let mut seen = [0.0_f64; 2];
     for u in face.uses() {
-        let edge = u.edge()?;
+        step(budget, stop)?;
+        let (Some(edge), Some(start)) = (u.edge(), u.start()) else {
+            return Ok(None);
+        };
         if !matches!(
-            edge.shape()?,
-            EdgeShape::Curve {
+            edge.shape(),
+            Some(EdgeShape::Curve {
                 curve: Curve::Line(_),
                 ..
-            }
+            })
         ) {
-            return None;
+            return Ok(None);
         }
-        let x = u.start()?.point();
+        let x = start.point();
         let rounding = gamma(16) * (x.to_vec().length() + origin.to_vec().length());
-        gap = gap.max((x - origin).dot(normal).abs() + rounding);
+        let b = (x - origin).dot(normal);
+        gap = gap.max(b.abs() + rounding);
+        // A shared vertex can be stored on either rim. At the feet on
+        // the two planes the signed offsets are b - c a and a - c b.
+        // Require the same strict order at both feet, beyond the rounding
+        // of both distances and their combination. Reversing a normal
+        // changes the comparison's sense, never whether it crosses.
+        let a = (x - base).dot(*own.frame().z());
+        let u = b - c * a;
+        let v = (c * b - a) * c.signum();
+        let size = 2.0 * x.to_vec().length() + origin.to_vec().length() + base.to_vec().length();
+        let err = gamma(32) * size;
+        let (before, behind) = (u > err && v > err, u < -err && v < -err);
+        positive |= before;
+        negative |= behind;
+        let foot = u.abs().max(v.abs());
+        if !before && !behind {
+            unsure = unsure.max(foot + err);
+        }
+        apart = apart.max(foot + err);
+        least = least.max(foot - err);
+        let ([u, v], stored) = heights(own, to, x);
+        if u.lo > stored && v.lo > stored {
+            seen[0] = seen[0].max(u.hi).max(v.hi);
+        }
+        if u.hi < -stored && v.hi < -stored {
+            seen[1] = seen[1].max(-u.lo).max(-v.lo);
+        }
     }
-    Some((gap, own.frame().z().dot(*to.frame().z()) > 0.0))
+    Ok(Some(FlatGap {
+        gap,
+        with: c > 0.0,
+        apart,
+        least,
+        sides: [positive, negative],
+        unsure,
+        seen,
+    }))
 }
 
 /// The farthest any point of the cylinder `c` over `uv` lies from `s`, a plane or a cylinder
@@ -2267,13 +2832,14 @@ pub(crate) fn bodyq(e: BodyqError, side: Side, f: FaceId) -> BooleanError {
     match e {
         BodyqError::Exhausted { limit } => BooleanError::Exhausted { limit },
         BodyqError::Cancelled => BooleanError::Cancelled,
-        BodyqError::Unsupported(BodyqUnsupported::Nurbs { at }) => {
-            BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                operand: side.other().operand(),
-                at,
-                site: crate::error::NurbsSite::Classify,
-            })
-        }
+        // an open conic with no foot found is a gap too, not a defect
+        BodyqError::Unsupported(
+            BodyqUnsupported::Nurbs { at } | BodyqUnsupported::EdgeFoot { at },
+        ) => BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: side.other().operand(),
+            at,
+            site: crate::error::NurbsSite::Classify,
+        }),
         BodyqError::Unsupported(BodyqUnsupported::NonManifold { at }) => {
             BooleanError::Unsupported(BooleanUnsupported::NonManifold { at })
         }
@@ -2405,16 +2971,8 @@ impl Joins {
 
     /// Find a face once, then halve the path to its root using only slots.
     fn find(&mut self, f: FaceId) -> Option<usize> {
-        let mut i = self.faces.binary_search(&f).ok()?;
-        loop {
-            let parent = *self.up.get(i)?;
-            if i == parent {
-                return Some(i);
-            }
-            let grand = *self.up.get(parent)?;
-            *self.up.get_mut(i)? = grand;
-            i = grand;
-        }
+        let i = self.faces.binary_search(&f).ok()?;
+        Some(scx_base::union_find::root(&mut self.up, i))
     }
 
     /// The component's lowest face. A face outside this set stands alone.
@@ -2427,10 +2985,8 @@ impl Joins {
 
     /// Joins the components of two members, keeping the lower root.
     pub(crate) fn join(&mut self, f: FaceId, g: FaceId) {
-        if let (Some(a), Some(b)) = (self.find(f), self.find(g))
-            && let Some(parent) = self.up.get_mut(a.max(b))
-        {
-            *parent = a.min(b);
+        if let (Ok(a), Ok(b)) = (self.faces.binary_search(&f), self.faces.binary_search(&g)) {
+            scx_base::union_find::join(&mut self.up, a, b);
         }
     }
 }

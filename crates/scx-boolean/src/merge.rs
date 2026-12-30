@@ -72,6 +72,8 @@ pub struct Merged<'a> {
 /// What the merge holds beside its last stages.
 #[derive(Debug)]
 struct Fold<'a> {
+    /// The operands as the caller gave them, for what the result alone has (row PF8581).
+    operands: Vec<&'a Brep>,
     /// The walls body of the operands before the last (operand 0 itself for two).
     left: Held<'a>,
     /// The last operand (an empty body for one operand).
@@ -82,6 +84,11 @@ struct Fold<'a> {
     bit: Membership,
     /// The fold's changes so far, against operand 0: `None` where `left` is operand 0.
     changes: Option<Changes>,
+    /// What drawing in operand 0's records changed ([`crate::clearance`]), where `left` is
+    /// operand 0 so drawn in.
+    first: Option<Changes>,
+    /// Whether the last stages' operands were drawn in: such a one's own pairs are asked again.
+    drawn: [bool; 2],
     /// The last operand's number.
     last: Operand,
     /// How many operands.
@@ -162,11 +169,11 @@ fn number(i: usize) -> Operand {
 ///   while operand `k` is merged names operand `k` for its entities, and operand 0 for
 ///   the merge of the operands before it (operand 0 itself when `k` is 1).
 pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, BooleanError> {
-    merge_for(operands, None, cx)
+    merge_for(operands, None, &Incidences::NONE, cx)
 }
 
 /// [`merge`], its last stages asked with the solid cells of the one selection to follow
-/// (`pinch`), where the merge is of two operands: stage 4 then opens a wall that selection
+/// (`pinch`) and with `facts` stated, where the merge is of two operands: stage 4 then opens a wall that selection
 /// pinches at a tangent contact ([`crate::mouth`], PF2786) without the stages run twice.
 ///
 /// # Errors
@@ -175,6 +182,17 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
 pub(crate) fn merge_for<'a>(
     operands: &[&'a Brep],
     pinch: Option<crate::mouth::Pinch>,
+    facts: &Incidences,
+    cx: &mut Cx<'_>,
+) -> Result<Merged<'a>, BooleanError> {
+    cx.own_budget(|budget, cx| merge_on(operands, pinch, facts, budget, cx))
+}
+
+fn merge_on<'a>(
+    operands: &[&'a Brep],
+    pinch: Option<crate::mouth::Pinch>,
+    facts: &Incidences,
+    budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Merged<'a>, BooleanError> {
     let count = operands.len();
@@ -187,7 +205,6 @@ pub(crate) fn merge_for<'a>(
     for (i, body) in operands.iter().enumerate() {
         same_document(body, number(i), cx)?;
     }
-    let mut budget = cx.budget();
     let doc = *cx.doc;
     let wires = Wires::of(operands, doc)?.map(Box::new);
     let used: Vec<&Brep> = wires
@@ -213,15 +230,26 @@ pub(crate) fn merge_for<'a>(
     let mut cells: Option<BTreeMap<RegionId, Membership>> = None;
     let mut sampled = Vec::new();
     let mut fold: Option<Changes> = None;
+    let mut first: Option<Changes> = None;
     for (i, &b) in middle.iter().enumerate() {
         let k = number(i + 1);
+        let ops = Operands { a: left.get(), b };
+        let drawn = crate::clearance::drawn_in(ops, doc, cx.promotes(), budget, cx.stop)?;
+        if let Some((body, changes)) = drawn.a {
+            fold = Some(match fold {
+                Some(f) => f.then(changes, &body, |o| o),
+                None => changes,
+            });
+            left = Held::Made(body);
+        }
+        let b = drawn.b.as_ref().map_or(b, |(b, _)| b);
         let ops = Operands { a: left.get(), b };
         let labels = Labels {
             cells: cells.as_ref(),
             tool: Membership::of(i + 1).ok_or_else(build_defect)?,
         };
         let at = |e: BooleanError| e.at_step(k);
-        let mut sampling = Sampling::new(cx.settings.proofs);
+        let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
         let (met, _) = meet_sampling(
             ops,
             &Incidences::NONE,
@@ -229,7 +257,7 @@ pub(crate) fn merge_for<'a>(
             doc,
             cx.settings.proofs,
             &mut sampling,
-            &mut budget,
+            budget,
             cx.stop,
         )
         .map_err(|e| {
@@ -253,7 +281,7 @@ pub(crate) fn merge_for<'a>(
             MergeFaces::KeepOperandEdges,
             cx.promotes(),
             doc,
-            &mut budget,
+            budget,
             cx.stop,
             cx.trace,
         )
@@ -263,20 +291,40 @@ pub(crate) fn merge_for<'a>(
         left = Held::Made(body);
     }
     let last = number(count.max(2) - 1);
+    let mut tool = tool;
     let ops = Operands {
         a: left.get(),
         b: tool.get(),
     };
+    let made = crate::clearance::drawn_in(ops, doc, cx.promotes(), budget, cx.stop)?;
+    let drawn = [made.a.is_some(), made.b.is_some()];
+    if let Some((body, changes)) = made.a {
+        match fold.take() {
+            Some(f) => fold = Some(f.then(changes, &body, |o| o)),
+            None => first = Some(changes),
+        }
+        left = Held::Made(body);
+    }
+    if let Some((body, _)) = made.b {
+        tool = Held::Made(body);
+    }
+    let ops = Operands {
+        a: left.get(),
+        b: tool.get(),
+    };
+    // stated of two operands as they are, and of no fold's
+    let none = Incidences::NONE;
+    let facts = if count == 2 { facts } else { &none };
     let asked = pinch.filter(|_| cells.is_none());
-    let mut sampling = Sampling::new(cx.settings.proofs);
+    let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
     let (met, _) = meet_sampling(
         ops,
-        &Incidences::NONE,
+        facts,
         asked,
         doc,
         cx.settings.proofs,
         &mut sampling,
-        &mut budget,
+        budget,
         cx.stop,
     )
     .map_err(|e| {
@@ -288,11 +336,14 @@ pub(crate) fn merge_for<'a>(
         wires,
         meet: met,
         fold: Fold {
+            operands: operands.to_vec(),
             left,
             tool,
             cells,
             bit,
             changes: fold,
+            first,
+            drawn,
             last,
             count,
             work: budget.used(),
@@ -458,8 +509,14 @@ impl Fold<'_> {
     ) -> Result<Selected, BooleanError> {
         // stage 2's decisions, noted at body level where the selection refuses (row PF3627)
         let taken: Vec<_> = self.sampled.iter().chain(&meet.sampled).cloned().collect();
-        self.selected(meet, rule, cells, prove, across, cx)
-            .map_err(|e| note_taken(cx, &taken, e))
+        let (mut done, regions, proof) = cx
+            .own_budget(|budget, cx| self.selected(meet, rule, cells, prove, across, budget, cx))
+            .map_err(|e| note_taken(cx, &taken, e))?;
+        // The cells keep every wall between them, so nothing there is read as a touch.
+        if !cells {
+            done = done.say_pinched(&self.operands);
+        }
+        Ok((done, regions, proof))
     }
 
     /// [`Fold::built`] before a refusal's notes.
@@ -470,9 +527,9 @@ impl Fold<'_> {
         cells: bool,
         prove: Option<[bool; 2]>,
         across: MergeFaces,
+        budget: &mut scx_num::budget::Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Selected, BooleanError> {
-        let mut budget = cx.budget();
         budget.charge(self.work)?;
         let ops = Operands {
             a: self.left.get(),
@@ -493,9 +550,9 @@ impl Fold<'_> {
             Some(pinch)
                 if self.cells.is_none()
                     && self.asked != Some(pinch)
-                    && crate::mouth::pinches(ops, &meet.ff, pinch, &mut budget, cx.stop)? =>
+                    && crate::mouth::pinches(ops, &meet.ff, pinch, budget, cx.stop)? =>
             {
-                let mut sampling = Sampling::new(cx.settings.proofs);
+                let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
                 let (mut again, _) = meet_sampling(
                     ops,
                     &Incidences::NONE,
@@ -503,7 +560,7 @@ impl Fold<'_> {
                     *cx.doc,
                     cx.settings.proofs,
                     &mut sampling,
-                    &mut budget,
+                    budget,
                     cx.stop,
                 )
                 .map_err(|e| sampling.refused(cx, e))?;
@@ -523,7 +580,7 @@ impl Fold<'_> {
             across,
             cx.promotes(),
             *cx.doc,
-            &mut budget,
+            budget,
             cx.stop,
             cx.trace,
         )
@@ -536,7 +593,8 @@ impl Fold<'_> {
         })?;
         let proof = prove
             .filter(|_| self.count == 2 && self.changes.is_none())
-            .map(|inherit| {
+            .map(|[a, b]| {
+                let inherit = [a && !self.drawn[0], b && !self.drawn[1]];
                 crate::proof::proved(
                     &built.body,
                     ops,
@@ -547,12 +605,19 @@ impl Fold<'_> {
                     inherit,
                 )
             });
-        let changes = compose(self.changes.clone(), built.changes, &built.body, self.last);
+        let before = self.changes.clone().or_else(|| self.first.clone());
+        let changes = compose(before, built.changes, &built.body, self.last);
         let (mut body, mut warnings) = (built.body, built.warnings);
         let taken: Vec<_> = (self.sampled.iter().map(|t| (t, false)))
             .chain(meet.sampled.iter().map(|t| (t, true)))
             .collect();
-        crate::boolean::record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
+        crate::boolean::record_sampled(
+            &mut body,
+            &mut warnings,
+            &taken,
+            (&built.origins, &built.bystanders),
+            cx,
+        );
         Ok((
             Done::new(
                 body,

@@ -197,6 +197,35 @@ impl LoopRecord {
     pub const fn new(uses: Vec<EdgeUse>) -> Self {
         Self { uses }
     }
+
+    /// The uses, by index in order, that undo each other in pairs: one edge run both ways along the
+    /// same pcurve (a slit). What is summed along the loop, its signed area and how often it winds
+    /// about a place, has nothing of the two, wherever in the loop they stand. The steps over the
+    /// gaps at their ends are the loop's own and stay: a slit's foot is a corner of it.
+    pub(crate) fn undone(&self) -> Vec<usize> {
+        let runs = |u: &EdgeUse| matches!(u.geom, UseGeom::Pcurve { .. });
+        let mut by_edge: Vec<usize> = (0..self.uses.len()).collect();
+        let edge = |&i: &usize| self.uses.get(i).map(|u| u.edge);
+        by_edge.sort_by_key(edge);
+        let mut undone = Vec::new();
+        for group in by_edge.chunk_by(|a, b| edge(a) == edge(b)) {
+            // Those of the edge's uses not paired yet.
+            let mut open: Vec<(usize, &EdgeUse)> = Vec::new();
+            for &i in group {
+                let Some(u) = self.uses.get(i).filter(|u| runs(u)) else {
+                    continue;
+                };
+                let back = |(_, o): &(usize, &EdgeUse)| o.sense != u.sense && o.geom == u.geom;
+                if let Some(at) = open.iter().position(back) {
+                    undone.extend([open.swap_remove(at).0, i]);
+                } else {
+                    open.push((i, u));
+                }
+            }
+        }
+        undone.sort_unstable();
+        undone
+    }
 }
 
 /// One pass of a face's loop along an edge: the edge, which way, and its image in the
@@ -210,13 +239,20 @@ pub struct EdgeUse {
     pub sense: Sense,
     /// The edge's image in the face's uv.
     pub geom: UseGeom,
-    /// The pcurve's recorded bound from the surface and the edge's curve; `None` within the
-    /// body's resolution.
+    /// A bound on the distance from the pcurve lifted onto the surface to the edge's
+    /// curve at the same parameter, over the whole use. With `None` the writer promises
+    /// they agree up to rounding. Even a gap inside the body's resolution needs a bound.
+    ///
+    /// Area and volume close every face onto this edge if any use of it has a bound, or
+    /// the edge an accuracy of its own. If all omit it, a gap can leave a strip out of
+    /// both integrals (01 §2.1).
     pub bound: Option<Arc<Recorded>>,
 }
 
 impl EdgeUse {
-    /// A use of `edge` in `sense` with image `geom`, within the resolution.
+    /// A use of `edge` in `sense` with image `geom`. Leaves [`Self::bound`] at `None`:
+    /// the image must lift onto the edge up to rounding. Otherwise set the bound
+    /// before finishing, or area and volume can miss the strip between them.
     #[must_use]
     pub const fn new(edge: EdgeId, sense: Sense, geom: UseGeom) -> Self {
         Self {

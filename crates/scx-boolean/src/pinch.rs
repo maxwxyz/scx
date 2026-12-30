@@ -33,6 +33,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_base::union_find::Sets;
 use scx_bodyq::{BodyqError, PointClass, classify_point_under};
 use scx_brep::op::Scratch;
 use scx_brep::{
@@ -51,6 +52,7 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
@@ -59,7 +61,7 @@ use crate::geom::recorded;
 mod extreme;
 
 /// Two faces leaving an edge closer than this, in radians, leave it in one direction.
-const TIED: f64 = 1e-9;
+pub(crate) const TIED: f64 = 1e-9;
 
 const fn defect() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)
@@ -123,17 +125,6 @@ pub(crate) const fn after(sense: Sense) -> usize {
     }
 }
 
-/// The root of `s` in the union-find `parent`.
-fn root(parent: &BTreeMap<ShellId, ShellId>, mut s: ShellId) -> ShellId {
-    while let Some(&p) = parent.get(&s) {
-        if p == s {
-            break;
-        }
-        s = p;
-    }
-    s
-}
-
 /// Joins the shells that meet across a sector of an edge with more than two fins: the
 /// lowest id of each joined set stays, the others' faces are moved to it and they leave
 /// `claimed`. Returns each moved shell with the shell it was joined to.
@@ -141,7 +132,7 @@ pub(crate) fn link(
     draft: &mut Draft,
     claimed: &mut BTreeSet<ShellId>,
 ) -> Result<BTreeMap<ShellId, ShellId>, BooleanError> {
-    let mut parent: BTreeMap<ShellId, ShellId> = BTreeMap::new();
+    let mut sets: Sets<ShellId> = Sets::default();
     let mut any = false;
     for e in draft.edges() {
         let fins: Vec<Fin> = e.fins().collect();
@@ -168,19 +159,16 @@ pub(crate) fn link(
             if solid(a).is_none() || solid(a) != solid(b) {
                 return Err(defect());
             }
-            let (ra, rb) = (root(&parent, a), root(&parent, b));
-            if ra != rb {
-                parent.insert(ra.max(rb), ra.min(rb));
-            }
+            sets.join(a, b);
         }
     }
     let mut stands: BTreeMap<ShellId, ShellId> = BTreeMap::new();
     if !any {
         return Ok(stands);
     }
-    let moved: BTreeMap<ShellId, ShellId> = parent
+    let moved: BTreeMap<ShellId, ShellId> = sets
         .keys()
-        .map(|&s| (s, root(&parent, s)))
+        .map(|s| (s, sets.root(s)))
         .filter(|(s, r)| s != r)
         .collect();
     if moved.is_empty() {
@@ -436,8 +424,14 @@ pub(crate) fn nest(
 /// negative or when its box falls short of a vertex of the set (see [`settle`]). Passes
 /// repeat while they sign something, one charge of the faces and edges each. A shell is left
 /// to be measured when it bounds no volume on its own faces (each face on both its sides:
-/// laminas), when it is one of a mirrored pair (its partner then settles nothing), or when
-/// its set settles nothing.
+/// laminas), when it is one of a mirrored pair (its partner then settles nothing), when
+/// its set settles nothing, or when its set meets itself along an edge.
+///
+/// The last (PF9299): "exactly one" holds of shells whose fins lie round such an edge as the
+/// solids do. Where a film thinner than the resolution joins two parts, its two rims are one
+/// edge, and the faces leave it in the order the film gives them. The outside then has a shell
+/// round each part, touching the others along that edge alone, and all of them are negative:
+/// the rule took the smaller ones for cavities, and the body came out inside out.
 fn by_component(
     body: &Brep,
     pending: &[ShellId],
@@ -447,27 +441,36 @@ fn by_component(
 ) -> Result<Vec<ShellId>, BooleanError> {
     budget.charge(body.faces().len() as u64 + body.edges().len() as u64)?;
     // The faces' connected sets, joined across edges.
-    let mut root: BTreeMap<FaceId, FaceId> = body.faces().map(|f| (f.id(), f.id())).collect();
+    let mut sets: Sets<FaceId> = Sets::default();
     for e in body.edges() {
         let mut fins = e.fins();
         let Some(first) = fins.next() else { continue };
-        let a = find(&root, first.face);
         for fin in fins {
-            let b = find(&root, fin.face);
-            if a != b {
-                root.insert(b, a);
-            }
+            sets.join(first.face, fin.face);
         }
     }
+    let meets_itself: BTreeSet<FaceId> = body
+        .edges()
+        .filter(|e| e.fins().len() > 2)
+        .filter_map(|e| Some(sets.root(e.fins().next()?.face)))
+        .collect();
     let paired: BTreeSet<ShellId> = mirror.iter().flat_map(|(&v, &m)| [v, m]).collect();
     let slack = body.resolution().xsect().mm();
-    let mut rest: Vec<ShellId> = pending.to_vec();
+    // perf: a shell of such a set is measured (its volume's sign enclosed) where the rule read
+    // it off the others for nothing. Only results that meet themselves along an edge pay, and
+    // only for a shell no supporting plane signs.
+    let (measured, mut rest): (Vec<ShellId>, Vec<ShellId>) =
+        pending.iter().copied().partition(|&p| {
+            body.shell(p)
+                .and_then(|s| s.faces().next())
+                .is_some_and(|(f, _)| meets_itself.contains(&sets.root(f.id())))
+        });
     loop {
         budget.charge(body.faces().len() as u64 + body.edges().len() as u64)?;
         let before = rest.len();
         let mut left = Vec::new();
         for &p in &rest {
-            match settle(body, p, &root, &paired, sign, slack)? {
+            match settle(body, p, &sets, &paired, sign, slack)? {
                 Some(v) => {
                     sign.insert(p, v);
                 }
@@ -479,18 +482,8 @@ fn by_component(
             break;
         }
     }
+    rest.extend(measured);
     Ok(rest)
-}
-
-/// The root of `f`'s set in the union-find `root`.
-fn find(root: &BTreeMap<FaceId, FaceId>, mut f: FaceId) -> FaceId {
-    while let Some(&r) = root.get(&f) {
-        if r == f {
-            break;
-        }
-        f = r;
-    }
-    f
 }
 
 /// One shell's sign from its connected set of faces ([`by_component`]), where the set
@@ -501,7 +494,7 @@ fn find(root: &BTreeMap<FaceId, FaceId>, mut f: FaceId) -> FaceId {
 fn settle(
     body: &Brep,
     p: ShellId,
-    root: &BTreeMap<FaceId, FaceId>,
+    sets: &Sets<FaceId>,
     paired: &BTreeSet<ShellId>,
     sign: &BTreeMap<ShellId, Sign>,
     slack: f64,
@@ -516,10 +509,10 @@ fn settle(
     if lamina_only || paired.contains(&p) {
         return Ok(None);
     }
-    let set = find(root, first.id());
+    let set = sets.root(first.id());
     let mut others: BTreeSet<ShellId> = BTreeSet::new();
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for f in body.faces().filter(|f| find(root, f.id()) == set) {
+    for f in body.faces().filter(|f| sets.root(f.id()) == set) {
         for side in [FaceSide::Front, FaceSide::Back] {
             let s = f.shell(side).id();
             if s != p {
@@ -813,11 +806,19 @@ fn reach(
         if face.side_of_cell(part) == Some(UvSide::Outside) {
             continue;
         }
-        let Some(at) = face.surface().along(n, part) else {
+        // (read past a side where a partial may step: a ridge there has a slope of one sign over
+        // the part on either side of it, PF10912)
+        let s = face.surface();
+        let read = s.past_steps(part, uv);
+        let Some(at) = s.along(n, read.uv) else {
             return Ok(None);
         };
         let (a, b) = side(at.range.lo, at.range.hi, wide);
-        if ((above || !a) && (below || !b)) || excludes(at.du) || excludes(at.dv) {
+        let (du, dv) = (
+            read.told(ParamAxis::U, at.du),
+            read.told(ParamAxis::V, at.dv),
+        );
+        if ((above || !a) && (below || !b)) || excludes(du) || excludes(dv) {
             continue;
         }
         if depth == REACH_DEPTH {

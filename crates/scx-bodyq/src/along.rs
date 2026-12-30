@@ -44,7 +44,8 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
-use crate::net_use::{NetUse, Reading};
+use crate::form::Form;
+use crate::net_use::{NetUse, Reading, blocks};
 use crate::tangent::Image;
 
 /// The Taylor models' coefficient count: degree 5 in a piece's parameter.
@@ -577,6 +578,9 @@ pub(crate) struct Edge<'a> {
     pub(crate) lo: f64,
     pub(crate) hi: f64,
     pub(crate) faces: Faces<'a>,
+    /// Whether [`Edge::pieces_with`] pays for the lists it walks: an edge read by
+    /// [`Edge::metered`] beside a face read through its use.
+    walks: bool,
 }
 
 /// `curve` as a polynomial curve, where it is a rational NURBS curve whose weights are all one
@@ -641,7 +645,7 @@ impl<'a> Faces<'a> {
                 field.sign = sense * k;
                 return Ok(Side::Field(field));
             }
-            match (NetUse::net_of(s), p) {
+            match (Form::of(s), p) {
                 (Some(net), Some((p, run))) => Ok(Side::Net(NetUse::new(net, p, interval, run, k))),
                 _ => Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
                     at: Entity::Face(f),
@@ -665,6 +669,7 @@ impl<'a> Edge<'a> {
             lo,
             hi,
             faces,
+            walks: false,
         }
     }
 
@@ -674,6 +679,30 @@ impl<'a> Edge<'a> {
     /// as it is, face b's as it is where its use runs the other way along the edge from face
     /// a's (two faces of an oriented sheet), turned where both run the same way.
     pub(crate) fn of(body: &'a Brep, edge: EdgeId) -> Result<Self, BodyqError> {
+        Self::paid(body, edge, &mut |_| Ok(()))
+    }
+
+    /// [`Edge::of`], what it walks beside a face read through its use paid for before it is walked,
+    /// and what [`Edge::pieces_with`] walks later too: the face's uses up to the edge's, the lines
+    /// of its form, the knots and pieces of the pcurve and of the edge's curve. Between two faces
+    /// with fields there is nothing to pay.
+    ///
+    /// # Errors
+    ///
+    /// [`Edge::of`]'s, `budget`'s and `stop`'s.
+    pub(crate) fn metered(
+        body: &'a Brep,
+        edge: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BodyqError> {
+        let mut e = Self::paid(body, edge, &mut metered(budget, stop))?;
+        e.walks = matches!(e.faces, Faces::Uses { .. });
+        Ok(e)
+    }
+
+    /// [`Edge::of`], `pay` asked before each step of what it walks beside a face with no field.
+    fn paid(body: &'a Brep, edge: EdgeId, pay: Pay<'_>) -> Result<Self, BodyqError> {
         let at = Entity::Edge(edge);
         let e = body
             .edge(edge)
@@ -681,7 +710,8 @@ impl<'a> Edge<'a> {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(BodyqError::Refused(BodyqRefusal::Collapsed { edge }));
         };
-        let fins: Vec<_> = e.fins().collect();
+        // two are read; a third is one too many, however many more there are
+        let fins: Vec<_> = e.fins().take(3).collect();
         let [fa, fb] = match fins.as_slice() {
             [a, b] => [*a, *b],
             [] | [_] => return Err(BodyqError::Refused(BodyqRefusal::OneSided { edge })),
@@ -704,23 +734,27 @@ impl<'a> Edge<'a> {
             Faces::between([(sa, fa.face), (sb, fb.face)], turn)?
         } else {
             // A face with no field is read through its use: its pcurve on its NURBS form.
-            let side =
+            let mut side =
                 |s: &'a Surface, fin: scx_brep::Fin, k: f64| -> Result<Side<'a>, BodyqError> {
                     if let Some((mut f, sense)) = Field::of(s) {
                         f.sign = sense * k;
                         return Ok(Side::Field(f));
                     }
-                    Side::net(body, edge, fin, k)
+                    Side::net_paid(body, edge, fin, k, pay)
                 };
             let net = if Field::of(sa).is_none() {
                 fa.face
             } else {
                 fb.face
             };
-            Faces::Uses {
-                sides: Box::new([side(sa, fa, 1.0)?, side(sb, fb, turn)?]),
-                net,
+            let sides = Box::new([side(sa, fa, 1.0)?, side(sb, fb, turn)?]);
+            // the weights and points its polynomial twin is made from
+            if let Curve::Nurbs(n) = curve
+                && n.is_rational()
+            {
+                pay(n.points().len())?;
             }
+            Faces::Uses { sides, net }
         };
         Ok(Self::across(curve, interval.min(), interval.max(), faces))
     }
@@ -748,30 +782,66 @@ impl<'a> Edge<'a> {
     /// [`Edge::pieces`] cut at `sides`' pcurve knots as well, so that no piece's model of a
     /// face read through its use straddles one, and then where each pcurve crosses a knot
     /// line of its net ([`NetUse::crossings`]), so that a piece's box lies in one cell of it.
+    ///
+    /// # Errors
+    ///
+    /// `budget`'s and `stop`'s, which the crossings of a screw's stations are charged to, and for an
+    /// edge read by [`Edge::metered`] every list walked.
     pub(crate) fn pieces_with<'s, 'b: 's>(
         &self,
         sides: impl IntoIterator<Item = &'s Side<'b>> + Clone,
-    ) -> Vec<(f64, f64)> {
-        let mut cuts: Vec<f64> = self.pieces().iter().map(|&(lo, _)| lo).collect();
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<(f64, f64)>, BodyqError> {
+        self.pieces_paid(sides, &mut metered(budget, stop))
+    }
+
+    /// [`Edge::pieces_with`], `pay` asked before each step.
+    fn pieces_paid<'s, 'b: 's>(
+        &self,
+        sides: impl IntoIterator<Item = &'s Side<'b>> + Clone,
+        pay: Pay<'_>,
+    ) -> Result<Vec<(f64, f64)>, BodyqError> {
+        let walks = self.walks;
+        let mut walk = |n: usize| if walks { pay(n) } else { Ok(()) };
+        let mut cuts = vec![self.lo];
+        let mut cut = |k: f64| {
+            if k > self.lo && k < self.hi && cuts.last() != Some(&k) {
+                cuts.push(k);
+            }
+        };
+        if let Curve::Nurbs(n) = self.curve {
+            blocks(n.knots(), &mut walk, &mut cut)?;
+        }
         for s in sides.clone() {
-            cuts.extend(s.knots(self.lo, self.hi));
+            blocks(s.stored_knots(), &mut walk, &mut cut)?;
         }
         cuts.push(self.hi);
+        // the sort, and the spans made of it
+        walk(cuts.len())?;
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
         let spans = windows(&cuts);
+        let own = cuts.len();
         for s in sides {
             if let Side::Net(n) = s {
                 cuts.extend(
-                    n.crossings(&spans)
+                    n.crossings(&spans, walks, pay)?
                         .into_iter()
                         .filter(|&t| t > self.lo && t < self.hi),
                 );
             }
         }
+        // no line crossed: the spans are the pieces
+        if cuts.len() == own {
+            return Ok(spans);
+        }
+        if walks {
+            pay(cuts.len())?;
+        }
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
-        windows(&cuts)
+        Ok(windows(&cuts))
     }
 
     /// The curve's point and derivative over `[lo, hi]` as Taylor models in
@@ -1117,16 +1187,24 @@ pub(crate) fn jumps<T: Num>(f: &[Field; 2], p: Vec3<T>, dp: Vec3<T>) -> Option<[
     Some([ka - kb, ka1 - kb1, ka2 - kb2])
 }
 
-/// How far [`angle_of`] moves its bracket out: the inverse functions' and the square root's
-/// rounding, a few ulps of an angle up to pi, with a wide margin.
+/// How far [`angle_of`] moves its bracket out: the inverse functions' rounding, an ulp or two
+/// of an angle up to pi, with a wide margin.
 const PAD: f64 = 1e-14;
 
 /// The angle bracket from the ranges of `D` and `S` ([`chord`]): each read through its
 /// inverse, intersected, and moved out by the inverse functions' rounding.
+///
+/// The half chords are enclosed before the inverses read them: near 1 an arcsine or arccosine
+/// turns one rounding of its argument into about 1e-8 of angle, far past [`PAD`]. The reading
+/// from the other range is the well conditioned one there, and the intersection keeps it.
 pub(crate) fn angle_of(d: Ivl, s: Ivl) -> Ivl {
-    let half = |x: f64| (0.25 * x).clamp(0.0, 1.0).sqrt();
-    let (a_lo, a_hi) = (2.0 * fmath::asin(half(d.lo)), 2.0 * fmath::asin(half(d.hi)));
-    let (b_lo, b_hi) = (2.0 * fmath::acos(half(s.hi)), 2.0 * fmath::acos(half(s.lo)));
+    let half = |q: Ivl| {
+        let root = q.sqrt();
+        [root.lo, root.hi].map(|x| (0.5 * x).clamp(0.0, 1.0))
+    };
+    let ([d_lo, d_hi], [s_lo, s_hi]) = (half(d), half(s));
+    let (a_lo, a_hi) = (2.0 * fmath::asin(d_lo), 2.0 * fmath::asin(d_hi));
+    let (b_lo, b_hi) = (2.0 * fmath::acos(s_hi), 2.0 * fmath::acos(s_lo));
     let (lo, hi) = (a_lo.max(b_lo), a_hi.min(b_hi));
     // the two readings meet unless rounding put them apart: then take both
     let (lo, hi) = if lo <= hi {
@@ -1134,7 +1212,9 @@ pub(crate) fn angle_of(d: Ivl, s: Ivl) -> Ivl {
     } else {
         (a_lo.min(b_lo), a_hi.max(b_hi))
     };
-    Ivl::new((lo - PAD).max(0.0), (hi + PAD).min(core::f64::consts::PI))
+    // the double nearest pi is below it
+    let most = core::f64::consts::PI.next_up();
+    Ivl::new((lo - PAD).max(0.0), (hi + PAD).min(most))
 }
 
 /// The thresholds `(2 sin(theta / 2))^2` and `(2 cos(theta / 2))^2` an angle `theta` sets on
@@ -1167,6 +1247,7 @@ pub(crate) enum AtPoint {
 }
 
 /// How the proof over an edge ended.
+#[derive(Debug)]
 pub(crate) enum Proof {
     /// Proved over every piece: the hull of the quantity's ranges.
     Holds(Ivl),
@@ -1184,6 +1265,13 @@ pub(crate) enum Proof {
 /// a third of their cost on edges whose angle is the one asked all along.
 const PROBE: u8 = 1;
 
+/// The width, relative to the whole edge, below which a piece whose middle holds is split no
+/// further once the claim is undecided somewhere (row `PF8521`). Splitting on can only find a
+/// witness; beside a pole, whose normal falls off with the distance to it, the middles hold
+/// where no enclosure does, and each piece there would be split to the floor of the
+/// arithmetic.
+const SETTLED: f64 = 1.0 / 4096.0;
+
 /// Runs the claim over `pieces`, depth first and left to right: a piece whose enclosure
 /// decides is done; otherwise its middle is bracketed, and a failing bracket ends the proof
 /// with a witness, and a holding one splits the piece in two. A straddling one marks the place
@@ -1196,6 +1284,10 @@ const PROBE: u8 = 1;
 /// the point's rounding) is split down to adjacent floats, one piece per float, and the
 /// proof never ends (PF2390). Each enclosure and each bracket charges one unit to
 /// `budget`.
+///
+/// At the first piece narrower than [`SETTLED`] the edge's two ends are read, two units: one
+/// with no reading at all (a pole) is in no piece that could decide, so the claim is undecided
+/// there, and such pieces are split no further.
 ///
 /// The ranking among undecided places is by the bracket's upper end, then by parameter, so
 /// the same edge gives the same place.
@@ -1221,6 +1313,12 @@ pub(crate) fn prove(
             *open = Some((t, b));
         }
     };
+    let ends = pieces
+        .first()
+        .zip(pieces.last())
+        .map(|(&(lo, _), &(_, hi))| [lo, hi]);
+    let narrow = ends.map_or(0.0, |[lo, hi]| SETTLED * (hi - lo));
+    let mut ends_unread = ends;
     while let Some((lo, hi, probe)) = stack.pop() {
         stop.check()?;
         budget.charge(1)?;
@@ -1228,10 +1326,22 @@ pub(crate) fn prove(
             hull = Some(hull.map_or(r, |h| h.hull(r)));
             continue;
         }
+        let settled = hi - lo < narrow;
+        if settled && let Some(ends) = ends_unread.take() {
+            for t in ends {
+                budget.charge(1)?;
+                if let AtPoint::Open(b) = at_point(t)
+                    && b.hi == f64::INFINITY
+                {
+                    note(t, b, &mut open);
+                }
+            }
+        }
         let m = 0.5 * (lo + hi);
         budget.charge(1)?;
         let verdict = at_point(m);
-        let splits = !resolved(lo, hi);
+        let floor = resolved(lo, hi);
+        let splits = !(floor || settled && open.is_some());
         // The halves' probe depth, or `None` where they are not searched: a straddle starts
         // (or deepens) a probe, a hold keeps the piece's own, past the depth a probe stops.
         let below = match (&verdict, probe) {
@@ -1243,7 +1353,7 @@ pub(crate) fn prove(
         match verdict {
             AtPoint::Fails(b) => return Ok(Proof::Fails(m, b)),
             AtPoint::Open(b) => note(m, b, &mut open),
-            AtPoint::Holds if !splits && probe.is_none() => note(m, Ivl::whole(), &mut open),
+            AtPoint::Holds if floor && probe.is_none() => note(m, Ivl::whole(), &mut open),
             AtPoint::Holds => {}
         }
         if let (true, Some(depth)) = (splits, below) {
@@ -1254,7 +1364,8 @@ pub(crate) fn prove(
     Ok(match (open, hull) {
         (Some((t, b)), _) => Proof::Open(t, b),
         (None, Some(h)) => Proof::Holds(h),
-        (None, None) => Proof::Holds(Ivl::from(0.0)),
+        // no piece, nothing proved
+        (None, None) => Proof::Open(0.0, Ivl::whole()),
     })
 }
 
@@ -1423,8 +1534,7 @@ impl Claim {
 /// Two brackets of one value, intersected (the second where they miss, which two
 /// enclosures of one value cannot).
 fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { b }
+    a.meet(b).unwrap_or(b)
 }
 
 /// What a claim reads of each side, least first: each reads all that the ones before it do.
@@ -1471,6 +1581,20 @@ impl Field {
     }
 }
 
+/// Asked for the units of a step before it is worked: a caller's budget and stop, or nothing.
+pub(crate) type Pay<'a> = &'a mut dyn FnMut(usize) -> Result<(), BodyqError>;
+
+/// The [`Pay`] of a caller's `budget` and `stop`: the stop is looked at, then the units charged.
+pub(crate) fn metered(
+    budget: &mut Budget,
+    stop: &Stop,
+) -> impl FnMut(usize) -> Result<(), BodyqError> {
+    move |units| {
+        stop.check()?;
+        Ok(budget.charge(units as u64)?)
+    }
+}
+
 impl<'a> Side<'a> {
     /// Face `fin.face`'s use of `edge` read through its NURBS form ([`NetUse`]): its
     /// pcurve on the face's net, its natural normal times `sign`. `Unsupported` for a face
@@ -1481,32 +1605,49 @@ impl<'a> Side<'a> {
         fin: scx_brep::Fin,
         sign: f64,
     ) -> Result<Self, BodyqError> {
+        Self::net_paid(body, edge, fin, sign, &mut |_| Ok(()))
+    }
+
+    /// [`Side::net`], `pay` asked before each step of what it walks: the face's uses up to the edge's,
+    /// the lines of the face's form and the pieces of the pcurve.
+    pub(crate) fn net_paid(
+        body: &'a Brep,
+        edge: EdgeId,
+        fin: scx_brep::Fin,
+        sign: f64,
+        pay: Pay<'_>,
+    ) -> Result<Self, BodyqError> {
         let nurbs = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
             at: Entity::Face(fin.face),
         });
-        let surface =
-            body.face(fin.face)
-                .map(scx_brep::Face::surface)
-                .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
-                    entity: Entity::Face(fin.face),
-                }))?;
-        let net = NetUse::net_of(surface).ok_or(nurbs)?;
-        let e = body
-            .edge(edge)
-            .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+        let face = (body.face(fin.face)).ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(fin.face),
+        }))?;
+        pay(Form::lines_most(face.surface()))?;
+        let net = Form::of(face.surface()).ok_or(nurbs)?;
+        if body.edge(edge).is_none() {
+            return Err(BodyqError::Refused(BodyqRefusal::NoEntity {
                 entity: Entity::Edge(edge),
-            }))?;
-        let (pcurve, interval) = e
-            .uses()
-            .find(|u| u.fin() == fin)
-            .and_then(|u| match u.geom() {
-                UseGeom::Pcurve { curve, interval } => Some((curve, *interval)),
-                UseGeom::Point(_) => None,
-            })
-            .ok_or(nurbs)?;
-        Ok(Side::Net(NetUse::new(
-            net, pcurve, interval, fin.sense, sign,
-        )))
+            }));
+        }
+        let mut on = None;
+        'loops: for l in face.loops() {
+            pay(1)?;
+            for u in l.uses() {
+                pay(1)?;
+                if u.edge().id() == edge && u.fin() == fin {
+                    on = Some(u);
+                    break 'loops;
+                }
+            }
+        }
+        let Some(UseGeom::Pcurve { curve, interval }) = on.map(scx_brep::Use::geom) else {
+            return Err(nurbs);
+        };
+        let mut pay = |n| pay(n);
+        Ok(Side::Net(NetUse::paid(
+            net, curve, *interval, fin.sense, sign, &mut pay,
+        )?))
     }
 }
 
@@ -1540,12 +1681,11 @@ impl Side<'_> {
         self.read_at(p, dp, t, Ask::Normal)?.n
     }
 
-    /// The pcurve's interior knots strictly inside `(lo, hi)` for a side read through its
-    /// use, none for a field.
-    pub(crate) fn knots(&self, lo: f64, hi: f64) -> Vec<f64> {
+    /// The pcurve's knots as stored for a side read through its use, none for a field.
+    fn stored_knots(&self) -> &[f64] {
         match self {
-            Self::Field(_) => Vec::new(),
-            Self::Net(n) => n.knots(lo, hi),
+            Self::Field(_) => &[],
+            Self::Net(n) => n.stored_knots(),
         }
     }
 
@@ -1555,7 +1695,7 @@ impl Side<'_> {
         match self {
             Self::Field(f) => f.read(p, dp, ask),
             Self::Net(n) => {
-                let r = n.read_at(t)?;
+                let r = n.read_at(t, ask)?;
                 Some(Read {
                     foot: r.point(),
                     n: if ask >= Ask::Normal {
@@ -1736,7 +1876,7 @@ impl Claim {
             }));
         }
         let ask = self.ask();
-        let pieces = edge.pieces_with(sides);
+        let pieces = edge.pieces_with(sides, budget, stop)?;
         let [a, b] = sides;
         // the curve's models only where a side reads the curve's point (PF2648)
         let curve = a.reads_curve() || b.reads_curve();
@@ -1837,6 +1977,32 @@ mod tests {
         let b = field.bends(foot, n, w).unwrap();
         let width = b.iter().map(|x| x.hi - x.lo).fold(0.0, f64::max);
         (b.map(Ivl::mid), width)
+    }
+
+    /// Where one inverse is steep the bracket still holds the angle: `2 asin(sqrt(x) / 2)` at
+    /// `D = x`, `S = 4 - x`, and pi less that with the two swapped. For these `x` the arcsine
+    /// is `sqrt(x)` to 1e-20, and `4 - x` is exact.
+    #[test]
+    fn an_angle_s_bracket_holds_it_beside_nothing_and_beside_a_half_turn() {
+        use core::f64::consts::PI;
+        for k in 1..400_u32 {
+            let x = f64::from(k) / 2_251_799_813_685_248.0; // 2^51
+            let (small, rest) = (x.sqrt(), 4.0 - x);
+            // ranges with the angle at one end
+            let to = angle_of(Ivl::new(0.0, rest), Ivl::new(x, 4.0));
+            assert!(to.hi >= PI - small, "{k}: {to:?}");
+            let from = angle_of(Ivl::new(x, 4.0), Ivl::new(0.0, rest));
+            assert!(from.lo <= small, "{k}: {from:?}");
+            // the angle alone
+            let (x, rest) = (Ivl::from(x), Ivl::from(rest));
+            for (b, want) in [(angle_of(rest, x), PI - small), (angle_of(x, rest), small)] {
+                assert!(b.lo <= want && want <= b.hi, "{k}: {b:?} for {want}");
+                assert!(b.hi - b.lo < 3e-14, "{k}: {b:?}");
+            }
+        }
+        let (zero, four) = (Ivl::from(0.0), Ivl::from(4.0));
+        assert!(angle_of(four, zero).hi > PI);
+        assert!(angle_of(zero, four).lo <= 0.0);
     }
 
     fn close(got: f64, want: f64) {
@@ -2156,3 +2322,7 @@ mod tests {
         assert!(budget.used() < 1_000_000, "{}", budget.used());
     }
 }
+
+#[cfg(test)]
+#[path = "along_walk_tests.rs"]
+mod walk_tests;

@@ -19,8 +19,8 @@ use scx_brep::op::Scratch;
 use scx_brep::op::{Cx, NoTrace, Outcome, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
-    Loft, LoftError, LoftFaces, LoftRefusal, MAX_RAILS, Section, WireAt, loft_rails,
-    loft_rails_to_point,
+    Guides, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, MAX_RAILS, RailNode, Section, Wire,
+    WireAt, loft_guided, loft_rails, loft_rails_to_point,
 };
 use scx_make::{Made, MakeError};
 use scx_make::{RailFault, RailFit};
@@ -1391,9 +1391,10 @@ fn chorded(points: &[[f64; 3]]) -> NurbsCurve<3> {
 /// the rail between stations; such a piece was halved twelve deep, a projection a halving,
 /// before it kept its bound (58 506 pieces bounded, 28 368 projections; 4.4 times the pin's
 /// even-station loft). A piece with an end off its rail point now keeps its bound at once
-/// (the pin's `bound_reaching`, solidcore#25084): the same 26 wires and walls, certified
-/// within the tolerance, the rails on the walls when sampled, the volume the pin's within
-/// the tolerance over the walls' area, and the work a small fraction of what it was.
+/// (the pin's `bound_reaching`, solidcore#25084): certified within the tolerance on
+/// a third of the pin's 26 wires (PF7529: a wire is at its way along the rails), the rails on
+/// the walls when sampled, the volume the pin's within the tolerance over the walls' area, and
+/// the work a small fraction of what it was.
 #[test]
 fn a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved() {
     let sections = [
@@ -1423,7 +1424,12 @@ fn a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved() {
     .unwrap();
     assert_valid(&m.body);
     assert_certified(&m, 2, tolerance);
-    assert_eq!(m.faces.certificate.wires, 26);
+    // 9 wires, where the stations at even parameters took 26 (as the pin's).
+    assert!(
+        m.faces.certificate.wires <= 12,
+        "{} wires",
+        m.faces.certificate.wires
+    );
     for r in &rails {
         let off = sampled_off(&m, r, 400);
         assert!(off <= tolerance, "{off}");
@@ -1883,13 +1889,14 @@ fn a_kept_span_and_a_turned_span_meet_at_a_section_in_either_order() {
     for owed in [&owed_ab, &owed_ba] {
         assert!(owed.contains(&scx_num::cert::Owed::KeptSpan), "{owed:?}");
     }
+    // A turns at the middle section, so the first span's walls are faces of their own, and the two
+    // sides it keeps are planes (PF10626); the corner between the other two is on the side x = 1.
+    let planes = plane_walls(&ab);
+    assert!(on(&planes, Vec3::X, 1.0), "{planes:?}");
+    assert!(on(&planes, Vec3::Y, -1.0), "{planes:?}");
     let got = corners_at(&ab.body, 5.0);
-    assert_eq!(got.len(), 4, "{got:?}");
-    let on_side = got.iter().filter(|p| (p.x - 1.0).abs() <= 1e-9).count();
-    assert_eq!(
-        on_side, 2,
-        "the side x = 1 left its plane at z = 5: {got:?}"
-    );
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().any(|p| (p.x - 1.0).abs() <= 1e-9), "{got:?}");
 }
 
 /// The corners of the square loft turned to its two rails at height `10 f` (A leaving
@@ -2177,14 +2184,520 @@ fn a_drawn_spline_through_a_circle_to_a_point_is_one_wall() {
     let plain = scx_make::loft::loft_to_point(
         &sections,
         apex,
-        scx_make::loft::LoftEnd::Free,
+        LoftEnd::Free,
         &mut PlainCx::new().cx(&fine()),
     )
     .unwrap();
     let rail = polyline(&[[0.0, 12.0, 0.0], [0.0, 6.0, 10.0], [0.0, 0.0, 30.0]]);
     let railed = through_to_point(&sections, apex, &[rail], 2e-3).unwrap();
-    for m in [plain, railed] {
+    // The rail turns at the circle, and the wall is cut into two faces there (PF10626).
+    for (m, walls) in [(plain, 1), (railed, 2)] {
         assert_valid(&m.body);
-        assert_eq!(m.faces.walls.len(), 1);
+        assert_eq!(m.faces.walls.len(), walls);
+    }
+}
+
+/// Arches 100 wide whose tops stand 50 out at x = 30 (z = 0) and x = 70 (z = `high`), each a cubic
+/// closed by a line, and the rail from the one's top to the other's through `middle` half way up.
+fn arches(middle: f64, high: f64) -> ([Section; 2], NurbsCurve<3>) {
+    let across = |x: f64| (8.0 * x - 100.0) / 6.0;
+    let arch = |z: f64, top: f64| {
+        let p = Point2::new;
+        let out = p(across(top), -200.0 / 3.0);
+        let (a, b) = (p(0.0, 0.0), p(100.0, 0.0));
+        Section::new(
+            level(z),
+            vec![Segment::cubic(a, out, out, b), Segment::line(b, a)],
+        )
+    };
+    let by = across(middle);
+    let rail = bezier(vec![
+        [30.0, -50.0, 0.0],
+        [by, -50.0, high / 3.0],
+        [by, -50.0, 2.0 * high / 3.0],
+        [70.0, -50.0, high],
+    ]);
+    ([arch(0.0, 30.0), arch(high, 70.0)], rail)
+}
+
+/// Two arches 100 wide whose tops stand at x = 30 (z = 0) and x = 70 (z = 2), a cubic closed by a
+/// line, lofted along a rail from the one's top to the other's that lies at `middle` half way (its
+/// height 2 t, solidcore #38038). The arches' middles move sideways, so the loft's own direction
+/// leans far from z; stations turned about it are tipped through each other, and the body has no
+/// volume or reaches past its sections.
+///
+/// Each station belongs in its own plane z = 2 f: the arches' plain blend there, sized by k and
+/// turned about its middle (the centroid of its outline by length) so that its top is on the
+/// rail's point. The volume is 2 times the integral of k^2 A, A the blend's area, by Simpson's rule
+/// apart from the kernel: 5971.845, 6522.799 and 8382.266.
+#[test]
+fn a_curved_rail_keeps_the_stations_between_parallel_sections_in_their_planes() {
+    let mut wrong = Vec::new();
+    for (middle, want) in [
+        (55.0, 5_971.845_367),
+        (65.0, 6_522.798_687),
+        (80.0, 8_382.266_143),
+    ] {
+        let (sections, rail) = arches(middle, 2.0);
+        let made = match railed(&sections, &[rail], 1e-3) {
+            Ok(made) => made,
+            Err(e) => {
+                wrong.push(format!("{middle}: {e:?}"));
+                continue;
+            }
+        };
+        let found = scx_check::check(
+            &made.body,
+            &mut PlainCx::new().cx(&fine()),
+            scx_check::Scope::Full,
+        )
+        .unwrap();
+        let (got, (_, z)) = (volume(&made.body), reach(&made.body));
+        let inside = z[0] > -0.05 && z[1] < 2.05;
+        if !inside || (got - want).abs() > 5e-3 * want || !found.list.is_empty() {
+            let first = found.list.first();
+            wrong.push(format!("{middle}: {got}, want {want}, z {z:?}, {first:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The axis such a span's stations turn about is read off trial stations, so the result owes it in
+/// both modes (`railed_owing` compares them). Where they fold they turn about the planes' normal
+/// (the arches 2 apart). Where they only lean they keep the loft's own direction: 40 apart, the
+/// rail through x = 65, each station turned about the line of the middles, the walls so made
+/// enclose 128863 by the divergence theorem apart from the kernel, and 130450 turned about the
+/// normal. A loft whose sections are each their own half turn about one line along the normal
+/// owes nothing: both axes are one.
+#[test]
+fn the_axis_a_leaning_span_turns_about_is_owed() {
+    let axis = scx_num::cert::Owed::StationAxis;
+    for (middle, high, want) in [(80.0, 2.0, 8_382.266), (65.0, 40.0, 128_863.0)] {
+        let (sections, rail) = arches(middle, high);
+        let (m, owed) = railed_owing(&sections, &[rail], 1e-3);
+        assert!(owed.contains(&axis), "{middle} {high}: {owed:?}");
+        let got = volume(&m.body);
+        assert!((got - want).abs() < 4e-3 * want, "{middle} {high}: {got}");
+    }
+    let bowed = bezier(vec![[1.0, 1.0, 0.0], [2.0, 2.0, 5.0], [1.0, 1.0, 10.0]]);
+    let squares = [0.0, 10.0].map(|z| Section::new(level(z), square(1.0)));
+    let (m, owed) = railed_owing(&squares, &[bowed], 1e-3);
+    assert!(m.faces.certificate.wires > 2, "stations were built");
+    assert!(!owed.contains(&axis), "{owed:?}");
+}
+
+/// Rectangles `2 x` by `2 y` wide at each `[x, y, z]` of `levels`, held to the four polylines
+/// through the corners such rectangles have at `along`, within `tolerance`; and the rails.
+fn boxed(
+    levels: &[[f64; 3]],
+    along: &[[f64; 3]],
+    tolerance: f64,
+) -> (Result<Made<LoftFaces>, LoftError>, Vec<NurbsCurve<3>>) {
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let sections: Vec<Section> = levels
+        .iter()
+        .map(|&[x, y, z]| Section::new(level(z), polygon(&corners.map(|(a, b)| (a * x, b * y)))))
+        .collect();
+    let rails: Vec<NurbsCurve<3>> = corners
+        .iter()
+        .map(|&(a, b)| {
+            let points: Vec<[f64; 3]> = along.iter().map(|&[x, y, z]| [a * x, b * y, z]).collect();
+            polyline(&points)
+        })
+        .collect();
+    (railed(&sections, &rails, tolerance), rails)
+}
+
+/// The largest distance from 60 points along `rail` to the nearest edge of `b`.
+fn off_the_edges(b: &Brep, rail: &NurbsCurve<3>) -> f64 {
+    let d = rail.domain();
+    let mut worst = 0.0_f64;
+    for i in 0..=60 {
+        let t = d.min() + (d.max() - d.min()) * f64::from(i) / 60.0;
+        let q = Point3::from_array(rail.point(t, Approach::Above).unwrap());
+        let near = b.edges().filter_map(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve { curve, interval } => {
+                let foot = curve
+                    .invert_within(q, Some(interval), &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+                Some(curve.foot_within(interval, q, foot).distance)
+            }
+            scx_brep::EdgeShape::Collapsed => None,
+        });
+        worst = worst.max(near.fold(f64::INFINITY, f64::min));
+    }
+    worst
+}
+
+// PF10626, pin #41707: the flat walls at x = -1 and 1 hold every rail whatever the edges do, and
+// the walls between them ran as a parabola through the sections (133.33 for 120, 338.33 for 295).
+// Between the sections the walls are ruled, so each volume is two prismoids. A rail's corner is an
+// edge: two faces a wall.
+#[test]
+fn rails_that_turn_at_a_section_crease_the_walls_there() {
+    for (levels, want) in [
+        ([[1.0, 1.0, 0.0], [1.0, 2.0, 10.0], [1.0, 1.0, 20.0]], 120.0),
+        (
+            [[1.0, 1.0, -20.0], [1.0, 3.0, 0.0], [1.0, 1.5, 15.0]],
+            295.0,
+        ),
+        // both ways: two frustums of a pyramid
+        (
+            [[1.0, 1.0, 0.0], [2.0, 2.0, 10.0], [1.0, 1.0, 20.0]],
+            560.0 / 3.0,
+        ),
+        ([[1.0, 1.0, 0.0], [1.0, 1.01, 10.0], [1.0, 1.0, 20.0]], 80.4),
+    ] {
+        let (m, rails) = boxed(&levels, &levels, 2e-3);
+        let m = m.unwrap();
+        full_clean(&m.body, "creased");
+        assert_eq!(m.faces.walls.len(), 8, "{want}");
+        let v = volume_of(&m.body);
+        assert!((v - want).abs() <= 1e-9 * want, "{v} for {want}");
+        for rail in &rails {
+            let off = off_the_edges(&m.body, rail);
+            assert!(off <= 1e-9, "{off} for {want}");
+        }
+    }
+}
+
+// The same corner halfway between two sections, where the walls run smooth: stations hold the
+// edges to the tolerance (133.33 before, the rail inside the flat walls again).
+#[test]
+fn rails_that_turn_between_sections_hold_the_edges_within_the_tolerance() {
+    let levels = [[1.0, 1.0, 0.0], [1.0, 2.0, 10.0], [1.0, 1.0, 20.0]];
+    let (m, rails) = boxed(&[levels[0], levels[2]], &levels, 2e-3);
+    let m = m.unwrap();
+    assert_valid(&m.body);
+    let v = volume_of(&m.body);
+    // the tolerance over the two walls the rails move, 2 by 20 each
+    assert!((v - 120.0).abs() <= 2e-3 * 80.0, "{v}");
+    for rail in &rails {
+        let off = off_the_edges(&m.body, rail);
+        assert!(off <= 2e-3, "{off}");
+    }
+}
+
+// Round ends on flat sides: the rails are where a flat side runs on smooth into a half circle of
+// radius 1. A slice is a 2 by 2 h rectangle and near enough a unit circle, h ruled between the
+// sections. Straight rails up the walls' own edges ask for nothing the two plain lofts, each
+// between two sections, do not have: the solid is theirs, whichever of the edges have a rail.
+#[test]
+fn rails_that_turn_where_flat_and_round_walls_meet_hold_both() {
+    let p = Point2::new;
+    let levels = [(1.0, 0.0), (2.0, 10.0), (1.0, 20.0)];
+    let sections = levels.map(|(h, z)| {
+        let outline = vec![
+            Segment::line(p(1.0, -h), p(1.0, h)),
+            Segment::arc(p(0.0, h), p(1.0, h), p(-1.0, h), Sense::Forward),
+            Segment::line(p(-1.0, h), p(-1.0, -h)),
+            Segment::arc(p(0.0, -h), p(-1.0, -h), p(1.0, -h), Sense::Forward),
+        ];
+        Section::new(level(z), outline)
+    });
+    let rails = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(a, b)| polyline(&levels.map(|(h, z)| [a, b * h, z])));
+    let half = |k: usize| {
+        let m = scx_make::loft::loft(
+            &sections[k..k + 2],
+            &Loft::new(),
+            &mut PlainCx::new().cx(&fine()),
+        )
+        .unwrap();
+        volume_of(&m.body)
+    };
+    let want = half(0) + half(1);
+    let drawn = 120.0 + 20.0 * core::f64::consts::PI;
+    assert!((want - drawn).abs() <= 5e-4 * drawn, "{want}");
+    for some in [&rails[..], &rails[..3], &rails[1..3], &rails[..1]] {
+        let m = railed(&sections, some, 2e-3).unwrap();
+        full_clean(&m.body, "round ends");
+        let v = volume_of(&m.body);
+        assert!((v - want).abs() <= 1e-9 * want, "{} rails: {v}", some.len());
+    }
+}
+
+// A smooth rail sampled to chords turns a little at every vertex, and a section on one of them is
+// no edge (SolidCraft draws every curved rail so). The parabola y = 1 + z (20 - z) / 100 in 80
+// chords, the middle section on its vertex at z = 10: four smooth walls, 400 / 3 under them.
+#[test]
+fn a_smooth_rail_drawn_as_chords_creases_no_wall() {
+    let y = |z: f64| 1.0 + z * (20.0 - z) / 100.0;
+    let along: Vec<[f64; 3]> = (0..=80)
+        .map(|i| 0.25 * f64::from(i))
+        .map(|z| [1.0, y(z), z])
+        .collect();
+    let levels = [0.0, 10.0, 20.0].map(|z| [1.0, y(z), z]);
+    let (m, _) = boxed(&levels, &along, 2e-3);
+    let m = m.unwrap();
+    full_clean(&m.body, "chords");
+    assert_eq!(m.faces.walls.len(), 4);
+    let v = volume_of(&m.body);
+    assert!((v - 400.0 / 3.0).abs() <= 2e-3 * 80.0, "{v}");
+}
+
+/// [`polyline`] stored at degree 2: the same line, every vertex a double knot.
+fn raised(points: &[[f64; 3]]) -> NurbsCurve<3> {
+    let mid = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|i| 0.5 * (a[i] + b[i]));
+    let mut net = vec![points[0]];
+    let mut knots = vec![0.0; 3];
+    for (i, w) in points.windows(2).enumerate() {
+        net.extend([mid(w[0], w[1]), w[1]]);
+        knots.extend([(i + 1) as f64; 2]);
+    }
+    knots.push((points.len() - 1) as f64);
+    NurbsCurve::new(KnotVector::new(2, knots).unwrap(), net, None).unwrap()
+}
+
+/// `rails` through the corners of rectangles `2 x` by `2 y` wide at `along`, each `drawn`.
+fn corner_rails(
+    along: &[[f64; 3]],
+    drawn: impl Fn(&[[f64; 3]]) -> NurbsCurve<3>,
+) -> Vec<NurbsCurve<3>> {
+    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .iter()
+        .map(|&(a, b)| {
+            let at: Vec<[f64; 3]> = along.iter().map(|&[x, y, z]| [a * x, b * y, z]).collect();
+            drawn(&at)
+        })
+        .collect()
+}
+
+fn rectangles(levels: &[[f64; 3]]) -> Vec<Section> {
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    levels
+        .iter()
+        .map(|&[x, y, z]| Section::new(level(z), polygon(&corners.map(|(a, b)| (a * x, b * y)))))
+        .collect()
+}
+
+// The walls are the line's, not its drawing's: a point put in anywhere on a straight leg, the other
+// way along it, or the line stored at degree 2 leave the eight faces and the 120 they were. Counted
+// by the chord beside the corner alone, a point 5 / 64 mm from it made them four smooth ones.
+#[test]
+fn a_rails_corner_is_the_same_however_its_legs_are_drawn() {
+    let levels = [[1.0, 1.0, 0.0], [1.0, 2.0, 10.0], [1.0, 1.0, 20.0]];
+    let sections = rectangles(&levels);
+    let near = |f: f64| [1.0, 2.0 - f, 10.0 - 10.0 * f];
+    let past = |f: f64| [1.0, 2.0 - f, 10.0 + 10.0 * f];
+    let (a, b, c) = (levels[0], levels[1], levels[2]);
+    let drawings = [
+        vec![a, b, c],
+        vec![a, near(1.0 / 64.0), b, c],
+        vec![a, near(1.0 / 128.0), b, c],
+        // nearer than the tolerance, both sides
+        vec![a, near(1e-2), near(1e-5), b, past(1e-5), past(0.5), c],
+    ];
+    for (i, line) in drawings.iter().enumerate() {
+        let back: Vec<[f64; 3]> = line.iter().rev().copied().collect();
+        for (how, rails) in [
+            ("drawn", corner_rails(line, polyline)),
+            ("degree 2", corner_rails(line, raised)),
+            ("reversed", corner_rails(&back, polyline)),
+        ] {
+            let tag = format!("{i}, {how}");
+            let m = railed(&sections, &rails, 2e-3).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            full_clean(&m.body, &tag);
+            assert_eq!(m.faces.walls.len(), 8, "{tag}");
+            let v = volume_of(&m.body);
+            assert!((v - 120.0).abs() <= 1e-9 * 120.0, "{tag}: {v}");
+        }
+    }
+}
+
+/// The line through `a`, `b` and `c` at degree 2, its inner control points the shares `f` and `g` of
+/// the way from `b` to `a` and to `c`: at 0 it comes to a stand at `b` on that side.
+fn paced(f: f64, g: f64) -> impl Fn(&[[f64; 3]]) -> NurbsCurve<3> {
+    move |p| {
+        let part = |q: [f64; 3], f: f64| [0, 1, 2].map(|i| p[1][i] + f * (q[i] - p[1][i]));
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let net = vec![p[0], part(p[0], f), p[1], part(p[2], g), p[2]];
+        NurbsCurve::new(knots, net, None).unwrap()
+    }
+}
+
+// Nor does how fast the line is run through: rails that stand still at the corner, on both sides or
+// on one, have no tangent there, and the walls ran smooth past it (four, 120.0004). Straight rails
+// that stand at a section are no corner.
+#[test]
+fn a_rail_that_stands_still_at_its_corner_still_turns_there() {
+    let bent = [[1.0, 1.0, 0.0], [1.0, 2.0, 10.0], [1.0, 1.0, 20.0]];
+    let straight = [[1.0, 1.0, 0.0], [1.0, 1.0, 10.0], [1.0, 1.0, 20.0]];
+    for (levels, walls, want) in [(bent, 8, 120.0), (straight, 4, 80.0)] {
+        let sections = rectangles(&levels);
+        for (f, g) in [(0.5, 0.5), (1e-5, 1e-5), (0.0, 0.0), (0.0, 0.5), (0.5, 0.0)] {
+            let tag = format!("{want}: {f}, {g}");
+            let rails = corner_rails(&levels, paced(f, g));
+            let m = railed(&sections, &rails, 2e-3).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            full_clean(&m.body, &tag);
+            assert_eq!(m.faces.walls.len(), walls, "{tag}");
+            let v = volume_of(&m.body);
+            assert!((v - want).abs() <= 1e-9 * want, "{tag}: {v}");
+        }
+    }
+}
+
+// The control: the parabola in 80 chords, each chord cut in two, and at degree 2, still creases
+// no wall.
+#[test]
+fn a_smooth_rails_chords_cut_in_two_crease_no_wall() {
+    let y = |z: f64| 1.0 + z * (20.0 - z) / 100.0;
+    let chords: Vec<[f64; 3]> = (0..=80)
+        .map(|i| 0.25 * f64::from(i))
+        .map(|z| [1.0, y(z), z])
+        .collect();
+    let mut cut = Vec::new();
+    for w in chords.windows(2) {
+        cut.push(w[0]);
+        cut.push([0, 1, 2].map(|i| 0.5 * (w[0][i] + w[1][i])));
+    }
+    cut.push(chords[80]);
+    let sections = rectangles(&[0.0, 10.0, 20.0].map(|z| [1.0, y(z), z]));
+    for (how, rails) in [
+        ("cut", corner_rails(&cut, polyline)),
+        ("degree 2", corner_rails(&chords, raised)),
+    ] {
+        let m = railed(&sections, &rails, 2e-3).unwrap();
+        assert_valid(&m.body);
+        assert_eq!(m.faces.walls.len(), 4, "{how}");
+        let v = volume_of(&m.body);
+        assert!((v - 400.0 / 3.0).abs() <= 2e-3 * 80.0, "{how}: {v}");
+    }
+}
+
+/// A rail up the corner (1, 1) of a square prism that leaves it by half a millimetre halfway, and
+/// stations that are the skin's own rows, the rail where it meets them: inside the wall x = 1.
+struct Loose([NurbsCurve<3>; 1]);
+
+impl Guides for Loose {
+    fn rails(&self) -> &[NurbsCurve<3>] {
+        &self.0
+    }
+
+    fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
+        let [_, _, z] = wire.curve.point(0.0, Approach::Above)?;
+        let t = z / 10.0;
+        let [_, y, _] = self.0[0].point(t, Approach::Above)?;
+        Ok(vec![RailNode {
+            t,
+            u: 1.0 + (y + 1.0) / 2.0,
+        }])
+    }
+
+    fn station(&self, _: usize, _: f64, skin: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
+        Ok(skin.clone())
+    }
+}
+
+// A guide that puts each station's node inside the flat wall does not free the edge the rail runs
+// along from section to section: the prism of volume 80 left it by 0.5 mm without a word. Free ends
+// and square ones go through the one certificate.
+#[test]
+fn stations_inside_a_wall_do_not_free_the_edge_a_rail_runs_along() {
+    let sections = rectangles(&[[1.0, 1.0, 0.0], [1.0, 1.0, 20.0]]);
+    let rail = polyline(&[[1.0, 1.0, 0.0], [1.0, 0.5, 10.0], [1.0, 1.0, 20.0]]);
+    let square = LoftEnd::Square {
+        weight: 1.0,
+        order: 1,
+    };
+    for how in [Loft::new(), Loft::new().with_ends(square, square)] {
+        let made = loft_guided(
+            &sections,
+            &how,
+            &Loose([rail.clone()]),
+            tol(2e-3),
+            &mut PlainCx::new().cx(&fine()),
+        );
+        let e = made.map(|m| volume_of(&m.body)).unwrap_err();
+        let MakeError::Loft(LoftError::Refused(LoftRefusal::RailPastStationCap {
+            rail,
+            reached,
+            ..
+        })) = e
+        else {
+            panic!("{e:?}");
+        };
+        assert_eq!(rail, 0);
+        assert!((reached - 0.5).abs() <= 1e-2, "{reached}");
+    }
+}
+
+// The sides x = -1 and 1 each have joints 0.5 um from their corners, where they run straight on, and
+// the rails run between the two, 0.1 um from the joint. The guide has the rail on neither, so both
+// edges are held where the rails turn halfway between the sections.
+#[test]
+fn a_joint_nearer_a_rail_than_the_corner_does_not_hide_it() {
+    let d = 5e-4;
+    let corners = [
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, -1.0 + d),
+        (1.0, 1.0 - d),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0 - d),
+        (-1.0, -1.0 + d),
+    ];
+    let sections = [0.0, 20.0].map(|z| Section::new(level(z), polygon(&corners)));
+    let e = 4e-4;
+    let line = [
+        [1.0, 1.0 - e, 0.0],
+        [1.0, 2.0 - e, 10.0],
+        [1.0, 1.0 - e, 20.0],
+    ];
+    let rails = corner_rails(&line, polyline);
+    let m = railed(&sections, &rails, 2e-3).unwrap();
+    assert_valid(&m.body);
+    let v = volume_of(&m.body);
+    // the tolerance over the two walls the rails move
+    assert!((v - 120.0).abs() <= 2.5e-3 * 80.0, "{v}");
+    for s in &m.faces.certificate.spans {
+        // held by an edge, and the nodes given are the ones it was held at
+        assert_eq!(s.nodes[0].uv.x, s.nodes[1].uv.x);
+        assert_eq!(s.nodes[0].uv.x.fract(), 0.0);
+    }
+}
+
+// Each face is named after the section's segment it runs over: a wall cut into faces at a rail's
+// corner has an entry for each of them, in the order the faces are given.
+#[test]
+fn every_face_of_a_wall_cut_at_a_corner_names_its_segment() {
+    let apex = Point3::new(0.0, 0.0, 30.0);
+    let levels = [
+        [1.0, 1.0, 0.0],
+        [2.0, 2.0, 10.0],
+        [2.5, 2.5, 20.0],
+        [1.0, 1.0, 30.0],
+    ];
+    let boxed = |n: usize| boxed(&levels[..n], &levels[..n], 2e-3).0.unwrap();
+    let pointed = {
+        let mut line = levels[..2].to_vec();
+        line.push([0.0, 0.0, 30.0]);
+        let rails = corner_rails(&line, polyline);
+        through_to_point(&rectangles(&levels[..2]), apex, &rails, 2e-3).unwrap()
+    };
+    // (loft, sections, faces a wall)
+    for (m, n, bands) in [(boxed(3), 3, 2), (boxed(4), 4, 3), (pointed, 2, 2)] {
+        assert_eq!(m.faces.walls.len(), 4 * bands);
+        let want: Vec<Vec<usize>> = (0..4 * bands).map(|f| vec![f / bands]).collect();
+        assert_eq!(m.faces.sources.len(), n);
+        for sources in &m.faces.sources {
+            assert_eq!(sources, &want);
+        }
+        // and the face is where that segment is: band b of a wall holds its segment of section b
+        for (f, &id) in m.faces.walls.iter().enumerate() {
+            let [x, y, z] = levels[f % bands];
+            let ends = [(-x, -y), (x, -y), (x, y), (-x, y), (-x, -y)];
+            let surface = m.body.face(id).unwrap().surface();
+            for (a, b) in [ends[f / bands], ends[f / bands + 1]] {
+                let p = Point3::new(a, b, z);
+                let off = surface
+                    .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+                    .into_foot()
+                    .distance;
+                assert!(off <= 1e-9, "face {f}: {off}");
+            }
+        }
     }
 }

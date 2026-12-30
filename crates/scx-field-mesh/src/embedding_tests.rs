@@ -58,6 +58,64 @@ fn tetrahedra(offset: f64) -> Mesh {
 }
 
 #[test]
+fn genus_audit_requires_closed_links_and_a_complete_walk() -> Result<(), MeshError> {
+    use scx_num::budget::{Budget, Stop};
+    let mut m = tetrahedra(2.);
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let counts = m.shell_genera_with_budget(&mut budget, &stop)?;
+    assert_eq!(counts.into_iter().collect::<Vec<_>>(), [(0, 2)]);
+    assert!(matches!(
+        m.shell_genera_with_budget(&mut Budget::new(budget.used() - 1), &stop),
+        Err(MeshError::Field(Error::Limit))
+    ));
+    stop.set();
+    assert!(matches!(
+        m.shell_genera_with_budget(&mut Budget::unlimited(), &stop),
+        Err(MeshError::Field(Error::Cancelled))
+    ));
+    let rejects = |mesh: &Mesh| {
+        assert!(matches!(
+            mesh.shell_genera_with_budget(&mut Budget::unlimited(), &Stop::new()),
+            Err(MeshError::Field(Error::Unknown))
+        ));
+    };
+    rejects(&Mesh::default());
+    m.unresolved.push(Aabb {
+        min: [0.; 3],
+        max: [1.; 3],
+    });
+    rejects(&m);
+    m.unresolved.clear();
+    // Share only a vertex. Every edge still has two incident triangles.
+    m.vertices.remove(4);
+    for i in m.triangles.iter_mut().skip(4).flatten() {
+        *i = if *i == 4 { 0 } else { *i - 1 };
+    }
+    rejects(&m);
+    let mut open = tetrahedra(2.);
+    open.triangles.truncate(7);
+    rejects(&open);
+    Ok(())
+}
+
+// One tilted face and three along the axes on each shell.
+#[test]
+fn genus_does_not_depend_on_the_size() -> Result<(), MeshError> {
+    use scx_num::budget::{Budget, Stop};
+    let least = f64::from_bits(1);
+    for size in [1., least, f64::MIN_POSITIVE, 1e300] {
+        let mut m = tetrahedra(2.);
+        for p in &mut m.vertices {
+            *p = p.map(|x| x * size);
+        }
+        let counts = m.shell_genera_with_budget(&mut Budget::unlimited(), &Stop::new())?;
+        assert_eq!(counts.into_iter().collect::<Vec<_>>(), [(0, 2)], "{size:e}");
+    }
+    Ok(())
+}
+
+#[test]
 fn shell_winding_and_contact_are_independent() -> Result<(), MeshError> {
     let mut m = tetrahedra(2.);
     for t in m.triangles.iter_mut().skip(4) {
@@ -82,6 +140,88 @@ fn shell_winding_and_contact_are_independent() -> Result<(), MeshError> {
         assert!(touched.is_closed_preview());
         assert!(matches!(touched.self_contact(100)?, Contact::Found(..)));
         assert!(touched.shell_orientations(100).is_err());
+    }
+    Ok(())
+}
+
+fn nested_cubes(bases: [u32; 3], middle_outward: bool) -> Mesh {
+    let mut m = Mesh::default();
+    for r in [3., 2., 1.] {
+        for z in [-r, r] {
+            m.vertices
+                .extend([[-r, -r, z], [r, -r, z], [r, r, z], [-r, r, z]]);
+        }
+    }
+    // Interleave the shells so no component occupies a contiguous range.
+    for [a, b, c, d] in [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ] {
+        for t in [[a, b, c], [a, c, d]] {
+            for base in bases {
+                let mut ids = t.map(|v| base + v);
+                if base == 8 && !middle_outward {
+                    ids.swap(1, 2);
+                }
+                m.triangles.push(ids);
+            }
+        }
+    }
+    m
+}
+
+#[test]
+fn nested_cube_winding_changes_signed_volume_without_contact() -> Result<(), MeshError> {
+    use scx_num::expansion::Expansion;
+    const PAIRS: usize = 36 * 35 / 2;
+    // Containment is given for these cubes. The 6 mm cube minus the 4 mm
+    // cavity and the 2 mm core are two separate material regions. The
+    // audit reports each shell's own winding without inferring this intent.
+    for bases in [
+        [0, 8, 16],
+        [0, 16, 8],
+        [8, 0, 16],
+        [8, 16, 0],
+        [16, 0, 8],
+        [16, 8, 0],
+    ] {
+        for (middle_outward, volume) in [(false, 160.), (true, 288.)] {
+            let m = nested_cubes(bases, middle_outward);
+            assert_eq!(m.self_contact(0)?, Contact::Unresolved);
+            assert!(m.is_closed_preview());
+            assert_eq!(m.self_contact(PAIRS)?, Contact::Clear);
+            let shells = m.shell_orientations(PAIRS)?;
+            assert_eq!(shells.len(), 3);
+            for (first, (base, shell)) in bases.into_iter().zip(shells).enumerate() {
+                assert_eq!(
+                    shell,
+                    Shell {
+                        first,
+                        outward: base != 8 || middle_outward
+                    }
+                );
+            }
+            let mut six_volume = Expansion::default();
+            for &ids in &m.triangles {
+                six_volume = six_volume.add(&determinant(m.triangle(ids)?));
+            }
+            assert_eq!(six_volume.sub(&Expansion::of(6. * volume)).sign(), 0);
+        }
+        // The small cube's right face now coincides with the cavity at x = 2.
+        let mut m = nested_cubes(bases, false);
+        for p in m.vertices.iter_mut().skip(16) {
+            p[0] += 1.;
+        }
+        assert!(m.is_closed_preview());
+        assert!(matches!(m.self_contact(PAIRS)?, Contact::Found(..)));
+        assert!(matches!(
+            m.shell_orientations(PAIRS),
+            Err(MeshError::Field(Error::Unknown))
+        ));
     }
     Ok(())
 }

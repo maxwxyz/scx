@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use scx_base::hash::Rng;
 use scx_brep::{Brep, Document, UseGeom};
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
@@ -23,21 +24,20 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
-use scx_num::hash::Rng;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_record::{
-    Limits, ReadCause, ReadError, Reader, Record, Sink, Source, TextReader, TextWriter, Writer,
-    WrittenBy,
+    Limits, ReadCause, ReadError, Reader, Record, Sink, Source, TextReader, TextWriter, WriteCause,
+    WriteError, Writer, WrittenBy,
 };
 use scx_surface::blend::{
     ArcLengthMap, Blend, BlendNet, ExactRound, Fullness, LAW_RUN_ON, Law, LawRound, Measure,
-    NetError, NetFit, NetParts, PartsCause, Rho, RolledOff, Section, Side, Size, SmoothOrder,
-    SpanClaim, SpanProof, StationCache, Support, Undecided,
+    NetError, NetFit, NetParts, PartsCause, Rho, RolledOff, SeamVertex, Section, Side, Size,
+    SmoothOrder, SpanClaim, SpanProof, StationCache, Support, Undecided,
 };
 use scx_surface::{
     BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, StandIn,
@@ -383,6 +383,61 @@ fn a_chamfer_of_two_held_setbacks_round_trips() {
     }
 }
 
+/// Row `PF5703`: the ends a held chamfer narrows to come back, and one that narrows to none is
+/// written as before.
+#[test]
+fn a_held_chamfer_keeps_the_ends_it_narrows_to() {
+    let plain = held(None);
+    assert_eq!(plain.narrows(), [false; 2]);
+    let was = round_trip(&plain);
+    for ends in [[true, false], [false, true], [true, true]] {
+        let b = plain.clone().narrowing_to(ends);
+        let bytes = round_trip(&b);
+        assert_ne!(bytes, was, "{ends:?}");
+        assert_eq!(from_bin::<Blend>(&bytes).unwrap().narrows(), ends);
+        assert_eq!(from_txt::<Blend>(&txt(&b)).unwrap().narrows(), ends);
+    }
+}
+
+/// A chamfer's distance and angle held at every station (row `PF9077`) round-trips, on either
+/// support.
+#[test]
+fn a_held_angle_round_trips() {
+    for on in [0, 1] {
+        let size = Size::Angled {
+            distance: mm(1.25),
+            angle: 0.6,
+            on,
+        };
+        round_trip(&square(size, Section::Chord));
+    }
+}
+
+/// Only two held distances narrow (row `PF5703`): a held angle asked to narrow at either end or
+/// both names no end, so its record, which has no field for them, loses nothing in either form.
+#[test]
+fn a_held_angle_names_no_end_it_narrows_to() {
+    for on in [0, 1] {
+        let size = Size::Angled {
+            distance: mm(1.25),
+            angle: 0.6,
+            on,
+        };
+        let plain = square(size, Section::Chord);
+        for ends in [[true, false], [false, true], [true, true]] {
+            let b = plain.clone().narrowing_to(ends);
+            assert_eq!(b.narrows(), [false; 2], "on {on} {ends:?}");
+            assert_eq!(b, plain, "on {on} {ends:?}");
+            let binary = from_bin::<Blend>(&round_trip(&b)).unwrap();
+            let text = from_txt::<Blend>(&txt(&b)).unwrap();
+            for back in [binary, text] {
+                assert_eq!(back.narrows(), b.narrows(), "on {on} {ends:?}");
+                assert_eq!(back, b, "on {on} {ends:?}");
+            }
+        }
+    }
+}
+
 /// The square's chamfer held from the edge (`Size::Chords`) of 1 on each face, its first
 /// support led by a face rolled off where `lead` is given: a plane through the edge, tilted, its seam the
 /// edge's line, rolled off past spine parameter 5 where `past`. A record's case: whether the
@@ -411,8 +466,11 @@ fn held(lead: Option<bool>) -> Blend {
         surface: Arc::new(plane(Point3::ORIGIN, Vec3::new(0.0, 1.0, 1.0))),
         seam: x_line(Point3::ORIGIN),
         span: [-2.0, 12.0],
+        fin: Sense::Forward,
         seed: Point2::new(0.25, -0.5),
-        past: past.then_some((5.0, true)),
+        on: [past.then_some(5.0), None],
+        vertex: None,
+        before: None,
     };
     Blend::new(
         [a.led_by(off), b],
@@ -487,12 +545,15 @@ fn a_held_chamfers_lead_round_trips_and_the_plain_one_stays_certified() {
 fn held_past_both_ends() -> Blend {
     let plain = held(None);
     let [a, b] = plain.supports().clone();
-    let off = |normal: Vec3, span: [f64; 2], seed: Point2, past: (f64, bool)| RolledOff {
+    let off = |normal: Vec3, span: [f64; 2], seed: Point2, on: [Option<f64>; 2]| RolledOff {
         surface: Arc::new(plane(Point3::ORIGIN, normal)),
         seam: x_line(Point3::ORIGIN),
         span,
+        fin: Sense::Forward,
         seed,
-        past: Some(past),
+        on,
+        vertex: None,
+        before: None,
     };
     Blend::new(
         [
@@ -500,13 +561,13 @@ fn held_past_both_ends() -> Blend {
                 Vec3::new(0.0, 1.0, 1.0),
                 [-2.0, 1.5],
                 Point2::new(0.25, -0.5),
-                (1.0, false),
+                [None, Some(1.0)],
             ))
             .led_by(off(
                 Vec3::new(0.0, 1.0, 2.0),
                 [4.5, 12.0],
                 Point2::new(6.0, -0.25),
-                (5.0, true),
+                [Some(5.0), None],
             )),
             b,
         ],
@@ -517,8 +578,45 @@ fn held_past_both_ends() -> Blend {
     .unwrap()
 }
 
+/// Row `PF1992`: a lead with both its bounds ([`RolledOff::on`]: a link of a joined run led
+/// between two that are not) keeps them through a record, in both encodings; bounds the wrong
+/// way round are refused, not read as a lead that holds nowhere.
+#[test]
+fn a_lead_between_two_joints_keeps_both_bounds() {
+    let between = |on: [Option<f64>; 2]| {
+        let led = held(Some(false));
+        let [a, b] = led.supports().clone();
+        let lead = RolledOff {
+            on,
+            ..a.lead().unwrap().clone()
+        };
+        let supports = [a.led_only_by(vec![lead]), b];
+        Blend::new(
+            supports,
+            led.spine().clone(),
+            led.size().clone(),
+            led.section(),
+        )
+        .unwrap()
+    };
+    let led = between([Some(1.0), Some(5.0)]);
+    round_trip(&led);
+    for back in [
+        from_bin::<Blend>(&bin(&led)).unwrap(),
+        from_txt::<Blend>(&txt(&led)).unwrap(),
+    ] {
+        let holds = [0.5, 3.0, 5.5].map(|t| back.supports()[0].lead_at(t).is_some());
+        assert_eq!(holds, [false, true, false]);
+    }
+    let turned = between([Some(5.0), Some(1.0)]);
+    let e = from_bin::<Blend>(&bin(&turned)).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::BadInterval), "{e:?}");
+    let e = from_txt::<Blend>(&txt(&turned)).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::BadInterval), "{e:?}");
+}
+
 /// Row `PF6336`: a support led past both its ends ([`Support::leads`], row `PF6113`) keeps
-/// both leads, in order, through a record (format version 24), in both encodings, so the
+/// both leads, in order, through a record (since format version 24), in both encodings, so the
 /// blend read is the blend built. Before, only the first lead was written, silently: the
 /// support read back led past its start alone, another definition (past 5 its stations
 /// were the plain chamfer's).
@@ -544,28 +642,139 @@ fn a_support_led_past_both_ends_keeps_both_leads() {
     }
 }
 
+/// A lead as format versions 21 to 24 wrote it: no side of its seam, no vertex, no chain.
+fn put_unsided<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
+    lead.surface.put(w)?;
+    lead.seam.put(w)?;
+    for x in [lead.span[0], lead.span[1], lead.seed.x, lead.seed.y] {
+        w.f64(x)?;
+    }
+    // one bound at most: the spine parameter, and whether the lead holds above it
+    let past = lead.on[0]
+        .map(|t| (t, true))
+        .or_else(|| lead.on[1].map(|t| (t, false)));
+    w.bool(past.is_some());
+    if let Some((joint, after)) = past {
+        w.f64(joint)?;
+        w.bool(after);
+    }
+    Ok(())
+}
+
+/// The bytes and words of a led support spelled with the side tag `tag` (`word`) and its
+/// leads unsided: all of them behind their count where `counted` (format version 24), else
+/// the first alone (versions 21 to 23, row `PF6336`).
+fn unsided(s: &Support, tag: u8, word: &str, counted: bool) -> (Vec<u8>, String) {
+    fn leads<S: Sink>(w: &mut S, s: &Support, counted: bool) {
+        if counted {
+            w.list(s.leads(), |w, l| put_unsided(w, l)).unwrap();
+        } else {
+            put_unsided(w, s.lead().unwrap()).unwrap();
+        }
+    }
+    let mut w = Writer::new();
+    leads(&mut w, s, counted);
+    let bytes = [bin(s.surface()), vec![tag], bin(s.rail()), w.finish()].concat();
+    let mut w = TextWriter::new();
+    leads(&mut w, s, counted);
+    let tail = w.finish();
+    let text = [&words(s.surface()), word, &words(s.rail()), tail.trim_end()].join(" ");
+    (bytes, text)
+}
+
 /// The bytes and words format versions 21 to 23 wrote for a led support (row `PF6336`): its
 /// first lead alone, behind the side tags 2 and 3 (`front_led`, `back_led`), with no count.
 fn first_lead_only(s: &Support) -> (Vec<u8>, String) {
-    let one = Support::new(s.shared().clone(), s.side(), s.rail().clone())
-        .led_by(s.lead().unwrap().clone());
-    let (tag, new, old) = match s.side() {
-        Side::Front => (2, "front_leads", "front_led"),
-        Side::Back => (3, "back_leads", "back_led"),
+    match s.side() {
+        Side::Front => unsided(s, 2, "front_led", false),
+        Side::Back => unsided(s, 3, "back_led", false),
+    }
+}
+
+/// Rows `PF5695` and `PF6768`: format version 24 wrote every lead but not the side of its seam
+/// each face lies on ([`RolledOff::fin`]), behind the side tags 4 and 5: away from the spine's
+/// point, so a blend's leads, past either end, read with it, on either side of the surface, in
+/// both encodings. A support read alone, with no spine, is refused by name.
+#[test]
+fn a_support_of_version_24_reads_its_leads_sides_from_the_spine() {
+    for led in [held_past_both_ends(), on_the_back(&held_past_both_ends())] {
+        let led = apart(&led);
+        let s = &led.supports()[0];
+        let (tag, word) = match s.side() {
+            Side::Front => (4, "front_leads"),
+            Side::Back => (5, "back_leads"),
+        };
+        let (bytes, old) = unsided(s, tag, word, true);
+        let at = [bin(s.surface()).len(), words(s.surface()).len() + 1];
+        for (e, at) in [
+            (from_bin::<Support>(&bytes).unwrap_err(), at[0]),
+            (from_txt::<Support>(&format!("{old}\n")).unwrap_err(), at[1]),
+        ] {
+            assert!(matches!(e.cause, ReadCause::UnsidedLead), "{e:?}");
+            assert_eq!((e.name(), e.at), ("unsided_lead", at));
+        }
+        let (whole, text) = (bin(&led), txt(&led).replacen(&words(s), &old, 1));
+        let whole = [&bytes, &whole[bin(s).len()..]].concat();
+        for back in [
+            from_bin::<Blend>(&whole).unwrap(),
+            from_txt::<Blend>(&text).unwrap(),
+        ] {
+            assert!(same(&back, &led), "{back:?}");
+        }
+    }
+}
+
+/// Row `PF6768`: every seam an old record can hold is read, none refused, at and beside the edge.
+/// Off it by more than the two are read to (1e-9), on either side, the way on is away from the
+/// edge; nearer, or on it, the foot tells it: it lies past the seam, on the side it does for a
+/// seam 1e-8 toward the foot. A seam crossing the edge had one way on before the crossing and the
+/// other after it: the side of the station farthest from the seam is taken.
+#[test]
+fn a_seam_on_or_across_the_edge_still_reads() {
+    let led = apart(&held(Some(false)));
+    let [a, b] = led.supports().clone();
+    let with = |seam: Curve, fin: Sense| {
+        let lead = RolledOff {
+            seam,
+            fin,
+            ..a.lead().unwrap().clone()
+        };
+        Blend::new(
+            [a.clone().led_only_by(vec![lead]), b.clone()],
+            led.spine().clone(),
+            led.size().clone(),
+            led.section(),
+        )
+        .unwrap()
     };
-    let mut bytes = bin(&one);
-    let at = bin(s.surface()).len();
-    let count = at + 1 + bin(s.rail()).len();
-    assert_eq!(bytes[at], tag + 2);
-    bytes[at] = tag;
-    assert_eq!(
-        bytes.drain(count..count + 4).collect::<Vec<_>>(),
-        [1, 0, 0, 0]
-    );
-    let (now, rail) = (words(&one), words(s.rail()));
-    let new = format!("{new} {rail} 1 ");
-    assert_eq!(now.matches(&new).count(), 1, "{now}");
-    (bytes, now.replacen(&new, &format!("{old} {rail} "), 1))
+    // along the lead's plane, normal (0, 1, 1), away from the edge
+    let off = |by: f64| Point3::ORIGIN + Vec3::new(0.0, -1.0, 1.0) * by;
+    for (by, fin) in [
+        (0.5, Sense::Forward),
+        (1e-8, Sense::Forward),
+        (-1e-8, Sense::Reversed),
+        (-0.5, Sense::Reversed),
+    ] {
+        let led = with(x_line(off(by)), fin);
+        for back in headed(&old_blend(&led, 22)) {
+            assert!(same(&back.unwrap(), &led), "{by}");
+        }
+    }
+    // the foot (t, 1, 0) lies on the side of `-off`
+    for by in [1e-10, -1e-10, 0.0] {
+        let led = with(x_line(off(by)), Sense::Reversed);
+        for back in headed(&old_blend(&led, 22)) {
+            assert!(same(&back.unwrap(), &led), "{by}");
+        }
+    }
+    // at x from -0.6 to 0.8 `off` as x runs from -2 to 12, and the other way
+    for (way, fin) in [(1.0, Sense::Forward), (-1.0, Sense::Reversed)] {
+        let line = Line::new(off(-0.4 * way), Vec3::new(1.0, -0.1 * way, 0.1 * way)).unwrap();
+        let led = with(Curve::Line(line), fin);
+        for back in headed(&old_blend(&led, 22)) {
+            assert!(same(&back.unwrap(), &led), "{way}");
+        }
+    }
 }
 
 /// Row `PF6336`: format versions 21 to 23 wrote a led support's first lead alone, so a support
@@ -612,7 +821,7 @@ fn a_support_that_recorded_its_first_lead_alone_is_refused() {
         assert_eq!(&from_bin::<Support>(&bin(s)).unwrap(), s);
         assert_eq!(&from_txt::<Support>(&txt(s)).unwrap(), s);
         let (now, rail) = (words(s), words(s.rail()));
-        let cut = now.find(&format!("_leads {rail} 1 ")).unwrap() + "_leads ".len();
+        let cut = now.find(&format!("_leads_sided {rail} 1 ")).unwrap() + "_leads_sided ".len();
         let none = format!("{}{rail} 0\n", &now[..cut]);
         let e = from_txt::<Support>(&none).unwrap_err();
         assert!(
@@ -624,6 +833,411 @@ fn a_support_that_recorded_its_first_lead_alone_is_refused() {
             ),
             "{e:?}"
         );
+    }
+}
+
+/// Row `PF5695`: a lead keeps the side of its seam its face lies on ([`RolledOff::fin`]: the
+/// length along a led section is signed by it) through a record, in both encodings, either
+/// sense (format version 34, side tags 10 and 11).
+#[test]
+fn a_lead_keeps_its_side_of_the_seam() {
+    for fin in [Sense::Forward, Sense::Reversed] {
+        let led = held(Some(false));
+        // the unled supports: `led_by` adds a lead (row PF6113)
+        let [a, b] = held(None).supports().clone();
+        let mut lead = led.supports()[0].lead().unwrap().clone();
+        lead.fin = fin;
+        let blend = Blend::new(
+            [a.led_by(lead), b],
+            led.spine().clone(),
+            led.size().clone(),
+            led.section(),
+        )
+        .unwrap();
+        round_trip(&blend);
+        let t = txt(&blend);
+        assert_eq!(t.matches("front_leads_sided").count(), 1, "{t}");
+        for back in [
+            from_bin::<Blend>(&bin(&blend)).unwrap(),
+            from_txt::<Blend>(&t).unwrap(),
+        ] {
+            assert_eq!(back.supports()[0].lead().map(|l| l.fin), Some(fin));
+        }
+    }
+}
+
+/// Bodies of the leaning wall's held chamfer (lean -3, row PF5550: the top link's foot rolled
+/// off the round, its support led with no side recorded), each written in text and binary by the
+/// main that wrote its format version, before the side was recorded.
+const LED_BODIES: [(u16, &str, &str); 4] = [
+    (
+        21,
+        include_str!("data/body_v21_held_lead.txt"),
+        include_str!("data/body_v21_held_lead.hex"),
+    ),
+    (
+        22,
+        include_str!("data/body_v22_held_lead.txt"),
+        include_str!("data/body_v22_held_lead.hex"),
+    ),
+    (
+        24,
+        include_str!("data/body_v24_held_lead.txt"),
+        include_str!("data/body_v24_held_lead.hex"),
+    ),
+    (
+        27,
+        include_str!("data/body_v27_held_lead.txt"),
+        include_str!("data/body_v27_held_lead.hex"),
+    ),
+];
+
+/// Rows `PF5695` and `PF6768` (t2 1221zzOP: real historical headers): a body main wrote at an
+/// earlier format version with a lead reads from its own text and bytes, headers and all. That
+/// definition stood the lead's face toward the edge, so the side is told
+/// ([`Blend::with_lead_sides`]) though the record does not have it. Written now, it reads back
+/// the same.
+#[test]
+fn an_earlier_versions_body_with_a_lead_reads() {
+    for (version, text, hex) in LED_BODIES {
+        let hex = hex.trim();
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let header = format!("SCXB {version} ");
+        assert!(text.starts_with(&header), "{version}: {}", &text[..12]);
+        assert_eq!(&bytes[4..6], &version.to_le_bytes());
+        assert!(
+            text.contains(if version < 24 {
+                "back_led"
+            } else {
+                "back_leads"
+            }),
+            "{version}: no lead in the record"
+        );
+        assert!(
+            !text.contains("leads_sided"),
+            "{version}: a side is recorded"
+        );
+        let doc = Document::default();
+        let read = [
+            scx_record::read_text(text, &doc, Limits::default()).unwrap(),
+            scx_record::decode(&bytes, &doc, Limits::default()).unwrap(),
+        ];
+        let now = scx_record::write_text(&read[0]).unwrap();
+        assert_eq!(now, scx_record::write_text(&read[1]).unwrap(), "{version}");
+        assert!(now.contains("leads_sided"), "{version}");
+        let back = scx_record::read_text(&now, &doc, Limits::default()).unwrap();
+        assert_eq!(now, scx_record::write_text(&back).unwrap(), "{version}");
+    }
+}
+
+/// Row `PF5629`: a lead whose seam ends at a vertex a station passes through
+/// ([`SeamVertex`]: the roll-on piece's End plane at an open end on the seam's vertex, where the
+/// section has nothing on the face rolled off) keeps that vertex through a record (format
+/// version 34), in both encodings: dropped, the station there would read
+/// the seam again and refuse, another definition. Either end of the span, either side.
+#[test]
+fn a_lead_ending_at_a_seam_vertex_round_trips() {
+    for at_end in [false, true] {
+        let led = held(Some(false));
+        // the unled supports: `led_by` adds a lead (row PF6113)
+        let [a, b] = held(None).supports().clone();
+        let mut lead = led.supports()[0].lead().unwrap().clone();
+        lead.vertex = Some(SeamVertex { t: 12.0, at_end });
+        let blend = Blend::new(
+            [a.led_by(lead), b],
+            led.spine().clone(),
+            led.size().clone(),
+            led.section(),
+        )
+        .unwrap();
+        round_trip(&blend);
+        let t = txt(&blend);
+        for back in [
+            from_bin::<Blend>(&bin(&blend)).unwrap(),
+            from_txt::<Blend>(&t).unwrap(),
+        ] {
+            assert_eq!(back.supports()[0].lead(), blend.supports()[0].lead());
+            assert_eq!(
+                back.supports()[0].lead().and_then(|l| l.vertex),
+                Some(SeamVertex { t: 12.0, at_end })
+            );
+        }
+    }
+}
+
+/// Row `PF1992`: a lead rolled off a face that was itself rolled off another
+/// ([`RolledOff::before`]: a roll-on piece that rolls on again) keeps its whole chain through
+/// a record (format version 34), in both encodings, each lead's vertex
+/// with it: dropped, the station would measure from the face rolled off alone, another
+/// definition.
+#[test]
+fn a_chain_of_leads_round_trips() {
+    let led = held(Some(false));
+    // the unled supports: `led_by` adds a lead (row PF6113)
+    let [a, b] = held(None).supports().clone();
+    let first = led.supports()[0].lead().unwrap().clone();
+    let mut earliest = first.clone();
+    earliest.vertex = Some(SeamVertex {
+        t: -2.0,
+        at_end: false,
+    });
+    let middle = RolledOff {
+        span: [0.0, 10.0],
+        before: Some(Arc::new(earliest)),
+        ..first.clone()
+    };
+    let outer = RolledOff {
+        seed: Point2::new(0.5, -1.0),
+        before: Some(Arc::new(middle)),
+        ..first
+    };
+    let blend = Blend::new(
+        [a.led_by(outer), b],
+        led.spine().clone(),
+        led.size().clone(),
+        led.section(),
+    )
+    .unwrap();
+    round_trip(&blend);
+    let t = txt(&blend);
+    for back in [
+        from_bin::<Blend>(&bin(&blend)).unwrap(),
+        from_txt::<Blend>(&t).unwrap(),
+    ] {
+        assert_eq!(back.supports()[0].lead(), blend.supports()[0].lead());
+        let depth = core::iter::successors(back.supports()[0].lead(), |l| l.before.as_deref());
+        assert_eq!(depth.count(), 3);
+    }
+}
+
+/// t2 1218zzBX: a chain of leads is written only where it reads back. Sixteen leads (the
+/// reader's cap, a roll-on of eight pieces each one lead more) round-trip in both encodings;
+/// seventeen are refused by both writers (`WriteCause::TooMany`), not written into a record
+/// whose readers refuse it (`ReadCause::TooMany`).
+#[test]
+fn a_chain_of_leads_past_the_cap_is_not_written() {
+    let led = held(Some(false));
+    // the unled supports: `led_by` adds a lead (row PF6113)
+    let [a, b] = held(None).supports().clone();
+    let first = led.supports()[0].lead().unwrap().clone();
+    let chain = |n: usize| {
+        let mut lead = first.clone();
+        for _ in 1..n {
+            lead = RolledOff {
+                before: Some(Arc::new(lead)),
+                ..first.clone()
+            };
+        }
+        Blend::new(
+            [a.clone().led_by(lead), b.clone()],
+            led.spine().clone(),
+            led.size().clone(),
+            led.section(),
+        )
+        .unwrap()
+    };
+    let at_cap = chain(16);
+    round_trip(&at_cap);
+    for back in [
+        from_bin::<Blend>(&bin(&at_cap)).unwrap(),
+        from_txt::<Blend>(&txt(&at_cap)).unwrap(),
+    ] {
+        let depth = core::iter::successors(back.supports()[0].lead(), |l| l.before.as_deref());
+        assert_eq!(depth.count(), 16);
+    }
+    let past = chain(17);
+    let mut w = Writer::new();
+    let e = past.put(&mut w).unwrap_err();
+    assert_eq!(
+        e.cause,
+        WriteCause::TooMany {
+            count: 17,
+            limit: 16
+        }
+    );
+    let mut w = TextWriter::new();
+    let e = past.put(&mut w).unwrap_err();
+    assert_eq!(
+        e.cause,
+        WriteCause::TooMany {
+            count: 17,
+            limit: 16
+        }
+    );
+}
+
+/// A chamfer held from the edge with a lead on each support ([`apart`]), each on the side the
+/// versions before 34 defined.
+fn both_led() -> Blend {
+    let [a, _] = held(Some(false)).supports().clone();
+    let [_, b] = held(None).supports().clone();
+    let lead = a.lead().unwrap().clone();
+    let plain = held(None);
+    apart(
+        &Blend::new(
+            [a, b.led_by(lead)],
+            plain.spine().clone(),
+            plain.size().clone(),
+            plain.section(),
+        )
+        .unwrap(),
+    )
+}
+
+/// `led` in both encodings, each support named in `old` with its list of leads as versions 24 to
+/// 31 wrote it, behind a body record's header of `version` where one is given.
+fn spelled(led: &Blend, old: [bool; 2], version: Option<u16>) -> (Vec<u8>, String) {
+    let [a, b] = led.supports();
+    let (mut bytes, mut text) = (Vec::new(), txt(led));
+    if let Some(v) = version {
+        bytes.extend(*b"SCXB");
+        bytes.extend(v.to_le_bytes());
+    }
+    for (s, old) in [a, b].into_iter().zip(old) {
+        if old {
+            let (tag, word) = match s.side() {
+                Side::Front => (4, "front_leads"),
+                Side::Back => (5, "back_leads"),
+            };
+            let (was, words_was) = unsided(s, tag, word, true);
+            bytes.extend(was);
+            assert!(text.contains(&words(s)));
+            text = text.replacen(&words(s), &words_was, 1);
+        } else {
+            bytes.extend(bin(s));
+        }
+    }
+    bytes.extend(&bin(led)[bin(a).len() + bin(b).len()..]);
+    match version {
+        Some(v) => (bytes, format!("SCXB {v} {text}")),
+        None => (bytes, text),
+    }
+}
+
+/// `blend` read from both encodings, behind the header where there is one.
+fn read_spelled(
+    led: &Blend,
+    old: [bool; 2],
+    version: Option<u16>,
+) -> [Result<Blend, ReadError>; 2] {
+    let both = spelled(led, old, version);
+    match version {
+        Some(_) => headed(&both),
+        None => [from_bin(&both.0), from_txt(&both.1)],
+    }
+}
+
+/// Row `PF1992` (t2 1245E): a tag is read only in a record of a version that wrote it, in both
+/// encodings. Leads with their sides (tags 10 and 11) and a narrowing chamfer came with version
+/// 34, a law's arc length with 28; the lists without sides ended with 33. Under any other header
+/// each is refused at its tag, by name; under its own, and with no header, it reads.
+#[test]
+fn a_tag_is_refused_under_a_version_that_did_not_write_it() {
+    let led = both_led();
+    let side = 6 + bin(led.supports()[0].surface()).len();
+    let refused = |b: &Blend, old: [bool; 2], v: u16, record: &str, at: Option<usize>| {
+        let [bytes, text] = read_spelled(b, old, Some(v)).map(Result::unwrap_err);
+        for e in [&bytes, &text] {
+            assert!(
+                matches!(e.cause, ReadCause::BadTag { record: r, .. } if r == record),
+                "{v}: {e:?}"
+            );
+        }
+        if let Some(at) = at {
+            assert_eq!(bytes.at, at, "{v}");
+        }
+    };
+    let reads = |b: &Blend, old: [bool; 2], v: Option<u16>| {
+        for back in read_spelled(b, old, v) {
+            let back = back.unwrap();
+            assert!(same(&back, b), "{v:?}: {back:?}");
+        }
+    };
+    for led in [led.clone(), on_the_back(&led)] {
+        for v in [24, 28, 31, 33] {
+            refused(&led, [false; 2], v, "blend_side", Some(side));
+            // version 33 is a predecessor as the others are: its lists read
+            reads(&led, [true; 2], Some(v));
+        }
+        refused(&led, [true; 2], 34, "blend_side", Some(side));
+        refused(&led, [true; 2], 23, "blend_side", Some(side));
+        reads(&led, [false; 2], Some(34));
+        reads(&led, [false; 2], None);
+    }
+    let narrowing = held(None).narrowing_to([true, false]);
+    for v in [21, 28, 31, 33] {
+        refused(&narrowing, [false; 2], v, "blend_size", None);
+        reads(&held(None), [false; 2], Some(v));
+    }
+    refused(&held(None), [false; 2], 20, "blend_size", None);
+    reads(&narrowing, [false; 2], Some(34));
+    reads(&narrowing, [false; 2], None);
+    let along = square(mapped(LawRound::CrossSection, &[1.0, 1.5]), Section::Circle);
+    refused(&along, [false; 2], 27, "blend_size", None);
+    reads(&along, [false; 2], Some(28));
+}
+
+/// Row `PF1992` (t2 1245E): one blend holds its leads one way. With no header to name the version,
+/// a support whose leads have no side beside one whose lead states the other side is refused at
+/// the second's tag, in both orders and both encodings: read on, the first's missing side was
+/// told from the blend for both supports, and the stated one was replaced without a word. So is
+/// a list without sides on a narrowing chamfer, which only version 34 wrote.
+#[test]
+fn leads_with_and_without_sides_do_not_mix_in_one_blend() {
+    let led = both_led();
+    let turned = |k: usize| {
+        let mut supports = led.supports().clone();
+        let lead = supports[k].lead().unwrap().clone();
+        let fin = match lead.fin {
+            Sense::Forward => Sense::Reversed,
+            Sense::Reversed => Sense::Forward,
+        };
+        supports[k] = supports[k]
+            .clone()
+            .led_only_by(vec![RolledOff { fin, ..lead }]);
+        Blend::new(
+            supports,
+            led.spine().clone(),
+            led.size().clone(),
+            led.section(),
+        )
+        .unwrap()
+    };
+    let non_canonical = |e: &ReadError, record: &str| {
+        assert!(
+            matches!(e.cause, ReadCause::NonCanonical { record: r } if r == record),
+            "{e:?}"
+        );
+    };
+    for (stated, old) in [(1, [true, false]), (0, [false, true])] {
+        let blend = turned(stated);
+        // all stated, the opposite side is kept
+        for back in read_spelled(&blend, [false; 2], None) {
+            assert_eq!(back.unwrap().supports()[stated], blend.supports()[stated]);
+        }
+        let [bytes, text] = read_spelled(&blend, old, None).map(Result::unwrap_err);
+        non_canonical(&bytes, "blend_side");
+        non_canonical(&text, "blend_side");
+        // the second support's tag, behind the first support as it was spelled
+        let [a, b] = blend.supports();
+        let first = if old[0] {
+            unsided(a, 4, "front_leads", true).0.len()
+        } else {
+            bin(a).len()
+        };
+        assert_eq!(bytes.at, first + bin(b.surface()).len());
+        for v in [33, 34] {
+            for e in read_spelled(&blend, old, Some(v)).map(Result::unwrap_err) {
+                assert!(matches!(e.cause, ReadCause::BadTag { .. }), "{v}: {e:?}");
+            }
+        }
+    }
+    let narrowing = led.clone().narrowing_to([true, false]);
+    for e in read_spelled(&narrowing, [true; 2], None).map(Result::unwrap_err) {
+        non_canonical(&e, "blend_size");
     }
 }
 
@@ -659,6 +1273,45 @@ fn on_the_back(blend: &Blend) -> Blend {
     Blend::new([a, b], spine, blend.size().clone(), blend.section()).unwrap()
 }
 
+/// `blend`, one of [`held`]'s, with each lead's seam 0.5 from the edge on the lead's plane (which
+/// holds the edge, the x axis) and the side that stands the lead toward the edge, the rails
+/// NURBS lines over `t` in `[-2, 12]`: what format versions 21 to 24 defined, the way on across
+/// a seam away from the edge. `[-2, 12]` bounds a blend read alone, as a line's rail does not.
+fn apart(blend: &Blend) -> Blend {
+    let supports = blend.supports().clone().map(|s| {
+        let leads = s.leads().iter().map(|lead| {
+            let n = lead
+                .surface
+                .normal(Point2::new(0.0, 0.0), [Approach::Above; 2])
+                .unwrap()
+                .as_vec();
+            // n (0, y, z): the line stands from the edge along x cross n, (0, -z, y)
+            let off = Vec3::new(1.0, 0.0, 0.0).cross(n) * 0.5;
+            RolledOff {
+                seam: x_line(Point3::ORIGIN + off),
+                // `n x x` turns from the seam back to the edge: the face is on that side
+                fin: Sense::Forward,
+                ..lead.clone()
+            }
+        });
+        let at = |t: f64| {
+            let p = s.rail().point(t);
+            [p.x, p.y]
+        };
+        let u = KnotVector::new(1, vec![-2.0, -2.0, 12.0, 12.0]).unwrap();
+        let line = NurbsCurve::new(u, vec![at(-2.0), at(12.0)], None).unwrap();
+        Support::new(s.shared().clone(), s.side(), Curve2::Nurbs(Arc::new(line)))
+            .led_by_all(leads.collect())
+    });
+    Blend::new(
+        supports,
+        blend.spine().clone(),
+        blend.size().clone(),
+        blend.section(),
+    )
+    .unwrap()
+}
+
 /// [`held_past_both_ends`]'s chamfer with only its first lead: led past its start alone.
 fn held_past_its_start() -> Blend {
     let both = held_past_both_ends();
@@ -681,7 +1334,7 @@ fn held_past_its_start() -> Blend {
 /// its tag.
 #[test]
 fn a_support_of_version_21_or_22_reads_its_one_lead() {
-    for led in [held(Some(false)), held(Some(true)), held_past_its_start()] {
+    for led in [held(Some(false)), held(Some(true)), held_past_its_start()].map(|b| apart(&b)) {
         for led in [on_the_back(&led), led] {
             for v in [21, 22] {
                 for back in headed(&old_blend(&led, v)) {
@@ -719,7 +1372,7 @@ fn from_main((bytes, text): &(Vec<u8>, String)) -> [Result<Blend, ReadError>; 2]
 /// same bytes. No version but 21 to 23 wrote the spelling, whoever is named.
 #[test]
 fn a_support_of_version_23_reads_a_lead_that_no_other_followed() {
-    for led in [held(Some(false)), held(Some(true))] {
+    for led in [held(Some(false)), held(Some(true))].map(|b| apart(&b)) {
         for led in [on_the_back(&led), led] {
             for back in from_main(&old_blend(&led, 23)) {
                 let back = back.unwrap();
@@ -741,7 +1394,7 @@ fn a_support_of_version_23_reads_a_lead_that_no_other_followed() {
             }
         }
     }
-    let (one, two) = (held_past_its_start(), held_past_both_ends());
+    let (one, two) = (apart(&held_past_its_start()), apart(&held_past_both_ends()));
     assert_eq!(old_blend(&one, 23), old_blend(&two, 23));
     for led in [on_the_back(&one), one] {
         let [b, t] = from_main(&old_blend(&led, 23)).map(Result::unwrap_err);
@@ -761,7 +1414,7 @@ fn a_support_of_version_23_reads_a_lead_that_no_other_followed() {
 /// start made one past the far end, is read as such: the caller vouches for the record.
 #[test]
 fn naming_the_writer_skips_no_other_check() {
-    let led = held(Some(true));
+    let led = apart(&held(Some(true)));
     let read = |bytes: &[u8], v: u16, by: WrittenBy| -> Result<Blend, ReadError> {
         let mut b = bytes.to_vec();
         b[4..6].copy_from_slice(&v.to_le_bytes());
@@ -780,8 +1433,8 @@ fn naming_the_writer_skips_no_other_check() {
             let old = read(&b, 22, WrittenBy::Unstated);
             let new = read(&b, 23, WrittenBy::ScxMain);
             let past_start = old.as_ref().is_ok_and(|o| {
-                let lead = o.supports()[0].lead().and_then(|l| l.past);
-                matches!(lead, Some((_, false)))
+                let lead = o.supports()[0].lead().map(|l| l.on);
+                matches!(lead, Some([None, Some(_)]))
             });
             if past_start {
                 let e = new.unwrap_err();
@@ -795,11 +1448,12 @@ fn naming_the_writer_skips_no_other_check() {
     }
     assert!(refused > 0 && start == 1, "{refused} {start}");
     // the one edit that is not found out
-    let one = held_past_its_start();
+    let one = apart(&held_past_its_start());
     let lead = one.supports()[0].lead().unwrap().clone();
-    let (joint, _) = lead.past.unwrap();
-    let mut edited = lead;
-    edited.past = Some((joint, true));
+    let edited = RolledOff {
+        on: [lead.on[1], None],
+        ..lead
+    };
     let [a, b] = one.supports().clone();
     let a = Support::new(a.shared().clone(), a.side(), a.rail().clone()).led_by(edited);
     let edited = Blend::new(
@@ -843,6 +1497,50 @@ fn led_face(blend: &Blend) -> Surface {
     Surface::Procedural(Arc::new(Procedural::new(face).unwrap()))
 }
 
+/// A face lies inside others in a record as deep as its readers go and no deeper: rounds each on
+/// the one before round-trip in both encodings with the plane under them the thirty-second
+/// surface, and one more is refused by both writers (`WriteCause::TooDeep`), not written into a
+/// record whose readers refuse it (`ReadCause::TooDeep`). A refusal leaves nothing behind that
+/// counts: a face beside others, not inside them, is the first again.
+#[test]
+fn faces_on_faces_past_the_cap_are_not_written() {
+    let on = |face: Surface| {
+        let plain = held(None);
+        let [a, b] = plain.supports().clone();
+        let a = Support::new(Arc::new(face), a.side(), a.rail().clone());
+        Blend::new(
+            [a, b],
+            plain.spine().clone(),
+            plain.size().clone(),
+            plain.section(),
+        )
+        .unwrap()
+    };
+    let mut face = led_face(&held(None));
+    for _ in 1..31 {
+        face = led_face(&on(face));
+    }
+    let (b, t) = (bin(&face), txt(&face));
+    for back in [
+        from_bin::<Surface>(&b).unwrap(),
+        from_txt::<Surface>(&t).unwrap(),
+    ] {
+        assert!(back == face);
+        assert!(bin(&back) == b && txt(&back) == t);
+    }
+    let past = led_face(&on(face.clone()));
+    let refused = |e: WriteError| {
+        assert_eq!(e.cause, WriteCause::TooDeep { limit: 32 });
+        assert_eq!(e.cause.name(), "too_deep");
+    };
+    let (mut w, mut tw) = (Writer::new(), TextWriter::new());
+    refused(past.put(&mut w).unwrap_err());
+    refused(past.put(&mut tw).unwrap_err());
+    // as deep as before: the writers count from none again
+    face.put(&mut w).unwrap();
+    face.put(&mut tw).unwrap();
+}
+
 /// Row `PF6768`: who wrote the record holds for a definition inside another. A chamfer held on
 /// a led chamfer's own face, each support led past its far end or its start, in version 23's
 /// spelling: read whole where neither lead is past the start, else refused at the tag of the
@@ -852,16 +1550,18 @@ fn led_face(blend: &Blend) -> Surface {
 fn a_lead_inside_another_supports_surface_is_read_by_the_same_rule() {
     for (inner_start, outer_start) in [(false, false), (true, false), (false, true), (true, true)] {
         let of = |start| {
-            if start {
+            apart(&if start {
                 held_past_its_start()
             } else {
                 held(Some(true))
-            }
+            })
         };
         let (inner, outer) = (of(inner_start), of(outer_start));
         let [a, b] = outer.supports().clone();
         // a rail of its own, so the two supports' spellings differ whatever their leads
-        let rail = line_rail(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0));
+        let u = KnotVector::new(1, vec![-2.0, -2.0, 12.0, 12.0]).unwrap();
+        let ends = vec![[-2.0, 0.5], [12.0, 0.5]];
+        let rail = Curve2::Nurbs(Arc::new(NurbsCurve::new(u, ends, None).unwrap()));
         let on = Support::new(Arc::new(led_face(&inner)), a.side(), rail)
             .led_by(a.lead().unwrap().clone());
         let blend = Blend::new(
@@ -952,7 +1652,7 @@ fn bodies_the_old_versions_wrote_read_their_one_lead() {
         let led = led_supports(body);
         assert_eq!(led.len(), 1);
         assert_eq!(led[0].leads().len(), 1);
-        assert_eq!(led[0].leads()[0].past.map(|p| p.1), Some(after));
+        assert_eq!(led[0].leads()[0].on.map(|b| b.is_some()), [after, !after]);
         let bytes = scx_record::encode(body).unwrap();
         let again = scx_record::decode(&bytes, &doc, limits).unwrap();
         assert_eq!(led_supports(&again), led);
@@ -1570,6 +2270,85 @@ fn a_blend_face_without_its_net_is_rebuilt() {
     );
 }
 
+/// Faces of revolution nets the builder before row `PF9133` wrote, over a run from 0 to a
+/// quarter and `3e-8`, and to a quarter and `8e-14`, with the spans each net has. The tolerance
+/// each was kept to is between that builder's bound and today's.
+const PAST_QUARTER_FACES: [(&str, usize); 2] = [
+    (include_str!("data/net_v35_past_quarter.txt"), 2),
+    (include_str!("data/net_v35_quarter_slack.txt"), 1),
+];
+
+/// Row `PF9133` (t2 1302P): a net the builder before it wrote reads back as it was where today's
+/// build refuses at its tolerance, in both encodings, and writes itself back. One with a
+/// control value moved is neither builder's and is refused.
+#[test]
+fn a_revolution_net_of_the_builder_before_reads_at_its_own_tolerance() {
+    for (text, spans) in PAST_QUARTER_FACES {
+        let face: Surface = from_txt(text).unwrap();
+        assert_eq!(txt(&face).trim_end(), text.trim_end());
+        face_round_trips(&face);
+        let Surface::Procedural(p) = &face else {
+            panic!("{face:?}")
+        };
+        let Definition::Blend(b) = p.definition() else {
+            panic!("{face:?}")
+        };
+        let net = b.base();
+        assert_eq!(net.spans().len(), spans);
+        assert!(net.bound().unwrap() <= net.tolerance());
+        // no new blend has that net
+        let now = net.blend().to_nurbs_revolved(net.along(), net.tolerance());
+        assert!(matches!(now, Err(NetError::Refused)), "{now:?}");
+        let moved = |by: &dyn Fn(f64) -> f64| {
+            let n = net.hermite();
+            let mut rows = n.points().clone();
+            rows.row_mut(0).unwrap()[1][0] = by(rows.points()[1][0]);
+            let net_moved = n.with_points(rows).unwrap();
+            BlendNet::from_parts(NetParts {
+                blend: net.blend().clone(),
+                tolerance: net.tolerance(),
+                fit: net.fit(),
+                joints: net.joints().to_vec(),
+                claims: net.spans().iter().map(|s| s.proof().into()).collect(),
+                net: net_moved,
+                revolved: net.revolved_run(),
+                reserve: net.reserve(),
+            })
+        };
+        assert!(moved(&|x| x).is_ok());
+        assert!(moved(&f64::next_up).is_err());
+    }
+}
+
+/// Row `PF9133`: a body whose round ends `1e-13` past a quarter turn, written by the main before
+/// it with the short span, reads and is written again as it was.
+#[test]
+fn a_body_with_a_span_past_a_quarter_reads_as_it_was() {
+    let text = include_str!("data/body_v35_past_quarter.txt");
+    let doc = Document::default();
+    let body = scx_record::read_text(text, &doc, Limits::default()).unwrap();
+    let spans: Vec<usize> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Blend(b) => Some(b.base().spans().len()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spans, [2]);
+    let now = scx_record::write_text(&body).unwrap();
+    let header = format!("SCXB {} ", scx_record::FORMAT_VERSION);
+    assert_eq!(
+        now.replacen(&header, "SCXB 35 ", 1).trim_end(),
+        text.trim_end()
+    );
+    let bytes = scx_record::encode(&body).unwrap();
+    let back = scx_record::decode(&bytes, &doc, Limits::default()).unwrap();
+    assert_eq!(now, scx_record::write_text(&back).unwrap());
+}
+
 /// A stored net that is not the blend's form, or whose certificates do not fit it, is refused
 /// with the net's own cause; corrupt bytes never panic, and what is read writes itself back.
 #[test]
@@ -1825,7 +2604,7 @@ const BEFORE_THE_MITRE_CHART: [(&str, u64); 2] = [
 ];
 
 /// A coarsened mitre written before the normal-angle certificate reads to the bit, with the
-/// coarse net and the bound its writer had, and is refused with an interior control point of
+/// coarse net its writer had and a bound no looser than the writer's, and is refused with an interior control point of
 /// its certified net moved past the allowance.
 #[test]
 fn a_mitre_written_before_the_angle_certificate_reads_as_written() {
@@ -1840,7 +2619,11 @@ fn a_mitre_written_before_the_angle_certificate_reads_as_written() {
         };
         let net = face.base();
         assert!(net.removed() > 0.0 && net.net() != net.hermite());
-        assert_eq!(net.bound().map(f64::to_bits), Some(bound));
+        // proved again as it is read: never looser than its writer proved it (row PF8010
+        // reads the spans tighter, to about half of what was written)
+        let writer = f64::from_bits(bound);
+        let read = net.bound().unwrap();
+        assert!(read > 0.0 && read <= writer, "{read:e} against {writer:e}");
         face_round_trips(&s);
         let h = net.hermite();
         let (rows, cols) = (h.points().nrows(), h.points().ncols());
@@ -2139,8 +2922,8 @@ fn the_writer_decides_nothing_of_a_record_written_now() {
             }
         }
     }
-    // 29 and 30 are reserved, and refused before any support is read (tests/corrupt.rs)
-    for v in (24..=now).filter(|v| !(29..=30).contains(v)) {
+    // 29, 30 and 32 are reserved, and refused before any support is read (tests/corrupt.rs)
+    for v in (24..=now).filter(|v| ![29, 30, 32].contains(v)) {
         for e in from_main(&old_blend(&held(Some(true)), v)) {
             let e = e.unwrap_err();
             assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{v} {e:?}");
@@ -2251,11 +3034,7 @@ fn a_claimed_quadric_the_support_is_not_is_refused() {
     let foot = wall.rail().point(std::f64::consts::PI);
     let p = wall.surface().point(foot);
     assert!((p.x + 5.0).abs() < 1e-9, "{p:?}");
-    let n = Vec3::from(
-        wall.surface()
-            .normal(foot, [scx_nurbs::Approach::Above; 2])
-            .unwrap(),
-    );
+    let n = Vec3::from(wall.surface().normal(foot, [Approach::Above; 2]).unwrap());
     assert!(n.cross(x).length() < 1e-9, "{n:?}");
     let off = StandInError::NotWithin {
         accuracy: approx().length(),
@@ -2452,6 +3231,62 @@ fn a_rail_is_off_a_claim_s_scope_where_rounding_may_put_it_there() {
     }
 }
 
+/// Row `PF9288`: the station a class is read at is one the claim holds at, wherever there is one,
+/// so a face main wrote is read. The sheet `z = 0` stands for its plane over part of a rail on
+/// `[1, 10]`; the other support's rail is shorter. The line's 0 is on neither.
+///
+/// - The other on `[4, 10]`: 5.5, the middle of the first rail, is on both and in the claim, and
+///   the middle of what they share, 7, is not in it.
+/// - On `[6, 10]`, claimed over `[6.2, 7.2]`: neither 5.5 nor the middle, 8, is; a quarter is.
+/// - On `[7, 10]`, claimed over `[4, 6]`: no station of both is in the claim, and 5.5 is.
+#[test]
+fn a_class_is_read_where_its_claim_holds() {
+    let k = || KnotVector::new(1, vec![-12.0, -12.0, 12.0, 12.0]).unwrap();
+    let points = vec![
+        [-12.0, -12.0, 0.0],
+        [-12.0, 12.0, 0.0],
+        [12.0, -12.0, 0.0],
+        [12.0, 12.0, 0.0],
+    ];
+    let sheet = NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap();
+    let sheet = Surface::Nurbs(Arc::new(sheet));
+    let rail = |[a, b]: [f64; 2], v: f64| {
+        let k = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        Curve2::Nurbs(Arc::new(
+            NurbsCurve::new(k, vec![[a, v], [b, v]], None).unwrap(),
+        ))
+    };
+    for (other, claim, face) in [
+        ([4.0, 10.0], [4.0, 6.0], Some([4.5, 5.5])),
+        ([6.0, 10.0], [6.2, 7.2], Some([6.4, 7.1])),
+        ([7.0, 10.0], [4.0, 6.0], None),
+    ] {
+        let over = [claim[0], -1.0, claim[1], 1.0];
+        let b = on_sheet(&sheet, 1.0, over, rail([1.0, 10.0], 0.3));
+        let [s0, s1] = b.supports().clone();
+        let s1 = s1.with_rail(rail(other, -0.3));
+        for supports in [[s0.clone(), s1.clone()], [s1, s0]] {
+            let b = Blend::new(supports, b.spine().clone(), b.size().clone(), b.section());
+            let b = b.unwrap();
+            assert_eq!(b.stand_ins_hold(None), Ok(()), "{other:?}");
+            assert!(b.exact().is_some(), "{other:?}");
+            assert_eq!(from_bin::<Blend>(&bin(&b)).unwrap(), b, "{other:?}");
+            assert_eq!(from_txt::<Blend>(&txt(&b)).unwrap(), b, "{other:?}");
+            let Some([lo, hi]) = face else { continue };
+            let net = b.to_nurbs(
+                Extent1d::new(lo, hi).unwrap(),
+                1e-6,
+                NetFit::Exact,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let s = face_of(net.unwrap(), &Affine::IDENTITY);
+            assert_eq!(from_bin::<Surface>(&bin(&s)).unwrap(), s, "{other:?}");
+            assert_eq!(from_txt::<Surface>(&txt(&s)).unwrap(), s, "{other:?}");
+        }
+    }
+}
+
 /// Row `PF6347`: a claim made in a coarser model holds in a finer one only where the support is
 /// that close. The bore's net claimed to be the cylinder wider by twice the default model's
 /// approximation tolerance, proved within four times it: read into the coarse model it is
@@ -2581,5 +3416,102 @@ fn a_procedural_support_s_claim_is_proved_from_its_definition() {
         Err(StandInError::NotWithin {
             accuracy: approx().length()
         })
+    );
+}
+
+/// Row `PF7215`: a stored blend net whose low u side is one point to rounding, in a record of format 35.
+/// The offset of the face reads its pole on that net, and what the face says its offset rests on is asked
+/// of the same net: both owe `LegacyPole`, moved too and saved again. Written in this format with no word of
+/// the side, the offset is refused by name and the face says nothing of an estimate.
+#[test]
+fn a_blend_net_of_an_older_format_owes_its_pole() {
+    let a = [31.7, -84.3, 12.9];
+    let to = [[1.0, 0.2, 0.0], [0.2, 1.0, 0.0]];
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..4_u8 {
+        for d in to {
+            points.push([0, 1, 2].map(|c| a[c] + f64::from(i) * d[c]));
+            weights.push(1.0);
+        }
+    }
+    points[1][0] = points[1][0].next_up();
+    let k = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+    let net = NurbsSurface::from_homogeneous(
+        k(3),
+        k(1),
+        Net::new(4, 2, points).unwrap(),
+        Net::new(4, 2, weights).unwrap(),
+    )
+    .unwrap();
+    // a sampled span claims nothing of the net, so any net of its form stands
+    let net = BlendNet::from_parts(NetParts {
+        blend: square(Size::Constant(mm(0.5)), Section::Chord),
+        tolerance: 1e-6,
+        fit: NetFit::Exact,
+        joints: Vec::new(),
+        claims: vec![SpanClaim::Unproven {
+            sampled: 0.0,
+            why: Undecided::Sampled,
+        }],
+        net,
+        revolved: None,
+        reserve: None,
+    })
+    .unwrap();
+    let face = BlendSurface::placed(net, &Affine::IDENTITY, [false, false]).unwrap();
+    let face = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
+    let offset = |s: &Surface| {
+        let Surface::Procedural(p) = s else {
+            panic!("{s:?}")
+        };
+        let over = p.exact_net().unwrap().domain();
+        scx_surface::Offset::implicit(s.clone(), mm(0.25), over)
+    };
+    let refused = offset(&face);
+    assert!(
+        matches!(refused, Err(ProceduralError::PoleUnstated { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(face.offset_rests_on(), None);
+    let bytes = bin(&face);
+    let mut r = Reader::new(&bytes);
+    r.set_version(35);
+    let old = Surface::take(&mut r).unwrap();
+    r.finish().unwrap();
+    let owed = Some(scx_num::cert::Owed::LegacyPole);
+    let shift = Affine::translation(Vec3::new(-7.1, 0.3, 40.0));
+    let moved = old.transformed(&shift).unwrap().0;
+    let saved: Surface = from_bin(&bin(&old)).unwrap();
+    for (what, s) in [("read", old), ("moved", moved), ("saved", saved)] {
+        assert_eq!(s.offset_rests_on(), owed, "{what}");
+        assert_eq!(s.rests_on(), None, "{what}: the face itself is its net");
+        let o = offset(&s).unwrap();
+        assert_eq!(o.rests_on(), owed, "{what}");
+        let o = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
+        assert_eq!((o.rests_on(), o.offset_rests_on()), (owed, owed), "{what}");
+    }
+}
+
+/// Row `PF10686`: faces and a body main 262a8142d7 wrote before a small round between a plane
+/// and a cylinder was bounded by its contact normals. Two rounds whose ball nearly fills the
+/// post (9.9 in 10), which the normals alone bound wider than main did and refused; a round
+/// with its spans merged; and a plate with two tapered bosses and the round of 14 between
+/// them, merged too. Each is read, its merged spans the ones that were saved, and written
+/// back to the character.
+#[test]
+fn rounds_written_before_the_contact_normals_read_back_the_same() {
+    for text in [
+        include_str!("data/face_v37_post_nearly_filled.txt"),
+        include_str!("data/face_v37_post_nearly_filled_lid_first.txt"),
+        include_str!("data/face_v37_post_coarse.txt"),
+    ] {
+        let face = Surface::take(&mut TextReader::new(text)).unwrap();
+        assert!(txt(&face) == text, "another face");
+    }
+    let text = include_str!("data/body_v37_between_cones.txt");
+    let body = scx_record::read_text(text, &Document::default(), Limits::default()).unwrap();
+    assert!(
+        scx_record::write_text(&body).unwrap() == text,
+        "another body"
     );
 }

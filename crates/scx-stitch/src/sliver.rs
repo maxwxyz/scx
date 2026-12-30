@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Operand, ShellId, ShellRecord,
     VertexId,
@@ -39,7 +40,6 @@ use scx_surface::{Aim, curve_curve_gap, point_curve_gap};
 
 use crate::edges::{Test, foot, larger, on_share, share, test};
 use crate::error::{StitchDefect, StitchError, too_large};
-use crate::single::find;
 
 /// Work charged per face looked at.
 const UNIT: u64 = 1;
@@ -330,10 +330,7 @@ fn pieces(sheet: &Brep, faces: &[FaceId]) -> Vec<Vec<FaceId>> {
             for v in edge.ends() {
                 match first.get(&v) {
                     Some(&j) => {
-                        let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                        if let Some(slot) = parent.get_mut(a.max(b)) {
-                            *slot = a.min(b);
-                        }
+                        union_find::join(&mut parent, i, j);
                     }
                     None => {
                         first.insert(v, i);
@@ -344,7 +341,9 @@ fn pieces(sheet: &Brep, faces: &[FaceId]) -> Vec<Vec<FaceId>> {
     }
     let mut sets: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
     for (i, &f) in faces.iter().enumerate() {
-        sets.entry(find(&mut parent, i)).or_default().push(f);
+        sets.entry(union_find::root(&mut parent, i))
+            .or_default()
+            .push(f);
     }
     sets.into_values().collect()
 }

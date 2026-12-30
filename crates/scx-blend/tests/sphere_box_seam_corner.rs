@@ -98,8 +98,13 @@ fn joined(w: f64, d: f64, turn: f64, proofs: Proofs) -> Brep {
 
 /// [`joined`], the box's top at `top`.
 fn joined_to(w: f64, d: f64, turn: f64, top: f64, proofs: Proofs) -> Brep {
+    joined_on(&Frame::WORLD, w, d, turn, top, proofs)
+}
+
+/// [`joined_to`], the sphere's poles and seam `ball`'s.
+fn joined_on(ball: &Frame, w: f64, d: f64, turn: f64, top: f64, proofs: Proofs) -> Brep {
     with_cx(proofs, |cx| {
-        let ball = sphere(&Frame::WORLD, mm(R), cx).unwrap().body;
+        let ball = sphere(ball, mm(R), cx).unwrap().body;
         let hd = fmath::hypot(w, d) / 2.0;
         let bottom = (R * R - hd * hd).sqrt() - 1.0;
         let (s, c) = fmath::sin_cos(turn);
@@ -281,6 +286,38 @@ fn the_default_round_on_the_nurbs_twin_is_the_analytic_round() {
     }
 }
 
+/// The same box and round with the sphere's poles on y, so its seam lies in the plane z = 0,
+/// below the junction loop, on the NURBS twin (the case lab's `clear_nurbs`). The seam is
+/// turned, and is then read against each edge of the net's face; its pole is a collapsed edge
+/// whose image runs all along the net's end, across the seam's, and is the seam's own end
+/// vertex, no crossing (row `PF6060`: read as a curve it was refused, `blend_seam_unresolved`).
+#[test]
+fn a_seam_below_the_junction_loop_is_clear_of_its_net_s_pole() {
+    let poles = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+    let analytic = joined_on(&poles, 6.0, 4.0, 0.0, TOP, Proofs::Sample);
+    let edges = junction(&analytic);
+    let body = scx_bodyq::nurbs_twin(&analytic, &[]).unwrap().body;
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let out = with_cx_unpromoted(Proofs::Sample, |cx| {
+        blend_with(&body, &asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .done
+            .body
+    });
+    let found = with_cx_unpromoted(Proofs::Sample, |cx| {
+        scx_check::check(&out, cx, Scope::Full).unwrap()
+    });
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
+    same_solid(vol(&out), 4_268.327_969_297_9);
+}
+
 /// The seam meets the 8-long face 0.4 from its corner, inside the round of 0.5: neither rail
 /// of the plain join there reaches it (the short link's ends at the Turn's mitre), and the
 /// round on the 2-wide face, past the mitre, crosses it. That rail is cut there and the seam
@@ -295,6 +332,117 @@ fn a_sphere_seam_beside_a_box_corner_crosses_the_next_round() {
         let (out, counts) = rounded(w, d, -fmath::atan2(0.9 * d, w), 0.5, proofs);
         assert_eq!(counts, [10, 27, 18], "{proofs:?}");
         same_solid(vol(&out), 4_242.176_211_169_4);
+    }
+}
+
+/// Row `PF6060`: the 6 x 4 box turned so the seam meets its 6-long face 0.1 of the way from its
+/// corner, the sphere's face rewritten as its exact NURBS image (`scx_bodyq::nurbs_twin`), on
+/// `proofs`: the round of 1 on the junction loop. The face's box runs a few ulps past one turn,
+/// so the image has its period (row `PF5973`). With `promoted` false no net is read as the
+/// surface it images (row `PF6194`).
+fn periodic_image_rounded(proofs: Proofs, promoted: bool) -> (Brep, scx_check::Findings) {
+    let (w, d) = (6.0, 4.0);
+    let body = joined(w, d, -fmath::atan2(0.9 * d, w), proofs);
+    let edges = junction(&body);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    assert!(
+        twin.faces().any(|f| matches!(
+            f.surface(),
+            Surface::Nurbs(n) if n.period(scx_nurbs_surface::ParamAxis::U).is_some()
+        )),
+        "{proofs:?}: no periodic image"
+    );
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let settled = |f: &mut dyn FnMut(&mut Cx<'_>)| {
+        if promoted {
+            with_cx(proofs, f);
+        } else {
+            with_cx_unpromoted(proofs, f);
+        }
+    };
+    let mut out = None;
+    settled(&mut |cx| {
+        out = Some(
+            blend_with(&twin, &asks, &BlendOptions::default(), cx)
+                .unwrap_or_else(|e| panic!("{proofs:?}, promoted {promoted}: {e}"))
+                .done
+                .body,
+        );
+    });
+    let out = out.unwrap();
+    let mut found = None;
+    settled(&mut |cx| found = Some(scx_check::check(&out, cx, Scope::Full).unwrap()));
+    (out, found.unwrap())
+}
+
+/// The closed form both kinds of face agree on: the seam-free box square to x
+/// ([`a_sphere_seam_through_an_oblong_box_corner_rounds_in_both_modes`]).
+const PERIODIC_IMAGE_ROUNDED: f64 = 4_268.327_969_297_9;
+
+/// Row `PF6060`: on the periodic image the round past the Turn's mitre crosses the image's
+/// seam before the corner. The seam is a knot line of the periodic net, and the march past it
+/// takes the next copy's piece, so it reaches the mitre's crossing as on the open image (u
+/// 5.1134) and the corner is mitred. Before, the march read the last piece's polynomial carried
+/// on past the seam, its certified spans degraded, it stopped short (u 4.95 sampled, 5.007
+/// proved, the crossing at 5.0095) and the corner was refused (`blend_mitre`) in both modes.
+/// Since row `PF6209` the seam is first turned to the corner, and since `PF6007` each round's end
+/// caps join the net they run on from: Prove has the seam-free solid's 10 faces, Full clean, the
+/// closed form to 1e-7. Sample is
+/// [`a_periodic_sphere_image_s_corner_rounds_clean_in_sample`].
+#[test]
+fn a_periodic_sphere_image_s_seam_beside_a_box_corner_rounds_as_the_sphere_does() {
+    for promoted in [true, false] {
+        let (out, found) = periodic_image_rounded(Proofs::Prove, promoted);
+        assert_eq!(out.faces().len(), 10, "promoted {promoted}");
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
+        assert!(
+            (vol(&out) - PERIODIC_IMAGE_ROUNDED).abs() <= 1e-7,
+            "{}",
+            vol(&out)
+        );
+    }
+}
+
+/// The area of the rolling-ball round of radius 1 between the ball of radius 10 and the 6 x 4
+/// box's four sides, from above, mm2. Beside a side at 3 (or 2) from the axis the ball's centre
+/// runs at `A` = 4 (or 3) from it, on the sphere of radius 11: a circle of radius
+/// `c = sqrt(121 - A^2)`. The round there is `(A - cos f, (c - sin f) sin h, (c - sin f) cos h)`,
+/// `0 <= f <= a = acos(A/11)`, its area element `(c - sin f) df dh`. The assumption on the trim:
+/// it ends each round inside `|y| <= B`, `B` = 3 (or 4) the box's half length along that side
+/// widened by the round. There `c - sin f >= 10 c / 11`, so `|h| <= asin(1.1 B / c)`, and the
+/// two pairs of rounds have at most `4 sum asin(1.1 B / c) (c a - 1 + A/11)` = 37.525.
+const ROUNDS_AREA: f64 = 40.0;
+
+/// The same round in Sample: the same 10 faces, Full clean (row `PF6070`: the mitre's march
+/// met the sphere's image past its seam as the last span run on, gave up, and the two-point
+/// trace taken in its place ended on the other branch of the two rounds' intersection, with an
+/// undecided `LoopsCross`; a piece is now read on its own copy and the march reaches the
+/// corner). The volume is the closed form's within the body's approximation tolerance over the
+/// rounds' area, at most [`ROUNDS_AREA`]: to first order what rounds that far off the rolling
+/// ball can differ by. It is a scale for a regression, not a proved bound of the volume, which
+/// would need the trims' and the integration's errors too.
+#[test]
+fn a_periodic_sphere_image_s_corner_rounds_clean_in_sample() {
+    for promoted in [true, false] {
+        let (out, found) = periodic_image_rounded(Proofs::Sample, promoted);
+        assert_eq!(out.faces().len(), 10, "promoted {promoted}");
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
+        let allow = ROUNDS_AREA * out.resolution().approx().mm();
+        assert!(
+            (vol(&out) - PERIODIC_IMAGE_ROUNDED).abs() <= allow,
+            "{} within {allow}",
+            vol(&out)
+        );
     }
 }
 
@@ -1597,14 +1745,28 @@ fn the_pin_s_box_rounds_to_the_rolling_ball_on_the_nurbs_twin() {
     }
 }
 
-/// Row `PF6495`: a later pick of an upright edge beside the grown sides. The upright ends at the
-/// top of the mitre of the two junction rounds and runs on into it smoothly, where a round has
-/// no end yet. Every one of the four is refused for that reason in either form: the analytic
-/// body at its corner (row BL10), the twin where its rail would roll on past the edge's end into
-/// the same unasked mitre.
+/// Rows `PF6495`, `PF8645`, `PF8727`: a later pick of one upright edge beside the grown sides. The upright
+/// ends at the top of the mitre of the two junction rounds and runs on smoothly there, between
+/// one side and the other side's round, into an edge not asked.
+///
+/// The round ends square at that vertex, as beside a rounded foot, and takes off what an integral
+/// without a kernel says (docs/research/88, "PF8645 as built"). The analytic body checks clean,
+/// sampled; with proofs one pair stays undecided ([`right_but_for_the_run_on`]). On the NURBS twin nothing definite is found wrong, and the body owes the touch beside the
+/// junction's net (`PF8734`). At 0.8 (0.5 and 0.8 beside a junction of 0.6) the ball reaches both
+/// sides' rounds first, and either form is refused by name.
 #[test]
-fn an_upright_picked_after_the_junction_is_refused_in_either_form() {
+fn an_upright_picked_after_the_junction_ends_square_in_either_form() {
     use scx_blend::{InsertError, PlanError, TraceError};
+    use scx_num::cert::Basis;
+    // the junction's radius, the upright's, and what that round takes off (`None`: refused)
+    const TAKEN: [(f64, f64, Option<f64>); 6] = [
+        (1.0, 0.3, Some(0.055_048_2)),
+        (1.0, 0.5, Some(0.152_842)),
+        (1.0, 0.8, None),
+        (0.6, 0.3, Some(0.061_222_2)),
+        (0.6, 0.5, None),
+        (0.6, 0.8, None),
+    ];
     let analytic = joined(6.0, 4.0, 40_f64.to_radians(), Proofs::Sample);
     let edges = junction(&analytic);
     let twin = scx_bodyq::nurbs_twin(&analytic, &[]).unwrap().body;
@@ -1619,35 +1781,172 @@ fn an_upright_picked_after_the_junction_is_refused_in_either_form() {
                 blend_with(body, &asks, &BlendOptions::default(), cx).map(|x| x.done.body)
             })
         };
-        let out = blend(body, edges.clone(), 1.0).unwrap();
-        let point = |v: VertexId| out.vertex(v).unwrap().point();
-        let upright: Vec<EdgeId> = (out.edges())
-            .filter(|e| {
-                let [a, b] = e.ends().map(point);
-                // the twin's lower ends are its traced rounds'
-                fmath::hypot(a.x - b.x, a.y - b.y) < 1e-3 && (a.z - b.z).abs() > 0.5
+        for junction_r in [1.0, 0.6] {
+            let out = blend(body, edges.clone(), junction_r).unwrap();
+            let point = |v: VertexId| out.vertex(v).unwrap().point();
+            let upright: Vec<EdgeId> = (out.edges())
+                .filter(|e| {
+                    let [a, b] = e.ends().map(point);
+                    // the twin's lower ends are its traced rounds'
+                    fmath::hypot(a.x - b.x, a.y - b.y) < 1e-3 && (a.z - b.z).abs() > 0.5
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert_eq!(upright.len(), 4, "{what}");
+            for (k, &e) in upright.iter().enumerate() {
+                for (_, r, taken) in TAKEN.into_iter().filter(|t| t.0 == junction_r) {
+                    let case = format!("{what} junction {junction_r} upright {k} r {r}");
+                    let done = match (blend(&out, vec![e], r), taken) {
+                        (Ok(done), Some(_)) => done,
+                        (Err(InsertError::Corner { kind, .. }), None) if what == "analytic" => {
+                            use scx_blend::{CornerKind::End, EndKind::AtSmooth};
+                            assert!(matches!(kind, End(AtSmooth { .. })), "{case}: {kind:?}");
+                            continue;
+                        }
+                        (Err(InsertError::Plan(PlanError::Trace { cause, .. })), None)
+                            if what == "net" =>
+                        {
+                            let named = matches!(cause, TraceError::ContinuesTangentially { .. });
+                            assert!(named, "{case}: {cause:?}");
+                            continue;
+                        }
+                        (other, _) => panic!("{case}: {:?}", other.map(|b| vol(&b))),
+                    };
+                    let got = vol(&out) - vol(&done);
+                    let taken = taken.unwrap();
+                    assert!((got - taken).abs() < 3e-6, "{case}: {got} for {taken}");
+                    assert_eq!(done.faces().count(), out.faces().count() + 3, "{case}");
+                    if what == "net" {
+                        let owed = Owed::TangentContact;
+                        assert!(done.noted().contains(&Basis::Sampled { owed }), "{case}");
+                    } else if k == 0 {
+                        // the four are alike but for where the sphere's seam lies: one is checked
+                        let report = with_cx(Proofs::Sample, |cx| {
+                            scx_check::check(&done, cx, Scope::Full).unwrap()
+                        });
+                        assert!(report.is_clean(), "{case}: {report:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The full check with proofs finds nothing wrong with `b`, and leaves at most one pair undecided
+/// (`PF8734`): an upright's round and the lower of the two junction rounds beside it, where the
+/// upright's round, run on past its cap, would touch the other. The two are apart: the junction's
+/// round stands outside the box's side both touch, the upright's inside it, so they could meet only
+/// on that side, and there the one's rail ends short of the other's.
+fn right_but_for_the_run_on(case: &str, b: &Brep) {
+    let report = with_cx(Proofs::Prove, |cx| {
+        scx_check::check(b, cx, Scope::Full).unwrap()
+    });
+    assert!(
+        report.list.is_empty() && report.class == scx_check::Class::Solid,
+        "{case}: {report:?}"
+    );
+    assert!(report.undecided.len() <= 1, "{case}: {report:?}");
+    for u in &report.undecided {
+        let scx_check::Undecided::SsiRefused { a, b: other, .. } = u else {
+            panic!("{case}: {u:?}")
+        };
+        let of = |torus: bool| {
+            [*a, *other]
+                .into_iter()
+                .find(|&f| matches!(b.face(f).unwrap().surface(), Surface::Torus(_)) == torus)
+                .unwrap_or_else(|| panic!("{case}: {u:?}"))
+        };
+        let (foot, piece) = (of(true), of(false));
+        let between = |x, y| {
+            b.edges().find(move |e| {
+                let on: Vec<_> = e.fins().map(|f| f.face).collect();
+                on.contains(&x) && on.contains(&y)
             })
-            .map(scx_brep::Edge::id)
-            .collect();
-        assert_eq!(upright.len(), 4, "{what}");
-        let said: Vec<_> = (upright.iter())
-            .map(|&e| blend(&out, vec![e], 0.5).map(|b| vol(&b)))
-            .collect();
-        assert!(
-            said.iter().all(|s| match s {
-                Err(InsertError::Corner { kind, .. }) => {
-                    what == "analytic"
-                        && matches!(
-                            kind,
-                            scx_blend::CornerKind::End(scx_blend::EndKind::AtSmooth { .. })
-                        )
+        };
+        assert!(between(foot, piece).is_none(), "{case}: they share an edge");
+        // the box's side both touch, and a point's distance out of it
+        let (side, plane) = b
+            .faces()
+            .find_map(|f| match f.surface() {
+                Surface::Plane(p)
+                    if between(f.id(), foot).is_some() && between(f.id(), piece).is_some() =>
+                {
+                    Some((f.id(), p))
                 }
-                Err(InsertError::Plan(PlanError::Trace { cause, .. })) => {
-                    what == "net" && matches!(cause, TraceError::ContinuesTangentially { .. })
+                _ => None,
+            })
+            .unwrap();
+        let (origin, n) = (plane.frame().origin(), Vec3::from(plane.frame().z()));
+        let out = if (Point3::ORIGIN - origin).dot(n) > 0.0 {
+            -n
+        } else {
+            n
+        };
+        let stands = |f, sign: f64| {
+            let face = b.face(f).unwrap();
+            let over = face.uv_box().unwrap();
+            let (u, v) = (over.x_interval(), over.y_interval());
+            for i in 0..=40 {
+                for j in 0..=40 {
+                    let (s, t) = (f64::from(i) / 40.0, f64::from(j) / 40.0);
+                    let at = Point2::new(u.min() + s * u.length(), v.min() + t * v.length());
+                    let off = sign * (face.surface().point(at) - origin).dot(out);
+                    assert!(off > -1e-6, "{case}: {f:?} {off}");
                 }
-                _ => false,
-            }),
-            "{what}: {said:?}"
-        );
+            }
+        };
+        stands(foot, 1.0);
+        stands(piece, -1.0);
+        let along = |f| {
+            let e = between(f, side).unwrap();
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                panic!("{case}: no curve")
+            };
+            (0..=400)
+                .map(|i| curve.point(interval.min() + interval.length() * f64::from(i) / 400.0))
+                .collect::<Vec<_>>()
+        };
+        let (rail, start) = (along(piece), along(foot));
+        let gap = (rail.iter())
+            .flat_map(|p| start.iter().map(|q| p.distance(*q)))
+            .fold(f64::MAX, f64::min);
+        assert!(gap > 4e-3, "{case}: {gap}");
+    }
+}
+
+/// Row `PF8727`: the same round with proofs, on the analytic body.
+#[test]
+fn an_upright_picked_after_the_junction_ends_square_with_proofs() {
+    // the junction's radius, the upright's, and the volume left (the integral above)
+    for (junction_r, r, truth) in [(1.0, 0.5, 4_268.175_127_57), (0.6, 0.3, 4_266.848_638_06)] {
+        let mut body = joined(6.0, 4.0, 40_f64.to_radians(), Proofs::Prove);
+        let foot = junction(&body);
+        let mut round = |edges: Vec<EdgeId>, r: f64| {
+            let asks = [BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            }];
+            let done = with_cx_unpromoted(Proofs::Prove, |cx| {
+                blend_with(&body, &asks, &BlendOptions::default(), cx)
+                    .unwrap()
+                    .done
+                    .body
+            });
+            body = done.clone();
+            done
+        };
+        let out = round(foot, junction_r);
+        let upright = (out.edges())
+            .find(|e| {
+                let [a, b] = e.ends().map(|v| out.vertex(v).unwrap().point());
+                fmath::hypot(a.x - b.x, a.y - b.y) < 1e-9 && (a.z - b.z).abs() > 0.5
+            })
+            .unwrap()
+            .id();
+        let done = round(vec![upright], r);
+        let case = format!("junction {junction_r} r {r}");
+        assert!((vol(&done) - truth).abs() < 3e-6, "{case}: {}", vol(&done));
+        right_but_for_the_run_on(&case, &done);
     }
 }

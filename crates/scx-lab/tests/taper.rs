@@ -734,6 +734,111 @@ fn a_spline_polygon_closes_its_lines_with_a_fitted_spline() {
     assert!(bare.pieces().is_none());
 }
 
+/// The closed spline (PF7687, `acid_2_spline_tray`'s outline): one cubic a span, the same solid
+/// whichever way the points run, points on one line making no region.
+#[test]
+fn a_closed_spline_is_the_smooth_loop_through_its_points() {
+    let script = r#"
+        describe("tray", "a closed spline extruded");
+        let turn = choice("turn", "ccw", ["ccw", "cw"]);
+        let p = [[60.0, 0.0], [42.0, 30.0], [0.0, 40.0], [-42.0, 30.0],
+                 [-60.0, 0.0], [-42.0, -28.0], [0.0, -35.0], [42.0, -28.0]];
+        if turn == "cw" { p.reverse(); }
+        let d = tapered(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), closed_spline(p), 2.0, 0.0);
+        expect(d, #{ check: "clean" });
+        show(d);
+    "#;
+    // the outline's area worked out apart from the kernel: the periodic second derivatives over
+    // the chord lengths solved, x dy - y dx integrated along the eight spans by Simpson's rule
+    let area = 7_371.152_744_127_4;
+    for turn in ["ccw", "cw"] {
+        let m = sample(script, &at(&[("turn", Value::Text(turn.into()))]));
+        volume_near(&m, area * 2.0);
+        // the caps and one wall: the spans are one curve
+        assert_eq!(m.counts.map(|c| c[0]), Some(3));
+    }
+    let through = vec![[60.0, 0.0], [42.0, 30.0], [0.0, 40.0], [-42.0, 30.0]];
+    assert_eq!(
+        Profile::ClosedSpline { through }.pieces().map(|p| p.len()),
+        Some(4)
+    );
+    let through = vec![[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]];
+    assert!(Profile::ClosedSpline { through }.pieces().is_none());
+}
+
+/// The loop of one Bezier curve (PF9589, `edge_of_one_face`'s outlines): three faces, one wall that
+/// closes on itself at a corner, the area the curve's own integral, either way round; and what is
+/// no such loop is refused by the script.
+#[test]
+fn a_bezier_loop_is_one_wall_that_meets_itself_at_a_corner() {
+    let script = |control: &str| {
+        format!(
+            r#"
+            describe("loop", "one Bezier curve extruded");
+            let d = extruded(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), bezier_loop({control}), 2.0);
+            expect(d, #{{ check: "clean", faces: 3, edges: 3, vertices: 2 }});
+            show(d);
+        "#
+        )
+    };
+    // half the integral of x dy - y dx: 400 / 7 for the quartic lobe, 9 for the cubic
+    // (3/20 of its two inner controls' cross product)
+    for (control, area) in [
+        (
+            "[[0, 0], [0, -10], [30, 30], [-10, 0], [0, 0]]",
+            400.0 / 7.0,
+        ),
+        (
+            "[[0, 0], [-10, 0], [30, 30], [0, -10], [0, 0]]",
+            400.0 / 7.0,
+        ),
+        ("[[0, 0], [10, -3], [10, 3], [0, 0]]", 9.0),
+    ] {
+        let m = sample(&script(control), &at(&[]));
+        volume_near(&m, area * 2.0);
+        assert_eq!(m.counts.map(|c| c[0]), Some(3), "{control}");
+    }
+    // cut at its middle: two walls, the same solid
+    let cut = script("[[0, 0], [10, -3], [10, 3], [0, 0]], [0.5]").replace(
+        "faces: 3, edges: 3, vertices: 2",
+        "faces: 4, edges: 6, vertices: 4",
+    );
+    let m = sample(&cut, &at(&[]));
+    volume_near(&m, 18.0);
+    assert_eq!(m.counts.map(|c| c[0]), Some(4));
+    for bad in [
+        "[[0, 0], [10, 0], [0, 0]]",
+        "[[0, 0], [10, -3], [10, 3], [0, 1]]",
+        "[[0, 0], [10, -3, 1], [10, 3], [0, 0]]",
+        "[[0, 0], [10, -3], [10, 3], [0, 0]], [0.5, 0.5]",
+        "[[0, 0], [10, -3], [10, 3], [0, 0]], [1.0]",
+    ] {
+        assert!(load(&script(bad), &at(&[])).is_err(), "{bad}");
+    }
+    // the cubic written in higher degrees, cut: the same solid at nine, the most a profile's curve
+    // has, and refused by the script at ten
+    let mut row = vec![[0.0, 0.0], [10.0, -3.0], [10.0, 3.0], [0.0, 0.0]];
+    while row.len() < 11 {
+        let n = row.len() as f64;
+        let mut up = vec![[0.0, 0.0]];
+        for (i, w) in row.windows(2).enumerate() {
+            let ([a, b], t) = ([w[0], w[1]], (i + 1) as f64 / n);
+            up.push([0, 1].map(|k| a[k] * t + b[k] * (1.0 - t)));
+        }
+        up.push([0.0, 0.0]);
+        row = up;
+        let cut = cut.replace("[[0, 0], [10, -3], [10, 3], [0, 0]]", &format!("{row:?}"));
+        match row.len() {
+            10 => volume_near(&sample(&cut, &at(&[])), 18.0),
+            11 => {
+                let e = load(&cut, &at(&[])).err().map(|e| e.to_string());
+                assert!(e.is_some_and(|e| e.contains("4 to 10 points")));
+            }
+            _ => {}
+        }
+    }
+}
+
 /// PF7162: Fillet1 on the NURBS twin of the body with raised halves (every surface its net). The
 /// end faces' nets end at the break, so the round's cut at the far end runs on the net
 /// continued past its side, from a tangent end: taken from a trace it kept a knee tighter than

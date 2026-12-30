@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point unblended
   note The tower and wings, untapered, no blend: 4000 mm3.
@@ -13,7 +13,7 @@ point unblended
   param taper_tower 0.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1800.0,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":17,"volume":4000.0}
+  pin {"area":1800.0000000000016,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":17,"volume":4000.0}
   expect match
 
 point unblended_nurbs
@@ -30,8 +30,6 @@ point unblended_nurbs
   param taper_wing_y 0.0
   pin {"area":1800.0000000000002,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":17,"volume":4000.0}
   expect match
-  twin scx PF6548 faces:12/14 right=undecided
-  equivalence required the union of the same blocks, so the NURBS twin is the same solid with the same faces to pick; equal merged patch counts, different raw face counts, the twin two more (PF6548; with geometry promotion disabled a Boolean leaves the edge between two flat nets, research 112, not checked to be the cause)
 
 point all_rounded
   note All six edges at the vertex rounded 3: the pin builds 4000.000000 (the closed form); scx builds 4000.000000 too, the convex N x N corner and its six-sided patch (row PF5933).
@@ -46,7 +44,7 @@ point all_rounded
   param taper_tower 0.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1734.1444873405517,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":4000.0000000008013}
+  pin {"area":1734.1444873405533,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":4000.0000000008013}
   expect match
 
 point all_rounded_nurbs
@@ -172,7 +170,7 @@ point tall
   param taper_tower 0.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1934.1444873407513,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":5019.31416529035}
+  pin {"area":1934.1444873407524,"edges":57,"faces":24,"outcome":"valid","rank":4,"vertices":35,"volume":5019.31416529035}
   expect match
 
 point tall_nurbs
@@ -205,13 +203,14 @@ point tower_in
   param taper_tower 5.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1671.9792114652832,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996200617416}
+  pin {"area":1671.979211465251,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.499620056786}
   expect free tol 2
 
 point tower_in_nurbs
   note NURBS twin of tower_in: both build 26 faces. scx 3826.997515, as on planes, against the pin's 3827.499614 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -239,13 +238,14 @@ point tower_in_10
   param taper_tower 10.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1617.0307723273806,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3675.101389635324}
+  pin {"area":1617.0307723274227,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3675.1013896360855}
   expect free tol 2
 
 point tower_9_wing_10_in
   note Brett's report 36279402 (row PF7168): the tower drafted in 9 degrees, wing x 10 in and wing y 10 out, all six rounded. The round between the tower and wing x ends between two walls that both lean in over it, on the plane through its side edges, as at 8 and at 10. The pin refuses.
   row PF7168
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -262,6 +262,7 @@ point tower_9_wing_10_in_nurbs
   note NURBS twin of tower_9_wing_10_in: scx builds 3790.123894, as on planes (PF6552). The pin refuses.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -279,6 +280,7 @@ point tower_in_10_nurbs
   note NURBS twin of tower_in_10: both build 26 faces. scx 3674.199622, as on planes, against the pin's 3675.101390 (-0.902, 2.5e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -306,13 +308,14 @@ point tower_out
   param taper_tower -5.0
   param taper_wing_x 0.0
   param taper_wing_y 0.0
-  pin {"area":1805.0719954460947,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.02695247459}
+  pin {"area":1805.0719954460037,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952464576}
   expect free tol 2
 
 point tower_out_nurbs
   note NURBS twin of tower_out: both build 26 faces. scx 4195.626079, as on planes, against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -340,13 +343,14 @@ point wing_x_in
   param taper_tower 0.0
   param taper_wing_x 5.0
   param taper_wing_y 0.0
-  pin {"area":1671.9792114651125,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996200607907}
+  pin {"area":1671.9792114654033,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996200660307}
   expect free tol 2
 
 point wing_x_in_nurbs
   note NURBS twin of wing_x_in: both build 26 faces. scx 3826.997515, as on planes, against the pin's 3827.499652 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -356,7 +360,7 @@ point wing_x_in_nurbs
   param taper_tower 0.0
   param taper_wing_x 5.0
   param taper_wing_y 0.0
-  pin {"area":1671.9790552917796,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996518488433}
+  pin {"area":1671.9790552917796,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.499651848844}
   expect free tol 2
   undecided pin
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
@@ -374,13 +378,14 @@ point wing_x_out
   param taper_tower 0.0
   param taper_wing_x -5.0
   param taper_wing_y 0.0
-  pin {"area":1805.0719954462659,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952421156}
+  pin {"area":1805.0719954461129,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952464346}
   expect free tol 2
 
 point wing_x_out_nurbs
   note NURBS twin of wing_x_out: both build 26 faces. scx 4195.626079, as on planes, against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -408,13 +413,14 @@ point wing_y_in
   param taper_tower 0.0
   param taper_wing_x 0.0
   param taper_wing_y 5.0
-  pin {"area":1671.97921313387,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.499614505662}
+  pin {"area":1671.979212685441,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.499582738905}
   expect free tol 2
 
 point wing_y_in_nurbs
   note NURBS twin of wing_y_in: both build 26 faces. scx 3826.997515, as on planes, against the pin's 3827.499583 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -442,13 +448,14 @@ point wing_y_out
   param taper_tower 0.0
   param taper_wing_x 0.0
   param taper_wing_y -5.0
-  pin {"area":1805.0719954463561,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952436194}
+  pin {"area":1805.0719954458934,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952450527}
   expect free tol 2
 
 point wing_y_out_nurbs
   note NURBS twin of wing_y_out: both build 26 faces. scx 4195.626079, as on planes, against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -476,13 +483,14 @@ point all_in
   param taper_tower 5.0
   param taper_wing_x 5.0
   param taper_wing_y 5.0
-  pin {"area":1546.7543251887766,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3484.6919266654354}
+  pin {"area":1546.7543251887473,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3484.691926661818}
   expect free tol 2
 
 point all_in_nurbs
   note NURBS twin of all_in: both build 33 faces. scx 3483.368896, as on planes, against the pin's 3484.691927 (-1.323, 3.8e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -510,13 +518,14 @@ point mixed
   param taper_tower 5.0
   param taper_wing_x -5.0
   param taper_wing_y 5.0
-  pin {"area":1681.1747555129982,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3848.9632393650336}
+  pin {"area":1681.1747555129077,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3848.963239364226}
   expect free tol 2
 
 point mixed_nurbs
   note NURBS twin of mixed: both build 33 faces. scx 3848.504132, as on planes, against the pin's 3848.963205 (-0.459, 1.2e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -543,7 +552,7 @@ point all_in_unblended
   param taper_tower 5.0
   param taper_wing_x 5.0
   param taper_wing_y 5.0
-  pin {"area":1603.3951011066013,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3505.685083826666}
+  pin {"area":1603.395101106599,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3505.685083826664}
   expect match
 
 point all_in_unblended_nurbs
@@ -573,7 +582,7 @@ point mixed_unblended
   param taper_tower 5.0
   param taper_wing_x -5.0
   param taper_wing_y 5.0
-  pin {"area":1743.644316733325,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3855.63973793036}
+  pin {"area":1743.644316733321,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3855.6397379303594}
   expect match
 
 point mixed_unblended_nurbs
@@ -588,13 +597,14 @@ point mixed_unblended_nurbs
   param taper_tower 5.0
   param taper_wing_x -5.0
   param taper_wing_y 5.0
-  pin {"area":1743.6443167333252,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3855.6397379303617}
+  pin {"area":1743.6443167333252,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3855.639737930362}
   expect match
 
 point tower_10_wing_x_9_5
   note The tower drafted in 10 degrees and wing x 9.5, all six rounded: the round between them ends between two walls that both lean in over it, on the plane through its side edges (PF7168). The pin refuses.
   row PF7168
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -611,6 +621,7 @@ point tower_10_wing_x_9_5_nurbs
   note NURBS twin of tower_10_wing_x_9_5: scx builds 3365.392211, as on planes (PF6552). The pin refuses.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all

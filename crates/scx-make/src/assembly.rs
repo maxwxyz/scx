@@ -12,7 +12,7 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
+use scx_num::cert::{Basis, Claim, Method, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -216,7 +216,7 @@ impl<'d> Assembly<'d> {
     /// `[0, 1]`.
     pub(crate) fn line(&mut self, a: VertexId, b: VertexId) -> Result<(EdgeId, Sense), MakeError> {
         let first = if a < b { a } else { b };
-        self.line_from(a, b, first)
+        self.line_from(a, b, first, None)
     }
 
     /// [`Self::line`] whose curve, made the first time, runs from `a` to `b` over `[0, 1]`:
@@ -227,7 +227,20 @@ impl<'d> Assembly<'d> {
         a: VertexId,
         b: VertexId,
     ) -> Result<(EdgeId, Sense), MakeError> {
-        self.line_from(a, b, a)
+        self.line_from(a, b, a, None)
+    }
+
+    /// Like [`Self::line_along`], with the displacement known in the construction frame. The
+    /// curve then ends within the resolution of `b`'s vertex, not on it to the last digit: off
+    /// by the rounding of the two vertices. Where that is more than the resolution, the edge
+    /// takes the chord. An edge already made keeps its curve, whatever is asked here.
+    pub(crate) fn line_by(
+        &mut self,
+        a: VertexId,
+        b: VertexId,
+        displacement: Vec3,
+    ) -> Result<(EdgeId, Sense), MakeError> {
+        self.line_from(a, b, a, Some(displacement))
     }
 
     /// The straight edge between `a` and `b`, made the first time with its curve from `start`
@@ -237,6 +250,7 @@ impl<'d> Assembly<'d> {
         a: VertexId,
         b: VertexId,
         start: VertexId,
+        displacement: Option<Vec3>,
     ) -> Result<(EdgeId, Sense), MakeError> {
         let key = if a < b { (a, b) } else { (b, a) };
         let (e, from) = if let Some(&made) = self.lines.get(&key) {
@@ -244,7 +258,16 @@ impl<'d> Assembly<'d> {
         } else {
             let end = if start == a { b } else { a };
             let (p, q) = (self.point(start)?, self.point(end)?);
-            let line = Line::new(p, q - p)?;
+            // Stay with the chord if the supplied vector would miss the stored
+            // end outside resolution, or the vertices have rounded together.
+            let chord = q - p;
+            let step = displacement
+                .filter(|&v| {
+                    let zone = self.doc.resolution().zone().mm();
+                    p != q && (v - chord).length() <= zone && (p + v).distance(q) <= zone
+                })
+                .unwrap_or(chord);
+            let line = Line::new(p, step)?;
             let e = self.edge(Curve::Line(line), unit()?, [start, end])?;
             self.lines.insert(key, (e, start));
             (e, start)
@@ -429,17 +452,15 @@ fn unit() -> Result<Extent1d, MakeError> {
 
 /// `off`, an upper bound, as how far an edge or its use runs off its surface; `None` for 0.
 pub(crate) fn runs_off_by(off: f64) -> Option<Recorded> {
-    let bound = Length::from_mm(off);
-    (off > 0.0).then_some(())?;
-    Some(Recorded {
-        acc: Accuracy::new(bound)?,
-        basis: Basis::Certified(Cert {
-            claim: Claim::PcurveOnSurface,
-            bound,
-            method: Method::Interval,
-            reads: Reads::NONE,
-        }),
-    })
+    (off > 0.0)
+        .then(|| {
+            Recorded::certified(
+                Claim::PcurveOnSurface,
+                Method::Interval,
+                Length::from_mm(off),
+            )
+        })
+        .flatten()
 }
 
 /// An upper bound on how far `curve` over `along` stands off its pcurve `pc` on `surface`, point

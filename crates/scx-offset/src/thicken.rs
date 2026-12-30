@@ -28,7 +28,9 @@
 //!   rim edges whose walls are one plane share one wall face, so a bracket's side is one face
 //!   across its crease.
 //!
-//! A closed sheet (no rim) bounds a void: the inner layer faces a cavity. The records carry
+//! A closed sheet (no rim) bounds a void: the inner layer faces a cavity. Where the sheet's record
+//! already parts the space inside from the outside (a solid with its material taken out, row
+//! `PF11421`), that region is the cavity, and says which layer is the inner one. The records carry
 //! their lineage: the new layer's records are [`Origin::Offset`] of the sheet's, each wall
 //! [`Origin::Edge`] of its first rim edge and each edge between the layers
 //! [`Origin::Vertex`] of its vertex. [`Thicken::Both`] moves the sheet's own records to the
@@ -39,6 +41,9 @@
 //! checked for faces crossing, as any sheet not on one surface is. A crease between a spline
 //! face and another is met on their nets by the general intersector, its image's pcurves
 //! fitted.
+//!
+//! A sheet with an edge of three or more faces, a floor with a rib on it, is thickened as one
+//! piece where the wall is the same on both sides (row `PF7243`, `crate::shared_edge`).
 //!
 //! **Not built** (research 74 §91 Open): a crease whose offsets meet past a spline face's
 //! net (the convex side of a crease beside a spline face: the net is not extended); a spline
@@ -71,22 +76,26 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind, record_owed};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
-    Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
-    VertexRecord,
+    FirstUses, Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, UvSide,
+    VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, BoundSite, DecisionSite, Mark, Owed, Recorded};
+use scx_num::cert::{Basis, BoundSite, Debts, DecisionSite, Mark, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::invert::Foot;
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector2d::Vec2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Cone, Cylinder, Plane, Surface, UvMap, WholeBox};
+use scx_surface::{
+    Cone, Cylinder, OffsetError as SurfaceOffsetError, Plane, Surface, SurfaceError, UvMap,
+    WholeBox,
+};
 
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
@@ -98,6 +107,7 @@ use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
 use crate::stations::{Far, Parting, near_tangent_meet, parting, sampled_record, station_meet};
 use crate::surface::{Apex, clamped, fold_on, offset_with};
 use crate::sweep::{self, Sweeps};
+use crate::thick_tip::{self, Tip};
 
 /// Which way, and how far, a sheet is thickened: along its up side (`Out`: the faces'
 /// natural normals, which face one way), against it (`In`), or both.
@@ -207,7 +217,9 @@ enum Moved {
 /// [`Join::Round`] is refused.
 ///
 /// The work in the report is one unit per record written (the sheet's own records, moved
-/// back for [`Thicken::Both`], are not counted).
+/// back for [`Thicken::Both`], are not counted). For a sheet with an edge of three or more faces it
+/// is that of its parts and of their unions, with the units reading the sheet and taking it apart
+/// were charged.
 ///
 /// # Errors
 ///
@@ -250,10 +262,25 @@ pub fn thicken(
     // noted their own.
     let mut budget = cx.budget();
     let mut nested = 0;
-    let made = metered_thicken(sheet_body, how, &mut budget, &mut nested, cx);
+    let mut made = metered_thicken(sheet_body, how, &mut budget, &mut nested, cx);
+    // Three or more faces on an edge, found by the walk every sheet takes ([`one_way`]): the
+    // sheet is thickened part by part and joined.
+    if let Err(e) = &made
+        && many_faced(sheet_body, e)
+    {
+        made = crate::shared_edge::thickened(sheet_body, how, join, &mut budget, &mut nested, cx);
+    }
     cx.scratch
         .note_charged(budget.used().saturating_sub(nested));
     made
+}
+
+/// Whether `e` is the refusal of a sheet for an edge three or more of its faces meet in.
+fn many_faced(body: &Brep, e: &OffsetError) -> bool {
+    let OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Edge { edge })) = e else {
+        return false;
+    };
+    (body.edge(*edge)).is_some_and(|e| crate::shared_edge::shared(&e))
 }
 
 /// [`thicken`] of a sheet whose arguments passed, on the operation's `budget`; `nested`
@@ -285,20 +312,30 @@ fn metered_thicken(
     // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s
     // `bare_room`, `NoRoom`); here the room is read only on the refusal path, so no thicken
     // that builds pays for it. Argument refusals, a round join, a defect, and running out
-    // keep their own names.
+    // keep their own names, and so does a sheet that is not one piece facing one way: it has no
+    // one inside to read the room of.
     match made {
         Err(e)
-            if !matches!(
-                e,
-                OffsetError::Thickness { .. }
-                    | OffsetError::OtherDocument
-                    | OffsetError::NotSheet
-                    | OffsetError::SideOnPlane { .. }
-                    | OffsetError::Unsupported(OffsetUnsupported::Join { .. })
-            ) && !matches!(
-                e.kind(),
-                ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
-            ) =>
+            if !many_faced(sheet_body, &e)
+                && !matches!(
+                    e,
+                    OffsetError::Thickness { .. }
+                        | OffsetError::OtherDocument
+                        | OffsetError::NotSheet
+                        | OffsetError::SideOnPlane { .. }
+                        | OffsetError::Unsupported(
+                            OffsetUnsupported::Join { .. }
+                                | OffsetUnsupported::Sheet(
+                                    SheetWhy::Pieces { .. }
+                                        | SheetWhy::FacingApart { .. }
+                                        | SheetWhy::NotOrientable { .. }
+                                )
+                        )
+                )
+                && !matches!(
+                    e.kind(),
+                    ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
+                ) =>
         {
             match no_room(sheet_body, how, budget, cx)? {
                 Some(no_room) => Err(no_room),
@@ -370,6 +407,45 @@ enum Enclosed {
     OtherSide,
 }
 
+/// The two empty regions a closed sheet parts, by its one shell in each ([`parts_space`]).
+#[derive(Clone, Copy)]
+struct Parts {
+    /// The shell in the outside region.
+    outer: ShellId,
+    /// The shell in the region the sheet encloses.
+    inner: ShellId,
+    /// Whether the faces' fronts are to the outside.
+    fronts_out: bool,
+}
+
+/// The shells of a sheet whose record already tells the
+/// space it encloses from the outside: a solid with its material taken out, say. `None` for a sheet
+/// with one shell round both sides of its faces, an open one or a closed one as the makers of
+/// closed sheets write it. Read off one face: the sheet's faces are in one piece and face one way
+/// ([`one_way`]), or a defect or a wrong side is told.
+fn parts_space(body: &Brep) -> Result<Option<Parts>, OffsetError> {
+    let [front, back] = body.faces().next().ok_or_else(defect)?.record().sides;
+    if front == back {
+        return Ok(None);
+    }
+    let out = |s: ShellId| -> Result<bool, OffsetError> {
+        Ok(body.shell(s).ok_or_else(defect)?.region().is_outside())
+    };
+    Ok(match [out(front)?, out(back)?] {
+        [true, false] => Some(Parts {
+            outer: front,
+            inner: back,
+            fronts_out: true,
+        }),
+        [false, true] => Some(Parts {
+            outer: back,
+            inner: front,
+            fronts_out: false,
+        }),
+        _ => return Err(defect()),
+    })
+}
+
 /// `sheet` (closed) with a solid region on every face's `side`: the solid where the volume
 /// its shell bounds is positive, [`Enclosed::OtherSide`] where it is negative; `None` where
 /// the body cannot be written or the sign is not decided.
@@ -380,6 +456,21 @@ fn enclosed(
     budget: &mut Budget,
 ) -> Result<Option<Enclosed>, OffsetError> {
     let mut draft = sheet.edit();
+    // A sheet that parts space already says which side it encloses.
+    if let Some(two) = parts_space(sheet)? {
+        if (side == FaceSide::Front) == two.fronts_out {
+            return Ok(Some(Enclosed::OtherSide));
+        }
+        let region = sheet
+            .shell(two.inner)
+            .and_then(|s| draft.region_mut(s.region().id()))
+            .ok_or_else(defect)?;
+        region.solid = true;
+        return Ok(draft
+            .finish_unoriented(cx.doc)
+            .ok()
+            .map(|(b, _)| Enclosed::Solid(b)));
+    }
     let Ok(region) = draft.add_region(true) else {
         return Ok(None);
     };
@@ -434,8 +525,12 @@ fn side_of(
         return Err(defect());
     };
     let surface = body.face(f).ok_or_else(defect)?.surface();
-    let up = normal_at(surface, near.point, budget, stop)?;
-    let distance = (point - near.point).dot(up);
+    let zone = body.resolution().zone().mm();
+    let distance = if let Some(cone) = thick_tip::cone_to(surface, near.point, zone) {
+        thick_tip::side(cone, point).ok_or_else(defect)?
+    } else {
+        (point - near.point).dot(normal_at(surface, near.point, budget, stop)?)
+    };
     if !distance.is_finite() || distance.abs() <= body.resolution().zone().mm() {
         Err(OffsetError::SideOnPlane { distance })
     } else if distance > 0.0 {
@@ -488,6 +583,20 @@ fn thickened(
 ) -> Result<Done<Thickened>, OffsetError> {
     let stop = cx.stop;
     let mark = cx.scratch.owed_mark();
+    cx.rest_on_poles(sheet_body);
+    // A cone's tip off the rim has no normal for a layer to move it by: such a sheet is read in
+    // its meridian, or refused by the tip (row `PF9352`).
+    if let Some(tip) = thick_tip::lone(sheet_body) {
+        let faces: Vec<FaceId> = sheet_body.faces().map(scx_brep::Face::id).collect();
+        one_way(sheet_body, &faces)?;
+        // the meridian's strips do not mitre a crease, as a layer's walls do
+        if !smooth_joins(sheet_body, budget, stop)? {
+            return Err(sheet(SheetWhy::Corner { vertex: tip }));
+        }
+        let how = side_of(sheet_body, &faces, how, budget, stop)?;
+        return crate::thick_section::revolved(sheet_body, how.span(), budget, nested, cx)?
+            .ok_or_else(|| sheet(SheetWhy::Corner { vertex: tip }));
+    }
     let mut read = Read::of(sheet_body, how, cx.settings.proofs, budget, stop)?;
     // The decision site PartingSamples: each near-G1 edge read by samples (under Sample) is
     // marked on the result.
@@ -589,11 +698,8 @@ fn thickened(
     // each of the sheet's. Grown both ways with a face collapsing on the low side only (a
     // bend thickened both ways, its axis's side by its radius or more, row `PF5777`), the
     // high layer is the one kept and the low one is mated across the collapse. This is scx's
-    // choice: the pin's symmetric thicken (`solidcore_ops::offset::thicken`) takes a fixed
-    // signed half step back and shells across, which loses the bend at the other sign
-    // (docs/12 `symmetric-thicken-past-a-bend-loses-the-bend`); scx keeps whichever layer
-    // keeps every face, at either sign and unequal distances. A collapse on both sides
-    // stays the refusal.
+    // choice: scx keeps whichever layer keeps every face, at either sign and unequal
+    // distances. A collapse on both sides stays the refusal.
     let (kept, new) = if kept != 0.0
         && !kept_layer.collapse.faces.is_empty()
         && new_layer.collapse.faces.is_empty()
@@ -605,6 +711,13 @@ fn thickened(
     };
     if !kept_layer.collapse.faces.is_empty() {
         return Err(kept_layer.collapse.refusal());
+    }
+    // Two layers whose creases both end parted would share no vertex there: the pin does not
+    // thicken such a sheet to both sides at once either.
+    if kept != 0.0
+        && let Some(&vertex) = kept_layer.apart.keys().next()
+    {
+        return Err(sheet(SheetWhy::Corner { vertex }));
     }
     if kept != 0.0 {
         kept_layer.write_over(&mut draft, sheet_body, &read.faces, &read.kinds, cx, budget)?;
@@ -673,9 +786,9 @@ fn thickened(
         let before = budget.used();
         let gated = cx.metered(budget, |inner| {
             if decided.is_empty() {
-                gate(&made, inner)
+                gate(&mut made, inner)
             } else {
-                gate_except(&made, &decided, inner)
+                gate_except(&mut made, &decided, inner)
             }
         });
         *nested += budget.used().saturating_sub(before);
@@ -694,17 +807,9 @@ fn thickened(
     let owed: BTreeSet<Owed> = [&kept_layer, &new_layer]
         .iter()
         .flat_map(|l| l.records.values())
-        .filter_map(|r| match r.basis {
-            Basis::Sampled { owed } => Some(owed),
-            // a Deferred or Decided layer record was made by a fork or deferral of this op,
-            // whose note is already in the scratch (research 105 §3.2.1)
-            Basis::Measured
-            | Basis::Certified(_)
-            | Basis::Unproven(_)
-            | Basis::Stated
-            | Basis::Deferred { .. }
-            | Basis::Decided { .. } => None,
-        })
+        // a Deferred or Decided layer record was made by a fork or deferral of this op, whose
+        // note is already in the scratch (research 105 §3.2.1)
+        .flat_map(|r| r.basis.debts().sampled())
         .collect();
     for o in owed {
         cx.scratch.owe(o, None);
@@ -746,6 +851,39 @@ fn on_plane(
 
 fn same_dir(a: Vec3, b: Vec3) -> bool {
     (a - b).length() <= SAME
+}
+
+/// The one point of `crease` where every one of `joints` crosses it, all within `zone`: the
+/// crossings along the crease, and each joint's distance there. Joints that leave the crease at
+/// small slants pass close to one another's crossing while the crossings lie far apart, so that
+/// distance alone does not tell. The middle of the crossings, whichever joint is given first.
+///
+/// `None` where they do not agree, there is no joint, or a joint runs so nearly along the crease
+/// that the rounding of its stored place moves its crossing by more than `zone`.
+fn crossing(crease: &Line, joints: &[Line], zone: f64) -> Option<Point3> {
+    let (at, d) = (crease.origin(), crease.direction());
+    let off = |w: Vec3, d: Vec3| w - d * (w.dot(d) / d.dot(d));
+    let far = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let mut span: Option<[f64; 2]> = None;
+    for joint in joints {
+        let j = joint.direction();
+        let across = off(d, j);
+        let sine = across.length() / d.length();
+        if sine <= SAME {
+            return None;
+        }
+        // the crease's point nearest the joint's line
+        let t = off(joint.origin() - at, j).dot(across) / across.dot(across);
+        let p = at + d * t;
+        let size = far(at).max(far(joint.origin())).max(far(p));
+        let rounding = scx_num::tol::rounding_of_copies(size).mm();
+        if off(p - joint.origin(), j).length() > zone || rounding > zone * sine {
+            return None;
+        }
+        span = Some(span.map_or([t, t], |[lo, hi]| [lo.min(t), hi.max(t)]));
+    }
+    let [lo, hi] = span?;
+    ((hi - lo) * d.length() <= zone).then(|| at + d * (lo + (hi - lo) / 2.0))
 }
 
 /// How an edge of the sheet is thickened.
@@ -825,6 +963,12 @@ struct Read {
     faces: Vec<FaceId>,
     /// The up direction at each vertex on each face round it.
     ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>>,
+    /// The vertices at a face's smooth pole, whose up there is the normals' limit
+    /// ([`poles_round`]).
+    poles: BTreeSet<(VertexId, FaceId)>,
+    /// The tips of cones on the rim (row `PF9352`): no one up direction, and in the moved layer an
+    /// arc with a vertex at each end.
+    tips: BTreeMap<VertexId, Tip>,
     kinds: BTreeMap<EdgeId, Kind>,
     /// The edges whose image is on a spline face's net, each with its place (an iso line or
     /// its pcurve) on the face its kind names.
@@ -832,6 +976,9 @@ struct Read {
     chains: Vec<Chain>,
     /// The wall plane through a rim vertex where sharp edges end inside one wall.
     walls_at: BTreeMap<VertexId, Surface>,
+    /// Each rim vertex a crease ends at between two planar walls that are not one, with the two
+    /// rim edges there, the one that comes to it first, and their walls (row `PF8955`).
+    skewed: BTreeMap<VertexId, [(Rim, Surface); 2]>,
     single_plane: bool,
     /// The spline faces, one group per surface (row `PF715`: the pin's shell executive
     /// thickens a sheet of spline faces on several surfaces, or beside other kinds).
@@ -850,6 +997,12 @@ struct Read {
     parted: Vec<(EdgeId, Mark)>,
     /// The farther layer's height the partings in `near` are read at.
     reach: f64,
+    /// The faces parted by a smooth edge off their one surface's iso lines, each with the
+    /// first of the faces it is joined to so, through one or several: those take one offset
+    /// ([`shared_offsets`]).
+    shared: BTreeMap<FaceId, FaceId>,
+    /// Where each edge and corner lies on its faces.
+    first: FirstUses,
 }
 
 /// One layer of the solid: the sheet's records moved to a height along the up side.
@@ -857,6 +1010,10 @@ struct Layer {
     faces: BTreeMap<FaceId, Surface>,
     edges: BTreeMap<EdgeId, EdgeShape>,
     points: BTreeMap<VertexId, Point3>,
+    /// Where a crease ends between two walls that cut its image apart ([`Read::skewed`]): the
+    /// farther of the two points, with the rim edge whose image ends there. The nearer one is
+    /// the vertex's own, where the crease's image ends.
+    apart: BTreeMap<VertexId, (EdgeId, Point3)>,
     /// The recorded gap of each edge whose image on its spline face's net is fitted, for its
     /// use there (the pcurve is the source's).
     bounds: BTreeMap<EdgeId, Arc<Recorded>>,
@@ -867,6 +1024,8 @@ struct Layer {
     deferred: Vec<(FaceId, LayerFit)>,
     /// The faces whose offsets collapse whole, mated across (row `PF5727`).
     collapse: Box<Collapse>,
+    /// The cones' tips on the rim, moved (row `PF9352`).
+    tips: BTreeMap<VertexId, thick_tip::Moved>,
 }
 
 /// The faces of a layer whose offsets collapse whole (a bend thickened toward its axis by its
@@ -979,6 +1138,10 @@ fn layer_net(
                 Some(LayerFit::Net),
             )
         });
+    }
+    // an offset moved back onto its base is the base, a net already
+    if let Surface::Nurbs(_) = &made.surface {
+        return Some((made.surface.clone(), None));
     }
     spline_rim::net_of(&made.surface, within, budget, stop).map(|n| (n, None))
 }
@@ -1145,7 +1308,7 @@ fn height_span(curve: &scx_curve::Curve2, interval: Extent1d, map: UvMap, tol: f
         (hi.x + tol, lo.y - tol),
         (hi.x + tol, hi.y + tol),
     ]
-    .map(|(u, v)| map.apply(scx_num::vector2d::Point2::new(u, v)).y);
+    .map(|(u, v)| map.apply(Point2::new(u, v)).y);
     let span = vs.iter().fold(f64::NEG_INFINITY, |m, &v| m.max(v))
         - vs.iter().fold(f64::INFINITY, |m, &v| m.min(v));
     span.is_finite().then_some(span)
@@ -1168,6 +1331,37 @@ fn deferred_fit(made: &crate::surface::SurfaceOffset) -> Option<LayerFit> {
     }
 }
 
+/// Whether the two faces of every edge of a sheet of revolution have one normal at its middle: along
+/// an edge about the axis, or on a ruling, that is all of it.
+fn smooth_joins(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    let first = first_uses(body, budget, stop)?;
+    for e in body.edges() {
+        let fins: Vec<Fin> = e.fins().collect();
+        let (EdgeShape::Curve { interval, .. }, [a, b]) = (e.shape(), fins.as_slice()) else {
+            continue;
+        };
+        if a.face == b.face {
+            continue;
+        }
+        let mid = interval.min() + 0.5 * interval.length();
+        let mut up = |f: FaceId| {
+            let face = body.face(f).ok_or_else(defect)?;
+            normal_along(&first, face, e, mid, zone, budget, stop)
+        };
+        if !same_dir(up(a.face)?, up(b.face)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether an edge of `f` is collapsed at `v`.
+fn fin_collapsed(v: scx_brep::Vertex<'_>, f: FaceId) -> bool {
+    v.edges()
+        .any(|e| matches!(e.shape(), EdgeShape::Collapsed) && e.fins().any(|fin| fin.face == f))
+}
+
 /// The natural normal of `s` at its point nearest `p`.
 fn normal_at(
     s: &Surface,
@@ -1175,19 +1369,175 @@ fn normal_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec3, OffsetError> {
-    let foot = s
-        .invert(p, None, None, budget, stop)
-        .map_err(|_| defect())?;
-    let uv = foot.foot().at;
+    let foot = foot_on(s, p, budget, stop)?.ok_or_else(defect)?;
+    natural_normal(s, foot.at)
+}
+
+/// The natural normal of `face` at `p`, a point of its edge or corner whose place on it is `uv`
+/// and whose accuracy is `acc`: at the foot on that part of the surface. Two normals are held
+/// alike to [`SAME`], which a pcurve's own place does not give. Where the foot is not proved on that
+/// part the sheet is refused by `why`: another part may face the other way.
+fn normal_by(
+    face: scx_brep::Face<'_>,
+    (p, uv): (Point3, Point2),
+    acc: Option<Accuracy>,
+    (zone, why): (f64, SheetWhy),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec3, OffsetError> {
+    let s = face.surface();
+    let tol = Length::from_mm(zone.max(acc.map_or(0.0, |a| a.length().mm())));
+    let at = s
+        .foot_by(p, (uv, tol), budget, stop)
+        .map_err(|e| match e {
+            SurfaceError::Stopped => OffsetError::Stopped,
+            SurfaceError::Exhausted(_) => OffsetError::Exhausted,
+            _ => defect(),
+        })?
+        .ok_or_else(|| sheet(why))?;
+    natural_normal(s, at)
+}
+
+/// The natural normal of `s` at `uv`.
+fn natural_normal(s: &Surface, uv: Point2) -> Result<Vec3, OffsetError> {
     s.normal(uv, [Approach::Above; 2])
         .map(scx_num::vector3d::UnitVec3::as_vec)
         .ok_or_else(defect)
 }
 
-/// Whether `p` lies on `s` within `zone`.
-fn on(s: &Surface, p: Point3, zone: f64, budget: &mut Budget, stop: &Stop) -> bool {
-    s.invert(p, None, None, budget, stop)
-        .is_ok_and(|i| i.foot().distance <= zone)
+/// The faces with a smooth pole at `v`, each with its normal's limit there (row `PF9136`): a face on a
+/// net is a point all along a side there, which its collapsed edge runs along, and the net's own
+/// normal at the point is none, or one of roundings.
+fn poles_round(v: scx_brep::Vertex<'_>) -> Result<Vec<(FaceId, Vec3)>, OffsetError> {
+    let mut out: Vec<(FaceId, Vec3)> = Vec::new();
+    for e in v.edges() {
+        if !matches!(e.shape(), EdgeShape::Collapsed) {
+            continue;
+        }
+        for u in e.uses() {
+            let at = match u.geom() {
+                UseGeom::Pcurve { curve, interval } => curve.point(interval.min()),
+                UseGeom::Point(at) => *at,
+            };
+            let face = u.face();
+            if out.iter().any(|(f, _)| *f == face.id()) {
+                continue;
+            }
+            let up = face.surface().pole_normal(at).map_err(|e| {
+                OffsetError::Faces(OffsetFacesError::Face {
+                    face: face.id(),
+                    cause: OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(e)),
+                })
+            })?;
+            out.extend(up.map(|n| (face.id(), n.as_vec())));
+        }
+    }
+    Ok(out)
+}
+
+/// Where the edges and corners of every face of `body` lie on it, charged a unit for each use.
+fn first_uses(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<FirstUses, OffsetError> {
+    let mut first = FirstUses::default();
+    for face in body.faces() {
+        first.read(face, || {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            budget.charge(1).map_err(|_| OffsetError::Exhausted)
+        })?;
+    }
+    Ok(first)
+}
+
+/// The normal of `face` along its edge `e` at the parameter `t`, by the edge's own place on it
+/// (`first`): at a cone's tip, where the surface has none, that of the ruling the edge runs along.
+fn normal_along(
+    first: &FirstUses,
+    face: scx_brep::Face<'_>,
+    e: scx_brep::Edge<'_>,
+    t: f64,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec3, OffsetError> {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Err(defect());
+    };
+    let s = face.surface();
+    let t = if matches!(curve, Curve::Line(_)) && thick_tip::at_tip(s, curve.point(t), zone) {
+        interval.min() + interval.length() / 2.0
+    } else {
+        t
+    };
+    let uv = first.uv_on_edge(face, e.id(), t).ok_or_else(defect)?;
+    let acc = e.accuracy().map(|r| r.acc);
+    let why = (zone, SheetWhy::Edge { edge: e.id() });
+    normal_by(face, (curve.point(t), uv), acc, why, budget, stop)
+}
+
+/// Reads [`Tip::sides`]: every other edge at the tip `v` leaves along the first or the last
+/// ruling's normal, on each of its faces.
+fn tip_sides(
+    (body, first): (&Brep, &FirstUses),
+    v: scx_brep::Vertex<'_>,
+    tip: &mut Tip,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    let fail = || sheet(SheetWhy::Corner { vertex: v.id() });
+    let zone = body.resolution().zone().mm();
+    for e in v.edges().filter(|e| e.id() != tip.edge) {
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
+            return Err(fail());
+        };
+        let [a, b] = e.ends();
+        let t = match (a == v.id(), b == v.id()) {
+            (true, false) => interval.min(),
+            (false, true) => interval.max(),
+            _ => return Err(fail()),
+        };
+        let mut side = None;
+        for fin in e.fins() {
+            let face = body.face(fin.face).ok_or_else(defect)?;
+            let n = normal_along(first, face, e, t, zone, budget, stop)?;
+            let of = tip
+                .ups
+                .iter()
+                .position(|u| same_dir(*u, n))
+                .ok_or_else(fail)?;
+            if side.is_some_and(|s| s != of) {
+                return Err(fail());
+            }
+            side = Some(of);
+        }
+        tip.sides.insert(e.id(), side.ok_or_else(fail)?);
+    }
+    Ok(())
+}
+
+/// The point of `s` nearest `p`, `None` where `s` has no inversion. A stop or a spent budget is
+/// an error, never `None`.
+fn foot_on(
+    s: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Foot<Point2>>, OffsetError> {
+    match s.invert(p, None, None, budget, stop) {
+        Ok(i) => Ok(Some(i.into_foot())),
+        Err(SurfaceError::Stopped) => Err(OffsetError::Stopped),
+        Err(SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Whether `p` lies on `s` within `zone` ([`foot_on`]).
+fn on(
+    s: &Surface,
+    p: Point3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    Ok(foot_on(s, p, budget, stop)?.is_some_and(|f| f.distance <= zone))
 }
 
 /// The one up direction of `round`, where every face agrees.
@@ -1200,9 +1550,14 @@ fn one_up(round: &[(FaceId, Vec3)]) -> Option<Vec3> {
 }
 
 /// Whether the face is smooth across its seam `e`: its normals at the seam's two uses agree
-/// at three points along it.
-fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d) -> bool {
+/// at three points along it. Its ends on the face's pole (`poles`, by the edge's ends) are one point
+/// of the face, whose normals have one limit there.
+fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d, poles: [bool; 2]) -> bool {
+    let [start, end] = poles;
     (0..3).all(|k| {
+        if (k == 0 && start) || (k == 2 && end) {
+            return true;
+        }
         let t = interval.min() + interval.length() * f64::from(k) / 2.0;
         let mut first: Option<Vec3> = None;
         e.uses().all(|u| {
@@ -1299,6 +1654,23 @@ fn spline_groups(body: &Brep) -> Vec<Vec<FaceId>> {
     groups.into_iter().map(|(_, g)| g).collect()
 }
 
+/// The faces of `pairs`, each pair two pieces of one surface joined by a smooth edge off its iso
+/// lines, with the first face of all it is joined to. The offset of a spline surface is a net
+/// fitted over the box it is asked on, so each piece's own is another net, and the edge's image
+/// would lie on one of them only: the pieces joined so take one offset, over all their boxes.
+fn shared_offsets(pairs: &[[FaceId; 2]]) -> BTreeMap<FaceId, FaceId> {
+    let mut first: BTreeMap<FaceId, FaceId> = pairs.iter().flatten().map(|&f| (f, f)).collect();
+    for &[a, b] in pairs {
+        if let (Some(&x), Some(&y)) = (first.get(&a), first.get(&b)) {
+            let (keep, gone) = (x.min(y), x.max(y));
+            for k in first.values_mut().filter(|k| **k == gone) {
+                *k = keep;
+            }
+        }
+    }
+    first
+}
+
 impl Read {
     fn of(
         body: &Brep,
@@ -1318,31 +1690,61 @@ impl Read {
             && body
                 .faces()
                 .all(|f| matches!(f.surface(), Surface::Plane(_)));
+        let first = first_uses(body, budget, stop)?;
         let splines = spline_groups(body);
         let one_surface = matches!(splines.as_slice(), [g] if g.len() == faces.len());
         // The up direction at every vertex, on each face round it.
         let mut ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>> = BTreeMap::new();
+        let mut poles = BTreeSet::new();
+        let mut tips = BTreeMap::new();
         for v in body.vertices() {
-            let mut round: Vec<(FaceId, Vec3)> = Vec::new();
+            let tip =
+                thick_tip::tip_at(body, v).map_err(|vertex| sheet(SheetWhy::Corner { vertex }))?;
+            let mut round = poles_round(v)?;
+            poles.extend(round.iter().map(|&(f, _)| (v.id(), f)));
             for e in v.edges() {
                 for fin in e.fins() {
-                    if round.iter().any(|(f, _)| *f == fin.face) {
+                    // a cone has no one normal at its tip
+                    if round.iter().any(|(f, _)| *f == fin.face)
+                        || tip.as_ref().is_some_and(|t| t.face == fin.face)
+                    {
                         continue;
                     }
                     let face = body.face(fin.face).ok_or_else(defect)?;
-                    let n = normal_at(face.surface(), v.point(), budget, stop)?;
+                    let at = first.uv_at_corner(face, v.id()).ok_or_else(defect)?;
+                    let acc = v.accuracy().map(|r| r.acc);
+                    let why = (zone, SheetWhy::Corner { vertex: v.id() });
+                    let n = match normal_by(face, (v.point(), at), acc, why, budget, stop) {
+                        // a surface of another kind drawn to a point (a cone's net) has none there
+                        Err(OffsetError::Defect(OffsetDefect::Geometry))
+                            if fin_collapsed(v, fin.face) =>
+                        {
+                            return Err(sheet(SheetWhy::Corner { vertex: v.id() }));
+                        }
+                        n => n?,
+                    };
                     round.push((fin.face, n));
                 }
             }
             ups.insert(v.id(), round);
+            if let Some(mut tip) = tip {
+                tip_sides((body, &first), v, &mut tip, budget, stop)?;
+                // Both layers moved, one of them folds there.
+                if low < 0.0 && high > 0.0 {
+                    return Err(sheet(SheetWhy::Corner { vertex: v.id() }));
+                }
+                tips.insert(v.id(), tip);
+            }
         }
         let mut kinds = BTreeMap::new();
         let mut places = BTreeMap::new();
+        let mut parting_uv: Vec<[FaceId; 2]> = Vec::new();
         for e in body.edges() {
             let id = e.id();
             let bad = || sheet(SheetWhy::Edge { edge: id });
             let fins: Vec<Fin> = e.fins().collect();
             let image = spline_rim::image_of(e, body.resolution().zone()).map_err(|()| bad())?;
+            let on_pole = |f: FaceId| e.ends().map(|v| poles.contains(&(v, f)));
             let kind = match (e.shape(), fins.as_slice()) {
                 (EdgeShape::Collapsed, [_, ..]) => Kind::Collapsed,
                 (EdgeShape::Curve { curve, .. }, [one]) => {
@@ -1360,7 +1762,7 @@ impl Read {
                 }
                 (EdgeShape::Curve { curve, interval }, [a, b]) => {
                     if a.face == b.face {
-                        if image.is_some() && !smooth_seam(e, *interval) {
+                        if image.is_some() && !smooth_seam(e, *interval, on_pole(a.face)) {
                             return Err(sheet(SheetWhy::Crease { edge: id }));
                         }
                         Kind::Smooth(a.face)
@@ -1370,30 +1772,60 @@ impl Read {
                             body.face(b.face).ok_or_else(defect)?,
                         );
                         let mut agree = [false; 3];
+                        let mut at_mid = [Vec3::ZERO; 2];
                         for (k, at) in agree.iter_mut().enumerate() {
                             let t = interval.min() + interval.length() * k as f64 / 2.0;
-                            let p = curve.point(t);
-                            let na = normal_at(fa.surface(), p, budget, stop)?;
-                            let nb = normal_at(fb.surface(), p, budget, stop)?;
+                            // the edge's end here, where it has one
+                            let end = match k {
+                                0 => Some(e.ends()[0]),
+                                2 => Some(e.ends()[1]),
+                                _ => None,
+                            };
+                            let mut at_face = |f: scx_brep::Face<'_>| {
+                                let limit = end
+                                    .filter(|&v| poles.contains(&(v, f.id())))
+                                    .and_then(|v| ups.get(&v)?.iter().find(|u| u.0 == f.id()));
+                                if let Some(&(_, up)) = limit {
+                                    Ok(up)
+                                } else {
+                                    normal_along(&first, f, e, t, zone, budget, stop)
+                                }
+                            };
+                            let (na, nb) = (at_face(fa)?, at_face(fb)?);
                             *at = same_dir(na, nb);
+                            if k == 1 {
+                                at_mid = [na, nb];
+                            }
                         }
                         match agree {
                             // tangent at the ends and the middle but parting between them
                             // by more than the zone once moved (row `PF4144`): a near-G1
                             // join, met as a crease tangent at its ends
                             [true, true, true] => {
-                                // The decision site PartingSamples: under Sample the
-                                // parting is read at the stations (the old read, owed);
-                                // otherwise it is proved over the whole edge.
-                                let decided = parting_site(
-                                    proofs,
-                                    e,
-                                    (curve, *interval),
-                                    (reach, zone),
-                                    budget,
-                                    stop,
-                                );
-                                let read = decided.settle_with(|m| parted.push((id, m)))?;
+                                // Along a ruling to a cone's tip (row `PF9352`) both normals
+                                // stand still, and at the tip there is none to enclose.
+                                let read = if thick_tip::still(body, e, zone) {
+                                    let [ma, mb] = at_mid.map(|n| n * reach);
+                                    let widest = (ma - mb).length();
+                                    Some(Parting {
+                                        smooth: widest <= zone,
+                                        widest,
+                                        sector: crate::smooth::near_tangent(ma, mb, zone),
+                                    })
+                                } else {
+                                    // The decision site PartingSamples: under Sample the
+                                    // parting is read at the stations (the old read, owed);
+                                    // otherwise it is proved over the whole edge.
+                                    let decided = parting_site(
+                                        proofs,
+                                        e,
+                                        (curve, *interval),
+                                        (reach, zone),
+                                        budget,
+                                        stop,
+                                    );
+                                    decided.settle_with(|m| parted.push((id, m)))?
+                                };
                                 match read.filter(|p| !p.smooth) {
                                     None => Kind::Smooth(a.face),
                                     Some(p) => {
@@ -1433,9 +1865,29 @@ impl Read {
                             places.insert(id, place);
                             Kind::Rim(f)
                         }
-                        // A smooth edge or seam off the iso lines is not built here: the
-                        // image would lie on one face's net only.
-                        (_, Image::Net(_, Place::Pcurve(_))) => return Err(bad()),
+                        // A smooth edge off the iso lines lies on both faces' nets only where
+                        // the two are one: pieces of one surface, which take one offset (row
+                        // `PF7527`, a lofted tube split by a plane along its length). Two
+                        // surfaces' nets are not built here. Nor is a procedural surface: a
+                        // revolution's circle or straight ruling moves in closed form there,
+                        // and that image is not asked how far the uses' pcurves, which the
+                        // layer keeps, lie from it. A net's offset is always a net, whose
+                        // image is made from the one pcurve and proved for the other.
+                        (_, Image::Net(f, place @ Place::Pcurve(_))) => {
+                            let [a, b] = fins.as_slice() else {
+                                return Err(bad());
+                            };
+                            let one = |g: &Vec<FaceId>| g.contains(&a.face) && g.contains(&b.face);
+                            let net = body
+                                .face(f)
+                                .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)));
+                            if !(net && splines.iter().any(one)) {
+                                return Err(bad());
+                            }
+                            parting_uv.push([a.face, b.face]);
+                            places.insert(id, place);
+                            Kind::Smooth(f)
+                        }
                         (_, Image::Net(f, place)) => {
                             places.insert(id, place);
                             Kind::Smooth(f)
@@ -1450,16 +1902,21 @@ impl Read {
         let mut read = Self {
             faces,
             ups,
+            poles,
+            tips,
             kinds,
             places,
             chains: Vec::new(),
             walls_at: BTreeMap::new(),
+            skewed: BTreeMap::new(),
             single_plane,
             splines,
             one_surface,
             near,
             parted,
             reach,
+            shared: shared_offsets(&parting_uv),
+            first,
         };
         read.chains(body, budget, stop)?;
         Ok(read)
@@ -1718,8 +2175,20 @@ impl Read {
         }
     }
 
-    /// The one up direction at `v`, where every face round it agrees.
+    /// Which end of the arc a tip at `v` becomes the edge `e` there has; 0 for any other vertex.
+    fn side_at(&self, v: VertexId, e: EdgeId) -> usize {
+        self.tips
+            .get(&v)
+            .and_then(|t| t.sides.get(&e))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The one up direction at `v`, where every face round it agrees; none at a cone's tip.
     fn smooth_up(&self, v: VertexId) -> Option<Vec3> {
+        if self.tips.contains_key(&v) {
+            return None;
+        }
         one_up(self.ups.get(&v)?)
     }
 
@@ -1791,8 +2260,8 @@ impl Read {
         let mut breaks: Vec<usize> = Vec::new();
         if n > 1 {
             let mut before = last_wall;
-            for (i, (_, w)) in pairs.iter().enumerate() {
-                if !same_plane(before, w) {
+            for (i, (r, w)) in pairs.iter().enumerate() {
+                if !same_plane(before, w) || self.tips.contains_key(&r.from) {
                     breaks.push(i);
                 }
                 before = w;
@@ -1836,8 +2305,16 @@ impl Read {
             let Some(&(head, wall)) = run.first() else {
                 return Err(defect());
             };
-            if self.smooth_up(head.from).is_none() {
-                return Err(corner(head.from));
+            if self.smooth_up(head.from).is_none() && !self.tips.contains_key(&head.from) {
+                let before = (b + n).checked_sub(1).and_then(|i| pairs.get(i % n));
+                let &(tail, last) = before.ok_or_else(defect)?;
+                let (Wall::On(p @ Surface::Plane(_)), Wall::On(q @ Surface::Plane(_))) =
+                    (last, wall)
+                else {
+                    return Err(corner(head.from));
+                };
+                let two = [(tail, p.clone()), (head, q.clone())];
+                self.skewed.insert(head.from, two);
             }
             for (r, _) in run.iter().skip(1) {
                 if self.smooth_up(r.from).is_none()
@@ -1868,23 +2345,40 @@ impl Read {
         let Some(Kind::Rim(f)) = self.kinds.get(&rim.edge).copied() else {
             return Err(defect());
         };
-        let surface = body.face(f).ok_or_else(defect)?.surface().clone();
+        let face = body.face(f).ok_or_else(defect)?;
+        let surface = face.surface().clone();
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(defect());
         };
+        // The face's up side at the rim's parameter `t`.
+        let zone = body.resolution().zone().mm();
+        let up_at =
+            |t: f64, budget: &mut Budget| normal_along(&self.first, face, e, t, zone, budget, stop);
         let fail = || sheet(SheetWhy::Wall { edge: rim.edge });
         let sign = rim.travel.sign();
-        let zone = body.resolution().zone().mm();
         // Four samples along the edge (the last is the first again on a closed one).
         let ts: [f64; 4] = core::array::from_fn(|k| {
             interval.min() + interval.length() * f64::from(u8::try_from(k).unwrap_or(0)) / 3.0
         });
+        // at an end on a pole of the face, the normals' limit there
+        let [start, end] = e.ends();
+        let limit = |v| {
+            self.poles
+                .contains(&(v, f))
+                .then(|| self.up(v, f))
+                .transpose()
+        };
+        let limits = [limit(start)?, None, None, limit(end)?];
         let mut ups = [Vec3::new(0.0, 0.0, 0.0); 4];
         let from = body.vertex(rim.from).ok_or_else(defect)?.point();
         if let Some(place) = self.places.get(&rim.edge) {
-            for (u, &t) in ups.iter_mut().zip(&ts) {
-                let n = surface.normal(place.uv(t), [Approach::Above; 2]);
-                *u = n.ok_or_else(fail)?.as_vec();
+            for ((u, &t), limit) in ups.iter_mut().zip(&ts).zip(limits) {
+                *u = if let Some(up) = limit {
+                    up
+                } else {
+                    let n = surface.normal(place.uv(t), [Approach::Above; 2]);
+                    n.ok_or_else(fail)?.as_vec()
+                };
             }
             let at = ts.iter().copied().zip(ups);
             match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
@@ -1900,7 +2394,7 @@ impl Read {
             }
         } else {
             for (u, &t) in ups.iter_mut().zip(&ts) {
-                *u = normal_at(&surface, curve.point(t), budget, stop)?;
+                *u = up_at(t, budget)?;
             }
         }
         match curve {
@@ -1938,7 +2432,7 @@ impl Read {
                 }
                 let mid_t = interval.min() + interval.length() / 2.0;
                 let mid = curve.point(mid_t);
-                let mid_up = normal_at(&surface, mid, budget, stop)?;
+                let mid_up = up_at(mid_t, budget)?;
                 let mid_along = turn.cross((mid - o) * (1.0 / r)) * sign;
                 let outward = mid_along.cross(mid_up);
                 let x = from - o;
@@ -1963,8 +2457,13 @@ impl Read {
                                 // A cone's sense also turns which way its height runs, so
                                 // both signs of the opening are tried with each.
                                 let half = scx_num::fmath::atan(beta / alpha).abs();
+                                // The one that opens as the normals do is asked for by its sign:
+                                // on a wall near flat the other, its mirror image, passes within
+                                // the resolution of the samples below too.
                                 for h in [half, -half] {
-                                    if let Ok(k) = Cone::new(frame, c.radius(), h, sense) {
+                                    if let Ok(k) = Cone::new(frame, c.radius(), h, sense)
+                                        && k.slope_along_z() * alpha * z.dot(axis) * beta > 0.0
+                                    {
                                         candidates.push(Surface::Cone(k));
                                     }
                                 }
@@ -1973,10 +2472,15 @@ impl Read {
                     }
                 }
                 for w in candidates {
-                    let holds = ts.iter().zip(&ups).all(|(&t, u)| {
+                    let mut holds = true;
+                    for (&t, u) in ts.iter().zip(&ups) {
                         let p = curve.point(t);
-                        on(&w, p, zone, budget, stop) && on(&w, p + *u, zone, budget, stop)
-                    });
+                        holds =
+                            on(&w, p, zone, budget, stop)? && on(&w, p + *u, zone, budget, stop)?;
+                        if !holds {
+                            break;
+                        }
+                    }
                     if holds && normal_at(&w, mid, budget, stop)?.dot(outward) > 0.0 {
                         return Ok(Wall::On(w));
                     }
@@ -2056,6 +2560,27 @@ impl Read {
         let mut collapsed: Vec<(FaceId, OffsetSurfaceError)> = Vec::new();
         for &f in &self.faces {
             let face = body.face(f).ok_or_else(defect)?;
+            // A piece of a surface whose offset is made already (row `PF7527`): the same one, with
+            // what it owes.
+            let shared = self.shared.get(&f).copied();
+            if let Some(first) = shared.filter(|&first| first != f) {
+                if let Some(&(_, cause)) = collapsed.iter().find(|(k, _)| *k == first) {
+                    collapsed.push((f, cause));
+                    continue;
+                }
+                let surface = faces.get(&first).cloned().ok_or_else(defect)?;
+                faces.insert(f, surface);
+                if let Some(&made) = routes.get(&first) {
+                    routes.insert(f, made);
+                }
+                let owes: Vec<LayerFit> = deferred
+                    .iter()
+                    .filter(|(k, _)| *k == first)
+                    .map(|&(_, fit)| fit)
+                    .collect();
+                deferred.extend(owes.into_iter().map(|fit| (f, fit)));
+                continue;
+            }
             let along = h;
             let creases = || ended.iter().filter(|(_, pair)| pair.contains(&f));
             let grown = creases()
@@ -2064,6 +2589,20 @@ impl Read {
             // a face whose tangent-ended creases are near-G1 joins only (row `PF4144`): its
             // net, as any face's, extended past its sides by their partings below
             let near_only = creases().all(|(e, _)| self.near.contains_key(e));
+            // one piece's surface is not extended past a side the others do not have
+            let pieces = || {
+                self.shared
+                    .iter()
+                    .filter(|&(_, first)| Some(*first) == shared)
+            };
+            if shared.is_some()
+                && ended
+                    .values()
+                    .flatten()
+                    .any(|g| pieces().any(|(k, _)| k == g))
+            {
+                return Err(sheet(SheetWhy::Net { face: f }));
+            }
             if let Some(grown) = grown.filter(|_| !near_only) {
                 let (surface, offset, fit) = extended_offset(
                     face.surface(),
@@ -2083,6 +2622,11 @@ impl Read {
             }
             let reach = || match face.surface() {
                 Surface::Cone(_) => face.uv_extent(),
+                // every piece's, where the offset is all of theirs; a fold in the box refuses as
+                // the group's sweep, proved over one box too, would
+                _ if shared.is_some() => pieces()
+                    .map(|(&k, _)| body.face(k)?.uv_box())
+                    .reduce(|a, b| Some(a?.union(b?)))?,
                 _ => face.uv_box(),
             };
             let made = match offset_with(
@@ -2198,6 +2742,7 @@ impl Read {
             }
         };
         let mut points = BTreeMap::new();
+        let mut apart: BTreeMap<VertexId, (EdgeId, Point3)> = BTreeMap::new();
         for v in body.vertices() {
             if collapse.apex.contains_key(&v.id()) {
                 continue;
@@ -2206,6 +2751,19 @@ impl Read {
                 points.insert(v.id(), v.point() + u * h);
             }
         }
+        let mut tips = BTreeMap::new();
+        for (&v, tip) in &self.tips {
+            let moved = tip
+                .moved(h)
+                .ok_or_else(|| sheet(SheetWhy::Corner { vertex: v }))?;
+            tips.insert(v, moved);
+        }
+        // Where the edge `e` ends at `v`, once known.
+        let end_at =
+            |points: &BTreeMap<VertexId, Point3>, v: VertexId, e: EdgeId| match tips.get(&v) {
+                Some(t) => t.ends.get(self.side_at(v, e)).copied(),
+                None => points.get(&v).copied(),
+            };
         let mut edges = BTreeMap::new();
         let mut bounds = BTreeMap::new();
         let mut records = BTreeMap::new();
@@ -2266,14 +2824,20 @@ impl Read {
                 continue;
             }
             let shape = match (kind, e.shape()) {
-                (Kind::Collapsed, _) => EdgeShape::Collapsed,
+                (Kind::Collapsed, _) => match tips.get(&a) {
+                    Some(t) if self.tips.get(&a).is_some_and(|t| t.edge == id) => t.arc.clone(),
+                    _ => EdgeShape::Collapsed,
+                },
                 // On a procedural layer face, a line or circle the offset moves in closed form
                 // takes the closed-form arm below, as in `crate::sheets` (`fitted_on`).
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval })
                     if let Some(place) = self.places.get(&id)
-                        && routes
-                            .get(&f)
-                            .is_none_or(|(route, _)| sheets_fitted_on(*route, curve)) =>
+                        && routes.get(&f).is_none_or(|(route, _)| match body.face(f) {
+                            Some(face) => {
+                                sheets_fitted_on(*route, face.surface(), curve, *interval, h)
+                            }
+                            None => true,
+                        }) =>
                 {
                     let image = match (faces.get(&f), routes.get(&f)) {
                         (Some(Surface::Nurbs(net)), _) => place
@@ -2297,10 +2861,37 @@ impl Read {
                         (Some(_), Some(_)) => return Err(sheet(SheetWhy::Edge { edge: id })),
                         _ => return Err(defect()),
                     };
-                    if let Some(b) = image.bound {
+                    let held = match (image.bound, place) {
+                        // The image is made from one use's pcurve; the record both uses take
+                        // is proved for the other's own.
+                        (b, Place::Pcurve(first)) => {
+                            let on = faces.get(&f).ok_or_else(defect)?;
+                            let mut held = b;
+                            for u in e.uses() {
+                                let UseGeom::Pcurve { curve: other, .. } = u.geom() else {
+                                    continue;
+                                };
+                                if other != first {
+                                    held = spline_rim::also_holds(
+                                        held.as_ref(),
+                                        (on, other, &image.curve),
+                                        *interval,
+                                        aim,
+                                        budget,
+                                        stop,
+                                    )
+                                    .map(Some)
+                                    .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?;
+                                }
+                            }
+                            held
+                        }
+                        (b, _) => b,
+                    };
+                    if let Some(b) = held {
                         bounds.insert(id, b);
                     }
-                    if !(points.contains_key(&a) && points.contains_key(&b)) {
+                    if end_at(&points, a, id).is_none() || end_at(&points, b, id).is_none() {
                         refit.push(id);
                     }
                     EdgeShape::Curve {
@@ -2309,18 +2900,24 @@ impl Read {
                     }
                 }
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval }) => {
-                    let surface = body.face(f).ok_or_else(defect)?.surface();
+                    let face = body.face(f).ok_or_else(defect)?;
+                    let surface = face.surface();
                     let start = curve.point(interval.min());
                     // The up side at the curve's own start, not at its vertex: an edge curve
                     // held within its accuracy of the vertex (a traced rim) starts off it, and
                     // the vertex's normal then names an image the surface's offset does not
                     // take the start to (row `PF5015`, a spot mark cut by a column).
                     // the face's up side, read at the start
-                    let (n, up) = (normal_at(surface, start, budget, stop)?, self.up(a, f)?);
+                    // (a cone's tip has one along each ruling)
+                    let n = normal_along(&self.first, face, e, interval.min(), zone, budget, stop)?;
+                    let up = match self.tips.get(&a) {
+                        Some(_) => n,
+                        None => self.up(a, f)?,
+                    };
                     let moved = start + if n.dot(up) < 0.0 { -n } else { n } * h;
                     let (c, iv) = certified_image(surface, curve, *interval, moved)
                         .map_err(|_| sheet(SheetWhy::Edge { edge: id }))?;
-                    if !(points.contains_key(&a) && points.contains_key(&b)) {
+                    if end_at(&points, a, id).is_none() || end_at(&points, b, id).is_none() {
                         refit.push(id);
                     }
                     EdgeShape::Curve {
@@ -2425,16 +3022,29 @@ impl Read {
         }
         // Where sharp edges end: the meet of one with a wall or a third face's offset.
         for v in body.vertices() {
-            if points.contains_key(&v.id()) {
+            if points.contains_key(&v.id()) || tips.contains_key(&v.id()) {
                 continue;
             }
-            let p = self.corner(body, v.id(), &faces, &edges, zone, budget, stop)?;
+            let p = match self.skewed.get(&v.id()) {
+                Some(rims) => {
+                    let (near, far) = self.parted_end(body, v, rims, &edges, zone, budget, stop)?;
+                    if let Some(far) = far {
+                        apart.insert(v.id(), far);
+                    }
+                    near
+                }
+                None => self.corner(body, v.id(), &faces, &edges, zone, budget, stop)?,
+            };
             points.insert(v.id(), p);
         }
         for id in refit {
             let e = body.edge(id).ok_or_else(defect)?;
             let [a, b] = e.ends();
-            let (Some(&pa), Some(&pb)) = (points.get(&a), points.get(&b)) else {
+            let end = |v: VertexId| match apart.get(&v) {
+                Some(&(rim, far)) if rim == id => Some(far),
+                _ => end_at(&points, v, id),
+            };
+            let (Some(pa), Some(pb)) = (end(a), end(b)) else {
                 return Err(defect());
             };
             let Some(EdgeShape::Curve { curve, interval }) = edges.get_mut(&id) else {
@@ -2503,10 +3113,78 @@ impl Read {
             faces,
             edges,
             points,
+            apart,
             bounds,
             records,
             deferred,
             collapse: Box::new(collapse),
+            tips,
+        })
+    }
+
+    /// Where the image of the one crease that ends at `v` meets the two walls there: the point the
+    /// sheet reaches with both its faces, and the farther one with the rim edge it is on, where
+    /// the two are apart. Between two plane faces only.
+    ///
+    /// Each face's part of the solid is the face slid along its normal, up to the plane both
+    /// parts meet in, which holds the crease and its image. A rim edge's wall is square to its
+    /// face, so where the rim edges are not both square to the crease their walls cut its image
+    /// at two points: past the nearer one a part ends in the open, in a triangle on that plane.
+    #[allow(clippy::too_many_arguments)]
+    fn parted_end(
+        &self,
+        body: &Brep,
+        v: scx_brep::Vertex<'_>,
+        rims: &[(Rim, Surface); 2],
+        edges: &BTreeMap<EdgeId, EdgeShape>,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Point3, Option<(EdgeId, Point3)>), OffsetError> {
+        let fail = || sheet(SheetWhy::Corner { vertex: v.id() });
+        let mut sharp = v.edges().filter_map(|e| match self.kinds.get(&e.id()) {
+            Some(&Kind::Crease(two)) => Some((e, two)),
+            _ => None,
+        });
+        let (Some((e, two)), None) = (sharp.next(), sharp.next()) else {
+            return Err(fail());
+        };
+        let flat = |f: FaceId| {
+            body.face(f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        };
+        let round = self.ups.get(&v.id()).ok_or_else(defect)?;
+        let Some(EdgeShape::Curve { curve, .. }) = edges.get(&e.id()) else {
+            return Err(fail());
+        };
+        let (Curve::Line(line), true) = (curve, round.len() == 2 && two.into_iter().all(flat))
+        else {
+            return Err(fail());
+        };
+        let mut met = [v.point(); 2];
+        for (p, (_, wall)) in met.iter_mut().zip(rims) {
+            let Surface::Plane(wall) = wall else {
+                return Err(defect());
+            };
+            *p = on_plane(curve, wall, v.point(), body.resolution(), budget, stop)?
+                .ok_or_else(fail)?;
+        }
+        let [p, q] = met;
+        // the way the crease runs from `v`, on the edge and so on its image
+        let [a, b] = e.ends();
+        let ends = [a, b].map(|v| body.vertex(v).map(scx_brep::Vertex::point));
+        let [Some(from), Some(to)] = ends else {
+            return Err(defect());
+        };
+        let inward = if a == v.id() { to - from } else { from - to };
+        let along = (q - p).dot(line.direction()) * line.direction().dot(inward);
+        let [(first, _), (second, _)] = rims;
+        Ok(if (q - p).length() <= zone {
+            (p, None)
+        } else if along > 0.0 {
+            (q, Some((first.edge, p)))
+        } else {
+            (p, Some((second.edge, q)))
         })
     }
 
@@ -2537,30 +3215,62 @@ impl Read {
             return Err(fail());
         };
         let round = self.ups.get(&v).ok_or_else(defect)?;
-        let target = match self.walls_at.get(&v) {
+        let first = match self.walls_at.get(&v) {
             Some(w) => Some(w),
             None => round
                 .iter()
                 .find(|(k, _)| *k != f && *k != g)
                 .and_then(|(k, _)| faces.get(k)),
         };
-        // A closed crease met only by smooth edges (a seam of each face beside it, as round
-        // a hexagonal ring's crease circles, row `PF2720`): no wall or third face ends it, so
-        // the vertex's offset is where a smooth edge's image (a line on its face's offset)
-        // crosses the crease's image, in closed form.
-        let p = if let Some(target) = target {
+        // Where the crease's image crosses `target`, if that is on every face's offset round `v`.
+        let mut on_target = |target: &Surface| -> Result<Option<Point3>, OffsetError> {
             let Surface::Plane(pl) = target else {
-                return Err(fail());
+                return Ok(None);
             };
-            on_plane(curve, pl, vertex.point(), body.resolution(), budget, stop)?
-                .ok_or_else(fail)?
-        } else {
-            self.seam_on_crease(body, v, curve, edges)
-                .ok_or_else(fail)?
+            let near = vertex.point();
+            let Some(p) = on_plane(curve, pl, near, body.resolution(), budget, stop)? else {
+                return Ok(None);
+            };
+            for (k, _) in round {
+                let s = faces.get(k).ok_or_else(defect)?;
+                if !on(s, p, zone, budget, stop)? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(p))
         };
+        if let Some(first) = first {
+            if let Some(p) = on_target(first)? {
+                return Ok(p);
+            }
+            // A plane that runs on from `f` or `g` holds a straight crease's image: it ends
+            // nothing. Another face round the vertex may, or the joints there.
+            if self.walls_at.contains_key(&v) || !matches!(curve, Curve::Line(_)) {
+                return Err(fail());
+            }
+            let up_on = |k: FaceId| round.iter().find(|(o, _)| *o == k).map(|&(_, up)| up);
+            let ups = [up_on(f), up_on(g)];
+            let ends = |&&(k, up): &&(FaceId, Vec3)| {
+                let holds = matches!(faces.get(&k), Some(Surface::Plane(_)))
+                    && ups.iter().flatten().any(|&u| same_dir(u, up));
+                k != f && k != g && !holds
+            };
+            if let Some(next) = round.iter().find(ends).and_then(|(k, _)| faces.get(k)) {
+                return on_target(next)?.ok_or_else(fail);
+            }
+        }
+        // A closed crease met only by smooth edges (a seam of each face beside it, as round
+        // a hexagonal ring's crease circles, row `PF2720`), or a straight one that runs on through
+        // the joint of two flat halves: no wall or third face ends it, so the vertex's offset is
+        // where a smooth edge's image (a line on its face's offset) crosses the crease's image, in
+        // closed form.
+        let p = self
+            .seam_on_crease(body, v, curve, edges)
+            .or_else(|| self.joint_on_crease(body, v, curve, edges, zone))
+            .ok_or_else(fail)?;
         for (k, _) in round {
             let s = faces.get(k).ok_or_else(defect)?;
-            if !on(s, p, zone, budget, stop) {
+            if !on(s, p, zone, budget, stop)? {
                 return Err(fail());
             }
         }
@@ -2746,7 +3456,7 @@ impl Read {
                     return Err(defect());
                 };
                 for s in [sf, sg].into_iter().chain(wall) {
-                    if !on(s, p, zone, budget, stop) {
+                    if !on(s, p, zone, budget, stop)? {
                         return Ok(false);
                     }
                 }
@@ -2755,6 +3465,36 @@ impl Read {
             }
         }
         Ok(true)
+    }
+
+    /// Where a straight crease runs on through `v`, at the joint of two faces that are one plane
+    /// (a floor in two halves with a wall along its end, row `PF7243`): where the images of the
+    /// smooth edges at `v`, all lines, cross its image `crease` ([`crossing`]). `None` where one of
+    /// them is no line.
+    fn joint_on_crease(
+        &self,
+        body: &Brep,
+        v: VertexId,
+        crease: &Curve,
+        edges: &BTreeMap<EdgeId, EdgeShape>,
+        zone: f64,
+    ) -> Option<Point3> {
+        let Curve::Line(crease) = crease else {
+            return None;
+        };
+        let joints = body
+            .vertex(v)?
+            .edges()
+            .filter(|e| matches!(self.kinds.get(&e.id()), Some(Kind::Smooth(_))))
+            .map(|e| match edges.get(&e.id()) {
+                Some(EdgeShape::Curve {
+                    curve: Curve::Line(joint),
+                    ..
+                }) => Some(*joint),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        crossing(crease, &joints, zone)
     }
 
     /// Where the image of a smooth edge at `v` (a line on its face's offset) crosses the
@@ -2829,13 +3569,17 @@ impl Read {
 /// such edge), not turned to agree: a stitched sheet already faces one way (the stitch turns
 /// its faces, row `PF3566`), and a sheet given with a face turned on purpose keeps it. A seam
 /// whose two fins on one face run one way is [`SheetWhy::NotOrientable`]; faces not joined
-/// across their edges are [`SheetWhy::Pieces`].
+/// across their edges are [`SheetWhy::Pieces`]. An edge of three or more faces has no one way:
+/// [`SheetWhy::Edge`], on which [`thicken`] takes the sheet part by part.
 fn one_way(body: &Brep, faces: &[FaceId]) -> Result<(), OffsetError> {
     let twins = |e: &scx_brep::Edge<'_>| match e.fins().collect::<Vec<Fin>>().as_slice() {
         [a, b] => Some((*a, *b)),
         _ => None,
     };
     for e in body.edges() {
+        if crate::shared_edge::shared(&e) {
+            return Err(sheet(SheetWhy::Edge { edge: e.id() }));
+        }
         if let Some((a, b)) = twins(&e)
             && a.face != b.face
             && a.sense == b.sense
@@ -3154,7 +3898,7 @@ fn extended_base(surface: &Surface, reach: f64) -> Option<(Surface, Vec2)> {
     };
     let d = n.domain();
     let (u, v) = (d.x_interval(), d.y_interval());
-    let p = |a: f64, b: f64| surface.point(scx_num::vector2d::Point2::new(a, b));
+    let p = |a: f64, b: f64| surface.point(Point2::new(a, b));
     let across_u = (p(u.max(), v.min()) - p(u.min(), v.min()))
         .length()
         .min((p(u.max(), v.max()) - p(u.min(), v.max())).length());
@@ -3384,8 +4128,18 @@ fn traced_meet(
         || c.on_surface
             .iter()
             .any(|o| matches!(o, OnSurface::Within(w) if *w > within));
+    // What the tracing owes, a node's arm that was read among it, the crease owes: which branch it
+    // is, whatever its own certificate or refit says (row PF8202).
+    let owes = traced.debts().fold(Debts::default(), |all, owed| {
+        all.with(Debts::of(Basis::Sampled { owed }))
+    });
     if !loose {
-        return Ok(Some((Curve::Nurbs(Arc::clone(&branch.curve)), None)));
+        let record = match (owes.basis(), Accuracy::new(c.curve.to_surfaces())) {
+            (None, _) => None,
+            (Some(basis), Some(acc)) => Some(Arc::new(Recorded { acc, basis })),
+            (Some(_), None) => return Ok(None),
+        };
+        return Ok(Some((Curve::Nurbs(Arc::clone(&branch.curve)), record)));
     }
     // Owed::TracedSpan: the pin's sampled span test, not a bound (module `sampled` of
     // scx-ssi's general intersector).
@@ -3407,6 +4161,10 @@ fn traced_meet(
     // a non-finite deviation is a failed trace, refused as a defect: never a missing meet,
     // never a zero (exact) claim (PF1549)
     let record = sampled_record(taken.dev, Owed::TracedSpan)?;
+    let record = Arc::new(Recorded {
+        acc: record.acc,
+        basis: (owes.with(record.basis.debts()).basis()).unwrap_or(record.basis),
+    });
     Ok(Some((Curve::Nurbs(Arc::new(fit)), Some(record))))
 }
 
@@ -3427,7 +4185,7 @@ fn nurbs_on_plane(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point3>, OffsetError> {
-    use scx_surface::{CurveSurfaceHit, SurfaceError};
+    use scx_surface::CurveSurfaceHit;
     let Curve::Nurbs(n) = curve else {
         return Ok(None);
     };
@@ -3539,10 +4297,12 @@ impl Layer {
             faces,
             edges,
             points,
+            apart: BTreeMap::new(),
             bounds: BTreeMap::new(),
             records: BTreeMap::new(),
             deferred: Vec::new(),
             collapse: Box::default(),
+            tips: BTreeMap::new(),
         }
     }
 
@@ -3755,6 +4515,31 @@ fn diagonal(pts: &[Point3]) -> f64 {
         .sqrt()
 }
 
+/// The farther point of a parted end ([`Layer::apart`]) as written.
+struct Parted {
+    /// The rim edge whose image ends there.
+    rim: EdgeId,
+    vertex: VertexId,
+    /// From the farther point to the nearer one, along the crease's image.
+    short: EdgeId,
+    /// Up from the low layer.
+    up: EdgeId,
+}
+
+/// The straight edge from `p` to `q`.
+fn straight(
+    draft: &mut Draft,
+    [p, q]: [Point3; 2],
+    ends: [VertexId; 2],
+) -> Result<EdgeId, OffsetError> {
+    let line = Line::new(p, q - p).map_err(|_| defect())?;
+    let interval = Extent1d::new(0.0, 1.0).ok_or_else(defect)?;
+    let curve = Curve::Line(line);
+    draft
+        .add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+        .map_err(|e| OffsetError::Defect(OffsetDefect::Table(e)))
+}
+
 /// Writes the solid into `draft`: the new layer's records, the sides of both layers, the
 /// up edges and the walls. `layers` is `[kept, new]`; `kept_low` says the kept layer is
 /// the low one. Returns the records written.
@@ -3772,8 +4557,11 @@ fn build(
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
     let pcurve = |e| OffsetError::Defect(OffsetDefect::Pcurve(e));
     let [kept, new] = layers;
-    let first = body.faces().next().ok_or_else(defect)?;
-    let outside = first.record().sides[0];
+    let parted_by = parts_space(body)?;
+    let outside = match parted_by {
+        Some(two) => two.outer,
+        None => body.faces().next().ok_or_else(defect)?.record().sides[0],
+    };
     let region: RegionId = draft.add_region(true).map_err(table)?;
     let solid: ShellId = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
     let mut work: u64 = 2;
@@ -3782,15 +4570,24 @@ fn build(
     let closed = read.chains.is_empty();
     let (material, cavity) = if closed {
         let material = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
-        let void = draft.add_region(false).map_err(table)?;
-        let cavity = draft.add_shell(ShellRecord::new(void)).map_err(table)?;
-        work += 3;
+        work += 1;
+        let cavity = if let Some(two) = parted_by {
+            two.inner
+        } else {
+            let void = draft.add_region(false).map_err(table)?;
+            work += 2;
+            draft.add_shell(ShellRecord::new(void)).map_err(table)?
+        };
         (material, cavity)
     } else {
         (solid, outside)
     };
     let (low, high) = if kept_low { (kept, new) } else { (new, kept) };
-    let outer_low = closed && low.size() > high.size();
+    let outer_low = closed
+        && match parted_by {
+            Some(two) => !two.fronts_out,
+            None => low.size() > high.size(),
+        };
     let sides = |is_low: bool| {
         let (out, mat) = if closed && is_low != outer_low {
             (cavity, material)
@@ -3804,23 +4601,53 @@ fn build(
     // A collapsed face (row `PF5727`) has no face on the new layer, its open edges no edge,
     // its twin edge the mated edge's and each open edge's two ends one vertex, the apex.
     let gone = &new.collapse;
-    let mut nv: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+    // (a cone's tip on the rim has two vertices on the new layer, one at each end of its arc)
+    let mut nv: BTreeMap<(VertexId, usize), VertexId> = BTreeMap::new();
     for v in body.vertices() {
         if gone.vertex(v.id()) != v.id() {
             continue;
         }
-        let id = draft
-            .add_vertex(VertexRecord::new(new.point(v.id())?))
-            .map_err(table)?;
-        draft
-            .derive(id, Origin::Offset(Entity::Vertex(v.id())))
-            .map_err(lineage)?;
-        nv.insert(v.id(), id);
-        work += 1;
+        let ends = match new.tips.get(&v.id()) {
+            Some(tip) => tip.ends.to_vec(),
+            None => vec![new.point(v.id())?],
+        };
+        for (side, p) in ends.into_iter().enumerate() {
+            let id = draft.add_vertex(VertexRecord::new(p)).map_err(table)?;
+            draft
+                .derive(id, Origin::Offset(Entity::Vertex(v.id())))
+                .map_err(lineage)?;
+            nv.insert((v.id(), side), id);
+            work += 1;
+        }
     }
     for (&v, &rep) in &gone.apex {
-        let id = nv.get(&rep).copied().ok_or_else(defect)?;
-        nv.insert(v, id);
+        let id = nv.get(&(rep, 0)).copied().ok_or_else(defect)?;
+        nv.insert((v, 0), id);
+    }
+    // The farther points of the parted ends, each with the short edge from it to the nearer one.
+    let mut parted: BTreeMap<VertexId, Parted> = BTreeMap::new();
+    for (&v, &(rim, far)) in &new.apart {
+        let near = new.point(v)?;
+        let vertex = draft.add_vertex(VertexRecord::new(far)).map_err(table)?;
+        let from = Origin::Offset(Entity::Vertex(v));
+        draft.derive(vertex, from).map_err(lineage)?;
+        let to = nv.get(&(v, 0)).copied().ok_or_else(defect)?;
+        let short = straight(draft, [far, near], [vertex, to])?;
+        draft.derive(short, from).map_err(lineage)?;
+        let up = if kept_low {
+            straight(draft, [kept.point(v)?, far], [v, vertex])?
+        } else {
+            straight(draft, [far, kept.point(v)?], [vertex, v])?
+        };
+        draft.derive(up, Origin::Vertex(v)).map_err(lineage)?;
+        let end = Parted {
+            rim,
+            vertex,
+            short,
+            up,
+        };
+        parted.insert(v, end);
+        work += 3;
     }
     let mut ne: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
     let mut nf: BTreeMap<FaceId, FaceId> = BTreeMap::new();
@@ -3829,11 +4656,22 @@ fn build(
             continue;
         }
         let [a, b] = e.ends();
-        let (Some(&na), Some(&nb), Some(shape)) = (nv.get(&a), nv.get(&b), new.edges.get(&e.id()))
-        else {
+        let sides = match read.tips.get(&a) {
+            Some(t) if t.edge == e.id() => [0, 1],
+            _ => [read.side_at(a, e.id()), read.side_at(b, e.id())],
+        };
+        let (Some(&na), Some(&nb), Some(shape)) = (
+            nv.get(&(a, sides[0])),
+            nv.get(&(b, sides[1])),
+            new.edges.get(&e.id()),
+        ) else {
             return Err(defect());
         };
-        let mut geom = EdgeGeom::new(shape.clone(), [na, nb]);
+        let end = |v: VertexId, own: VertexId| match parted.get(&v) {
+            Some(p) if p.rim == e.id() => p.vertex,
+            _ => own,
+        };
+        let mut geom = EdgeGeom::new(shape.clone(), [end(a, na), end(b, nb)]);
         geom.accuracy = new.records.get(&e.id()).cloned();
         let id = draft.add_edge(geom).map_err(table)?;
         draft
@@ -3867,12 +4705,22 @@ fn build(
             let loops: Vec<Vec<(EdgeId, Sense)>> = face
                 .loops()
                 .map(|lp| {
-                    lp.uses()
-                        .map(|u| {
-                            let (e, sense) = gone.use_of(u.edge().id(), u.sense())?;
-                            ne.get(&e).map(|&n| (n, sense))
-                        })
-                        .collect::<Option<Vec<_>>>()
+                    let mut to = Vec::with_capacity(lp.uses().len());
+                    for u in lp.uses() {
+                        let (e, sense) = gone.use_of(u.edge().id(), u.sense())?;
+                        let [a, b] = u.edge().ends();
+                        let forward = u.sense() == Sense::Forward;
+                        let (from, onto) = if forward { (a, b) } else { (b, a) };
+                        // the short edge of a parted end, beside the rim edge that ends there
+                        let short = |v| {
+                            let p: &Parted = parted.get(&v)?;
+                            (p.rim == u.edge().id()).then_some(p.short)
+                        };
+                        to.extend(short(from).map(|s| (s, Sense::Reversed)));
+                        to.push((ne.get(&e).copied()?, sense));
+                        to.extend(short(onto).map(|s| (s, Sense::Forward)));
+                    }
+                    Some(to)
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(defect)?;
@@ -3906,20 +4754,27 @@ fn build(
         work += 1;
         draft.face_mut(f).ok_or_else(defect)?.sides = sides(kept_low);
     }
-    let low_v = |v: VertexId| {
+    let low_v = |at: (VertexId, usize)| {
         if kept_low {
-            Some(v)
+            Some(at.0)
         } else {
-            nv.get(&v).copied()
+            nv.get(&at).copied()
         }
     };
-    let high_v = |v: VertexId| {
+    let high_v = |at: (VertexId, usize)| {
         if kept_low {
-            nv.get(&v).copied()
+            nv.get(&at).copied()
         } else {
-            Some(v)
+            Some(at.0)
         }
     };
+    let place = |layer: &Layer, at: (VertexId, usize)| match layer.tips.get(&at.0) {
+        Some(tip) => tip.ends.get(at.1).copied().ok_or_else(defect),
+        None => layer.point(at.0),
+    };
+    // The end of a rim edge, and which of a tip's two.
+    let from = |r: Rim| (r.from, read.side_at(r.from, r.edge));
+    let to = |r: Rim| (r.to, read.side_at(r.to, r.edge));
     let low_e = |e: EdgeId| {
         if kept_low {
             Some(e)
@@ -3935,18 +4790,18 @@ fn build(
         }
     };
     // The up edges, one per vertex where walls change (shared by the two walls there).
-    let mut ups: BTreeMap<VertexId, EdgeId> = BTreeMap::new();
+    let mut ups: BTreeMap<(VertexId, usize), EdgeId> = BTreeMap::new();
     for chain in &read.chains {
-        let ends: Vec<VertexId> = match chain.ends {
+        let ends: Vec<(VertexId, usize)> = match chain.ends {
             Ends::Ring => Vec::new(),
-            Ends::Seam => vec![chain.first()?.from],
-            Ends::Open => vec![chain.first()?.from, chain.last()?.to],
+            Ends::Seam => vec![from(chain.first()?)],
+            Ends::Open => vec![from(chain.first()?), to(chain.last()?)],
         };
         for v in ends {
             if ups.contains_key(&v) {
                 continue;
             }
-            let (p, q) = (low.point(v)?, high.point(v)?);
+            let (p, q) = (place(low, v)?, place(high, v)?);
             let line = Line::new(p, q - p).map_err(|_| defect())?;
             let unit = Extent1d::new(0.0, 1.0).ok_or_else(defect)?;
             let (Some(a), Some(b)) = (low_v(v), high_v(v)) else {
@@ -3961,7 +4816,7 @@ fn build(
                     [a, b],
                 ))
                 .map_err(table)?;
-            draft.derive(up, Origin::Vertex(v)).map_err(lineage)?;
+            draft.derive(up, Origin::Vertex(v.0)).map_err(lineage)?;
             ups.insert(v, up);
             work += 1;
         }
@@ -4004,7 +4859,7 @@ fn build(
             }
             Wall::Ruled => {
                 let r = chain.first()?;
-                let (Some(&start), Some(&end)) = (ups.get(&r.from), ups.get(&r.to)) else {
+                let (Some(&start), Some(&end)) = (ups.get(&from(r)), ups.get(&to(r))) else {
                     return Err(defect());
                 };
                 // Each layer's side: the rim's image there with its edge, or (an open edge of
@@ -4012,8 +4867,8 @@ fn build(
                 // with the collapsed edge there: the pin's `build_side_wall_to_apex` (p1.rs).
                 let mut sides = Vec::with_capacity(2);
                 for (layer, image, v) in [
-                    (low, low_e(r.edge), low_v(r.from)),
-                    (high, high_e(r.edge), high_v(r.from)),
+                    (low, low_e(r.edge), low_v(from(r))),
+                    (high, high_e(r.edge), high_v(from(r))),
                 ] {
                     sides.push(match (image, layer.edges.get(&r.edge)) {
                         (Some(id), Some(EdgeShape::Curve { curve, interval })) => {
@@ -4079,9 +4934,14 @@ fn build(
                 }
             }
             Ends::Seam | Ends::Open => {
-                let start = chain.first()?.from;
-                let end = chain.last()?.to;
-                let (Some(&up_a), Some(&up_b)) = (ups.get(&start), ups.get(&end)) else {
+                let (first, last) = (chain.first()?, chain.last()?);
+                let up = |at: (VertexId, usize), rim: EdgeId| match parted.get(&at.0) {
+                    Some(p) if p.rim == rim => Some(p.up),
+                    _ => ups.get(&at).copied(),
+                };
+                let (Some(up_a), Some(up_b)) =
+                    (up(from(first), first.edge), up(to(last), last.edge))
+                else {
                     return Err(defect());
                 };
                 let mut lp = low_run;
@@ -4100,6 +4960,85 @@ fn build(
             .map_err(lineage)?;
         work += 1;
     }
+    // The triangle a part ends in past the nearer point of a parted end, on the plane the two
+    // parts meet in, its front away from the solid.
+    for (&v, end) in &parted {
+        // no tip of a cone, so its one up edge
+        let near = ups.get(&(v, 0)).copied().ok_or_else(defect)?;
+        let [(before, _), _] = read.skewed.get(&v).ok_or_else(defect)?;
+        let (from, onto) = if before.edge == end.rim {
+            (end.up, near)
+        } else {
+            (near, end.up)
+        };
+        let (apex, near) = (kept.point(v)?, new.point(v)?);
+        let &(_, far) = new.apart.get(&v).ok_or_else(defect)?;
+        // down the wall that comes to `v` and up the one that leaves it, against their own way
+        let run = if (before.edge == end.rim) == kept_low {
+            (end.short, Sense::Reversed)
+        } else {
+            (end.short, Sense::Forward)
+        };
+        let down = (from, Sense::Reversed);
+        let back = (onto, Sense::Forward);
+        let (lp, [a, b]) = match (kept_low, before.edge == end.rim) {
+            (true, true) => (vec![down, back, run], [near, far]),
+            (true, false) => (vec![down, back, run], [far, near]),
+            (false, true) => (vec![down, run, back], [far, near]),
+            (false, false) => (vec![down, run, back], [near, far]),
+        };
+        let normal = (a - apex).cross(b - apex);
+        let frame = Frame::new(apex, normal, a - apex).ok_or_else(defect)?;
+        let on = Surface::Plane(Plane::new(frame));
+        let records = draft.exact_loops(&on, &[lp], cx.doc).map_err(pcurve)?;
+        let t = draft
+            .add_face(FaceRecord::new(on, [outside, solid], records))
+            .map_err(table)?;
+        draft.derive(t, Origin::Vertex(v)).map_err(lineage)?;
+        work += 1;
+    }
+    // At a cone's tip one more wall closes the solid, from the tip to the arc it became. Its
+    // front is towards the solid.
+    for (&v, tip) in &new.tips {
+        let arc = read
+            .tips
+            .get(&v)
+            .and_then(|t| ne.get(&t.edge))
+            .copied()
+            .ok_or_else(defect)?;
+        let (Some(&first), Some(&last)) = (ups.get(&(v, 0)), ups.get(&(v, 1))) else {
+            return Err(defect());
+        };
+        let point = draft
+            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+            .map_err(table)?;
+        draft.derive(point, Origin::Vertex(v)).map_err(lineage)?;
+        // The edges between the layers run from the low one to the high one.
+        let away = if kept_low {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        let ([left, right], back) = if tip.forward {
+            ([first, last], Sense::Reversed)
+        } else {
+            ([last, first], Sense::Forward)
+        };
+        let lp = vec![
+            (point, Sense::Forward),
+            (right, away),
+            (arc, back),
+            (left, away.reversed()),
+        ];
+        let records = draft
+            .exact_loops(&tip.wall, &[lp], cx.doc)
+            .map_err(pcurve)?;
+        let w = draft
+            .add_face(FaceRecord::new(tip.wall.clone(), [solid, outside], records))
+            .map_err(table)?;
+        draft.derive(w, Origin::Vertex(v)).map_err(lineage)?;
+        work += 2;
+    }
     Ok(Built {
         work,
         faces: nf,
@@ -4112,4 +5051,145 @@ struct Built {
     work: u64,
     faces: BTreeMap<FaceId, FaceId>,
     edges: BTreeMap<EdgeId, EdgeId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// A flat sheet: a face of `n` sides and `n` faces round it, one across each side.
+    fn ringed(n: usize) -> Brep {
+        let at = |r: f64, k: usize| {
+            let a = core::f64::consts::TAU * (k % n) as f64 / n as f64;
+            Point2::new(r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a))
+        };
+        let doc = scx_brep::Document::default();
+        let piece = |corners: Vec<Point2>| {
+            let next = corners.iter().cycle().skip(1);
+            let sides = corners.iter().zip(next);
+            let sides = sides.map(|(a, b)| scx_planar::Segment::line(*a, *b));
+            let region = scx_planar::Region::new(sides.collect(), vec![], doc.resolution());
+            let mut cx = scx_brep::op::PlainCx::new();
+            scx_make::sheet(&[region.unwrap()], &Frame::WORLD, &mut cx.cx(&doc))
+                .unwrap()
+                .body
+        };
+        let mut parts = vec![piece((0..n).map(|k| at(1.0, k)).collect())];
+        parts.extend(
+            (0..n).map(|k| piece(vec![at(1.0, k), at(2.0, k), at(2.0, k + 1), at(1.0, k + 1)])),
+        );
+        let parts: Vec<&Brep> = parts.iter().collect();
+        let mut cx = scx_brep::op::PlainCx::new();
+        scx_stitch::stitch(&parts, scx_stitch::Want::Sheets, &mut cx.cx(&doc))
+            .unwrap()
+            .done
+            .body
+    }
+
+    /// Two joints 0.001 mm apart along the crease, each within 1.1e-6 mm of the other's crossing
+    /// (review 1379S), are no one place, whichever is given first; two that cross in one are.
+    #[test]
+    fn joints_that_cross_a_crease_apart_give_no_corner() {
+        let line = |at: [f64; 3], d: [f64; 3]| {
+            let [x, y, z] = at;
+            let [a, b, c] = d;
+            Line::new(Point3::new(x, y, z), Vec3::new(a, b, c)).unwrap()
+        };
+        let crease = line([0.0, 1.0, 1.0], [1.0, 0.0, 0.0]);
+        let zone = 1e-5;
+        let on_floor = line([0.0, 0.0, 1.0], [1000.0, 1.0, 0.0]);
+        let apart = line([0.0, 1.0, 0.0], [1000.001, 0.0, 1.0]);
+        let same = line([0.0, 1.0, 0.0], [1000.0, 0.0, 1.0]);
+        // 2e-6 apart: one place, between the two
+        let near = line([0.0, 1.0, 0.0], [1_000.000_002, 0.0, 1.0]);
+        for turn in [false, true] {
+            let at =
+                |a: Line, b: Line| crossing(&crease, &if turn { [b, a] } else { [a, b] }, zone);
+            assert_eq!(at(on_floor, apart), None);
+            for (other, x) in [(same, 1000.0), (near, 1_000.000_001)] {
+                let p = at(on_floor, other).unwrap();
+                assert!((p - Point3::new(x, 1.0, 1.0)).length() < 1e-9, "{p:?}");
+            }
+        }
+        // each alone crosses, and one beside the crease or along it does not
+        assert!(crossing(&crease, &[apart], zone).is_some());
+        let beside = line([0.0, 0.0, 1.0001], [1000.0, 1.0, 0.0]);
+        assert_eq!(crossing(&crease, &[beside], zone), None);
+        assert_eq!(crossing(&crease, &[crease], zone), None);
+        // so slight a slant that the stored place of the joint does not tell where
+        let slight = line([0.0, 1.0 - 1e-4, 1.0], [1000.0, 2e-5, 0.0]);
+        assert_eq!(crossing(&crease, &[slight], zone), None);
+        assert_eq!(crossing(&crease, &[], zone), None);
+    }
+
+    /// Where the edges of a sheet lie on its faces is found in one walk of each face, however many
+    /// edges ask: `n` joins on one face cost a unit for each use of the sheet, not the square of
+    /// them, and the walk ends at the budget and at a stop (review 1344F).
+    #[test]
+    fn a_face_of_many_joins_is_walked_once() {
+        let mut each = Vec::new();
+        for n in [12_usize, 48] {
+            let sheet = ringed(n);
+            let uses = sheet.faces().flat_map(scx_brep::Face::uses).count();
+            assert_eq!((sheet.faces().count(), uses), (n + 1, 5 * n));
+            let read = |budget: &mut Budget, stop: &Stop| smooth_joins(&sheet, budget, stop);
+            let mut budget = Budget::unlimited();
+            assert_eq!(read(&mut budget, &Stop::new()), Ok(true));
+            assert_eq!(budget.used(), uses as u64);
+            assert_eq!(
+                read(&mut Budget::new(budget.used() - 1), &Stop::new()),
+                Err(OffsetError::Exhausted)
+            );
+            let stop = Stop::new();
+            stop.set();
+            let mut none = Budget::unlimited();
+            assert_eq!(read(&mut none, &stop), Err(OffsetError::Stopped));
+            assert_eq!(none.used(), 0);
+
+            let how = Thicken::Out(Length::from_mm(0.25));
+            let whole = |budget: &mut Budget, stop: &Stop| {
+                Read::of(&sheet, how, Proofs::Prove, budget, stop).map(|r| r.kinds.len())
+            };
+            let mut budget = Budget::unlimited();
+            assert_eq!(whole(&mut budget, &Stop::new()), Ok(3 * n));
+            each.push((budget.used(), n as u64));
+            assert_eq!(
+                whole(&mut Budget::unlimited(), &stop),
+                Err(OffsetError::Stopped)
+            );
+            assert_eq!(
+                whole(&mut Budget::new(uses as u64 - 1), &Stop::new()),
+                Err(OffsetError::Exhausted)
+            );
+        }
+        // four times the joins, four times the work
+        assert_eq!(each[0].0 * each[1].1, each[1].0 * each[0].1);
+    }
+
+    /// A point on a spline sheet: a budget that runs out, or a stop, before its foot is found
+    /// is the answer, not that the point is off the sheet.
+    #[test]
+    fn a_point_not_read_out_is_not_off_the_surface() {
+        let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = (0..3).flat_map(|i| {
+            (0..3).map(move |j| [f64::from(i), f64::from(j), f64::from(i * j) * 0.2])
+        });
+        let net = Net::new(3, 3, points.collect()).unwrap();
+        let s = Surface::Nurbs(Arc::new(NurbsSurface::new(kv(), kv(), net, None).unwrap()));
+        let p = s.point(Point2::new(0.3, 0.6));
+        let budget = &mut Budget::unlimited();
+        assert_eq!(on(&s, p, 1e-9, budget, &Stop::new()), Ok(true));
+        let off = p + Vec3::new(0.0, 0.0, 1.0);
+        assert_eq!(on(&s, off, 1e-9, budget, &Stop::new()), Ok(false));
+        let none = &mut Budget::new(0);
+        assert_eq!(
+            on(&s, p, 1e-9, none, &Stop::new()),
+            Err(OffsetError::Exhausted)
+        );
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(on(&s, p, 1e-9, budget, &stop), Err(OffsetError::Stopped));
+    }
 }

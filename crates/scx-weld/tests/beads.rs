@@ -2488,8 +2488,9 @@ fn a_bead_on_a_turned_tee_is_the_bead_in_place() {
 /// at height `10 + 10 sin phi`, so the pocket's lower edge, z = 10.3, is
 /// `20 sin(asin(0.03) / 2) = 0.30003376` from the root. A leg of 25 up the ball is past its
 /// reach (no point of it is farther than 20 from the root): "no toe". The leg its feet are
-/// found and proved at is 0.5157 (the ball without the pocket names it, and builds at it),
-/// which puts the ball's strip over the pocket: named alone it is refused again. The leg
+/// found and proved at, and the bead's flat face clear of the ball at, is `20 sin(t / 2)` with
+/// `cos t = 10 / 16`, where the face touches the ball (the ball without the pocket names it,
+/// and builds at it): it puts the ball's strip over the pocket, named alone it is refused again. The leg
 /// named is searched on the faces too, from it down, so it is the one whose strip holds, the
 /// pocket's lower edge to the halving's bracket, and a bead at it builds. The pocket straddles
 /// the ball's seam, so its rim is part of the face's one loop, not a hole (#29090 leaves it
@@ -2542,7 +2543,11 @@ fn no_toe_on_a_ball_names_a_leg_its_strip_holds() {
         assert_eq!(class(&bead.done.body), Class::Solid, "pocket {pocket}");
     }
     let [feet, strip] = fits;
-    assert!(feet > 0.5 && feet < 0.52, "{feet}");
+    let touches = 20.0 * fmath::sin(0.5 * fmath::acos(10.0 / 16.0));
+    assert!(
+        feet < touches && feet > touches * (1.0 - 1e-4),
+        "{feet} {touches}"
+    );
     assert!(
         strip <= edge && strip >= edge - bracket(feet) - zone(),
         "{strip} against {edge}"
@@ -3740,4 +3745,91 @@ fn joints_meeting_end_to_end_are_one_stretch() {
         },
     ];
     assert_eq!(stretches(&three, 1e-6).count, 1);
+}
+
+/// The joint line of a web on a base (x = 45, z = 10, y from 0 to 100), one or both of the
+/// edges along it in two pieces. Pieces that end at the same places are one joint each; those
+/// that end elsewhere share a stretch without being one joint, and are refused, whichever part
+/// comes first: weld beads along both would run twice over that stretch.
+#[test]
+fn joints_overlapping_only_in_part_are_refused() {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    // `body` with its edge along the line cut at each of `at` (in y)
+    let split = |body: &Brep, at: &[f64]| {
+        at.iter().fold(body.clone(), |b, &y| {
+            let (e, t) = body_edge(&b, y);
+            let mut draft = b.edit();
+            draft.split_edge(e, t).unwrap();
+            draft.finish(&d).unwrap().0
+        })
+    };
+    let base = slab([0.0; 3], [45.0, LENGTH, 10.0]);
+    let web = slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]);
+    // the cuts of the web's edge and of the base's (in y), and the joints or none
+    for (on_web, on_base, want) in [
+        (&[][..], &[][..], Some(1)),
+        (&[30.0][..], &[30.0][..], Some(2)),
+        (&[30.0, 70.0][..], &[30.0, 70.0][..], Some(3)),
+        (&[30.0][..], &[60.0][..], None),
+        (&[30.0][..], &[][..], None),
+        (&[][..], &[30.0][..], None),
+        (&[30.0, 70.0][..], &[30.0][..], None),
+        (&[30.0, 70.0][..], &[70.0][..], None),
+    ] {
+        let (w, b) = (split(&web, on_web), split(&base, on_base));
+        let side = face_at(&w, [45.0, 0.0, 0.0], Vec3::X);
+        let top = face_at(&b, [0.0, 0.0, 10.0], Vec3::Z);
+        for (parts, faces) in [([&w, &b], [side, top]), ([&b, &w], [top, side])] {
+            let got = joints_between(parts, faces, &cx);
+            let Some(count) = want else {
+                assert_eq!(
+                    got.err(),
+                    Some(JointError::OverlapInPart),
+                    "{on_web:?} {on_base:?}"
+                );
+                continue;
+            };
+            // one joint for each piece, end to end over the whole line
+            let mut spans: Vec<[f64; 2]> = got
+                .unwrap()
+                .iter()
+                .map(|c| {
+                    let [a, b] = [c.interval.min(), c.interval.max()].map(|t| c.curve.point(t).y);
+                    [a.min(b), a.max(b)]
+                })
+                .collect();
+            spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            assert_eq!(spans.len(), count, "{on_web:?} {on_base:?}");
+            let stops: Vec<f64> = [0.0]
+                .into_iter()
+                .chain(on_web.iter().copied())
+                .chain([LENGTH])
+                .collect();
+            for (span, stop) in spans.iter().zip(stops.windows(2)) {
+                assert!(
+                    (span[0] - stop[0]).abs() < 1e-9 && (span[1] - stop[1]).abs() < 1e-9,
+                    "{span:?} {stop:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The edge of `body` along x = 45, z = 10 that runs over `y`, and its parameter there.
+fn body_edge(body: &Brep, y: f64) -> (EdgeId, f64) {
+    body.edges()
+        .find_map(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let on = |q: Point3| (q.x - 45.0).abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9;
+            let s = (y - a.y) / (b.y - a.y);
+            (on(a) && on(b) && s > 0.0 && s < 1.0).then(|| (e.id(), interval.evaluate(s)))
+        })
+        .unwrap()
 }

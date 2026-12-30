@@ -16,6 +16,9 @@
 //! wall and the box face's two caps, an edge of four fins as the parts' sole link, as the
 //! union's ruling edge was.
 //!
+//! A plane crossing a ring and its tangent flat (#645) has a separate whole-span proof
+//! before this decision (see [`ring`]). For the remaining pairs:
+//!
 //! The shorter section is kept whole; the longer is cut where the kept one's ends stand
 //! beside it (at its foot of each, the kept end's vertex), and its piece between is folded
 //! into the kept one ([`Build::fold`]) where every point of it is proved within the two
@@ -33,16 +36,18 @@
 //! sections stay apart ([`Build::paired`]).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::radial_tie::{CURVATURE_SLACK, Leave, lens_tied};
 use scx_brep::{EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, Origin, VertexId, VertexRecord};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{DecisionSite, Licence};
+use scx_num::cert::{DecisionSite, Licence, Recorded};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::atan2;
 use scx_num::invert::Inversion;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -50,7 +55,7 @@ use scx_ssi::analytic::Contact;
 use scx_surface::Surface;
 
 use super::doubled::near;
-use super::{Build, draft_defect, measured, record_gap, unbounded};
+use super::{Build, draft_defect, record_gap, unbounded};
 use crate::classify::material_back;
 use crate::contact::Refusal;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
@@ -61,6 +66,10 @@ use crate::mouth::Pinch;
 /// Two faces leaving an edge closer than this, in radians, leave it in one direction: the
 /// radial readers' own (`scx_brep`'s radial order).
 const TIED: f64 = 1e-9;
+
+mod ring;
+
+use ring::Mixed;
 
 /// A section's edge, with the face of the other operand it cuts besides the one it is
 /// listed under, and its two faces as stage 4 gives them (`a`'s, then `b`'s).
@@ -107,8 +116,8 @@ impl Build<'_> {
     /// of (module docs), where the walls' order is read (the decision site `WallsOrder`,
     /// Owed 212): under `Proofs::Sample` at three points of the kept section
     /// ([`sampled::paired`]), the folded edges recorded `Basis::Decided` (and warned); under
-    /// Prove and Defer no fold is made, the sections left as the stages before left them,
-    /// since the order is not proved over the whole edge.
+    /// Prove and Defer only ring strips with a proof over the whole span fold. Those that
+    /// are proved whole fold in every mode ([`Build::ring_strips`]).
     ///
     /// # Errors
     ///
@@ -127,7 +136,11 @@ impl Build<'_> {
                 DecisionSite::WallsOrder,
                 &mut (&mut *budget, stop),
                 (&mut *self, ff, pinch),
-                |_, _| Ok(Vec::new()),
+                |run, (b, ff, pinch)| {
+                    b.ring_strips(ff, pinch, Mixed::Parts, run.0, run.1)
+                        .map(|()| Vec::new())
+                        .map_err(Refusal::of)
+                },
                 |run, li, (b, ff, pinch)| sampled::paired(li, b, ff, pinch, run),
             )
             .map_err(Refusal::into_inner)?
@@ -386,7 +399,11 @@ impl Build<'_> {
             let mut rec = VertexRecord::new(p);
             let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
             if foot.distance > gamma(64) * size {
-                rec.accuracy = Some(measured(foot.distance).ok_or_else(unbounded)?);
+                rec.accuracy = Some(
+                    Recorded::measured(Length::from_mm(foot.distance))
+                        .map(Arc::new)
+                        .ok_or_else(unbounded)?,
+                );
             }
             let v = self.draft.add_vertex(rec).map_err(draft_defect)?;
             let last = *pieces
@@ -697,6 +714,7 @@ mod sampled {
     use scx_num::cert::{Licence, Unproved};
 
     use super::super::Build;
+    use super::ring::Mixed;
     use crate::contact::Refusal;
     use crate::faceface::FaceFace;
     use crate::mouth::Pinch;
@@ -711,6 +729,9 @@ mod sampled {
         pinch: Option<Pinch>,
         run: &mut (&mut Budget, &Stop),
     ) -> Result<Unproved<Vec<EdgeId>>, Refusal> {
+        // Proved in this mode too, so no part of the sampled answer.
+        b.ring_strips(ff, pinch, Mixed::Left, run.0, run.1)
+            .map_err(Refusal::of)?;
         b.paired_read(licence, ff, pinch, run.0, run.1)
             .map(|folded| licence.unproved(folded))
             .map_err(Refusal::of)

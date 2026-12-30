@@ -35,7 +35,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::fit::{End, Param, interpolate, parameters};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::Segment;
 use scx_surface::Surface;
 use scx_surface::certificate::SpanBound;
@@ -243,6 +243,7 @@ fn a_rail_not_held_by_the_wire_cap_is_refused() {
             asked,
             reached,
             wires,
+            ..
         })) => {
             assert_eq!(asked, tol);
             assert!(reached > tol, "{reached}");
@@ -539,7 +540,7 @@ fn a_closed_loop_in_space_along_a_straight_rail_sweeps_its_tube() {
     let sections = [space(skew_loop(0.0)), space(skew_loop(5.0))];
     let rail = bezier(vec![[1.0, 0.0, -1.0], [1.0, 0.0, 7.0]]);
     let made = lofted(&sections, &[rail], RailFit::Scale, 1e-6).unwrap();
-    assert_eq!(walls(&made).len(), 2);
+    assert_eq!(walls(&made).len(), 4);
     assert!(
         made.faces.certificate.spans.iter().all(|s| matches!(
             s.bound,
@@ -600,7 +601,7 @@ fn a_rail_across_the_seam_of_a_tube_is_proved() {
     let rail = bezier(vec![(a - ext).to_array(), (b + ext).to_array()]);
     let tol = 1e-4;
     let made = lofted(&sections, core::slice::from_ref(&rail), RailFit::Scale, tol).unwrap();
-    assert_eq!(walls(&made).len(), 2);
+    assert_eq!(walls(&made).len(), 4);
     let cert = &made.faces.certificate;
     for s in &cert.spans {
         let SpanBound::Bounded(b) = s.bound else {
@@ -723,6 +724,506 @@ fn capped_circles_along_a_rail_close_the_cylinder() {
     );
     let area = area_of(&made);
     assert!((area - 12.0 * PI).abs() <= 1e-6 * 12.0 * PI, "{area}");
+}
+
+/// `body`'s findings under Full, its proofs made as `proofs`.
+fn full_findings(body: &scx_brep::Brep, proofs: Proofs) -> String {
+    let doc = Document::default();
+    let set = Settings::new().with_proofs(proofs);
+    let report = scx_check::check(
+        body,
+        &mut Cx::new(&doc, &set, &mut Scratch::new(), &Stop::new(), &NoTrace),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
+    if report.is_clean() && report.undecided.is_empty() {
+        String::new()
+    } else {
+        format!("{:?} undecided {:?}", report.list, report.undecided)
+    }
+}
+
+/// A square tube 10 wide round 60 degrees, on a rail up its outer side whose corner is cut by a chord 8
+/// long, drawn either way: the loft runs smooth through the section on the chord and names it, as it may
+/// be a corner's or a bend's (PF11526). Along a straight rail it says nothing.
+#[test]
+fn a_tube_that_runs_smooth_through_a_turn_names_the_section_on_it() {
+    let turn = PI / 3.0;
+    let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+    let (half_s, half_c) = (fmath::sin(turn / 2.0), fmath::cos(turn / 2.0));
+    // The square from `lo` to `hi` out of the turn and 10 high, in the plane square to the way `a` on.
+    let square = |[x, y]: [f64; 2], a: f64, lo: f64, hi: f64| {
+        let (sin, cos) = (fmath::sin(a), fmath::cos(a));
+        let ring = [[lo, -5.0], [hi, -5.0], [hi, 5.0], [lo, 5.0], [lo, -5.0]];
+        let points = ring.map(|[u, z]| [x + u * cos, y + u * sin, z]).to_vec();
+        CurveSection {
+            curve: polyline(points),
+            plane: Vec3::new(-sin, cos, 0.0)
+                .normalized()
+                .map(|n| (Point3::new(x, y, 0.0), n)),
+        }
+    };
+    let off = 8.0 / (2.0 * half_c);
+    let corner = [5.0, 5.0 * half_s / half_c];
+    let bent = (
+        vec![
+            square([0.0, -30.0], 0.0, -5.0, 5.0),
+            square(
+                [0.0, 0.0],
+                turn / 2.0,
+                -5.0 / half_c,
+                5.0 / half_c - off * half_s,
+            ),
+            square([-30.0 * s, 30.0 * c], turn, -5.0, 5.0),
+        ],
+        vec![
+            [5.0, -30.0, 0.0],
+            [corner[0], corner[1] - off, 0.0],
+            [corner[0] - off * s, corner[1] + off * c, 0.0],
+            [-30.0 * s + 5.0 * c, 30.0 * c + 5.0 * s, 0.0],
+        ],
+        vec![1],
+    );
+    let straight = (
+        [-30.0, 0.0, 30.0]
+            .map(|y| square([0.0, y], 0.0, -5.0, 5.0))
+            .to_vec(),
+        vec![[5.0, -30.0, 0.0], [5.0, 30.0, 0.0]],
+        vec![],
+    );
+    for (mut sections, mut rail, want) in [bent, straight] {
+        for back in [false, true] {
+            if back {
+                sections.reverse();
+                rail.reverse();
+            }
+            let made = lofted(&sections, &[polyline(rail.clone())], RailFit::Scale, 4e-3).unwrap();
+            let named: Vec<usize> = made
+                .warnings()
+                .iter()
+                .filter_map(|w| match w.kind {
+                    WarningKind::SectionMayStraddleCorner { section } => Some(section),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(named, want, "back {back}");
+        }
+    }
+}
+
+/// A square tube 10 wide round a quarter bend of radius 20 on a rail from the middle of
+/// one outer side to that of the other: it is refused where the rail comes inside the bend, by 1.5 halfway,
+/// and built where it stays outside, by 1 (PF11666).
+#[test]
+fn a_tube_whose_rail_crosses_its_middle_is_refused() {
+    let square = |a: f64| {
+        let (sin, cos) = (fmath::sin(a), fmath::cos(a));
+        let ring = [
+            [-5.0, -5.0],
+            [5.0, -5.0],
+            [5.0, 5.0],
+            [-5.0, 5.0],
+            [-5.0, -5.0],
+        ];
+        let points = ring.map(|[u, z]| [(20.0 + u) * cos, (20.0 + u) * sin, z]);
+        CurveSection {
+            curve: polyline(points.to_vec()),
+            plane: Vec3::new(-sin, cos, 0.0)
+                .normalized()
+                .map(|n| (Point3::new(20.0 * cos, 20.0 * sin, 0.0), n)),
+        }
+    };
+    let sections = [square(0.0), square(PI / 2.0)];
+    for (halfway, crosses) in [(18.5, true), (21.0, false)] {
+        let k = 0.5 * (4.0 * halfway * FRAC_1_SQRT_2 - 25.0);
+        let rail = bezier(vec![[25.0, 0.0, 0.0], [k, k, 0.0], [0.0, 25.0, 0.0]]);
+        for fit in [RailFit::Scale, RailFit::Stretch] {
+            match lofted(&sections, core::slice::from_ref(&rail), fit, 4e-3) {
+                Err(LoftError::Refused(LoftRefusal::RailMeetsMiddle { span: 0, place })) => {
+                    assert!(crosses, "{fit:?} {halfway}: {place:?}");
+                    let from = place.distance(Point3::ORIGIN);
+                    assert!((from - 20.0).abs() < 1e-6, "{fit:?}: {place:?}");
+                }
+                other => assert!(!crosses && other.is_ok(), "{fit:?} {halfway}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// PF7610: squares of side 20 at `z = 0` and `20`, each one curve from corner to corner, lofted
+/// along a rail up each corner and capped, are the block `20 x 20 x 20`. Its walls part at the
+/// squares' corners, where the skin creases: cut at the middle of the curve alone, the other
+/// corners lay inside two walls and on the caps' edges, and Full found the creases and kinks.
+#[test]
+fn squares_drawn_as_one_curve_loft_to_a_block_of_four_walls() {
+    let corners = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+    let section = |z: f64| CurveSection {
+        curve: polyline(
+            corners
+                .iter()
+                .chain(corners.first())
+                .map(|c| [c[0], c[1], z])
+                .collect(),
+        ),
+        plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+    };
+    let rails: Vec<NurbsCurve<3>> = corners
+        .iter()
+        .map(|c| polyline(vec![[c[0], c[1], 0.0], [c[0], c[1], 20.0]]))
+        .collect();
+    let sections = [section(0.0), section(20.0)];
+    let made = lofted_with(&sections, &rails, RailFit::Scale, 1e-4, SpaceEnds::Capped).unwrap();
+    let SpaceSkin::Solid { walls, .. } = &made.faces.skin else {
+        panic!("not a solid: {:?}", made.faces.skin);
+    };
+    assert_eq!(walls.len(), 4);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        assert_eq!(full_findings(&made.body, proofs), "", "{proofs:?}");
+    }
+    let volume = scx_mass::volume(
+        &made.body,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((volume - 8000.0).abs() <= 1e-6 * 8000.0, "{volume}");
+    assert!((area_of(&made) - 2400.0).abs() <= 1e-6 * 2400.0);
+}
+
+/// The closed curve round `corners` at height `z`, from the first: at degree 2, every span's inner
+/// control points the shares `f` and `g` of half the span from its end and from its start (at 0 it
+/// stands still at every corner), or, given none, the polyline with each corner twice.
+fn round_corners(corners: &[[f64; 2]], z: f64, how: Option<(f64, f64)>) -> NurbsCurve<3> {
+    let n = corners.len();
+    let at = |i: usize| [corners[i % n][0], corners[i % n][1], z];
+    let Some((f, g)) = how else {
+        return polyline((0..=n).flat_map(|i| [at(i); 2]).collect());
+    };
+    let part = |a: [f64; 3], b: [f64; 3], f: f64| [0, 1, 2].map(|i| a[i] + f * (b[i] - a[i]));
+    let mut net = vec![at(0)];
+    let mut knots = vec![0.0; 3];
+    for i in 0..n {
+        let (a, b) = (at(i), at(i + 1));
+        net.extend([part(a, b, 0.5 * g), part(a, b, 0.5), part(b, a, 0.5 * f), b]);
+        knots.extend([
+            i as f64 + 0.5,
+            i as f64 + 0.5,
+            i as f64 + 1.0,
+            i as f64 + 1.0,
+        ]);
+    }
+    knots.push(n as f64);
+    NurbsCurve::new(KnotVector::new(2, knots).unwrap(), net, None).unwrap()
+}
+
+/// PF10626, PF10882: two sections 2 x 2, each one curve, and rails that widen them to 2 x 4 halfway:
+/// 120 by hand with a rail up each corner. How fast the sections are run through at their corners,
+/// down to a stand, or with every corner twice, changes nothing, with the rail up the first corner
+/// alone too, at the curve's seam or inside it. Read off velocities, sections that stand still had no
+/// edge there: 133.3333 and, with the one rail, 156.3976 for 133.3338, on no station.
+///
+/// Volumes only: the walls of a section that stands still are cut at its middle alone, and Full names
+/// the edges that stand (`TrimShape`, `Slow`), before as after.
+#[test]
+fn a_section_that_stands_at_its_corners_is_held_by_its_edges() {
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let rails: Vec<NurbsCurve<3>> = corners
+        .iter()
+        .map(|&[x, y]| polyline(vec![[x, y, 0.0], [x, 2.0 * y, 10.0], [x, y, 20.0]]))
+        .collect();
+    let volume = |from: &[[f64; 2]], how: Option<(f64, f64)>, held: &[NurbsCurve<3>]| {
+        let sections = [0.0, 20.0].map(|z| CurveSection {
+            curve: round_corners(from, z, how),
+            plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+        });
+        let made = lofted_with(&sections, held, RailFit::Scale, 2e-3, SpaceEnds::Capped).unwrap();
+        assert_certified(&made, held.len(), 2e-3);
+        scx_mass::volume(
+            &made.body,
+            scx_mass::RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    // the first corner at the seam, and inside the curve
+    for turn in [0, 1] {
+        let mut from = corners;
+        from.rotate_left(turn);
+        for held in [&rails[..], &rails[..1]] {
+            let at_speed = volume(&from, Some((0.5, 0.5)), held);
+            if held.len() == 4 {
+                // the tolerance over the two walls the rails move
+                assert!((at_speed - 120.0).abs() <= 2e-3 * 80.0, "{at_speed}");
+            }
+            for how in [Some((0.0, 0.0)), Some((0.0, 0.5)), Some((0.5, 0.0)), None] {
+                let v = volume(&from, how, held);
+                let tag = format!("{turn}, {how:?}, {} rails: {v} for {at_speed}", held.len());
+                assert!((v - at_speed).abs() <= 1e-9 * at_speed, "{tag}");
+            }
+        }
+    }
+}
+
+/// PF7529's review: two quadratics on one set of control points, `16` and `15` steps of `2^-49`
+/// to their first knot. The knots differ by a rounding of the parameter, but the first spans are
+/// 16 roundings long, so taking one section's knot for the other's moves it 0.011 mm. The end rows
+/// of the sheet are the curves as drawn, in either order; `x - y` of the one with its first knot
+/// midway, `2 s (1 - s)` on the first span and nothing after it, never passes a half.
+#[test]
+fn sections_whose_knots_nearly_agree_stay_as_drawn() {
+    let step = fmath::powi(2.0, -49);
+    let end = 32.0 * step;
+    let drawn = |first: f64, z: f64| {
+        let points = [
+            [0.0, 0.0, z],
+            [1.0, 0.0, z],
+            [0.0, 1.0, z],
+            [-1.0, 1.0, z],
+            [-2.0, 1.0, z],
+            [-3.0, 1.0, z],
+        ];
+        let knots = vec![0.0, 0.0, 0.0, first, end, end, 1.0, 1.0, 1.0];
+        NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points.to_vec(), None).unwrap()
+    };
+    // Parameters at the middle and the ends of every span, and between.
+    let places = |c: &NurbsCurve<3>, n: u32| -> Vec<Point3> {
+        let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(k, _)| k).collect();
+        breaks
+            .windows(2)
+            .flat_map(|w| (0..=n).map(|i| w[0] + (w[1] - w[0]) * (f64::from(i) / f64::from(n))))
+            .map(|u| Point3::from_array(c.point(u, Approach::Above).unwrap()))
+            .collect()
+    };
+    let rail = bezier(vec![[-3.0, 1.0, 0.0], [-3.0, 1.0, 1.0]]);
+    for (low, high) in [(15.0, 16.0), (16.0, 15.0)] {
+        let curves = [drawn(low * step, 0.0), drawn(high * step, 1.0)];
+        let sections = curves.clone().map(|curve| CurveSection {
+            plane: Some((Point3::new(0.0, 0.0, curve.points()[0][2]), UnitVec3::Z)),
+            curve,
+        });
+        let made = lofted(
+            &sections,
+            core::slice::from_ref(&rail),
+            RailFit::Scale,
+            1e-4,
+        )
+        .unwrap();
+        let s = sheet(&made);
+        for (c, v) in curves.iter().zip([0.0, 1.0]) {
+            let row = places(&s.iso(ParamAxis::V, v).unwrap(), 1024);
+            let own = places(c, 1024);
+            // Each way: neighbouring points of either stand under 0.004 apart.
+            for (of, to) in [(&own, &row), (&row, &own)] {
+                for p in of.iter().step_by(8) {
+                    let d = to.iter().fold(f64::MAX, |m, q| m.min(q.distance(*p)));
+                    assert!(d <= 3e-3, "{low} at {v}: {p:?} is {d} off");
+                }
+            }
+            if c.knots()[3] == 16.0 * step {
+                let widest = row.iter().fold(0.0_f64, |m, p| m.max(p.x - p.y));
+                assert!(widest <= 0.5 + 1e-12, "{low} at {v}: {widest}");
+            }
+        }
+    }
+}
+
+/// PF7529's review: a section bent by `2^-14` mm at its middle, against a straight one drawn with
+/// its ends alone, on straight rails up the ends. The bend is on the sheet where it was drawn, at
+/// the origin and `2^23` mm out, with the bent section first or last (16 mm apart:
+/// nearer, the middles out there part by too little to say which way the loft runs). The far one
+/// was taken for a rounding of its place and left out.
+#[test]
+fn a_bend_in_a_section_far_from_the_origin_stays_on_the_loft() {
+    let h = fmath::powi(2.0, -14);
+    for far in [0.0, fmath::powi(2.0, 23)] {
+        for bent_first in [true, false] {
+            let section = |z: f64, bent: bool| {
+                let mut points = vec![[0.0, 0.0, z], [2.0, 0.0, z]];
+                if bent {
+                    points.insert(1, [1.0, h, z]);
+                }
+                CurveSection {
+                    curve: polyline(points),
+                    plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+                }
+            };
+            let sections = [section(far, bent_first), section(far + 16.0, !bent_first)];
+            let rails = [0.0, 2.0].map(|x| polyline(vec![[x, 0.0, far], [x, 0.0, far + 16.0]]));
+            let made = lofted(&sections, &rails, RailFit::Scale, 1e-4).unwrap();
+            let (z, v) = if bent_first {
+                (far, 0.0)
+            } else {
+                (far + 16.0, 1.0)
+            };
+            let row = sheet(&made).iso(ParamAxis::V, v).unwrap();
+            let middle = Point3::from_array(row.point(0.5, Approach::Above).unwrap());
+            let off = middle.distance(Point3::new(1.0, h, z));
+            assert!(off <= 1e-8, "{far}, bent first {bent_first}: {off} off");
+            let through = made.faces.certificate.through;
+            assert!(off <= through && through <= 2e-6, "{far}: {through} said");
+        }
+    }
+}
+
+/// A section whose last spans are a few roundings of its parameter long, on `[-4, 4]` and `[1, 4]`:
+/// put on `[0, 1]`, its knots round, and a knot midway between two others lands four to seven parts
+/// of eleven along, or on one of them. The sheet's end rows are the curve as drawn, or the loft is
+/// refused by name; the curve is never bent to where its knots landed.
+#[test]
+fn a_section_with_spans_too_short_for_the_unit_range_is_not_bent() {
+    let ulp = fmath::powi(2.0, -51);
+    let drawn = |from: f64, steps: f64, z: f64| {
+        let points = [
+            [-3.0, 1.0, z],
+            [-2.0, 1.0, z],
+            [-1.0, 1.0, z],
+            [0.0, 1.0, z],
+            [1.0, 0.0, z],
+            [0.0, 0.0, z],
+        ];
+        let (near, mid) = (4.0 - 2.0 * steps * ulp, 4.0 - steps * ulp);
+        let knots = vec![from, from, from, near, near, mid, 4.0, 4.0, 4.0];
+        NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points.to_vec(), None).unwrap()
+    };
+    // Points along every span, from the span's own control points: its parameters are only a few
+    // numbers.
+    let places = |c: &NurbsCurve<3>| -> Vec<Point3> {
+        let p = c.degree();
+        let mut c = c.clone();
+        let breaks: Vec<(f64, usize)> = c.knot_vector().breakpoints().collect();
+        for &(k, times) in &breaks[1..breaks.len() - 1] {
+            if times < p {
+                c = c.insert_knot(k, p - times).unwrap();
+            }
+        }
+        let mut out = Vec::new();
+        for span in c.points().windows(p + 1).step_by(p) {
+            for i in 0..=1024 {
+                let t = f64::from(i) / 1024.0;
+                let mut q = span.to_vec();
+                while q.len() > 1 {
+                    q = q
+                        .windows(2)
+                        .map(|w| [0, 1, 2].map(|k| (1.0 - t) * w[0][k] + t * w[1][k]))
+                        .collect();
+                }
+                out.push(Point3::from_array(q[0]));
+            }
+        }
+        out
+    };
+    let rail = bezier(vec![[-3.0, 1.0, 0.0], [-3.0, 1.0, 1.0]]);
+    // The curve in closed form: a line from (-3, 1) to (-1, 1), then two quadratics about
+    // (0, 1), (0.5, 0.5) and (1, 0), the knot between them midway.
+    let quad = |p: [[f64; 2]; 3], t: f64| {
+        let w = [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t];
+        [0, 1].map(|k| w[0] * p[0][k] + w[1] * p[1][k] + w[2] * p[2][k])
+    };
+    let mut truth: Vec<[f64; 2]> = Vec::new();
+    for i in 0..=1024 {
+        let t = f64::from(i) / 1024.0;
+        truth.push([-3.0 + 2.0 * t, 1.0]);
+        truth.push(quad([[-1.0, 1.0], [0.0, 1.0], [0.5, 0.5]], t));
+        truth.push(quad([[0.5, 0.5], [1.0, 0.0], [0.0, 0.0]], t));
+    }
+    let mut bad = Vec::new();
+    for (from, steps) in [(1.0, 1.0), (1.0, 2.0), (1.0, 4.0), (-4.0, 1.0), (-4.0, 3.0)] {
+        let sections = [0.0, 1.0].map(|z| CurveSection {
+            plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+            curve: drawn(from, steps, z),
+        });
+        let made = match lofted(
+            &sections,
+            core::slice::from_ref(&rail),
+            RailFit::Scale,
+            1e-4,
+        ) {
+            Ok(made) => made,
+            Err(e) => {
+                // On `[-4, 4]` a step is half a rounding of 8, and one step short of 4 comes to 1
+                // as 4 does. No other two of the five curves' knots come to one number.
+                let collides = (from, steps) == (-4.0, 1.0);
+                if !(collides && matches!(e, LoftError::Refused(LoftRefusal::SpansTooShort))) {
+                    bad.push(format!("{from} {steps}: {e:?}"));
+                }
+                continue;
+            }
+        };
+        let s = sheet(&made);
+        for (v, z) in [(0.0, 0.0), (1.0, 1.0)] {
+            let own: Vec<Point3> = truth.iter().map(|p| Point3::new(p[0], p[1], z)).collect();
+            let row = places(&s.iso(ParamAxis::V, v).unwrap());
+            let mut off = 0.0_f64;
+            // Each way: neighbouring points of either stand under 0.004 apart.
+            for (of, to) in [(&own, &row), (&row, &own)] {
+                for p in of.iter().step_by(8) {
+                    off = off.max(to.iter().fold(f64::MAX, |m, q| m.min(q.distance(*p))));
+                }
+            }
+            if off > 3e-3 {
+                bad.push(format!("{from} {steps} at {v}: {off} off"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// PF7529's review: squares drawn as one curve whose first side takes four roundings of the
+/// parameter. A rail up the middle of that side meets it within roundings of `u = 0`, 10 mm from
+/// the corner there: it is held where it met the squares, not at their corner.
+#[test]
+fn a_rail_up_a_side_a_few_roundings_long_is_not_taken_to_the_seam() {
+    let side = 4.0 * f64::EPSILON;
+    let section = |z: f64| {
+        let points = [
+            [-10.0, -10.0, z],
+            [10.0, -10.0, z],
+            [10.0, 10.0, z],
+            [-10.0, 10.0, z],
+            [-10.0, -10.0, z],
+        ];
+        let knots = vec![0.0, 0.0, side, 0.5, 0.75, 1.0, 1.0];
+        CurveSection {
+            curve: NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.to_vec(), None)
+                .unwrap(),
+            plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+        }
+    };
+    // Out 1 mm half way up, so that the wires between follow the rail and not the corner.
+    let rail = bezier(vec![
+        [0.0, -10.0, 0.0],
+        [0.0, -12.0, 10.0],
+        [0.0, -10.0, 20.0],
+    ]);
+    let sections = [section(0.0), section(20.0)];
+    let tol = 1e-3;
+    let made = lofted(
+        &sections,
+        core::slice::from_ref(&rail),
+        RailFit::Stretch,
+        tol,
+    )
+    .unwrap();
+    for i in 0..=32 {
+        let p = Point3::from_array(rail.point(f64::from(i) / 32.0, Approach::Above).unwrap());
+        let d = walls(&made)
+            .iter()
+            .map(|&f| {
+                let s = made.body.face(f).unwrap().surface();
+                s.invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+                    .foot()
+                    .distance
+            })
+            .fold(f64::MAX, f64::min);
+        assert!(d <= tol, "{p:?} is {d} off");
+    }
 }
 
 /// Caps need closed sections, and a plane on the first and last: each refusal names the
@@ -988,5 +1489,36 @@ fn a_slanted_section_along_three_curved_rails_sweeps_its_lines() {
                 assert!(d < 2.0 * tol, "{d} at {t}, {f}");
             }
         }
+    }
+}
+
+/// PF8960: the axis a leaning span's stations turn about is read off trial stations, and the
+/// returned sheet owes it in both modes: a segment lofted to one moved 10 along itself, along a
+/// rail that bows between their ends.
+#[test]
+fn the_axis_of_a_leaning_span_in_space_is_the_returned_sheets_debt() {
+    let segment = |x: f64, z: f64| CurveSection {
+        curve: bezier(vec![[x - 5.0, 0.0, z], [x + 5.0, 0.0, z]]),
+        plane: Some((Point3::new(x, 0.0, z), UnitVec3::Z)),
+    };
+    let rail = bezier(vec![[5.0, 0.0, 0.0], [11.0, 0.0, 5.0], [15.0, 0.0, 10.0]]);
+    let doc = fine();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let m = loft_rails_space(
+            &[segment(0.0, 0.0), segment(10.0, 10.0)],
+            core::slice::from_ref(&rail),
+            RailFit::Scale,
+            Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            SpaceEnds::Open,
+            &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+        )
+        .unwrap();
+        let owed = sampled_on(&m);
+        assert!(owed.contains(&Owed::StationAxis), "{proofs:?}: {owed:?}");
     }
 }

@@ -32,7 +32,8 @@ use scx_lab::run::Mode;
 
 use crate::side::{self, PinRun};
 
-/// The pin's answer from its run: valid is rank 4, a check that failed or could not run 1,
+/// The pin's answer from its run: valid is rank 4, two shapes that do not stand
+/// as the script says 2, a check that failed or could not run 1,
 /// not made 0; the volume and area are the pin's own, the counts those of its own record.
 #[must_use]
 pub fn answer_of_pin(p: &PinRun) -> Answer {
@@ -461,6 +462,8 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
         row,
         signature: None,
         mode: base.mode,
+        // the twin costs what its point does, or more
+        full_only: base.full_only,
         values: twin_values(&base.values).unwrap_or_else(|| base.values.clone()),
         pin: t.pin[1].clone(),
         // the twin's own body is not judged by the base's entry
@@ -590,6 +593,7 @@ mod tests {
             row: None,
             signature: None,
             mode: Mode::Sample,
+            full_only: false,
             values,
             pin: clean(22859.578987),
             expect: Expect::Truth(Truth {

@@ -15,7 +15,9 @@
     clippy::cast_precision_loss
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, WallFoot, blend, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, WallFoot, blend, blend_with,
+};
 use scx_bodyq::{ChainAngles, tangent_edge_chain};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -31,6 +33,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
 use scx_surface::blend::Section;
+use scx_surface::{Definition, Surface};
 
 pub mod b3;
 pub mod b4;
@@ -294,6 +297,26 @@ pub fn blended_cut_under(
     with_cx(|cx| blend_with(b, &[ask], &opts, cx).map(|d| d.done.body))
 }
 
+/// A blend of `edges` by `size` with `section`, rolled past the far edge of a face narrower than it
+/// ([`EdgeOverflow::RollPast`]): where that edge is a wall's foot, it stops on the wall carried down.
+pub fn blended_past(
+    b: &Brep,
+    edges: &[EdgeId],
+    size: Size,
+    section: Section,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size,
+        section,
+    };
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(b, &[ask], &opts, cx).map(|d| d.done.body))
+}
+
 /// [`round`] cut under a wall's foot ([`WallFoot::CutUnder`]).
 pub fn round_cut_under(b: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, InsertError> {
     blended_cut_under(b, edges, Size::Radius(mm(r)), Section::Circle)
@@ -314,14 +337,30 @@ pub fn round(b: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, InsertError> {
     blended(b, edges, Size::Radius(mm(r)), Section::Circle)
 }
 
-/// SolidCraft's `solid.chamfer` of `edges` (no tangent chain), equal distance `d`.
+/// `edges` blended, their far edges kept where they can be, asked for by name.
+pub fn blended_keeping(
+    b: &Brep,
+    edges: &[EdgeId],
+    size: Size,
+    section: Section,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size,
+        section,
+    };
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::KeepEdges,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(b, &[ask], &opts, cx).map(|d| d.done.body))
+}
+
+/// SolidCraft's `solid.chamfer` of `edges` (no tangent chain), equal distance `d`, as
+/// [`blended_keeping`].
 pub fn chamfer(b: &Brep, edges: &[EdgeId], d: f64) -> Result<Brep, InsertError> {
-    blended(
-        b,
-        edges,
-        Size::Chamfer(Chamfer::Equal(mm(d))),
-        Section::Chord,
-    )
+    let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+    blended_keeping(b, edges, size, Section::Chord)
 }
 
 /// The fillet SolidCraft's default makes: the picks at `ps` with their tangent chain.
@@ -354,6 +393,44 @@ pub fn vol(b: &Brep) -> f64 {
     )
     .unwrap()
     .value
+}
+
+/// How far off its volume `after` itself says it may be by the faces it has and `before` has not:
+/// each one's area times the largest of the accuracies recorded on its edges and their uses and
+/// the bound its own net states. A face with none counts for nothing, so a body that states no
+/// bound states 0.
+pub fn stated(before: &Brep, after: &Brep) -> f64 {
+    after
+        .faces()
+        .filter(|f| before.face(f.id()).is_none())
+        .map(|f| {
+            let far = f
+                .uses()
+                .flat_map(|u| [u.edge().accuracy(), u.bound()])
+                .flatten()
+                .filter_map(scx_num::cert::Recorded::stated)
+                .fold(0.0, |m: f64, a| m.max(a.length().mm()));
+            let net = match f.surface() {
+                Surface::Procedural(p) => match p.definition() {
+                    Definition::Blend(b) => {
+                        let net = b.base();
+                        net.bound().or_else(|| net.sampled()).unwrap_or(0.0)
+                    }
+                    _ => 0.0,
+                },
+                _ => 0.0,
+            };
+            let far = far.max(net);
+            let area = scx_mass::face_area(
+                f,
+                RelAccuracy::new(1e-6).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            far * area.unwrap().value
+        })
+        .sum()
 }
 
 pub fn area(b: &Brep) -> f64 {
@@ -477,21 +554,40 @@ pub fn mesh_points(b: &Brep, chord: f64) -> Vec<Point3> {
 /// What a chamfer or a round of size `d` along a block's edge would take from inside a boss's own
 /// sides carried on below its foot (row `PF6778`): at each depth `t` below the top the blend takes
 /// `y` from 0 to its line there, and `area(t, y)` is the boss's section inside that. Simpson's rule
-/// over the angle `t = d (1 - cos s)`, in which the round's line is smooth.
+/// over the angle `t = d (1 - cos s)`, in which the round's line is smooth. It ends at the first depth
+/// that leaves nothing: what the sides would hold further down, out of the blend again, is joined to
+/// the boss nowhere and goes (row `PF9565`). Where the sides only touch the blend that depth is a single
+/// one, which the rule's own depths can step over: [`kept_to`] is given it.
 pub fn kept_below(rolled: bool, d: f64, area: impl Fn(f64, f64) -> f64) -> f64 {
+    let none = |a: &f64| *a <= 1e-10;
+    let (steps, h) = kept_steps(rolled, d, d, area);
+    let kept = steps.skip_while(none).take_while(|a| !none(a));
+    kept.sum::<f64>() * h
+}
+
+/// [`kept_below`] down to the depth `end`, worked out by the caller.
+pub fn kept_to(rolled: bool, d: f64, end: f64, area: impl Fn(f64, f64) -> f64) -> f64 {
+    let (steps, h) = kept_steps(rolled, d, end, area);
+    steps.sum::<f64>() * h
+}
+
+/// The rule's steps down to `end`, and what each is to be scaled by.
+fn kept_steps(
+    rolled: bool,
+    d: f64,
+    end: f64,
+    area: impl Fn(f64, f64) -> f64,
+) -> (impl Iterator<Item = f64>, f64) {
     let n = 40_000_u32;
-    let h = core::f64::consts::FRAC_PI_2 / f64::from(n);
-    let at = |i: u32| {
+    let h = fmath::acos((1.0 - end / d).clamp(0.0, 1.0)) / f64::from(n);
+    let at = move |i: u32| {
         let s = h * f64::from(i);
         let (sin, cos) = (fmath::sin(s), fmath::cos(s));
         let y = if rolled { d * (1.0 - sin) } else { d * cos };
         d * sin * area(d * (1.0 - cos), y)
     };
-    (0..n / 2)
-        .map(|i| at(2 * i) + 4.0 * at(2 * i + 1) + at(2 * i + 2))
-        .sum::<f64>()
-        * h
-        / 3.0
+    let steps = (0..n / 2).map(move |i| at(2 * i) + 4.0 * at(2 * i + 1) + at(2 * i + 2));
+    (steps, h / 3.0)
 }
 
 /// The area of the ellipse about `y = c`, of half widths `a` along the edge and `b` across it, with

@@ -37,7 +37,8 @@ use scx_curve::{Curve, Foot};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -51,18 +52,64 @@ use super::{
     within,
 };
 use crate::error::{LocalDefect, LocalError};
-use crate::replace::{NewCurve, Work, absent, is_analytic};
+use crate::replace::{NewCurve, Work, absent};
 
-/// The middle of a shaft inside its rim round: every point nearer the axis than the round's
-/// tube circle. The heal keeps outside it, as the round and what is past it do.
-#[derive(Clone, Copy, Debug)]
+/// What a heal about an axis leaves alone: every point nearer the axis than `radius`, and what
+/// is outside the [`Hull`] of all it fills and clears, where that is known. For a rim round the
+/// radius is its tube circle's ([`Core::of`]); for flats on a taper see [`super::frustum`].
+#[derive(Clone, Debug)]
 pub(super) struct Core {
     origin: Point3,
     axis: Vec3,
     radius: f64,
+    hull: Option<Hull>,
+}
+
+/// The hull of two discs square to a [`Core`]'s axis (centre and radius) and of `points`.
+#[derive(Clone, Debug)]
+pub(super) struct Hull {
+    pub(super) rims: [(Point3, f64); 2],
+    pub(super) points: Vec<Point3>,
 }
 
 impl Core {
+    /// The heal stays outside this cylinder, even where a single
+    /// box around the whole rim takes in the shaft's centre.
+    pub(super) fn cylinder(axis: &Frame, radius: f64) -> Self {
+        Self {
+            origin: axis.origin(),
+            axis: axis.z().as_vec(),
+            radius,
+            hull: None,
+        }
+    }
+
+    /// The whole carrier of a parallel bore can fit inside the core
+    /// even when the corners of its bounding box do not.
+    fn bore(&self, surface: &Surface, tol: f64) -> bool {
+        let Surface::Cylinder(c) = surface else {
+            return false;
+        };
+        let z = c.frame().z().as_vec();
+        (z == self.axis || z == -self.axis) && self.inside(c.frame().origin(), c.radius().mm(), tol)
+    }
+
+    /// Whether a disc of `radius` about `p`, square to the axis, is shown to lie in the core by
+    /// more than `tol`, whatever the numbers of `p` and the axis round to.
+    fn inside(&self, p: Point3, radius: f64, tol: f64) -> bool {
+        let far = Ivl::from(lines_apart(p, self.origin, self.axis).hi) + Ivl::from(radius);
+        far.hi < (Ivl::from(self.radius) - Ivl::from(tol)).lo
+    }
+
+    pub(super) fn about(axis: &Frame, radius: f64, hull: Hull) -> Self {
+        Self {
+            origin: axis.origin(),
+            axis: axis.z().as_vec(),
+            radius,
+            hull: Some(hull),
+        }
+    }
+
     /// The core of the deleted `faces`, all one torus rounding a shaft's rim from outside.
     fn of(body: &Brep, faces: &[FaceId]) -> Result<Option<Self>, LocalError> {
         let first = surface(body, *nth(faces, 0)?);
@@ -78,17 +125,47 @@ impl Core {
             origin: t.frame().origin(),
             axis: t.frame().z().as_vec(),
             radius: t.major().mm(),
+            hull: None,
         }))
+    }
+
+    /// Whether a face on `surface` is clear of the heal by more than `tol`: its box, of world
+    /// corners `corners`, lies in the core, or it is on a plane that misses the hull.
+    pub(super) fn clears(&self, surface: &Surface, corners: &[Point3], tol: f64) -> bool {
+        self.holds(corners, tol) || self.bore(surface, tol) || self.beside(surface, tol)
+    }
+
+    /// Whether `surface` is a plane with the whole hull strictly on one side of it: a disc
+    /// reaches its radius times the sine between the two normals to either side of its centre.
+    fn beside(&self, surface: &Surface, tol: f64) -> bool {
+        let (Surface::Plane(p), Some(hull)) = (surface, &self.hull) else {
+            return false;
+        };
+        let n = p.frame().z().as_vec();
+        let lean = n.cross(self.axis).length();
+        let height = |q: Point3| (q - p.frame().origin()).dot(n);
+        let side = |s: f64| {
+            hull.rims
+                .iter()
+                .all(|(c, r)| s * height(*c) - r * lean > tol)
+                && hull.points.iter().all(|q| s * height(*q) > tol)
+        };
+        side(1.0) || side(-1.0)
     }
 
     /// Whether the box whose world corners are `corners` lies in the core by more than `tol`
     /// (the core is convex, so its corners say it).
-    pub(super) fn holds(&self, corners: &[Point3], tol: f64) -> bool {
-        corners.iter().all(|p| {
-            let d = *p - self.origin;
-            (d - self.axis * d.dot(self.axis)).length() < self.radius - tol
-        })
+    fn holds(&self, corners: &[Point3], tol: f64) -> bool {
+        corners.iter().all(|p| self.inside(*p, 0.0, tol))
     }
+}
+
+/// How far apart the lines through `a` and `b` along `z` are, enclosed: the differences of the
+/// points and the products are, and the length of `z`, a unit vector to rounding only.
+pub(super) fn lines_apart(a: Point3, b: Point3, z: Vec3) -> Ivl {
+    let [a, b] = [a, b].map(|p| p.to_vec().map(Ivl::from));
+    let z = z.map(Ivl::from);
+    (a - b).cross(z).norm() / z.norm()
 }
 
 /// A hole across the gap, from one cycle.
@@ -627,7 +704,7 @@ fn bitten(
     let two = first.face != last.face;
     let ok = |f: FaceId| {
         work.surface_of(f)
-            .is_ok_and(|s| is_analytic(s) && !matches!(s, Surface::Sphere(_) | Surface::Torus(_)))
+            .is_ok_and(|s| s.is_analytic() && !matches!(s, Surface::Sphere(_) | Surface::Torus(_)))
     };
     if !ok(first.face)
         || other.is_some_and(|f| !ok(f))
@@ -1080,7 +1157,7 @@ fn heal(
         write.plan.loops.push(NewLoop {
             face: crown.face,
             first: crown.lp == 0,
-            uses: vec![(ring_edge, sense.reversed())],
+            uses: vec![(Ins::New(ring_edge), sense.reversed())],
         });
     }
     if let Some(b) = &bite {
@@ -1135,7 +1212,11 @@ fn heal(
             write.plan.loops.push(NewLoop {
                 face: l.on,
                 first: false,
-                uses: e.against(),
+                uses: e
+                    .against()
+                    .into_iter()
+                    .map(|(i, s)| (Ins::New(i), s))
+                    .collect(),
             });
         }
         write.plan.touched.insert(l.on);

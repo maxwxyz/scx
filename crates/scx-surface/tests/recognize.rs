@@ -28,7 +28,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     Cone, Cylinder, NormalSide, Plane, RecognizeKinds, Recognized, Sphere, Surface, SurfaceError,
-    Torus, Written, normals_oppose, recognize, recognize_kinds, recognize_written,
+    Torus, Written, normals_oppose, recognize, recognize_kinds, recognize_written, repaired_side,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -773,6 +773,52 @@ fn polynomial_approximations() {
                 }
                 None => assert!(f < 2.0, "{name}: 2x None"),
             }
+        }
+    }
+}
+
+/// A low wall swept along a straight line is its cylinder, though it lies within the accuracy of a
+/// ball too (row PF11638); a strip as low, cut from a ball of the same radius, is that ball.
+#[test]
+fn a_low_straight_wall_is_no_ball_and_a_low_strip_of_a_ball_is() {
+    let r = 2.0;
+    let d = arc(0.3);
+    for low in [0.05, 0.1, 0.2, 0.3] {
+        let wall = d
+            .iter()
+            .flat_map(|&(x, y)| [[r * x, r * y, 0.0], [r * x, r * y, low]])
+            .collect();
+        // the same wall as a cubic both ways: its rulings are straight, their degree is not one
+        let raised = d
+            .iter()
+            .flat_map(|&(x, y)| [0.0, 1.0, 2.0, 3.0].map(|k| [r * x, r * y, low * k / 3.0]))
+            .collect();
+        // the meridian from one height to the other, as a cubic
+        let half = fmath::asin(0.5 * low / r);
+        let k = 4.0 / 3.0 * fmath::tan(0.5 * half);
+        let (c, s) = (fmath::cos(half), fmath::sin(half));
+        let m = [
+            (c, -s),
+            (c + k * s, k * c - s),
+            (c + k * s, s - k * c),
+            (c, s),
+        ];
+        let strip = d
+            .iter()
+            .flat_map(|&(x, y)| m.map(|(c, s)| [r * c * x, r * c * y, r * s]))
+            .collect();
+        for (name, (s, over), kind) in [
+            ("wall", bezier(wall, 3, 1), "Cylinder"),
+            ("raised wall", bezier(raised, 3, 3), "Cylinder"),
+            ("strip", bezier(strip, 3, 3), "Sphere"),
+        ] {
+            let r = rec(&s, &over, 0.01).unwrap_or_else(|| panic!("{name} {low}: None"));
+            assert!(
+                format!("{:?}", r.surface).starts_with(kind),
+                "{name} {low}: {:?}",
+                r.surface
+            );
+            check(&s, &over, &r, 0.01);
         }
     }
 }
@@ -1692,6 +1738,23 @@ fn a_sphere_found_from_a_turning_form_keeps_the_forms_seam() {
     }
 }
 
+/// Row `PF5973`: a net that records its period is read over a box longer than its turn, the box of a
+/// face whose loops lie either side of its cut, as over the turn.
+#[test]
+fn a_box_past_a_nets_turn_is_read_as_the_turn() {
+    let s = Surface::Sphere(Sphere::new(tilted(), mm(4.0), Sense::Forward).unwrap());
+    let turn = ext((0.0, 1.0), (0.0, 1.0));
+    let Surface::Nurbs(n) = nurbs(s.to_nurbs(&turn).unwrap()).0 else {
+        panic!("a net")
+    };
+    let n = n.as_ref().clone().with_period(ParamAxis::U).unwrap();
+    let n = Surface::Nurbs(std::sync::Arc::new(n));
+    let past = ext((-0.030_840_203, 1.009_279_581), (0.0, 1.0));
+    let (one, whole) = (rec(&n, &past, 1e-6), rec(&n, &turn, 1e-6));
+    assert_eq!(one, whole);
+    assert!(matches!(whole.unwrap().surface, Surface::Sphere(_)));
+}
+
 /// PF3728: a sphere cap's form whose row at the pole is collapsed to one point (an
 /// exporter's rational B-spline of a cap from a pole) is still framed on the form's turn and
 /// seam: the pole row has no arc, so the closed-form axis skips it, as the pin's
@@ -2225,4 +2288,132 @@ fn a_cone_with_a_rounded_apex_is_still_found() {
     for owed in [Owed::SingularPiece, Owed::RoundedPole] {
         assert!(r.owed.contains(&owed), "{r:?}");
     }
+}
+
+/// Row `PF7505`: balls whose poles are points by rounding alone. The net's own side stays owed; the net with
+/// those rows made points is proved to take the sphere's side over the whole box, both poles in one proof,
+/// and lies within a rounding of the net.
+#[test]
+fn a_ball_with_its_rounded_poles_made_points_takes_one_side() {
+    let mut repaired = 0;
+    for x0 in [0.0, 2000.0] {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let f = frame([x0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let ball = Surface::Sphere(Sphere::new(f, mm(5.0), sense).unwrap());
+            let (n, whole) = nurbs(ball.to_nurbs(&ext((0.0, 1.0), (0.0, 1.0))).unwrap());
+            let (u, v) = (whole.x_interval(), whole.y_interval());
+            let upper = if n.point(Point2::new(u.mid(), v.max())).z > 0.0 {
+                ext((u.min(), u.max()), (v.mid(), v.max()))
+            } else {
+                ext((u.min(), u.max()), (v.min(), v.mid()))
+            };
+            for (over, poles) in [(whole, 2), (upper, 1)] {
+                let case = format!("x {x0} {sense:?} {poles} poles");
+                let r = rec(&n, &over, 5e-6).unwrap();
+                assert_eq!(r.owed, [Owed::RoundedPole], "{case}");
+                assert!(!r.side_reaches_ends(), "{case}");
+                let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+                let side = repaired_side(&r.surface, &n, &over, budget, &stop)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{case}: not proved"));
+                assert!(!side.opposed, "{case}");
+                let mut z: Vec<f64> = side.poles.iter().map(|p| p.point.z).collect();
+                z.sort_by(f64::total_cmp);
+                let want: &[f64] = if poles == 2 { &[-5.0, 5.0] } else { &[5.0] };
+                assert_eq!(z, want, "{case}");
+                for p in &side.poles {
+                    // the row's own point, not the stored row divided back
+                    assert!(
+                        p.made && p.point.x == x0 && p.point.y == 0.0,
+                        "{case}: {p:?}"
+                    );
+                }
+                let most = f64::EPSILON * (x0 + 5.0);
+                assert!(
+                    side.by.mm() > 0.0 && side.by.mm() <= most,
+                    "{case}: {side:?}"
+                );
+                repaired += 1;
+            }
+        }
+    }
+    assert_eq!(repaired, 8);
+}
+
+/// Row `PF7505`'s controls: no repair for the flat patch whose rounded row really turns it over (its surface is no
+/// sphere), for a ball run past its pole, for one whose poles need none, or for one that folds
+/// beside a rounded pole.
+#[test]
+fn a_net_that_is_not_a_ball_but_for_rounding_is_not_repaired() {
+    let mid = 0.5_f64.sqrt();
+    // an eighth of a ball of `r`, its meridian's middle and last points at these distances
+    let ball = |r: f64, middle: f64, last: f64| {
+        let meridian = [(r, 0.0, 1.0), (middle, r, mid), (last, r, 1.0)];
+        let turn = [(1.0, 0.0, 1.0), (1.0, 1.0, mid), (0.0, 1.0, 1.0)];
+        let rows = turn.map(|(x, y, w)| {
+            meridian
+                .map(|(d, z, m)| {
+                    let k = w * m;
+                    [d * x * k, d * y * k, z * k, k]
+                })
+                .to_vec()
+        });
+        let k = || (2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        homogeneous(&rows, k(), k())
+    };
+    let at = |r: f64| {
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        Surface::Sphere(Sphere::new(f, mm(r), Sense::Forward).unwrap())
+    };
+    let side = |exact: &Surface, (s, over): (Surface, Extent2d)| {
+        repaired_side(exact, &s, &over, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    assert!(side(&at(10.0), ball(10.0, 10.0, 0.0)).is_some());
+    assert!(side(&at(8.0), ball(8.0, 8.0, 0.0)).is_none(), "exact");
+    for e in [1e-17, 1e-15] {
+        assert!(side(&at(8.0), ball(8.0, 8.0, -e)).is_none(), "{e}");
+        assert!(side(&at(10.0), ball(10.0, 10.0, -e)).is_none(), "{e}");
+    }
+    assert!(side(&at(10.0), ball(10.0, -1.0, 0.0)).is_none(), "folded");
+
+    let w = 2.5;
+    let flat = homogeneous(
+        &[
+            vec![[0.1, 0.0, 0.0, 1.0], [0.1, 1.0, 0.0, 1.0]],
+            vec![[0.1 * w, 0.0, 0.0, w], [w, w, 0.0, w]],
+        ],
+        (1, vec![0.0, 0.0, 1.0, 1.0]),
+        (1, vec![0.0, 0.0, 1.0, 1.0]),
+    );
+    let plane = rec(&flat.0, &flat.1, 1e-6).unwrap();
+    assert_eq!(plane.owed, [Owed::RoundedPole]);
+    assert!(side(&plane.surface, flat).is_none());
+}
+
+/// Row `PF7505` (t2 1260X): a ball's net that repeats round its axis is read on its own copy: over a turn
+/// that runs across the cut the repair is the whole net's, both poles once. Past an end of the
+/// direction that does not repeat there is none.
+#[test]
+fn a_repair_is_read_across_a_periodic_cut() {
+    let f = frame([2000.0, 0.3, -1.7], [0.3, -0.4, 0.86], [1.0, 0.2, 0.0]);
+    let ball = Surface::Sphere(Sphere::new(f, mm(5.0), Sense::Forward).unwrap());
+    let net = ball.to_nurbs(&ext((0.0, 1.0), (0.0, 1.0))).unwrap();
+    let (s, d) = nurbs(net.with_stated_period(ParamAxis::U).unwrap());
+    let (u, v) = (d.x_interval(), d.y_interval());
+    let turn = u.length();
+    let side = |over: Extent2d| {
+        repaired_side(&ball, &s, &over, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    let whole = side(d).unwrap();
+    assert_eq!(whole.poles.len(), 2);
+    let across = |k: f64, l: f64| ext((u.min() + k * turn, u.min() + l * turn), (v.min(), v.max()));
+    for over in [across(0.4, 1.4), across(-0.3, 0.2), across(0.9, 1.1)] {
+        let r = side(over).unwrap_or_else(|| panic!("{over:?}"));
+        assert_eq!(
+            (&r.poles, r.opposed, r.by),
+            (&whole.poles, whole.opposed, whole.by)
+        );
+    }
+    let past = ext((u.min(), u.max()), (v.min(), v.max() + 0.1 * v.length()));
+    assert!(side(past).is_none());
 }

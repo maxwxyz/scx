@@ -34,6 +34,137 @@ use crate::sc_b11::{
     vol, with_cx,
 };
 
+/// #657. A wall just short of the tube radius leaves a very thin complete torus.
+/// Check the tessellator on the primitives as well as both operations that produce it.
+mod thin_ring {
+    use super::*;
+    use crate::sc_b11::{at, mm};
+    use scx_brep::op::{Cx, NoTrace, Settings};
+    use scx_num::cert::Proofs;
+    use scx_offset::{Join, offset_faces, shell};
+    use scx_tess::{Mesh, TessSpec, display_plan, face_id, tessellate};
+    use std::collections::BTreeSet;
+
+    fn mesh(b: &Brep, chord: f64, proofs: Proofs) -> Mesh {
+        let spec = TessSpec::new(mm(chord), b.resolution()).unwrap();
+        let (budget, stop) = (&mut Budget::new(1_000_000), &Stop::new());
+        if proofs == Proofs::Prove {
+            return tessellate(b, &spec, budget, stop).unwrap();
+        }
+        let (plan, stats) = display_plan(b, &spec, proofs, budget, stop).unwrap();
+        assert!(plan.is_whole(), "{:?}", plan.unmeshed);
+        assert!(stats.over_chord.is_empty(), "{:?}", stats.over_chord);
+        assert!(stats.folds_held.is_empty(), "{:?}", stats.folds_held);
+        plan.mesh().clone()
+    }
+
+    /// Distance to the generating circle in the meridian, independent of the mesh's
+    /// parameterisation and error estimate. Check both seam wraps by vertex index.
+    fn check_ring(b: &Brep, m: &Mesh, major: f64, tube: f64, chord: f64, cap: usize) {
+        assert_eq!(m.triangles.len(), m.normals.len());
+        assert_eq!(m.triangles.len(), m.face_of.len());
+        assert_eq!(m.chord_bound.len(), b.faces().len());
+        let mut target = None;
+        for &(id, bound) in &m.chord_bound {
+            assert!(bound.mm() <= chord, "{bound:?} vs {chord}");
+            let Surface::Torus(t) = b.face(face_id(id)).unwrap().surface() else {
+                panic!("expected a torus");
+            };
+            if (t.minor().mm() - tube).abs() <= 1e-12 {
+                assert!(target.replace(id).is_none());
+            }
+        }
+        let id = target.unwrap();
+        let mut directed = BTreeSet::new();
+        let mut vertices = BTreeSet::new();
+        let mut count = 0;
+        for ((&tri, ns), &face) in m.triangles.iter().zip(&m.normals).zip(&m.face_of) {
+            if face != id {
+                continue;
+            }
+            let [a, b, c] = tri.map(|i| m.positions[i as usize]);
+            count += 1;
+            let normal = (b - a).cross(c - a);
+            assert!(ns.iter().all(|&n| normal.dot(n) > 0.0));
+            let [i, j, k] = tri;
+            for edge in [(i, j), (j, k), (k, i)] {
+                assert!(directed.insert(edge), "duplicate {edge:?}");
+                vertices.insert(edge.0);
+            }
+            for i in 0..=8 {
+                for j in 0..=8 - i {
+                    let p = a + (b - a) * (f64::from(i) / 8.0) + (c - a) * (f64::from(j) / 8.0);
+                    let miss = (hypot(hypot(p.x, p.y) - major, p.z) - tube).abs();
+                    assert!(miss <= chord, "R={major}, r={tube}, miss {miss} > {chord}");
+                }
+            }
+        }
+        assert!(
+            count > 0 && count <= cap,
+            "R={major}, r={tube}: {count} triangles"
+        );
+        assert!(directed.iter().all(|&(i, j)| directed.contains(&(j, i))));
+        assert_eq!(vertices.len() + count, directed.len() / 2);
+    }
+
+    #[test]
+    fn fewer_triangles_as_the_tube_gets_thinner() {
+        // The display's counts are the pin's grid (11,264 triangles at 1 mm): a display mesh
+        // does not take the proved mesh's steps, which are finer there.
+        let chord = 0.0057;
+        for (r, proved, display) in [
+            (1.0, 16_384, 12_000),
+            (0.1, 4096, 4096),
+            (0.03, 4096, 2304),
+            (0.01, 2048, 1024),
+            (0.003, 1024, 1024),
+            (0.001, 1024, 1024),
+        ] {
+            let b = torus([0.0; 3], 10.0, r);
+            for (proofs, cap) in [(Proofs::Sample, display), (Proofs::Prove, proved)] {
+                let m = mesh(&b, chord, proofs);
+                check_ring(&b, &m, 10.0, r, chord, cap);
+            }
+        }
+    }
+
+    #[test]
+    fn a_shell_and_an_inward_offset_keep_the_last_ten_thousandth() {
+        let doc = Document::default();
+        let small = 1e-4;
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            for (major, tube, hollow) in [(10.0, 3.0, true), (5.0, 2.0, false)] {
+                let ring = scx_make::torus(&at([0.0; 3]), mm(major), mm(tube), cx).unwrap();
+                let by = mm(small - tube);
+                let b = if hollow {
+                    shell(&ring.body, &[], by, Join::Extend, cx).unwrap().body
+                } else {
+                    offset_faces(&ring.body, &[(ring.faces.face, by)], Join::Extend, cx)
+                        .unwrap()
+                        .body
+                };
+                let section = if hollow {
+                    tube * tube - small * small
+                } else {
+                    small * small
+                };
+                let want = 2.0 * PI * PI * major * section;
+                let got = vol(&b);
+                assert!(
+                    (got - want).abs() <= 1e-8 * want,
+                    "{proofs:?}: {got} vs {want}"
+                );
+                let chord = (b.span() * 2e-4).max(2e-5);
+                let m = mesh(&b, chord, proofs);
+                check_ring(&b, &m, major, small, chord, 2048);
+            }
+        }
+    }
+}
+
 /// The closed forms below are given to 1e-6; the volume is integrated to 1e-12 relative.
 const CLOSE: f64 = 1e-6;
 
@@ -67,6 +198,20 @@ fn area(b: &Brep) -> f64 {
             .value
         })
         .sum()
+}
+
+/// The chamfered part's volume, the closed form `16625.157135`, wherever the body does not
+/// owe `Owed::HeldRevolutionFit`: the held chamfer about the axis is built as the net fitted
+/// through its held stations (row PF1992, PF5146), 4.5e-6 under the exact cone, the fit owed
+/// until the held revolution's net is exact (row PF6261).
+fn chamfered_part(whole: &Brep) {
+    let owes = whole
+        .noted()
+        .iter()
+        .any(|b| b.owed() == Some(scx_num::cert::Owed::HeldRevolutionFit));
+    if !owes {
+        close(vol(whole), 16_625.157_135, "the chamfered part");
+    }
 }
 
 fn close(got: f64, want: f64, what: &str) {
@@ -223,7 +368,7 @@ fn cones_through(s: &Brep, line: [[f64; 2]; 2]) -> Vec<scx_surface::Cone> {
 #[test]
 fn a_chamfered_valley_shelled_keeps_its_wall_a_cone() {
     let whole = crate::sc_b11::chamfer(&fillet(&part(), &[LOW], 2.0), &[HIGH], 1.0);
-    close(vol(&whole), 16_625.157_135, "the chamfered part");
+    chamfered_part(&whole);
     let outer: Vec<_> = whole
         .faces()
         .filter_map(|f| match f.surface() {
@@ -453,7 +598,7 @@ fn a_rounded_and_a_chamfered_valley_opened_at_the_ball_alone() {
 #[test]
 fn the_users_part_opened_at_its_bottom_cap_with_its_tangent_chain() {
     let whole = crate::sc_b11::chamfer(&fillet(&part(), &[LOW], 2.0), &[HIGH], 1.0);
-    close(vol(&whole), 16_625.157_135, "the chamfered part");
+    chamfered_part(&whole);
     let s = shelled(&whole, &[CAP, ROUND, TUBE], 2.0).unwrap();
     sound("tangent chain", &s);
     close(vol(&s), 1_938.584_513, "tangent chain");

@@ -55,7 +55,8 @@
 //! the curvature vectors a comb is drawn from, [`principal_curvatures`] a face's at a point,
 //! [`sheet_seams`] where separate sheets meet and the order of contact proved along each seam,
 //! [`tangent_face_chain_ordered`] the faces joined across smooth edges, and
-//! [`tangent_edge_chain`] and [`curve_chain`] the edges a pick runs on into.
+//! [`tangent_edge_chain`] and [`curve_chain`] the edges a pick runs on into, and
+//! [`edges_across_openings`] the piece it goes on in past a hole that splits it.
 //!
 //! **Picking and stored references** (research 74 §44). [`pick_at`] returns every face, edge
 //! or vertex within an aperture of each point, sorted by (distance, id); [`still_names`] says
@@ -90,7 +91,17 @@
 //! [`faces_contact`] brackets it over chosen faces, and [`curve_contact`] the gap from a
 //! curve to chosen faces and edges (the pin's curve probe of `closest_to_members`). One
 //! best-first search over pairs of face tree nodes, uv cells and edge or curve pieces,
-//! under a budget.
+//! under a budget. [`nearest_places`] lists every place where chosen faces of two bodies are nearest,
+//! proved complete within a reach, and [`NearestPlaces::rate`] how fast the gap changes when one of the
+//! bodies moves a little.
+//!
+//! **First contact.** [`first_contact`] finds where a body that is shifted, turned or driven as a
+//! screw first comes within a clearance of another one, or proves the whole way clear: over spans of
+//! the way and not at positions, so no thin obstacle is jumped.
+//!
+//! **First contact.** [`first_contact`] finds where a body that is shifted, turned or driven as a
+//! screw first comes within a clearance of another one, or proves the whole way clear: over spans of
+//! the way and not at positions, so no thin obstacle is jumped.
 //!
 //! **Thin places** (research 74 Q4, as built in §56). [`thin_places`] lists the pairs of a
 //! body's faces, sharing no edge or vertex, that come closer than a length, each with
@@ -111,9 +122,15 @@
 //! **Range along a direction.** [`face_range_along`] is a certified interval of `d . p` over a
 //! face (its surface's interval range met with its box), for proofs that a face, a lump or a
 //! body lies on one side of a plane.
+//!
+//! **Either side of a plane.** [`meet_at_rims_on_a_plane`] proves that two curved faces lie on
+//! either side of a plane both have a rim on, or of a surface near a plane through the rim they share,
+//! so that they meet nowhere but beside those rims, and
+//! [`rims_show`] that the rims show every place where they do.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod across_opening;
 mod along;
 mod betti;
 mod boundary_ends;
@@ -128,11 +145,13 @@ mod crease;
 mod curvature;
 mod cylinder_extent;
 mod cylinder_wall;
+mod edge_beside;
 mod edge_chain;
 mod edge_contacts;
 mod edge_end;
 mod edge_projection;
 mod edge_samples;
+mod either_side;
 mod error;
 mod face_chain;
 mod face_chart;
@@ -140,6 +159,7 @@ mod face_gap;
 mod face_pair;
 mod face_surface;
 mod flush;
+mod form;
 mod geom;
 mod hidden_join;
 mod iso_line;
@@ -169,6 +189,7 @@ mod recognize;
 mod rise;
 mod round_face;
 mod round_joint;
+mod runs_on;
 mod seam;
 mod section_nearest;
 mod section_rates;
@@ -176,6 +197,7 @@ mod sheet_seam;
 mod shell_side;
 mod side;
 mod spacing;
+mod stationary;
 mod still;
 mod straight;
 mod tangent;
@@ -193,6 +215,10 @@ extern crate self as scx_bodyq;
 mod wall_scan;
 mod walls;
 
+pub use across_opening::{
+    EdgeOpenings, EndOpening, NoOpenEnds, NotAcross, OpeningWall, PastEnd, edges_across_openings,
+    edges_across_openings_as_stored,
+};
 pub use betti::{Betti, betti};
 pub use boundary_ends::{cylinder_generator_meets_faces, face_boundary_ends};
 pub use cap::{
@@ -200,8 +226,8 @@ pub use cap::{
     is_point_on_plane, is_square_plane_at_height, prism_part,
 };
 pub use classify::{
-    PointClass, classify_point, classify_point_sampled, classify_point_under, edge_or_vertex_at,
-    ray_region_sampled,
+    PointClass, classify_point, classify_point_sampled, classify_point_under,
+    classify_witness_sampled, classify_witness_under, edge_or_vertex_at, ray_region_sampled,
 };
 pub use clear_point::face_point_clear_of_edges;
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
@@ -209,9 +235,12 @@ pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb}
 #[doc(hidden)]
 pub use contact::faces_nearest_by_rounds;
 pub use contact::{
-    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
-    Seeds, Witness, contact, curve_contact, faces_contact, faces_nearest,
+    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, GapRate, Interiors, NearSeed,
+    NearestPlaces, Place, RateBracket, Reached, Run, RunSide, Seeds, SmallMotion, SomePlaces,
+    Spread, Witness, contact, curve_contact, faces_contact, faces_nearest, nearest_places,
 };
+// (a search of its own, over a whole motion)
+pub use contact::{FirstContact, Passing, Travel, first_contact};
 pub use continuity::{
     Continuity, ContinuityTolerances, Join, JoinTolerances, Limit, Measured, Order, Station,
     continuity, join, seam_stations,
@@ -224,7 +253,8 @@ pub use cylinder_wall::{
     WallFrame, Wave, Wrap, angle_about, circle_round_axis, ellipse_on_wall, height_along,
     line_along_axis, wall_frame,
 };
-pub use edge_chain::{ChainAngles, EdgeChain, curve_chain, tangent_edge_chain};
+pub use edge_beside::{EdgeBeside, edge_beside};
+pub use edge_chain::{ChainAngles, ChainWalk, EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
     ContactKind, EdgeContact, EdgeOnFace, FacePlane, FlushArcs, FlushEdges, OpenStretch, RunArc,
     SideArc, SideEdge, contacts, edges_on_faces, flush_arcs, flush_edges, open_stretches,
@@ -236,7 +266,13 @@ pub use edge_projection::{
     end_tangent_circle_projection, project_edges, projected_edge,
 };
 pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
-pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
+pub use either_side::{
+    EdgeLies, RimsKnown, RimsShow, SpanOf, meet_at_rims_on_a_plane, reads_rims_on, rims_show,
+    rims_show_with_span,
+};
+pub use error::{
+    BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported, SplineDistanceUnsupported,
+};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
 pub use face_gap::{FaceGap, face_surface_gap};
@@ -250,15 +286,15 @@ pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact
 pub use hidden_join::{Shown, hidden_join};
 pub use iso_line::{IsoGridLine, IsoPiece, MAX_ISO_COUNT, iso_grid, iso_pieces, iso_through};
 pub use joint::{
-    Convexity, FrameMoved, Leaving, Missing, PastCorner, RadialSector, Turn, convex_at,
-    convex_at_param, convex_mid, frame_moved, joint_turn, leaving, past_corner, pose_moved,
-    radial_sector, turn_at,
+    Convexity, FrameMoved, Leaving, Missing, OddEdge, PastCorner, RadialSector, Turn, convex_at,
+    convex_at_metered, convex_at_param, convex_mid, frame_moved, joint_turn, leaving, odd_edge,
+    past_corner, pose_moved, radial_sector, turn_at,
 };
 pub use measure::{
     AxisSpan, ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT,
     SquareFaceLevel, classify_with_normals, coaxial_overlap, distance_across_surface, edge_points,
-    face_normal_at, face_plane_normal, face_plane_within, face_sketch_plane, face_square_level,
-    levels_along, material_sides_at,
+    face_normal_at, face_normal_at_corner, face_plane_normal, face_plane_within, face_sketch_plane,
+    face_square_level, levels_along, material_sides_at,
 };
 pub use mid_joint::{
     JointLine, Line3, Meeting, MoveLimits, MoveWithin, Moved, PlanesAngle, SheetOnPlane,
@@ -274,7 +310,7 @@ pub use one_surface::{
 };
 pub use outline_cuts::outline_cuts;
 pub use pencil::{Clearance, PENCIL_PARALLEL, faces_clear_of_cylinder};
-pub use pick::{RayPicked, pick};
+pub use pick::{RayPicked, pick, pick_first};
 pub use pick_at::{Picked, pick_at};
 pub use pick_points::{PickRule, PointPicks, Tie, apart as pick_apart, pick_by_points};
 pub use planes_flush::{faces_flush_with, planes_flush};
@@ -287,12 +323,12 @@ pub use range_along::{box_along, face_range_along};
 pub use rays::RAYS;
 pub use reach::Near;
 pub use reads::{
-    EdgeClosest, EdgePoint, FaceUv, LineHit, Nearest, ParallelTurnError, class_material,
+    EdgeClosest, EdgePoint, FaceUv, LineHit, LineMeets, Nearest, ParallelTurnError, class_material,
     classified_material, closest_to_point, closest_to_points, edge_at, edge_closest_point,
-    edge_distance, face_contains, face_contains_except, face_interior, face_line_hits,
-    face_line_nearest, face_normal_angle, face_uv, faces_against, faces_at, outward_normal,
-    outward_normal_near, point_on_face, point_within_face_outline, rim_edges, trim_segments,
-    turn_to_parallel,
+    edge_distance, face_contains, face_contains_except, face_contains_paid, face_interior,
+    face_line_hits, face_line_meets, face_line_nearest, face_normal_angle, face_uv, faces_against,
+    faces_at, outward_normal, outward_normal_near, point_on_face, point_within_face_outline,
+    rim_edges, trim_segments, turn_to_parallel,
 };
 pub use recognize::{
     Bore, Equivalence, Layer, Lone, NotPrism, Options as StackOptions, Piece, PrismSection,
@@ -310,19 +346,26 @@ pub use round_joint::{
     along_axis_to_plane, area_left, band_coverage, circle_joint_bands, circle_off_plane,
     circle_on_plane, ellipse_in_frame, join_on_circles, onto_cylinder, plane_meets_cylinder,
 };
+pub use runs_on::{AtEdge, Partner, partners};
 pub use section_nearest::{
     SectionNearest, SurfacePair, faces_nearest_in_section, nearest_in_plane,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
-pub use shell_side::{Outside, ShellSide, outside_of_shell, shell_box, shell_side};
+pub use shell_side::{Outside, ShellSide, beyond_shell, outside_of_shell, shell_box, shell_side};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
+pub use stationary::{
+    SplineDistanceTermination, TrimmedSplineDistance, excludes_interior_minimum,
+    trimmed_spline_distance,
+};
 pub use still::{Standing, Step, Stored, descendants, still_names};
 pub use straight::{
     FaceRun, Straight, StraightBy, StraightCandidates, edge_inward, face_run, face_straying,
     inside, straight_candidates, straight_direction,
 };
-pub use tangent::{Image, Tangency, tangent_all_along, tangent_between};
+pub use tangent::{
+    Image, Tangency, rounding_turn, tangent_all_along, tangent_as_stored, tangent_between,
+};
 pub use tangent_sampled::{
     STATIONS as TANGENT_STATIONS, SampledJoin, join_sampled, proof_reads, tangent_sampled,
 };
@@ -333,7 +376,7 @@ pub use tight::{
 };
 pub use trimmed_face::{BOUNDARY_SAMPLES, FaceSample, TrimmedFace, trimmed_face};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
-pub use twin::{Kept, Twin, TwinError, nurbs_twin, nurbs_twin_of};
+pub use twin::{Kept, Twin, TwinError, nurbs_image, nurbs_twin, nurbs_twin_of};
 pub use wall_read::{
     Ball, CLEAR_BALLS, COARSE, EDGE_POINTS, GRID, MAX_BALL_STEPS, MAX_EDGE_POINTS, MAX_FIELD,
     OffsetWall, Relation, SQUARE_SINE, Side, SideReading, WallLimits, WallReading,

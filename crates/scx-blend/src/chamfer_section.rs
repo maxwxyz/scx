@@ -32,15 +32,21 @@
 //! The pin's chord size (`ChamferSize::Chord`, reached only from its SMLib records) has no
 //! scx size and is not ported.
 
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::invert::Foot;
 use scx_num::predicates::cross_is_zero;
-use scx_num::vector2d::Vec2;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Section as Profile, Side};
-use scx_surface::{Definition, StandIn, Surface};
+use scx_surface::{
+    Aim, Definition, GapError, Short, StandIn, Surface, SurfaceError, curve_surface_gap,
+};
 
 use crate::TraceError;
 use crate::chain::{Measured, Reading, curvature_vector, solid_on};
@@ -59,6 +65,26 @@ pub(crate) enum Asked {
     /// The distance to the foot along support 1, and the chamfer's angle (radians) to
     /// support 1's tangent there.
     DistanceAngle { distance: f64, angle: f64 },
+}
+
+impl Asked {
+    /// The size's first distance.
+    fn first(self) -> f64 {
+        match self {
+            Self::Distances([d, _]) | Self::DistanceAngle { distance: d, .. } => d,
+        }
+    }
+
+    /// The size with its distances times `s`, its angle kept.
+    fn scaled(self, s: f64) -> Self {
+        match self {
+            Self::Distances(d) => Self::Distances(d.map(|x| x * s)),
+            Self::DistanceAngle { distance, angle } => Self::DistanceAngle {
+                distance: distance * s,
+                angle,
+            },
+        }
+    }
 }
 
 /// What the exact section gives for a chamfer's sizes ([`offsets`]).
@@ -221,6 +247,59 @@ fn offsets_at(a: &Support, b: &Support, fa: f64, fb: f64, (s, c): (f64, f64)) ->
     }
 }
 
+/// Whether another point stands off `a` and `b` by the same offsets as the point `r_a` off `a` at
+/// the foot `fa` (an arc length), nearer the edge, or so near as far that rounding of the
+/// comparison hides which (row `PF9405`). A curve at a constant distance from a circle is a
+/// circle and from a line a line, so two of them meet in two points, each the other's mirror
+/// image in the line through the circles' centres, or square to the line through the circle's
+/// centre. The offsets alone do not say which is meant, and a solve started at the edge finds the
+/// nearer: two arcs of 2 that meet at the edge cross again 5.136 of arc on, and the offsets of
+/// the feet 5 round them are those of the feet 0.136 round.
+///
+/// With `(s, c)` the wedge's sine and cosine and `k_a`, `k_b` the bends, the mirror is
+/// `n . x = s`, `n = (k_b + k_a c, k_a s)` in `a`'s frame (either centre put in shows it, and a bend
+/// of 0 gives a line's), and the point `p` is farther than its image by
+/// `4 s (n . p - s) / |n|^2` in the square. So `n . p` is held against `s`: no centre is formed,
+/// which may be so far off that the point's own place is lost in it.
+fn twin_nearer(a: &Support, b: &Support, fa: f64, ra: f64) -> bool {
+    // each bend as it is: `Support::point` keeps one under `STRAIGHT` too, and a long foot is moved by
+    // it more than rounding hides
+    let (ka, kb) = (a.kappa, b.kappa);
+    if ka == 0.0 && kb == 0.0 {
+        return false;
+    }
+    let p = a.point(fa) + a.inward(fa) * ra;
+    let (x, y) = (p.dot(a.t), p.dot(a.m));
+    let (s, c) = (a.t.cross(b.t), a.t.dot(b.t));
+    let past = (kb + ka * c) * x + ka * s * y - s;
+    // what comparing the point as computed may be off by: a few roundings of each term, the wedge's
+    // own among them. It does not enclose the solve that gave `ra`, ill set where the normals at the
+    // feet are near parallel
+    let unclear = 16.0 * f64::EPSILON * (1.0 + (ka.abs() + kb.abs()) * (x.abs() + y.abs()));
+    past > -unclear
+}
+
+/// Whether the chamfer of `distance` along the first face, at `angle` to it, is the one pair of
+/// offsets its feet on the faces' curves have: there is one, it belongs to no feet nearer the edge
+/// ([`twin_nearer`]), and the straight section it is read back on holds the angle.
+pub(crate) fn offsets_hold_angle(wedge: f64, kappa: [f64; 2], distance: f64, angle: f64) -> bool {
+    angle + wedge < core::f64::consts::PI
+        && angle_twinned(wedge, kappa, distance, angle) == Some(false)
+}
+
+/// Whether the offsets of that chamfer belong to feet nearer the edge too; `None` where it has none.
+fn angle_twinned(wedge: f64, kappa: [f64; 2], distance: f64, angle: f64) -> Option<bool> {
+    let asked = Asked::DistanceAngle { distance, angle };
+    let Section::Fits {
+        offsets: [ra, _], ..
+    } = offsets(wedge, kappa, asked)
+    else {
+        return None;
+    };
+    let [a, b] = supports(wedge, kappa);
+    Some(twin_nearer(&a, &b, distance, ra))
+}
+
 /// The arc length along `b` where the ray from `from` along the unit `dir` meets it first.
 fn ray_meets(b: &Support, from: Vec2, dir: Vec2) -> Option<f64> {
     let k = b.kappa;
@@ -347,7 +426,6 @@ pub(crate) fn knife_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<crate::size::AtWedge, TraceError> {
-    use scx_num::units::Length;
     let refuse = |cause| TraceError::Size { edge: e, cause };
     let knife_edge = TraceError::KnifeEdge { edge: e };
     let Size::Chamfer(chamfer) = *size else {
@@ -544,8 +622,11 @@ fn blocked_by(wedge: f64, kappa: [f64; 2], asked: Asked) -> Option<usize> {
             }
         }
         Asked::DistanceAngle { distance, angle } => {
-            let meets = |fa| ray_meets(b, a.point(fa), a.leaving(fa, angle)).is_some();
-            if a.arc_at(distance).is_some_and(meets) {
+            let Some(fa) = a.arc_at(distance) else {
+                // no foot on the first face, so no line that the other one could be in the way of
+                return bends_away(a).then_some(0);
+            };
+            if ray_meets(b, a.point(fa), a.leaving(fa, angle)).is_some() {
                 None
             } else if bends_away(b) {
                 Some(1)
@@ -631,12 +712,14 @@ fn unit(v: Vec3) -> Option<Vec3> {
 /// A link's chamfer on its faces' curves ([`measured`]): [`Measure::Straight`] where it is
 /// read on the straight section before its section is looked at (no chamfer size, a side
 /// that rolls over, a chain whose wedges differ or vary).
+#[allow(clippy::too_many_arguments)] // the link, its chain, and the size
 fn link(
     body: &Brep,
     e: EdgeId,
     m: &Measured,
     size: &Size,
     rims: &Rims<'_>,
+    tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Measure, TraceError> {
@@ -648,7 +731,7 @@ fn link(
     if m.conflicting || m.varies || r.faces.iter().any(|f| rims.onto(e, *f).is_some()) {
         return Ok(straight);
     }
-    measured(
+    let taken = measured(
         body,
         e,
         r,
@@ -657,7 +740,16 @@ fn link(
         |f| rims.analytic(f).map(StandIn::surface),
         budget,
         stop,
-    )
+    )?;
+    // a distance and angle is held on an exact section alone (row BL30): a net's is its
+    // stand-in's only where the two are one (row `PF9050`)
+    if matches!(size, Size::Chamfer(Chamfer::DistanceAngle { .. }))
+        && let Some(c) = taken.curved()
+        && !all_run_as(body, e, r, |f| rims.analytic(f), &c, tol, budget, stop)?
+    {
+        return Ok(Measure::Straight { bent: true });
+    }
+    Ok(taken)
 }
 
 /// How a link's chamfer is measured ([`measured`]).
@@ -690,6 +782,34 @@ impl Measure {
             Self::Exact { curved, .. } => *curved,
             Self::Straight { .. } | Self::Through { .. } => None,
         }
+    }
+
+    /// Whether the offsets of its feet on the faces' curves belong to feet nearer the edge too
+    /// (row `PF9405`, [`twin_nearer`]): a solve from them alone may build those instead.
+    pub(crate) fn twinned(&self) -> bool {
+        self.curved().is_some() && self.exact().is_some_and(Exact::twinned)
+    }
+
+    /// Where its feet stand on the faces' curves at the sizes asked, from the edge's point and in
+    /// the reading's face order: on an exact section alone, whether or not a pair of offsets states
+    /// them (row `PF11621`). `None` where a distance runs past half its face's circle, an angle's
+    /// line misses the other face, or a face is in the way of the line between them.
+    pub(crate) fn feet_as_asked(&self, faces: [FaceId; 2]) -> Option<[Vec3; 2]> {
+        let exact = self.exact().filter(|x| x.in_the_way().is_none())?;
+        let [a, b] = supports(exact.wedge, exact.kappa);
+        let fa = a.arc_at(exact.asked.first())?;
+        let fb = match exact.asked {
+            Asked::Distances([_, d]) => b.arc_at(d)?,
+            Asked::DistanceAngle { angle, .. } => ray_meets(&b, a.point(fa), a.leaving(fa, angle))?,
+        };
+        let (_, [x, y]) = exact.at;
+        let to3 = |f: Vec2| x * f.x + y * f.y;
+        let [fa, fb] = [to3(a.point(fa)), to3(b.point(fb))];
+        Some(if faces[0] == exact.along {
+            [fa, fb]
+        } else {
+            [fb, fa]
+        })
     }
 
     /// Its section, where that is exact.
@@ -734,10 +854,66 @@ pub(crate) struct Exact {
 }
 
 impl Exact {
+    /// Whether the offsets of the sizes asked also belong to feet nearer the edge
+    /// ([`twin_nearer`]).
+    fn twinned(&self) -> bool {
+        let Section::Fits {
+            offsets: [ra, _], ..
+        } = offsets(self.wedge, self.kappa, self.asked)
+        else {
+            return false;
+        };
+        let [a, b] = supports(self.wedge, self.kappa);
+        // the first size is the distance to its foot, whatever the second is
+        twin_nearer(&a, &b, self.asked.first(), ra)
+    }
+
+    /// Whether the size asked is two distances.
+    pub(crate) const fn of_distances(&self) -> bool {
+        matches!(self.asked, Asked::Distances(_))
+    }
+
     /// The face the chamfer on the faces' curves may not run through ([`in_the_way`]).
     fn in_the_way(&self) -> Option<FaceId> {
         let on = in_the_way(&supports(self.wedge, self.kappa), self.asked, self.cut)?;
         Some(if on == 0 { self.along } else { self.across })
+    }
+
+    /// The first distance of the largest share of the refused size (an angle, and the two
+    /// distances' proportion, kept) that has a chamfer here, runs through no face and stands both
+    /// its feet on their faces, by halving; `None` where none down to a millionth does. A refused
+    /// size's feet leave its faces once as it grows from the edge.
+    ///
+    /// perf: on the refusal alone, two point-on-face queries a step, 50 steps.
+    ///
+    /// # Errors
+    ///
+    /// [`on_face`]'s.
+    fn largest_share(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Length>, TraceError> {
+        let (p, [x, y]) = self.at;
+        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+        for _ in 0..50 {
+            let mid = 0.5 * (lo + hi);
+            let asked = self.asked.scaled(mid);
+            let mut holds = Self { asked, ..*self }.in_the_way().is_none();
+            if let (true, Section::Fits { feet, .. }) =
+                (holds, offsets(self.wedge, self.kappa, asked))
+            {
+                for (face, f) in [self.along, self.across].into_iter().zip(feet) {
+                    let q = p + x * f.x + y * f.y;
+                    holds = holds && on_face(body, self.edge, face, q, budget, stop)?;
+                }
+            } else {
+                holds = false;
+            }
+            if holds { lo = mid } else { hi = mid }
+        }
+        Ok((lo > 1e-6).then(|| Length::from_mm(lo * self.asked.first())))
     }
 
     /// This section asked an equal chamfer of `d`, on its faces' curves, where it has one.
@@ -784,6 +960,19 @@ impl Exact {
                 }
             }
         })
+    }
+
+    /// Whether a distance and angle has no line here at all: from its distance's foot at its angle
+    /// it misses the other face (or the distance runs past half the first face's circle). Not a
+    /// line whose offsets alone fold: that one is held at every station (row `PF9077`).
+    fn misses(&self) -> bool {
+        let Asked::DistanceAngle { distance, angle } = self.asked else {
+            return false;
+        };
+        let [a, b] = supports(self.wedge, self.kappa);
+        a.arc_at(distance)
+            .and_then(|fa| ray_meets(&b, a.point(fa), a.leaving(fa, angle)))
+            .is_none()
     }
 
     /// The warning on a link read on the straight section: its pick is chamfered at other
@@ -930,7 +1119,7 @@ pub(crate) fn measured<'s>(
     }
     // from here the section is exact: a size it has no chamfer for is read on the straight
     // section (below), never refused as not held
-    let positive = |l: scx_num::units::Length| {
+    let positive = |l: Length| {
         let x = l.mm();
         if x.is_finite() && x > 0.0 {
             Ok(x)
@@ -965,9 +1154,7 @@ pub(crate) fn measured<'s>(
             angle,
             along,
         } => {
-            if !(angle.is_finite() && angle > 0.0) {
-                return Err(refuse(SizeError::AngleOutOfRange { angle }));
-            }
+            crate::size::angle_in_range(angle).map_err(refuse)?;
             (
                 Asked::DistanceAngle {
                     distance: positive(distance)?,
@@ -1056,20 +1243,34 @@ pub(crate) fn measured<'s>(
                 return Ok(straight_read);
             };
             let point = p + into * f.x + towards * f.y;
-            if scx_bodyq::face_contains(body, face, point, budget, stop).map_err(|cause| {
-                match cause {
-                    scx_bodyq::BodyqError::Cancelled => TraceError::Stopped,
-                    scx_bodyq::BodyqError::Exhausted { limit } => {
-                        TraceError::Exhausted(scx_num::budget::Exhausted { limit })
-                    }
-                    _ => TraceError::NoFoot { edge: e, face },
-                }
-            })? {
+            if on_face(body, e, face, point, budget, stop)? {
                 return Ok(Measure::Through { exact, face });
             }
             Ok(straight_read)
         }
     }
+}
+
+/// Whether `point`, a foot of edge `e`'s chamfer, is on `face`.
+///
+/// # Errors
+///
+/// The budget's and the stop's; [`TraceError::NoFoot`] where the face does not read.
+fn on_face(
+    body: &Brep,
+    e: EdgeId,
+    face: FaceId,
+    point: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    scx_bodyq::face_contains(body, face, point, budget, stop).map_err(|cause| match cause {
+        scx_bodyq::BodyqError::Cancelled => TraceError::Stopped,
+        scx_bodyq::BodyqError::Exhausted { limit } => {
+            TraceError::Exhausted(scx_num::budget::Exhausted { limit })
+        }
+        _ => TraceError::NoFoot { edge: e, face },
+    })
 }
 
 /// The cosine between the faces' normals at the feet of the setbacks `distances` along the
@@ -1111,7 +1312,7 @@ type Bends = ([Vec3; 2], [f64; 2]);
 ///
 /// [`TraceError::NotTwoFaces`] where a face is missing, [`TraceError::NoFoot`] where its
 /// curvature does not read.
-fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceError> {
+pub(crate) fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceError> {
     let [b0, b1] = r.into;
     let towards = [unit(b1 - b0 * b0.dot(b1)), unit(b0 - b1 * b1.dot(b0))];
     let [Some(m0), Some(m1)] = towards else {
@@ -1162,7 +1363,7 @@ pub(crate) fn held_from_edge(body: &Brep, e: EdgeId) -> bool {
     let Some(edge) = body.edge(e) else {
         return true;
     };
-    let scx_brep::EdgeShape::Curve { curve, .. } = edge.shape() else {
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
         return true;
     };
     let faces: Vec<&Surface> = edge
@@ -1216,6 +1417,381 @@ fn straight_along(faces: [&Surface; 2], curve: &Curve) -> bool {
         })
 }
 
+/// Row `PF1992` (D70 = B, t2 1218zz90): whether a chamfer of distances on edge `e` between
+/// `faces` keeps constant offsets at its own wedge, a performance shortcut giving the same
+/// feet as holding it at every station ([`Size::held_law`]). Proved from the faces' exact
+/// classes only: both sections square to the edge are straight lines meeting at the spine at
+/// one wedge over the whole edge. Two planes on their line; or an edge on a circle whose two
+/// faces are each a plane square to its axis or a coaxial cylinder or cone (straight
+/// meridians), an axis or a plane that leans or stands off moving neither foot, `reach` mm out at
+/// most, by more than a line is read within ([`turned_about`]). Not a sphere or torus (curved meridians), and
+/// not a cylinder or cone along a generator: its section square to the edge is a circle or a
+/// conic, along which the asked distance is measured.
+pub(crate) fn sections_straight(body: &Brep, e: EdgeId, faces: [FaceId; 2], reach: f64) -> bool {
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let (Some(a), Some(b)) = (surface(faces[0]), surface(faces[1])) else {
+        return false;
+    };
+    if matches!((a, b), (Surface::Plane(_), Surface::Plane(_))) {
+        return true;
+    }
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    } = edge.shape()
+    else {
+        return false;
+    };
+    let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
+    let tol = crate::split_support::fine(body);
+    let within = c.radius().mm() + reach;
+    [a, b].iter().all(|s| turned_about(s, o, z, within, tol))
+}
+
+/// Whether surface `s` is a plane square to the axis `(o, a)` or a cylinder or cone about it, no
+/// point of it within `within` mm of `o` standing off the one that is exactly so by more than
+/// `tol`. A lean of the axis is charged over that length, and the axis's own distance is read
+/// beside `o`: far along a leaning axis its frame's origin may lie on `a` where the wall beside
+/// the edge does not (row `PF1992`, review 1245B; a fixed angle bounds neither).
+fn turned_about(s: &Surface, o: Point3, a: Vec3, within: f64, tol: f64) -> bool {
+    let lean = |z: Vec3| z.cross(a).length() * within;
+    let on_axis = |f: &scx_num::frame::Frame| {
+        let z = Vec3::from(f.z());
+        let d = o - f.origin();
+        (d - z * d.dot(z)).length() + lean(z) <= tol
+    };
+    match s {
+        Surface::Plane(p) => lean(p.frame().z().into()) <= tol,
+        Surface::Cylinder(c) => on_axis(c.frame()),
+        Surface::Cone(c) => on_axis(c.frame()),
+        _ => false,
+    }
+}
+
+/// What [`held_constant`] reads for a chamfer held from the edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Constant {
+    /// The same offsets all along the edge.
+    Offsets(Curved),
+    /// A distance and angle whose line misses the other face on the edge's one section
+    /// ([`Exact::misses`]): read on the straight section, as before it was held (the pin's
+    /// fallback, row `PF3040`), under [`Exact::note`]'s warning, which [`on_chain`] gives.
+    Straight,
+    /// No constant offsets: it is held station by station.
+    None,
+}
+
+/// Row `PF1992`: the constant offsets that hold the distances of a chamfer `size` at every
+/// station of an edge whose faces' sections square to it are exactly lines or circles, the same
+/// all along it ([`scx_surface::blend::sections_exact`]: a cylinder cut along its generator, a
+/// sphere or torus beside a coaxial face), at the link's own wedge ([`measured`]); [`Constant::None`]
+/// for other faces, where the section has no chamfer of those distances and no face is in its
+/// way, and where those offsets belong to feet nearer the edge too ([`twin_nearer`]), which are
+/// held station by station. The feet are the asked distances along the faces'
+/// sections, the law of [`scx_surface::blend::Size::Chords`] ([`Size::held_law`]), read once:
+/// the blend is then the closed form the held sections are fitted to. `stand_in` gives the
+/// analytic surface a face stands for, where the plan read one; it is taken only where the
+/// distances along the face itself are proved to be those along it ([`all_run_as`], row `PF9050`),
+/// and the face is held station by station elsewhere.
+///
+/// # Errors
+///
+/// As [`measured`]: [`SizeError::ChamferThroughFace`] for distances past the face in the way.
+#[allow(clippy::too_many_arguments)] // the link, its size, and what holds it
+pub(crate) fn held_constant<'s>(
+    body: &'s Brep,
+    e: EdgeId,
+    r: &Reading,
+    size: &Size,
+    stand_in: impl Fn(FaceId) -> Option<&'s StandIn>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Constant, TraceError> {
+    let [b0, b1] = r.into;
+    let wedge = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+    let m = measured(
+        body,
+        e,
+        r,
+        wedge,
+        size,
+        |f| stand_in(f).map(StandIn::surface),
+        budget,
+        stop,
+    )?;
+    let Some(face) = m.through(Profile::Chord) else {
+        let Some(c) = m.curved() else {
+            return Ok(match m.exact() {
+                Some(x) if x.misses() => Constant::Straight,
+                _ => Constant::None,
+            });
+        };
+        // offsets that belong to nearer feet too do not hold the distances asked
+        let held = !m.twinned() && all_run_as(body, e, r, stand_in, &c, tol, budget, stop)?;
+        return Ok(if held {
+            Constant::Offsets(c)
+        } else {
+            Constant::None
+        });
+    };
+    let fits = match m.exact() {
+        Some(x) if x.cut && matches!(size, Size::Chamfer(Chamfer::Equal(_))) => {
+            largest(body, core::slice::from_ref(x), 0.0, budget, stop)?
+        }
+        Some(x) => x.largest_share(body, budget, stop)?,
+        None => None,
+    };
+    Err(TraceError::Size {
+        edge: e,
+        cause: SizeError::ChamferThroughFace {
+            edge: e,
+            face,
+            fits,
+        },
+    })
+}
+
+/// A face of a chamfer's reading beside the quadric it stands for, or is ([`all_run_as`]).
+struct Side1<'s> {
+    claim: Option<&'s StandIn>,
+    own: &'s Surface,
+    quadric: &'s Surface,
+    /// The edge's point on the face.
+    hint: Point2,
+    foot: Point3,
+    /// The quadric's normal at the foot, and its curvature vector across the edge there.
+    m: Vec3,
+    bend: Vec3,
+    /// How far the face's bend at the edge puts the foot off the quadric.
+    off: f64,
+}
+
+/// What stopped a surface operation, where it is the budget or the stop.
+const fn halted(cause: &SurfaceError) -> Option<TraceError> {
+    match cause {
+        SurfaceError::Exhausted(x) => Some(TraceError::Exhausted(*x)),
+        SurfaceError::Stopped => Some(TraceError::Stopped),
+        _ => None,
+    }
+}
+
+/// The foot of `p` on `s`, the one near `hint` where one is given; `None` where it does not read.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn foot_on(
+    s: &Surface,
+    p: Point3,
+    hint: Option<Point2>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Foot<Point2>>, TraceError> {
+    match s.invert(p, hint, None, budget, stop) {
+        Ok(x) => Ok(Some(*x.foot())),
+        Err(x) => halted(&x).map_or(Ok(None), Err),
+    }
+}
+
+/// Whether `curve` is proved within `most` of `s` all over `over` ([`curve_surface_gap`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn stays_by(
+    curve: &Curve,
+    over: &Extent1d,
+    s: &Surface,
+    most: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    match curve_surface_gap(curve, over, s, Aim::near(most), budget, stop) {
+        Ok(b) => Ok(b.upper() <= most),
+        Err(GapError::Undecided { reached, why }) => match why {
+            Short::Exhausted(x) => Err(TraceError::Exhausted(x)),
+            Short::Stopped => Err(TraceError::Stopped),
+            _ => Ok(reached.upper() <= most),
+        },
+        Err(_) => Ok(false),
+    }
+}
+
+/// The most a foot read on the quadrics two faces stand for may be proved off the distance asked
+/// along the faces themselves, as a part of that distance; nor by more than half the trace's
+/// tolerance, within which a chain's links agree on theirs ([`chain_takes_curved`]). A net's
+/// normals are proved to the rounding of its points over the length of its spans, 1e-10 or so of
+/// an angle where the spans are short: a tighter bound would be of the rounding, not of the net.
+const HELD: f64 = 1e-7;
+
+/// Whether each foot of `c`, read on the quadrics that `stand_in` names for the faces of the
+/// reading `r`, is proved to stand its distance from edge `e` along the face itself, within
+/// [`HELD`] of the distance and half of `tol`. Asked before anything is traced; a chamfer not
+/// proved so is solved on the faces.
+///
+/// The claim the plan read holds within the body's tolerance, which bounds no distance along the
+/// face: a net 1e-7 off a cylinder of radius 10 bent 0.09986 for 0.1 at the edge, and both feet
+/// were 1e-4 off (row `PF9050`). So the net is proved again ([`StandIn::follows`]) over its face and
+/// the foot, its place within `delta` of the quadric and its normals within `theta` of the
+/// quadric's. The section's plane holds the quadric's normals ([`sections_exact`]), so:
+///
+/// - **Length.** The face's section leans from the quadric's circle (or line) by at most `theta`,
+///   and so never turns back. Over the arc `phi` of radius `rho` its length is between
+///   `(rho - delta) phi` and `(rho + delta) phi / cos theta`, however often it rises and falls: off
+///   the arc's by at most `delta phi + d theta^2`.
+/// - **Foot.** The blend's centre stands off the two faces by `c`'s offsets, read from the edge's
+///   point, the faces' directions there and the net's bend. Each face moves it along its normal by
+///   at most `delta`, by the edge's distance from the quadric, by `theta` times the setback and the
+///   offset, and by half the setback squared times the error of the bend; the two together by the
+///   sum over the sine of the angle between the normals at the feet. A foot moves with it, by the
+///   ratio of the quadric's radius there to the centre's, and by `theta` times its offset.
+///
+/// Each of these is held to a `share` of what the foot may be off, over that sine and that ratio:
+/// eight in all, and a factor of two over them for what is of second order. They are lengths read
+/// in the section, so where the body stands does not enter; a net whose stored coordinates are
+/// too coarse for them is not proved, and solved.
+///
+/// The edge is proved that close to both quadrics all along ([`stays_by`]), so to where they
+/// cross but for the sine between them there, and the one reading holds at every station: the
+/// sections are the same all along the edge. The bend is compared where the offsets were made from
+/// it, at the reading's own point.
+///
+/// [`sections_exact`]: scx_surface::blend::sections_exact
+///
+/// # Errors
+///
+/// The budget's and the stop's; [`TraceError::NoFoot`] where a bend does not read.
+#[allow(clippy::too_many_arguments)] // the link, its section, and what holds it
+fn all_run_as<'s>(
+    body: &'s Brep,
+    e: EdgeId,
+    r: &Reading,
+    stand_in: impl Fn(FaceId) -> Option<&'s StandIn>,
+    c: &Curved,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let claims = r.faces.map(&stand_in);
+    if claims.iter().all(Option::is_none) {
+        return Ok(true);
+    }
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(false);
+    };
+    let mut sides = Vec::with_capacity(2);
+    let [b0, b1] = r.into;
+    let Some(along) = unit(b0.cross(b1)) else {
+        return Ok(false);
+    };
+    for ((((face, claim), into), uv), (foot, d)) in r
+        .faces
+        .into_iter()
+        .zip(claims)
+        .zip(r.into)
+        .zip(r.uv)
+        .zip(c.feet.into_iter().zip(c.setbacks))
+    {
+        let own = body
+            .face(face)
+            .ok_or(TraceError::NotTwoFaces { edge: e })?
+            .surface();
+        let quadric = claim.map_or(own, StandIn::surface);
+        let (Some(near), Some(far)) = (
+            foot_on(quadric, r.p, None, budget, stop)?,
+            foot_on(quadric, foot, None, budget, stop)?,
+        ) else {
+            return Ok(false);
+        };
+        let Some(m) = quadric.normal(far.at, [scx_nurbs::Approach::Above; 2]) else {
+            return Ok(false);
+        };
+        let m = Vec3::from(m);
+        let Some(bend) = unit(m.cross(along)).and_then(|t| curvature_vector(quadric, far.at, t))
+        else {
+            return Ok(false);
+        };
+        let (Some(own_bend), Some(at_edge)) = (
+            curvature_vector(own, uv, into),
+            curvature_vector(quadric, near.at, into),
+        ) else {
+            return Ok(false);
+        };
+        sides.push(Side1 {
+            claim,
+            own,
+            quadric,
+            hint: uv,
+            foot,
+            m,
+            bend,
+            off: 1.25 * (own_bend - at_edge).length() * d * d,
+        });
+    }
+    let [s0, s1] = sides.as_slice() else {
+        return Ok(false);
+    };
+    // the blend's centre off each foot along its normal, to the side on which the two agree
+    let [r0, r1] = c.offsets;
+    let [f0, f1] = c.feet;
+    let (m0, m1) = (s0.m, s1.m);
+    let Some((_, out0, out1)) = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+        .map(|(a, b): (f64, f64)| {
+            let (x, y) = (m0 * (a * r0), m1 * (b * r1));
+            (((f0 + x) - (f1 + y)).length(), x, y)
+        })
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+    else {
+        return Ok(false);
+    };
+    // how far a foot goes for a step of the centre along its face
+    let ratio = |bend: Vec3, out: Vec3| 1.0 / (1.0 - bend.dot(out)).abs();
+    let most = ratio(s0.bend, out0).max(ratio(s1.bend, out1)).max(1.0);
+    let [d0, d1] = c.setbacks;
+    let held = (HELD * d0.min(d1)).min(0.5 * tol);
+    let sine = m0.cross(m1).length().min(b0.cross(b1).length());
+    let share = held * sine / (32.0 * most);
+    // a setback is the straight distance of an arc of at most a quarter circle
+    let reach = r0.abs().max(r1.abs()).max(2.0 * d0.max(d1));
+    let Some(within) = Accuracy::new(Length::from_mm(share)) else {
+        return Ok(false);
+    };
+    for side in &sides {
+        if side.off.is_nan()
+            || side.off > share
+            || !stays_by(curve, interval, side.quadric, share, budget, stop)?
+        {
+            return Ok(false);
+        }
+        let Some(claim) = side.claim else { continue };
+        let Some(far) = foot_on(side.own, side.foot, Some(side.hint), budget, stop)? else {
+            return Ok(false);
+        };
+        let far = far.at;
+        let (lo, hi) = (claim.over().min(), claim.over().max());
+        let Some(over) = Extent2d::from_bounds(
+            lo.x.min(far.x),
+            lo.y.min(far.y),
+            hi.x.max(far.x),
+            hi.y.max(far.y),
+        ) else {
+            return Ok(false);
+        };
+        match claim.follows(side.own, over, within, share / reach, budget, stop) {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(x) => return halted(&x).map_or(Ok(false), Err),
+        }
+    }
+    Ok(true)
+}
+
 /// `v`, given in a reading's face order, with the face `first` names first (and back).
 fn swap_first(v: [f64; 2], first: usize) -> [f64; 2] {
     if first == 0 { v } else { [v[1], v[0]] }
@@ -1256,12 +1832,32 @@ pub(crate) fn on_chain(
     stop: &Stop,
 ) -> Result<Vec<scx_brep::op::Warning>, TraceError> {
     let mut notes = Vec::new();
-    if !matches!(section, Profile::Chord | Profile::Conic(_)) {
+    // row PF1992 (D70 = B): a chamfer of distances on the chord profile is held at every
+    // station, each distance along its face's section ([`Size::held_law`]); the straight
+    // distances read here are not its law, and decide nothing for it
+    if !matches!(section, Profile::Chord | Profile::Conic(_))
+        || sizes.iter().all(|s| s.held_law(section))
+    {
+        // a distance and angle whose line misses a face on its link's one section is built at
+        // other sizes ([`Constant::Straight`]), and says so
+        // perf: such an ask reads its links' sections here and once more in its run
+        for ((m, e), size) in measured.iter().zip(edges).zip(sizes) {
+            if section == Profile::Chord
+                && matches!(size, Size::Chamfer(Chamfer::DistanceAngle { .. }))
+                && let Measure::Exact {
+                    exact,
+                    curved: None,
+                } = link(body, *e, m, size, rims, tol, budget, stop)?
+                && exact.misses()
+            {
+                notes.extend(exact.note(tol));
+            }
+        }
         return Ok(notes);
     }
     let mut links = Vec::with_capacity(measured.len());
     for ((m, e), size) in measured.iter().zip(edges).zip(sizes) {
-        links.push((link(body, *e, m, size, rims, budget, stop)?, size, *e));
+        links.push((link(body, *e, m, size, rims, tol, budget, stop)?, size, *e));
     }
     let whole = chain_takes_curved(
         links
@@ -1344,7 +1940,7 @@ fn largest(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<scx_num::units::Length>, TraceError> {
+) -> Result<Option<Length>, TraceError> {
     let Some(Asked::Distances([asked, _])) = links.first().map(|l| l.asked) else {
         return Ok(None);
     };
@@ -1396,7 +1992,7 @@ fn largest(
             }
         }
     }
-    Ok(Some(scx_num::units::Length::from_mm(low)))
+    Ok(Some(Length::from_mm(low)))
 }
 
 /// Whether a tangent chain whose edges' offsets on curves are `members` (`None` for an edge
@@ -1428,6 +2024,65 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-12 * (1.0 + b.abs())
+    }
+
+    /// Row `PF9405`: two circles of 2 through the edge, 2.4 between them there, cross again 4.8
+    /// round: feet past half that have the offsets of feet as far short of the crossing.
+    #[test]
+    fn offsets_past_the_middle_of_two_arcs_belong_to_nearer_feet_too() {
+        let (wedge, kappa) = (2.4, [0.5; 2]);
+        let [a, b] = supports(wedge, kappa);
+        let read = |d: f64| match offsets(wedge, kappa, Asked::Distances([d; 2])) {
+            Section::Fits { offsets, .. } => offsets,
+            Section::NoChamfer(why) => panic!("{d}: {why}"),
+        };
+        for d in [0.5, 1.0, 2.0, 2.3] {
+            let ([near, _], [far, _]) = (read(d), read(4.8 - d));
+            assert!((near - far).abs() < 1e-9, "{d}: {near} {far}");
+            assert!(!twin_nearer(&a, &b, d, near), "{d}");
+            assert!(twin_nearer(&a, &b, 4.8 - d, far), "{d}");
+        }
+        // two straight faces meet once
+        let [a, b] = supports(wedge, [0.0; 2]);
+        assert!(!twin_nearer(&a, &b, 3.0, 3.0));
+    }
+
+    /// A face that hardly bends beside an arc of 1: its centre is 1e10 and 1e12 off, and the answer
+    /// is the same whichever face comes first. The mirror of [`twin_nearer`] is `x = s` but for
+    /// 1e-10. In the first the point is 0.040011 along the first face, `s` 0.03998933, 2.2e-5 past it;
+    /// in the second 0.93206909 to `s` 0.93203909, 3.0e-5 past. A little short of it neither is.
+    #[test]
+    fn a_nearer_twin_is_told_beside_a_face_that_hardly_bends_in_either_order() {
+        let cases = [
+            (0.04, 1e-10, [0.040_011, 0.040_011], [0.039_9; 2]),
+            (
+                1.2,
+                1e-12,
+                [0.932_069_085_967_226_3, 1.200_032],
+                [0.931_9, 1.199_8],
+            ),
+        ];
+        for (wedge, kappa, past, short) in cases {
+            for (d, nearer) in [(past, true), (short, false)] {
+                for (kappa, d) in [([kappa, 1.0], d), ([1.0, kappa], [d[1], d[0]])] {
+                    let [ra, _] = fits(wedge, kappa, Asked::Distances(d));
+                    let [a, b] = supports(wedge, kappa);
+                    assert_eq!(
+                        twin_nearer(&a, &b, d[0], ra),
+                        nearer,
+                        "{wedge} {kappa:?} {d:?}"
+                    );
+                }
+            }
+        }
+        // bends of 5e-13 and 1e-5: the point is 1.19e-8 past the line (in `n . p - s`), its image
+        // 2.4e-3 mm off and nearer. Without the smaller bend it would be 9.0e-9 short
+        let (kappa, d) = ([5e-13, 1e-5], [93_203.908_1, 119_999.998]);
+        for (kappa, d) in [(kappa, d), ([kappa[1], kappa[0]], [d[1], d[0]])] {
+            let [ra, _] = fits(1.2, kappa, Asked::Distances(d));
+            let [a, b] = supports(1.2, kappa);
+            assert!(twin_nearer(&a, &b, d[0], ra), "{kappa:?} {d:?}");
+        }
     }
 
     fn fits(wedge: f64, kappa: [f64; 2], asked: Asked) -> [f64; 2] {
@@ -1864,6 +2519,23 @@ mod tests {
         );
     }
 
+    /// A distance past half the first face's circle has no foot on that face, so no line leaves
+    /// it: the first face is what is in the way where it bends away, and never the other one.
+    #[test]
+    fn a_distance_too_long_for_its_own_face_is_not_the_other_face_s_fault() {
+        let asked = |distance| Asked::DistanceAngle {
+            distance,
+            angle: 0.25 * PI,
+        };
+        for other in [-0.01, 0.0, 0.01] {
+            let blocked = |own, d| blocked_by(0.5 * PI, [own, other], asked(d));
+            assert_eq!(blocked(-1.0, 4.0), Some(0), "{other}");
+            assert_eq!(blocked(1.0, 4.0), None, "{other}");
+        }
+        // with a foot, a line that misses a face bending away is that face's
+        assert_eq!(blocked_by(0.5 * PI, [0.0, -1.0], asked(4.0)), Some(1));
+    }
+
     /// Row `PF3040`: SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of
     /// radius 3 at a wedge of `acos(-2/3)`, the sphere bending towards the cylinder by 1/3),
     /// its rim chamfered along the sphere at a shallow angle: 0.3 at 5 degrees and 1 at 15
@@ -1935,7 +2607,6 @@ mod tests {
         use scx_brep::Document;
         use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
         use scx_num::frame::Frame;
-        use scx_num::units::Length;
         let doc = Document::default();
         let (settings, stop) = (Settings::new(), Stop::new());
         let frame = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
@@ -1978,10 +2649,10 @@ mod tests {
                     e.fins().any(|fi| {
                         matches!(body.face(fi.face).unwrap().surface(), Surface::Plane(_))
                     }) && match e.shape() {
-                        scx_brep::EdgeShape::Curve { curve, interval } => {
+                        EdgeShape::Curve { curve, interval } => {
                             curve.point(interval.min() + 0.5 * interval.length()).x < 20.0
                         }
-                        scx_brep::EdgeShape::Collapsed => false,
+                        EdgeShape::Collapsed => false,
                     }
                 })
                 .map(scx_brep::Edge::id)
@@ -2012,6 +2683,49 @@ mod tests {
         }
     }
 
+    /// Review 1245B: a wall counts as turned about the edge's circle (radius 10, a chamfer of 1)
+    /// only where what it leans and stands off moves no foot by 1e-8. A lean of 9e-10 moves one by
+    /// 9.9e-9 and passes; at a radius of 1000 it moves it by 9e-7, and its axis, met with the
+    /// circle's 1 km along, stands 9e-4 off beside the edge.
+    #[test]
+    fn a_leaning_axis_is_charged_over_the_length_it_leans() {
+        use scx_num::frame::{Frame, Sense};
+        let frame = |o: Point3, lean: f64| {
+            Frame::new(o, Vec3::new(lean, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0)).unwrap()
+        };
+        let rod = |o: Point3, lean: f64| {
+            let r = Length::from_mm(10.0);
+            let c = scx_surface::Cylinder::new(frame(o, lean), r, Sense::Forward);
+            Surface::Cylinder(c.unwrap())
+        };
+        let cap = |lean: f64| Surface::Plane(scx_surface::Plane::new(frame(Point3::ORIGIN, lean)));
+        let turned =
+            |s: &Surface, within: f64| turned_about(s, Point3::ORIGIN, Vec3::Z, within, 1e-8);
+        let far = Point3::new(0.0, 0.0, 1e6);
+        for (s, within, want, what) in [
+            (rod(Point3::ORIGIN, 0.0), 11.0, true, "a rod about the axis"),
+            (rod(far, 0.0), 11.0, true, "the same, its frame 1 km along"),
+            (rod(Point3::ORIGIN, 9e-10), 11.0, true, "leaning"),
+            (rod(Point3::ORIGIN, 9e-10), 1001.0, false, "leaning, wide"),
+            (
+                rod(far, 9e-10),
+                11.0,
+                false,
+                "leaning, its frame 1 km along",
+            ),
+            (
+                rod(Point3::new(1e-7, 0.0, 0.0), 0.0),
+                11.0,
+                false,
+                "beside the axis",
+            ),
+            (cap(9e-10), 11.0, true, "a cap leaning"),
+            (cap(9e-10), 1001.0, false, "a wide cap leaning"),
+        ] {
+            assert_eq!(turned(&s, within), want, "{what}");
+        }
+    }
+
     /// t2 1221zzTB: a link is held by its setbacks only where its faces and its edge prove them
     /// straight in the section all along it, never from straight readings.
     #[test]
@@ -2019,7 +2733,6 @@ mod tests {
         use scx_curve::{Circle, Ellipse};
         use scx_num::extent1d::Extent1d;
         use scx_num::frame::{Frame, Sense};
-        use scx_num::units::Length;
         use scx_surface::{Extrusion, Procedural};
         let with = Sense::Forward;
         let mm = Length::from_mm;

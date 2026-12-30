@@ -24,8 +24,8 @@
 //!    [`Owed::VolumeSign`] (PF3500) reads the side as the pin's stitch does, by its ray
 //!    fire ([`scx_bodyq::outside_of_shell`]): no thin test, recorded `Basis::Decided` on
 //!    each unit's least face.
-//! 4. **Nesting.** A unit whose box holds another's may hold it: a point of the inner
-//!    unit is classified ([`classify_point`]) against a body of the outer unit alone, made
+//! 4. **Nesting.** A unit whose box holds every vertex of another may hold it: a point of the inner
+//!    unit is classified ([`scx_bodyq::classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
 //!    even depth bound solids; at odd depth, cavities (a void region, its outer side a
 //!    shell of the parent's solid). The ray is certified against NURBS faces (88
@@ -36,27 +36,40 @@
 //! The trial body is the answer when no sign is negative and nothing nests, so the common
 //! case finishes once; otherwise the stitched draft is labelled again and finished.
 //!
+//! Closed sheets beside a solid, joined to none, are oriented by the same four steps, and placed
+//! against the solids besides ([`beside`], row PF11389).
+//!
 //! A result left as sheets is oriented too, without regions ([`Build::face_one_way`], row
 //! `PF3566`): each connected set of sheet faces labelled by the same parity, and the smaller
 //! set facing differently turned over, as the pin's stitch unifies a sheet's normals. Sets that
 //! run on smoothly into each other across an edge of three or more sheets then face as the
 //! first given (`runs_on.rs`, row `PF7242`).
 
+mod beside;
+mod crossed;
+mod fill;
+mod loose;
+mod skin;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_algo::box_tree::BoxTree;
-use scx_bodyq::{BodyqError, BodyqUnsupported, PointClass, classify_point};
+use scx_bodyq::{BodyqError, BodyqUnsupported};
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
-    Brep, Changes, Document, Draft, Drafting, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId,
-    ReverseError, ShellId, ShellRecord, TransformError, Use, UseGeom, VertexId,
+    Brep, Changes, Document, Draft, Drafting, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord,
+    Operand, RegionId, ReverseError, ShellId, ShellRecord, Stage, TransformError, Use, UseGeom,
+    VertexId,
 };
+use scx_curve::{Curve, Curve2};
 use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed};
 use scx_num::extent3d::Extent3d;
-use scx_num::vector3d::{Axis, Vec3};
+use scx_num::units::Resolution;
+use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 use crate::error::{
     NestingPending, SignPending, SolidFault, StitchDefect, StitchError, StitchRefusal,
@@ -65,6 +78,10 @@ use crate::error::{
 use crate::report::Left;
 use crate::runs_on::FaceSet;
 use crate::stitch::Build;
+
+pub(crate) use beside::rims;
+pub(crate) use fill::Fill;
+use fill::is_sheet;
 
 /// A connected set of faces of one sheet shell, closed and labelled by parity.
 struct Unit {
@@ -80,6 +97,9 @@ struct Plan {
     flipped: Vec<bool>,
     parent: Vec<Option<usize>>,
     depth: Vec<usize>,
+    /// The region each unit lies in where no other holds it: the outside, or a void of a solid
+    /// it was stitched beside ([`beside`]).
+    base: Vec<RegionId>,
 }
 
 impl Plan {
@@ -88,6 +108,7 @@ impl Plan {
             flipped: vec![false; n],
             parent: vec![None; n],
             depth: vec![0; n],
+            base: vec![RegionId::OUTSIDE; n],
         }
     }
 
@@ -116,46 +137,37 @@ impl Build<'_> {
         budget: &mut Budget,
     ) -> Result<(Brep, Changes), StitchError> {
         let doc = *cx.doc;
-        let units = self.units(left)?;
+        self.nothing_loose()?;
+        let units = self.units(self.draft.faces().map(Face::id), left)?;
         let mut trial = self.draft.clone();
-        let made = label(&mut trial, &units, &Plan::trivial(units.len()))?;
+        let plan = Plan::trivial(units.len());
+        let made = label(&mut trial, &units, &plan, BTreeSet::new())?;
         let (body, changes) = trial.finish_unoriented(&doc).map_err(finish_defect)?;
-        let plan = self.plan(&body, &units, &made, cx, budget)?;
+        let plan = self.plan(&body, &units, (&made, plan), cx, budget)?;
         if plan.is_trivial() {
             return Ok((body, changes));
         }
         let mut draft = std::mem::replace(&mut self.draft, Draft::new());
-        label(&mut draft, &units, &plan)?;
+        label(&mut draft, &units, &plan, BTreeSet::new())?;
         draft.finish(&doc).map_err(finish_defect)
     }
 
-    /// The units: each sheet shell's connected face sets, checked closed and labelled by
-    /// parity.
-    fn units(&self, left: &[Left]) -> Result<Vec<Unit>, StitchError> {
+    /// The units of `among`, sheet faces with every face they share an edge with: each sheet
+    /// shell's connected face sets, checked closed and labelled by parity.
+    fn units(
+        &self,
+        among: impl Iterator<Item = FaceId>,
+        left: &[Left],
+    ) -> Result<Vec<Unit>, StitchError> {
         let d = &self.draft;
         let mut by_shell: BTreeMap<ShellId, Vec<FaceId>> = BTreeMap::new();
-        for f in d.faces() {
-            let [front, back] = f.record().sides;
+        for f in among {
+            let [front, back] = d.face(f).ok_or_else(lost)?.record().sides;
             if front != back {
-                // The solid operands are refused before the stitch starts.
+                // A solid's face is in no unit.
                 return Err(lost());
             }
-            by_shell.entry(front).or_default().push(f.id());
-        }
-        for s in d.shells() {
-            let rec = s.record();
-            if let Some(&e) = rec.wires.first() {
-                let (operand, edge) = self.name_edge(e);
-                return Err(not_solid(operand, Entity::Edge(edge), SolidFault::Wire));
-            }
-            if let Some(&v) = rec.lone_vertices.first() {
-                let (operand, vertex) = self.name_vertex(v);
-                return Err(not_solid(
-                    operand,
-                    Entity::Vertex(vertex),
-                    SolidFault::LoneVertex,
-                ));
-            }
+            by_shell.entry(front).or_default().push(f);
         }
         let mut units = Vec::new();
         for (shell, faces) in by_shell {
@@ -240,17 +252,18 @@ impl Build<'_> {
         not_solid(operand, Entity::Edge(edge), SolidFault::NotOrientable)
     }
 
-    /// The labelling the trial body's signs and nesting give.
+    /// The labelling the trial body's signs and nesting give, from the trivial one `plan` with
+    /// each unit's own region; `made` is the trial's label of the units. Only units of one
+    /// region nest: one in a void of a solid is not in what lies about that solid.
     fn plan(
         &self,
         body: &Brep,
         units: &[Unit],
-        made: &[(RegionId, ShellId)],
+        (made, mut plan): (&[(RegionId, ShellId)], Plan),
         cx: &mut Cx<'_>,
         budget: &mut Budget,
     ) -> Result<Plan, StitchError> {
         let (doc, stop) = (*cx.doc, cx.stop);
-        let mut plan = Plan::trivial(units.len());
         // A closed sheet thinner than the zone throughout is no solid (PF2313).
         let zone = doc.resolution().zone().mm();
         for ((u, &(region, shell)), flipped) in units.iter().zip(made).zip(&mut plan.flipped) {
@@ -286,15 +299,14 @@ impl Build<'_> {
         if units.len() < 2 {
             return Ok(plan);
         }
-        // Candidate pairs: one unit's box inside another's.
+        // Candidate pairs: the boxes meet. A box is only an enclosure, so one that reaches past
+        // another's does not put its unit outside; a vertex past the other's does.
         let mut boxes = Vec::with_capacity(units.len());
         for u in units {
             let mut bx: Option<Extent3d> = None;
             for &(f, _) in &u.faces {
-                let fb = body
-                    .face(f)
-                    .and_then(scx_brep::Face::bounding_box)
-                    .ok_or_else(|| self.face_query(f))?;
+                let face = body.face(f).ok_or_else(lost)?;
+                let fb = paid_box(face, budget, stop)?.ok_or_else(|| self.face_query(f))?;
                 bx = Some(bx.map_or(fb, |b| b.union(fb)));
             }
             boxes.push(bx.ok_or_else(lost)?);
@@ -302,20 +314,23 @@ impl Build<'_> {
         let mut holds: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, j) in BoxTree::new(&boxes).self_pairs(0.0) {
             budget.charge(1)?;
+            if plan.base.get(i) != plan.base.get(j) {
+                continue;
+            }
             let (Some(bi), Some(bj)) = (boxes.get(i), boxes.get(j)) else {
                 return Err(lost());
             };
-            if inside(bj, bi) {
+            if !past(body, units.get(j).ok_or_else(lost)?, bi, doc.resolution())? {
                 holds.entry(i).or_default().push(j);
             }
-            if inside(bi, bj) {
+            if !past(body, units.get(i).ok_or_else(lost)?, bj, doc.resolution())? {
                 holds.entry(j).or_default().push(i);
             }
         }
         let mut within: Vec<Vec<usize>> = vec![Vec::new(); units.len()];
         for (&outer, inner) in &holds {
             stop.check()?;
-            let (alone, region) = unit_alone(body, units, outer, &plan, doc)?;
+            let (alone, region) = unit_alone(body, units, outer, &plan, doc, budget, stop)?;
             for &k in inner {
                 if self.held(&alone, region, body, units, k, budget, stop)? {
                     within.get_mut(k).ok_or_else(lost)?.push(outer);
@@ -345,8 +360,9 @@ impl Build<'_> {
     }
 
     /// Whether unit `k` lies inside unit `outer`, by a vertex of `k` classified against
-    /// `alone` (unit `outer` alone, `region` its solid). A vertex on `outer` gives way to
-    /// the next.
+    /// `alone` (unit `outer` alone, `region` its solid). A vertex on `outer`, or whose record
+    /// reaches it, gives way to the next. One point stands for the unit only as the two units'
+    /// faces do not cross: a space to fill asks that first ([`skin`]), sheets alone do not.
     fn held(
         &self,
         alone: &Brep,
@@ -367,19 +383,13 @@ impl Build<'_> {
                     if !seen.insert(v) {
                         continue;
                     }
-                    let p = body.vertex(v).ok_or_else(lost)?.point();
-                    match classify_point(alone, p, budget, stop) {
-                        Ok(PointClass::In(r)) => return Ok(r == region),
-                        Ok(PointClass::On(_)) => {}
-                        Ok(_) => {
+                    match loose::side_of(alone, region, body, v, budget, stop) {
+                        Ok(Some(within)) => return Ok(within),
+                        Ok(None) => {}
+                        Err(e) => {
                             let (operand, face) = self.first_face(units, k)?;
-                            return Err(StitchError::Unsupported(StitchUnsupported::Nesting {
-                                operand,
-                                at: Entity::Face(face),
-                                why: NestingPending::Unclear,
-                            }));
+                            return Err(self.nesting_error(e, (operand, Entity::Face(face)), v));
                         }
-                        Err(e) => return Err(self.nesting_error(e, units, k, v)),
                     }
                 }
             }
@@ -451,7 +461,7 @@ impl Build<'_> {
         let faces: BTreeSet<FaceId> = d
             .faces()
             .filter(|f| sheet(f.record().sides))
-            .map(scx_brep::Face::id)
+            .map(Face::id)
             .collect();
         // Whether each face faces apart from its set's least face.
         let mut apart: BTreeMap<FaceId, bool> = BTreeMap::new();
@@ -622,8 +632,13 @@ impl Build<'_> {
         }
     }
 
-    /// A classification error for a vertex `v` of unit `k`.
-    fn nesting_error(&self, e: BodyqError, units: &[Unit], k: usize, v: VertexId) -> StitchError {
+    /// A classification error for the vertex `v` of the piece named `at`.
+    fn nesting_error(
+        &self,
+        e: BodyqError,
+        (operand, at): (Operand, Entity),
+        v: VertexId,
+    ) -> StitchError {
         let why = match e {
             BodyqError::Exhausted { limit } => return StitchError::Exhausted { limit },
             BodyqError::Cancelled => return StitchError::Cancelled,
@@ -637,27 +652,120 @@ impl Build<'_> {
                 });
             }
         };
-        match self.first_face(units, k) {
-            Ok((operand, face)) => StitchError::Unsupported(StitchUnsupported::Nesting {
-                operand,
-                at: Entity::Face(face),
-                why,
-            }),
-            Err(e) => e,
-        }
+        StitchError::Unsupported(StitchUnsupported::Nesting { operand, at, why })
     }
 }
 
+/// `n` units of a walk: the stop asked, then paid.
+fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
+    stop.check()?;
+    Ok(budget.charge(u64::try_from(n).unwrap_or(u64::MAX))?)
+}
+
+/// What a face costs to copy, or to read the vertices of, paid before it is: its outline, loop by
+/// loop, and the nets and curves behind it.
+fn pay_face(rec: &FaceRecord, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
+    ask_face(rec, &mut |n| pay(n, budget, stop))
+}
+
+fn ask_face(
+    rec: &FaceRecord,
+    ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
+) -> Result<(), StitchError> {
+    let net = match &rec.surface {
+        Surface::Nurbs(n) => n.points().points().len(),
+        _ => 0,
+    };
+    ask(net.saturating_add(1))?;
+    for l in &rec.loops {
+        ask(l.uses.len().saturating_add(1))?;
+        for u in &l.uses {
+            let points = match &u.geom {
+                UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(n),
+                    ..
+                } => n.points().len(),
+                UseGeom::Pcurve {
+                    curve: Curve2::OnChart(c),
+                    ..
+                } => match c.curve() {
+                    Curve::Nurbs(n) => n.points().len(),
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            if points > 0 {
+                ask(points)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The box of `face`, each part of the work paid for before it is done: its outline as
+/// [`pay_face`] has it, its boundary in uv part by part ([`Face::uv_box_by`]), then what its
+/// surface holds to be read over that ([`Surface::box_work`]). One read before costs the same.
+fn paid_box(
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent3d>, StitchError> {
+    ask_box(face, &mut |n| pay(n, budget, stop))
+}
+
+fn ask_box(
+    face: Face<'_>,
+    ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
+) -> Result<Option<Extent3d>, StitchError> {
+    ask_face(face.record(), ask)?;
+    if !ask_read(face, ask)? {
+        return Ok(None);
+    }
+    Ok(face.bounding_box())
+}
+
+/// Pays for what the first read of the box of `face`, one just put in a draft, does: a draft keeps
+/// nothing read of the record it is given, and finishing it, or the first question about the body,
+/// may ask the box of every face.
+fn pay_new<S: Stage>(
+    face: Face<'_, S>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StitchError> {
+    ask_read(face, &mut |n| pay(n, budget, stop)).map(drop)
+}
+
+/// Asks for all of a box but the outline: the boundary in uv, read here part by part, and what the
+/// surface holds over it. Whether there is a box to read.
+fn ask_read<S: Stage>(
+    face: Face<'_, S>,
+    ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
+) -> Result<bool, StitchError> {
+    let uv = face.uv_box_by(|n| ask(usize::try_from(n).unwrap_or(usize::MAX)))?;
+    let Some(uv) = uv else { return Ok(false) };
+    let held = face.surface().box_work(uv);
+    if held > 0 {
+        ask(held)?;
+    }
+    Ok(true)
+}
+
 /// The trial body's unit `k` alone, its material on its outward side: a body for
-/// nesting, and its solid region.
+/// nesting, and its solid region. All it copies is paid for first, and each new face's box before
+/// the body is finished.
 fn unit_alone(
     body: &Brep,
     units: &[Unit],
     k: usize,
     plan: &Plan,
     doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(Brep, RegionId), StitchError> {
     let u = units.get(k).ok_or_else(lost)?;
+    for &(f, _) in &u.faces {
+        pay_face(body.face(f).ok_or_else(lost)?.record(), budget, stop)?;
+    }
     let flip = plan.flipped.get(k).copied().ok_or_else(lost)?;
     let mut d = Draft::new();
     let region = d.add_region(true).map_err(too_large)?;
@@ -696,17 +804,28 @@ fn unit_alone(
         } else {
             [outer, inner]
         };
-        d.add_face(rec).map_err(too_large)?;
+        let new = d.add_face(rec).map_err(too_large)?;
+        pay_new(d.face(new).ok_or_else(lost)?, budget, stop)?;
     }
     let (alone, _) = d.finish(&doc).map_err(finish_defect)?;
     Ok((alone, region))
 }
 
-/// `a` within `b` on every axis.
-fn inside(a: &Extent3d, b: &Extent3d) -> bool {
-    Axis::ALL
-        .iter()
-        .all(|&x| a.min_at(x) >= b.min_at(x) && a.max_at(x) <= b.max_at(x))
+/// Whether a vertex of `u` lies past `outer`, the box of another unit, by more than it may
+/// stand from its faces: `u` is then outside that unit, whose faces do not cross its own.
+fn past(body: &Brep, u: &Unit, outer: &Extent3d, res: Resolution) -> Result<bool, StitchError> {
+    for &(f, _) in &u.faces {
+        let face = body.face(f).ok_or_else(lost)?;
+        for use_ in face.record().loops.iter().flat_map(|l| &l.uses) {
+            for v in body.edge(use_.edge).ok_or_else(lost)?.ends() {
+                let v = body.vertex(v).ok_or_else(lost)?;
+                if loose::box_floor(outer, v.point()) > scx_brep::need::reach(v.accuracy(), res) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn not_solid(operand: Operand, at: Entity, why: SolidFault) -> StitchError {
@@ -838,16 +957,16 @@ fn folds(d: &Draft, e: EdgeId, k: usize, turned: [bool; 2], limit: f64) -> bool 
 /// Labels `d`'s units by `plan`: for each unit in order, a new region (solid at even depth,
 /// a void at odd) and a new shell of it on the material side; the other side keeps the
 /// sheet shell for the unit holding its least face and a new shell otherwise, in the
-/// region of the parent's inside (the outside at depth 0). Gives each unit's region and
-/// inside shell.
+/// region of the parent's inside (the unit's own [`Plan::base`] at depth 0). A shell of `kept`
+/// is some other face's too, and is no unit's. Gives each unit's region and inside shell.
 fn label(
     d: &mut Draft,
     units: &[Unit],
     plan: &Plan,
+    mut kept: BTreeSet<ShellId>,
 ) -> Result<Vec<(RegionId, ShellId)>, StitchError> {
     let mut made: Vec<(RegionId, ShellId)> = Vec::with_capacity(units.len());
     let mut outside: Vec<ShellId> = Vec::with_capacity(units.len());
-    let mut kept: BTreeSet<ShellId> = BTreeSet::new();
     for (k, u) in units.iter().enumerate() {
         let depth = plan.depth.get(k).copied().ok_or_else(lost)?;
         let region = d.add_region(depth % 2 == 0).map_err(too_large)?;
@@ -867,7 +986,7 @@ fn label(
         let outer = outside.get(k).copied().ok_or_else(lost)?;
         let around = match plan.parent.get(k).copied().ok_or_else(lost)? {
             Some(p) => made.get(p).ok_or_else(lost)?.0,
-            None => RegionId::OUTSIDE,
+            None => plan.base.get(k).copied().ok_or_else(lost)?,
         };
         d.shell_mut(outer).ok_or_else(lost)?.region = around;
         for &(f, front) in &u.faces {
