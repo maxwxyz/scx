@@ -46,6 +46,7 @@ use super::shoulder::{
     prism,
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
+use crate::join::Offset;
 use crate::thin::outward_plane;
 use scx_brep::{EdgeShape, Face};
 use scx_curve::{Curve, Line};
@@ -53,9 +54,11 @@ use scx_local::blend::Recognised;
 use scx_local::{Meter, NetsRead};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_num::{budget::Budget, frame::Frame, math::Affine};
+use scx_surface::same_surface;
 
 /// A round between a wall beside an end and a face parallel to the end.
 struct Round {
@@ -717,6 +720,74 @@ pub(super) fn closed(
     let back = nets.back(made, &mut budget, cx);
     cx.scratch.note_charged(budget.used() - before);
     back.map_err(OffsetError::of_move)
+}
+
+/// Whether `asks` is every face of `body`, and those are two or more pieces of one torus, sphere or net.
+pub(super) fn in_pieces(body: &Brep, asks: &[(FaceId, Length)]) -> bool {
+    let round = |s: &Surface| {
+        matches!(
+            s,
+            Surface::Torus(_) | Surface::Sphere(_) | Surface::Nurbs(_)
+        )
+    };
+    let mut faces = body.faces();
+    let Some(first) = faces.next().map(Face::surface) else {
+        return false;
+    };
+    let one = |f: Face<'_>| {
+        let over = f.bounding_box();
+        over.is_some_and(|b| same_surface(first, f.surface(), &b, body.resolution()))
+    };
+    let picked: BTreeSet<FaceId> = asks.iter().map(|a| a.0).collect();
+    round(first) && body.faces().len() > 1 && picked.len() == body.faces().len() && faces.all(one)
+}
+
+/// `body` with the flat of a round bar moved out to exactly where the round wall beside it ends:
+/// the flat is gone and the wall is whole, as the direct move has it. `None` where `asks` is any other move;
+/// past that end the wall does not meet it, which `crate::closes` names.
+///
+/// # Errors
+///
+/// Those of the reading and of the move.
+// perf: the walls beside a flat that moves alone; the direct move's reading of it only at that end.
+pub(crate) fn to_tangency(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let &[(id, d)] = asks else {
+        return Ok(None);
+    };
+    let zone = body.resolution().zone().mm();
+    let beside = |b: &Brep, takes: &dyn Fn(Face<'_>) -> bool| {
+        let walls = b.face(id).map_or_default(neighbours);
+        walls.iter().any(|w| b.face(*w).is_some_and(takes))
+    };
+    let round = |f: Face<'_>| scx_local::flat_face(f, zone).is_none();
+    if !d.mm().is_finite() || d.mm() <= zone || !beside(body, &round) {
+        return Ok(None);
+    }
+    let made = on_planes(body, asks, cx, |b, cx| {
+        let Some((p, out)) = b.face(id).and_then(outward_plane) else {
+            return Ok(None);
+        };
+        let ends = |f: Face<'_>| {
+            let Surface::Cylinder(c) = f.surface() else {
+                return false;
+            };
+            let (axis, r) = (c.frame(), c.radius().mm());
+            let off = (p - axis.origin()).dot(out);
+            axis.z().as_vec().dot(out).abs() <= EFF_ZERO
+                && off.abs() < r - zone
+                && (off + d.mm() - r).abs() <= zone
+        };
+        if !beside(b, &ends) {
+            return Ok(None);
+        }
+        let by = Request::Motion(Motion::Offset(d));
+        Ok(super::end::recess(b, id, by, None, cx)?.map(super::own))
+    })?;
+    Ok(made.map(Done::kind))
 }
 
 /// The ends of `asks` whose pull in `made` left their lump of `b` in more

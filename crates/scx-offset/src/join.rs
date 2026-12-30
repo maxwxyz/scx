@@ -725,6 +725,13 @@ fn joined(
     {
         return Ok(Gated::unpassed(done));
     }
+    // The flat of a bar alone, moved to where its round wall ends, is taken off.
+    if join == Join::Extend
+        && matches!(offsetting, Offsetting::Faces)
+        && let Some(done) = crate::direct::pull::to_tangency(body, asks, cx)?
+    {
+        return Ok(Gated::unpassed(done));
+    }
     // What the two looks below read is on one balance with the routes they leave the move to.
     let mut budget = cx.budget();
     let made = looked(body, own, asks, offsetting, join, &mut budget, cx);

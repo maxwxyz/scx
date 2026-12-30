@@ -1790,6 +1790,21 @@ fn without_corners(
         .kind();
         return Ok(include(followed(made), prior));
     }
+    // A whole body whose faces are pieces of one round surface keeps the edges between them: no two of the
+    // new surfaces meet in one, and the face offset carries them.
+    if let Some(asks) = levels(body, faces, request)
+        && pull::in_pieces(body, &asks)
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            remaining,
+            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
+    }
     // The end of a notch or a rib that closes on its way goes through its own space, as the face
     // offset has it (row `PF10599`).
     if let Some(asks) = levels(body, faces, request)
