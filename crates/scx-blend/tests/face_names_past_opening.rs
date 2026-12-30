@@ -60,7 +60,11 @@ fn themselves(case: &str, b: &Brep, done: &Blended, near: f64, at: &[([f64; 3], 
         }
     }
     // the blend's own faces, and where it ends on a flat one, come from no face
-    for f in out.faces().map(|f| f.id()).filter(|f| !left.contains(f)) {
+    for f in out
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !left.contains(f))
+    {
         let origins = k.origins(f).unwrap();
         let of_face = |o: &Origin| matches!(o, Origin::Face(_));
         assert!(!origins.iter().any(of_face), "{case}: {origins:?}");
