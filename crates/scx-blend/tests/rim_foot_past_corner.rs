@@ -82,7 +82,7 @@ fn edges(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
                 .all(|k| on(curve.point(interval.min() + interval.length() * f64::from(k) / 4.0))),
             EdgeShape::Collapsed => false,
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
@@ -166,7 +166,7 @@ const SECTIONS: [Section; 2] = [Section::Chord, Section::Circle];
 /// meets that side with its foot or its wall, and where it only touches it.
 ///
 /// The rim's own last section is short of the change over the first of the two shapes, the change
-/// itself off the body over the others. A foot that stayed on one support was off by 0.0005 to 0.08.
+/// itself off the body over the others. A foot that stayed on one support was off by 0.0004 to 0.08.
 #[test]
 fn a_rims_foot_changes_at_the_rounds_edge() {
     type Case = (f64, (f64, f64, f64), f64, [f64; 4]);
