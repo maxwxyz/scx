@@ -701,6 +701,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_wall_is_told_from_its_unrolled_support_and_no_other() {
+        let n = ring(0.0);
+        let (axis, l) = closed_axis(&n).unwrap();
+        let on = unrolled(&n, axis, l).unwrap();
+        assert!(is_unrolled(&on, &n));
+        // not the wall itself, nor the wall on the support, nor another one's support
+        assert!(!is_unrolled(&n, &n) && !is_unrolled(&n, &on));
+        assert!(!is_unrolled(&on, &ring(0.5)));
+    }
+
     /// A closed wall 50 high over one span of degree 5, its first leg leaning along the cut by
     /// 10 for 0.0005 off it, its last leg `last`.
     fn leaning(last: [f64; 3]) -> NurbsSurface<3> {

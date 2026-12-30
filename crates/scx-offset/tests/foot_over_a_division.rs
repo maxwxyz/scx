@@ -41,8 +41,12 @@ const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
 /// A quarter of the ellipse of half axes `a` and `b`, the `k`th from +x.
 fn quarter(a: f64, b: f64, k: usize) -> Segment {
-    let ends = [[a, 0.0], [0.0, b], [-a, 0.0], [0.0, -b], [a, 0.0]];
-    let (s, e) = (ends[k], ends[k + 1]);
+    let (s, e) = match k {
+        0 => ([a, 0.0], [0.0, b]),
+        1 => ([0.0, b], [-a, 0.0]),
+        2 => ([-a, 0.0], [0.0, -b]),
+        _ => ([0.0, -b], [a, 0.0]),
+    };
     let p = |x: f64, y: f64| Point2::new(x, y);
     let mid = p(s[0] + e[0], s[1] + e[1]);
     Segment::conic(
@@ -215,7 +219,7 @@ fn edges_on(b: &Brep, on: impl Fn([f64; 3]) -> bool) -> Vec<EdgeId> {
             }),
             EdgeShape::Collapsed => false,
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
@@ -280,11 +284,11 @@ fn two_eggs() -> &'static Brep {
         let up = egg(12.0, 24.0, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
         let along = egg(11.0, 24.0, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
         let body = union(&up, &along);
-        let on = |p: [f64; 3], a: f64, long: usize| {
-            let at = |k: usize| p[k] / if k == long { 24.0 } else { a };
-            (at(0).powi(2) + at(1).powi(2) + at(2).powi(2) - 1.0).abs() < 1e-5
+        // `x` and `y` across an egg of `a`, `z` along it
+        let on = |a: f64, x: f64, y: f64, z: f64| {
+            ((x * x + y * y) / (a * a) + z * z / 576.0 - 1.0).abs() < 1e-5
         };
-        let edge = edges_on(&body, |p| on(p, 12.0, 2) && on(p, 11.0, 0));
+        let edge = edges_on(&body, |[x, y, z]| on(12.0, x, y, z) && on(11.0, y, z, x));
         crate::sc_b11::blended(
             &body,
             edge,

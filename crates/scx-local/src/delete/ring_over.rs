@@ -867,6 +867,9 @@ fn cut(
     Ok(false)
 }
 
+/// A run of a curve the closure adds, with the faces it is an edge of.
+type Gained = (BTreeSet<FaceId>, Curve, f64, f64);
+
 /// The runs of curves the closure adds, each with the edge it is of, measured against `reach`.
 fn gained(
     work: &mut Work<'_, '_>,
@@ -876,9 +879,9 @@ fn gained(
     (spokes, ends): (&Extended, [&Closed; 2]),
     reach: &BTreeMap<FaceId, Length>,
     plan: &Plan,
-) -> Result<Vec<(BTreeSet<FaceId>, Curve, f64, f64)>, LocalError> {
+) -> Result<Vec<Gained>, LocalError> {
     let body = work.body;
-    let mut out: Vec<(BTreeSet<FaceId>, Curve, f64, f64)> = Vec::new();
+    let mut out: Vec<Gained> = Vec::new();
     for (e, (curve, ivl)) in spokes {
         let edge = body.edge(*e).ok_or_else(|| absent((*e).into()))?;
         let EdgeShape::Curve { interval: old, .. } = edge.shape() else {
@@ -935,7 +938,7 @@ fn write(
                 slots.push((idx, slot));
             }
         }
-        start.get_or_insert(p.curve.point(p.ivl.min()));
+        start.get_or_insert_with(|| p.curve.point(p.ivl.min()));
         made.push((idx, p.run, p.face, p.ends));
         plan.edges
             .push((p.curve, p.ivl, p.ends.map(|v| v.unwrap_or(stand_in))));

@@ -28,13 +28,18 @@ use crate::sc_b11::{cut, face_at, fillet, frame, mm, rel, vol, with_cx};
 
 const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
+/// The outline's distance from the axis at the angle `a`.
+fn radius(lobes: f64, a: f64) -> f64 {
+    16.0 + lobes * scx_num::fmath::cos(3.0 * a)
+}
+
 /// The outline's points at `16 + lobes cos 3a`, closed by the first again.
 fn points(lobes: f64) -> Vec<Point2> {
     (0..=36)
         .map(|k| {
             let a = f64::from(k % 36 * 10).to_radians();
-            let r = 16.0 + lobes * (3.0 * a).cos();
-            Point2::new(r * a.cos(), r * a.sin())
+            let (r, (sin, cos)) = (radius(lobes, a), scx_num::fmath::sin_cos(a));
+            Point2::new(r * cos, r * sin)
         })
         .collect()
 }
@@ -69,7 +74,7 @@ fn holed(lobes: f64, deg: f64) -> Brep {
         &post(lobes),
         &hole([0.0, 0.0, 18.0], [c, s, 0.0], 5.0, 32.0),
     );
-    let r = 16.0 + lobes * (3.0 * deg.to_radians()).cos();
+    let r = radius(lobes, deg.to_radians());
     fillet(&body, &[[r * c, r * s, 23.0]], 1.7)
 }
 

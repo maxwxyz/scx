@@ -82,7 +82,7 @@ pub(crate) fn rounds(body: &Brep) -> Vec<FaceId> {
             matches!(f.surface(), Surface::Procedural(p)
                 if matches!(p.definition(), Definition::Blend(_)))
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect()
 }
 
@@ -253,8 +253,8 @@ fn hollow(seam: f64, foot: f64) -> Brep {
         &cylinder([14.0, 0.0, 0.0], [0.0, 0.0, 1.0], 3.5, 30.0),
     );
     if foot > 0.0 {
-        let on = 25.0_f64 - (14.0_f64.hypot(3.5) - 14.0).powi(2);
-        fillet(&body, &[[14.0, 3.5, on.sqrt()]], foot)
+        let out = scx_num::fmath::hypot(14.0, 3.5) - 14.0;
+        fillet(&body, &[[14.0, 3.5, (25.0 - out * out).sqrt()]], foot)
     } else {
         body
     }
