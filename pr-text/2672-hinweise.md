@@ -1,4 +1,4 @@
-# Notes on three review comments (follow-up to the landed head)
+# Notes on three review comments (follow-up to 693a4ac8bf)
 
 - `rail_turns.rs`, `clear`: right. The difference of two sections was taken with the weights of the first only, and a section laid in has mixed weights. It is now taken over the product of both weights, and a test has two sections whose control points say the opposite of their curves.
 - `rail_turns.rs`, `straight_on`: right. Two sections were refused as crossing by control points that stand out past their curves. They are now refused only where the curves themselves, halved to shorter pieces, go back; a test has such a bow.
