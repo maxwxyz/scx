@@ -25,6 +25,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::{Finding, Undecided};
 use scx_num::budget::Budget;
 use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
 use super::{Inside, Lies, START, sheet_of, trimmed_in};
@@ -220,9 +221,9 @@ enum Parting {
 /// A blend that keeps its support past a change of it differs from the one that changes it. The two
 /// supports touch along the seam, so they part from each other with the square of the way past it: a
 /// change just inside the end face leaves no place where they are told apart, and the blend run on
-/// over one of them is right. Read over the sections marched from the change on: how far the
-/// changed foot is from the support left, less where only the part of the section by the other foot
-/// is inside, against the approximation.
+/// over one of them is right. Read over the sections marched from the change on: how far the foot of
+/// the blend that keeps its support is from the support it should have changed to, less where only
+/// the part of the section by the other foot is inside, against the approximation.
 ///
 /// [`Parting::Told`] where the pieces are not known.
 ///
@@ -294,20 +295,35 @@ fn parting(
         } else {
             continue;
         };
-        // the section before: the root of how far the supports are apart, and the feet's depths
-        let mut before: Option<[f64; 3]> = None;
+        let mut seed = [Point2::new(0.0, 0.0); 2];
+        for ((s, q), uv) in left.blend.supports().iter().zip(at.feet).zip(&mut seed) {
+            let Ok(on) = s.surface().invert(q, None, None, budget, cx.stop) else {
+                return Ok(Parting::Told);
+            };
+            *uv = on.foot().at;
+        }
+        // the section before: the root of how far the supports are apart, and the feet's depths. The
+        // change is the first: a rim so long that the next section is past the end face has no other
+        let mut before = [0.0, changed, other];
         let mut apart_there = false;
-        for &(_, [u, v]) in &next.met {
-            budget.charge(1)?;
+        for &(t, [u, v]) in &next.met {
+            budget.charge(2)?;
             cx.stop.check()?;
-            let (u, v) = if first { (u, v) } else { (v, u) };
-            let foot = now.surface().point(u);
-            let Ok(on) = (was.surface()).invert(foot, None, None, budget, cx.stop) else {
+            // the section on the support left, or where it has none the one on the support changed to
+            let ([foot, held], onto) = if let Ok(s) = left.blend.station_from(t, seed) {
+                seed = s.uv();
+                let [a, b] = s.feet();
+                (if first { [a, b] } else { [b, a] }, now)
+            } else {
+                let (u, v) = if first { (u, v) } else { (v, u) };
+                ([now.surface().point(u), kept.surface().point(v)], was)
+            };
+            let Ok(on) = (onto.surface()).invert(foot, None, None, budget, cx.stop) else {
                 return Ok(Parting::Told);
             };
             let x1 = on.foot().point.distance(foot).sqrt();
-            let (y1, z1) = (depth(foot), depth(kept.surface().point(v)));
-            let [x0, y0, z0] = before.unwrap_or([0.0, y1, z1]);
+            let (y1, z1) = (depth(foot), depth(held));
+            let [x0, y0, z0] = before;
             for k in 0..=BETWEEN {
                 let w = k as f64 / BETWEEN as f64;
                 let at = |from: f64, to: f64| from + w * (to - from);
@@ -321,7 +337,7 @@ fn parting(
                 };
                 apart_there |= part * apart * apart > tol;
             }
-            before = Some([x1, y1, z1]);
+            before = [x1, y1, z1];
         }
         most = most.max(match (apart_there, cuts) {
             (true, cuts) => cuts,
