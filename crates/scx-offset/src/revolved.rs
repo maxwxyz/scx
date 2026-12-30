@@ -18,7 +18,8 @@
 //! **Any other edge between nets** (issue #1252: a ring on one spline, whose parallels are splines
 //! too, or one cut by a plane beside its axis) keeps its pcurves as well: it is the new net's iso
 //! line, or its curve at the pcurve, fitted within the approximation tolerance, proved within the
-//! resolution on both its faces and recorded so (`crate::spline_rim::kept_image`).
+//! resolution on both its faces and recorded so (`crate::spline_rim::kept_image`). This is asked only
+//! where the join refuses the body ([`Images::Fitted`]).
 //!
 //! **What is not carried** falls through to the face-by-face join unchanged: an open group,
 //! unequal distances, axes that differ, a face that is not a revolution, an edge that is
@@ -69,6 +70,16 @@ pub(crate) struct Carried {
     pub work: u64,
 }
 
+/// What an edge between nets with no closed form on their offsets does to its group ([`carry`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Images {
+    /// The group is left to the join.
+    Closed,
+    /// Its image is fitted ([`kept_image`]), and axes read off short arcs are one ([`APART`]). Only where
+    /// the join refused: a group with loose pieces beside it is the join's, which unites what meets.
+    Fitted,
+}
+
 /// The closed groups of revolutions in `asks` offset whole (module docs): `None` where none
 /// is carried.
 ///
@@ -80,6 +91,7 @@ pub(crate) struct Carried {
 pub(crate) fn carry(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    images: Images,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Carried>, OffsetError> {
     let axes: BTreeMap<FaceId, (Point3, Vec3)> = asks
@@ -90,7 +102,11 @@ pub(crate) fn carry(
         return Ok(None);
     }
     let distance: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
-    let groups = groups(body, &axes, &distance);
+    let apart = match images {
+        Images::Closed => 0.0,
+        Images::Fitted => APART * body.resolution().zone().mm(),
+    };
+    let groups = groups(body, &axes, &distance, apart);
     if groups.is_empty() {
         return Ok(None);
     }
@@ -104,7 +120,7 @@ pub(crate) fn carry(
             .iter()
             .filter_map(|&f| Some((f, *distance.get(&f)?)))
             .collect();
-        let made = offset_group(body, &group_asks, aim, tol, &mut budget, cx);
+        let made = offset_group(body, &group_asks, images, (aim, tol), &mut budget, cx);
         if let Some(edits) = made.inspect_err(|_| cx.scratch.note_unreported(budget.used()))? {
             draft.extend(edits);
             carried.extend(group);
@@ -170,8 +186,8 @@ fn groups(
     body: &Brep,
     axes: &BTreeMap<FaceId, (Point3, Vec3)>,
     distance: &BTreeMap<FaceId, Length>,
+    apart: f64,
 ) -> Vec<Vec<FaceId>> {
-    let zone = body.resolution().zone().mm();
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for &start in axes.keys() {
@@ -204,7 +220,7 @@ fn groups(
             let (Some(d), Some(&axis)) = (distance.get(f), axes.get(f)) else {
                 return false;
             };
-            d == d0 && one_axis((o0, e0), axis, zone)
+            d == d0 && one_axis((o0, e0), axis, apart)
         });
         if closed && one {
             group.sort_unstable();
@@ -214,29 +230,30 @@ fn groups(
     out
 }
 
-/// Whether the axes `a` and `b`, a point and a direction each, are one line.
-fn one_axis((o0, e0): (Point3, Vec3), (o, e): (Point3, Vec3), zone: f64) -> bool {
+/// Whether the axes `a` and `b`, a point and a direction each, are one line, `apart` at the most or within
+/// rounding.
+fn one_axis((o0, e0): (Point3, Vec3), (o, e): (Point3, Vec3), apart: f64) -> bool {
     let off = o - o0;
-    let near = (APART * zone).max(ONE_AXIS * (1.0 + o0.to_vec().length()));
+    let near = apart.max(ONE_AXIS * (1.0 + o0.to_vec().length()));
     e.cross(e0).length() <= ONE_AXIS && (off - e0 * off.dot(e0)).length() <= near
 }
 
 /// Whether every face of `body` is a revolution about one axis.
 pub(crate) fn about_one_axis(body: &Brep) -> bool {
-    let zone = body.resolution().zone().mm();
+    let apart = APART * body.resolution().zone().mm();
     let mut axes = body.faces().map(|f| revolution_axis(f.surface()));
     let Some(Some(first)) = axes.next() else {
         return false;
     };
-    axes.all(|a| a.is_some_and(|a| one_axis(first, a, zone)))
+    axes.all(|a| a.is_some_and(|a| one_axis(first, a, apart)))
 }
 
 /// One closed group's records, or `None` where it is not carried (module docs).
 fn offset_group(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    aim: f64,
-    tol: f64,
+    images: Images,
+    (aim, tol): (f64, f64),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Edits>, OffsetError> {
@@ -360,6 +377,8 @@ fn offset_group(
                     .and_then(|(o, _)| new_curve(curve, *interval, pc, o));
                 let (made, held) = if let Some(made) = exact {
                     (made, edge.geometry().accuracy.clone())
+                } else if images == Images::Closed {
+                    return Ok(None);
                 } else {
                     let kept: Vec<_> = pcurves.iter().map(|&(pc, s, _)| (s, pc.clone())).collect();
                     let Some(made) =
