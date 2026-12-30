@@ -33,7 +33,9 @@
 //! - **One rail.** The row turns about the loft's direction and sizes about its middle (its
 //!   centroid by length), shifted along the loft as far as the rail leads or lags. One rail
 //!   that guides every section at its middle has nothing to turn or size about, so each
-//!   station only moves with it (the pin's #32177).
+//!   station only moves with it (the pin's #32177). On a straight leg of a pipe with
+//!   the rail going round it, the station takes its share of the slope of the mitre
+//!   ([`Railed::on_chord`]).
 //! - **Two rails.** The row moves with the first, turns and sizes with the line between them
 //!   ([`RailFit`]), and leans to follow the second.
 //! - **Three or more** ([`MAX_RAILS`] at most). The sections are first refined
@@ -91,7 +93,7 @@ use super::guide::{
 };
 use super::held::{HeldSections, LAID};
 use super::rail_turns::{Along, COARSE, Rows, goes_by};
-use super::rolled::{Corner, Rolled};
+use super::rolled::{Corner, Rolled, wide_turn};
 use super::section::{Holds, Piece, Placed, Section};
 use super::slab::At;
 use super::space::nearest;
@@ -1010,6 +1012,8 @@ pub(super) struct Railed<'a> {
     within: f64,
     /// The rails held through a section's point past the resolution.
     held: Vec<RailHeld>,
+    /// See [`Parts::winding`].
+    winding: Option<[f64; 2]>,
     /// The corners of a loft with sections laid in ([`Parts::turned`]).
     turned: Option<Vec<(usize, f64)>>,
     /// One rail, guiding each section at its middle: the stations move with it
@@ -1066,6 +1070,8 @@ pub(super) struct Parts<'a> {
     /// Of each span, whether it is a leg, that runs straight as the rail does ([`Rows::legs`]); empty where
     /// there are no such rows.
     pub(super) legs: Vec<bool>,
+    /// A closed curve sized by one rail running round it over two straight legs.
+    pub(super) winding: Option<[f64; 2]>,
     /// Whether nothing is asked of the loft at its ends. Else the plain rows are the loft's with those
     /// ends, laid out as `lay` makes it, and equal neighbours are not held ([`ready`]).
     pub(super) free: bool,
@@ -1279,6 +1285,7 @@ impl<'a> Railed<'a> {
                 drawn,
                 corners,
                 turned: plan.turned.clone(),
+                winding: None,
                 legs: plan.rows.as_ref().map_or(Vec::new(), |r| r.legs().to_vec()),
                 rails,
                 crossed,
@@ -1329,6 +1336,7 @@ impl<'a> Railed<'a> {
             corners,
             turned,
             legs,
+            winding,
             free,
         } = parts;
         for (r, a) in anchors.iter().enumerate() {
@@ -1427,6 +1435,7 @@ impl<'a> Railed<'a> {
             within,
             held,
             turned,
+            winding,
             centred,
             sections,
             ways: Vec::new(),
@@ -1769,7 +1778,13 @@ impl<'a> Railed<'a> {
             } else {
                 a0.u + f * (a1.u - a0.u)
             };
-            let anchor = point_at(&row, u)?;
+            let anchor = if self.winding.is_some() {
+                // A straight leg meets the rail as far along its chord.
+                let a = a0.on - a0.nudge;
+                a + (a1.on - a1.nudge - a) * f
+            } else {
+                point_at(&row, u)?
+            };
             let between = (a0.t, a1.t);
             let met = match r {
                 Ok(spans) => crossing_between(spans, anchor, normal, self.res, between, each),
@@ -1940,6 +1955,7 @@ impl<'a> Railed<'a> {
         let (middle, dir) = self.middle(&p.row, p.v, span)?;
         let mut kept = false;
         let map = match *pairs.as_slice() {
+            [(from, to)] if self.winding.is_some() => self.on_chord(span, f, middle, from, to)?,
             // nothing to turn or size about: the station moves with the rail
             [(from, to)] if self.centred => Affine {
                 from,
@@ -1968,6 +1984,38 @@ impl<'a> Railed<'a> {
             .map(|x| map.apply(x))
             .collect();
         Ok((with_points(&p.row, &moved)?, kept))
+    }
+
+    /// On a straight leg, a point goes from the square end to the mitre
+    /// along a chord, as the rail does. Seen along the leg the ordinary
+    /// turn and scale gives it. Its height along the leg, though, comes
+    /// from the point at the mitre: take the same share of that slope,
+    /// measured from the rail. Turning the already sloped row and shifting
+    /// it whole makes the middle wander as the rail goes round (#3572).
+    fn on_chord(
+        &self,
+        span: usize,
+        f: f64,
+        middle: Point3,
+        from: Point3,
+        to: Point3,
+    ) -> Result<Affine, LoftError> {
+        let ([a, n, b], [rail]) = (self.normals.as_slice(), self.anchors.as_slice()) else {
+            return Err(LoftError::Defect(LoftDefect::Matching));
+        };
+        let joint = rail.get(1).ok_or(LoftError::Defect(LoftDefect::Matching))?;
+        let (dir, share) = if span == 0 { (*a, f) } else { (*b, 1.0 - f) };
+        let flat = |x: Vec3| x - dir * x.dot(dir);
+        let map = |p| turn_map(&[(from, p)], middle, dir, self.fit, self.size, span);
+        let mut m = map(to)?.m;
+        let seen = dir.dot(*n);
+        if seen <= 0.0 {
+            return Err(LoftError::Refused(LoftRefusal::TurnsWithin { span }));
+        }
+        for (x, y) in m.iter_mut().zip(map(joint.on)?.m) {
+            *x = flat(*x) - dir * (share * flat(y).dot(*n) / seen);
+        }
+        Ok(Affine { from, to, m })
     }
 
     /// The plain loft's middle at `v` and the unit direction a station there turns about: the
@@ -2199,6 +2247,14 @@ impl Guides for Railed<'_> {
     }
 
     fn wide(&self, span: usize, f: f64) -> bool {
+        // The chord can already be on the skin while a point on the far
+        // side still misses its turn. Limit the angle between stations as
+        // on a bend, here by the turn round the section.
+        if let Some(angles) = self.winding
+            && let Some(angle) = angles.get(span)
+        {
+            return wide_turn(f * angle.abs(), self.within, self.size);
+        }
         self.rolled
             .as_ref()
             .is_some_and(|r| r.wide(span, f, self.within, self.size))

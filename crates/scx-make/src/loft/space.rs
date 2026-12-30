@@ -687,6 +687,10 @@ fn held(
             corners,
             turned: (rows.is_some() || !closed).then(|| shares.clone()),
             legs,
+            winding: rows
+                .as_ref()
+                .and_then(|r| r.winding)
+                .filter(|_| closed && fit == RailFit::Scale),
             rails,
             crossed,
             plain,

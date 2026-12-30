@@ -12,7 +12,9 @@
 //!
 //! **Which spans.** Those where the sections go round with the rail ([`follows`]): turned along with it,
 //! the way at the first section and the way from the rail to its middle come nearer to the next section's
-//! than they are unturned. Level sections that a rail only sizes do not, nor does the way on to a point.
+//! than they are unturned. A rail going round a pipe can hide its corner or exaggerate it:
+//! [`winding_at_mitre`] checks the two chords in the sections' planes instead. Level sections that
+//! a rail only sizes do not turn, nor does the way on to a point.
 //!
 //! **Whether the rail turns evenly.** Heading against length, the even bend between the two sections is a
 //! line, and the rail is held against it ([`Bend::strays`]). It strays where it runs aside of the way
@@ -171,6 +173,8 @@ pub(super) struct Rows {
     /// Of each two neighbouring rows, whether the rail runs straight from the one to the other and the loft is
     /// to do so too.
     legs: Vec<bool>,
+    /// How far the rail goes round on each leg of a single mitre, in radians.
+    pub(super) winding: Option<[f64; 2]>,
     /// [`Along::up`].
     up: Option<Vec3>,
 }
@@ -1228,6 +1232,49 @@ fn crowded(found: &[Option<Found<'_>>], given: &[Option<Given>], along: &[Option
     })
 }
 
+/// Two straight legs with the rail going round a section of constant radius
+/// (#3572). Seen along each section normal, the leg is a chord. Take that
+/// chord off the end radius to get the radius at the joint. The joint is on
+/// the mitre only if those two radii agree when the bend is unfolded.
+/// Check also that the rail goes round by its share of the way on each leg:
+/// a rail that only sizes the loft, or a section cut aslant, need not do so.
+fn winding_at_mitre(
+    stretches: &[Stretch],
+    [a, b]: [Vec3; 2],
+    [p, q]: [Vec3; 2],
+    tol: f64,
+) -> Option<[f64; 2]> {
+    let [first, last] = stretches else {
+        return None;
+    };
+    if !first.plain() || !last.plain() || lean(a, b) <= CORNER {
+        return None;
+    }
+    let leg = |s: &Stretch| s.ends[1] - s.ends[0];
+    let (left, right) = (leg(first), leg(last));
+    if left.dot(a) <= tol || right.dot(b) <= tol {
+        return None;
+    }
+    // p and q point from the rail towards the middle.
+    let u = p - (left - a * left.dot(a));
+    let v = q + (right - b * right.dot(b));
+    let radius = p.length();
+    if radius <= tol
+        || (u.length() - radius).abs() > tol
+        || (q.length() - radius).abs() > tol
+        || (v.length() - radius).abs() > tol
+        || (turned(&map(turn(a, b)), u) - v).length() > tol
+    {
+        return None;
+    }
+    let before = fmath::atan2(p.cross(u).dot(a), p.dot(u));
+    let after = fmath::atan2(v.cross(q).dot(b), v.dot(q));
+    let share = first.long / (first.long + last.long);
+    let sweep = before + after;
+    (sweep.abs() * radius > tol && (before - share * sweep).abs() * radius <= tol)
+        .then_some([before, after])
+}
+
 /// Whether two sections that the loft goes `a` and `b` at, if it goes along the rail, do go round with that,
 /// which turns by `by` from the one to the other: turned along with it, the way at the first and the way `out`
 /// from the rail to its middle are as near to those of the second as unturned, or nearer.
@@ -1322,6 +1369,8 @@ impl Given {
 struct Found<'a> {
     span: Span<'a>,
     stands: Vec<Stand>,
+    /// The turns round two straight legs whose own ways the section normals give.
+    winding: Option<[f64; 2]>,
     /// How far from the rail the middle of the nearer of its two sections is.
     size: f64,
 }
@@ -1728,6 +1777,10 @@ impl Along<'_> {
                 at: Vec::with_capacity(corners.len()),
                 laid: Vec::new(),
                 legs: vec![false; corners.len().saturating_sub(1)],
+                winding: match (found.as_slice(), corners.as_slice()) {
+                    ([Some(f)], [None, Some(_), None]) => f.winding,
+                    _ => None,
+                },
                 up: self.up,
                 corners,
             };
@@ -2172,10 +2225,19 @@ impl Along<'_> {
             // (square to the way there: in a mitre it is at half the corner to that)
             *v = to - way * to.dot(way);
         }
-        // (a rail straight all the way turns nothing round, and asks for nothing)
-        if !one && !follows(ways, out, &by, self.tol) {
+        let winding = winding_at_mitre(&all, ways, out, self.tol)
+            .filter(|_| given.iter().all(|g| g.corner.is_none()));
+        let ends = if let Some([before, after]) = winding {
+            // The ends alone could give the shorter way round.
+            if (before + after).abs() > HALF_ROUND {
+                return Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }));
+            }
+            ways.map(|on| Sides { into: on, on })
+        } else if one || follows(ways, out, &by, self.tol) {
+            ends
+        } else {
             return Ok(None);
-        }
+        };
         let here = Span {
             all: self,
             stretches: all,
@@ -2213,6 +2275,7 @@ impl Along<'_> {
         Ok(Some(Found {
             span: here,
             stands: ends.to_vec(),
+            winding,
             size: a.min(b),
         }))
     }
@@ -2421,6 +2484,12 @@ impl Along<'_> {
         let shares = shares.ok_or(LoftError::Defect(LoftDefect::Matching))?;
         let ends = self.on_ends(span, [from, to], &shares, budget, stop)?;
         let to = (given, corners, &ends);
+        // The chord directions can tilt a provisional mitre so far that
+        // even the first pass would refuse a turn of less than 135 degrees.
+        if found.winding.is_some() && matches!(corners, [_, true, _]) {
+            let ways = here.ends.map(|end| Some(end.on));
+            return self.laid_by(span, found, to, &ways, least, budget, stop);
+        }
         let mut run = self.laid_by(span, found, to, &[], least, budget, stop)?;
         let long: f64 = here.stretches.iter().map(|s| s.long).sum();
         let mut before = vec![None; found.stands.len().saturating_sub(1)];

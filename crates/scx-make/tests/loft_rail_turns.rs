@@ -717,12 +717,81 @@ fn a_rail_that_goes_round_its_pipe_is_followed() {
     }
 }
 
+/// Two equal legs. Seen along either one, the rail cuts a chord through the
+/// circle, so its squared radius averages (2 + cos(half the sweep)) / 3
+/// times the square at the ends. The angle of the elbow drops out (#3572).
+#[test]
+fn the_rail_can_turn_more_or_less_than_the_pipe_at_a_mitre() {
+    for (degrees, leg, from, to) in [
+        (5.0, 30.0, 0.0, 90.0),
+        (7.0, 30.0, 90.0, 180.0),
+        (10.0, 30.0, 135.0, 225.0),
+        (20.0, 30.0, 113.0, 247.0),
+        (30.0, 10.0, 135.0, 225.0),
+        (0.5, 10.0, 165.0, 195.0),
+        (60.0, 10.0, 247.0, 113.0),
+        (60.0, 10.0, -22.0, 112.0),
+        (-4.0, 30.0, -15.0, -75.0),
+    ] {
+        let bend = Bend::new(degrees, 0.0, 0.0);
+        let radians = PI / 180.0;
+        let half = (to - from) * radians / 2.0;
+        let right = 50.0 * PI * leg * (2.0 + fmath::cos(half)) / 3.0;
+        let out = |a| [5.0 * fmath::cos(a), 5.0 * fmath::sin(a)];
+        let [a, p] = out(from * radians);
+        let [b, q] = out(from * radians + half);
+        let [c, r] = out(to * radians);
+        let [x, y] = bend.at(leg, c);
+        let rail = chords(&[
+            [a, -leg, p],
+            [b, b * fmath::tan(bend.turn / 2.0), q],
+            [x, y, r],
+        ]);
+        for seam in [0.0, from * radians + half, 2.5] {
+            let what = format!("{degrees} degrees, {leg} mm, {from} to {to}, seam {seam}");
+            let sections = [-leg, leg].map(|d| bend.section(d, ring(seam)));
+            let outlines = lofted(&sections, &rail, &what);
+            let ends = [
+                round([0.0, -leg], 0.0, seam),
+                round(bend.at(leg, 0.0), bend.turn, seam),
+            ];
+            let curves = loft_rails_space(
+                &ends,
+                core::slice::from_ref(&rail),
+                RailFit::Scale,
+                accuracy(TOL),
+                SpaceEnds::Capped,
+                &mut PlainCx::new().cx(&fine()),
+            )
+            .unwrap_or_else(|e| panic!("{what}, of curves: {e}"));
+            for (kind, body) in [("outlines", &outlines.body), ("curves", &curves.body)] {
+                let case = format!("{what}, {kind}");
+                near(volume(body), right, 2.0 * TOL / 5.0, &case);
+                let full = scx_check::check(
+                    body,
+                    &mut PlainCx::new().cx(&fine()),
+                    scx_check::Scope::Full,
+                )
+                .unwrap();
+                assert!(full.is_clean(), "{case}: {full:?}");
+                assert_eq!(full.class, scx_check::Class::Solid, "{case}");
+            }
+        }
+    }
+}
+
 /// Where the rail goes to the other side of the pipe past a corner, it does not say which way round it goes:
 /// refused by name for outlines and for curves alike.
 #[test]
 fn a_rail_half_round_its_pipe_does_not_say_which_way() {
-    let bend = Bend::new(60.0, 0.0, 0.0);
-    for to in [180.0, 175.0, 150.0] {
+    for (degrees, to) in [
+        (60.0, 180.0),
+        (60.0, 175.0),
+        (60.0, 150.0),
+        (5.0, 136.0),
+        (5.0, 240.0),
+    ] {
+        let bend = Bend::new(degrees, 0.0, 0.0);
         let out = |degrees: f64| {
             let a = degrees * PI / 180.0;
             [5.0 * fmath::cos(a), 5.0 * fmath::sin(a)]
@@ -1195,6 +1264,20 @@ fn level_sections_are_only_sized_by_a_kinked_rail() {
     // 30 / 3 (100 + 200 + 400) twice.
     let made = lofted(&[level(0.0, 5.0), level(60.0, 5.0)], &rail, "level");
     near(volume(&made.body), 14_000.0, 2e-3, "level");
+
+    // The same frusta along y, with the squares given as curves.
+    let straight = Bend::new(0.0, 0.0, 0.0);
+    let rail = chords(&[[5.0, -30.0, 0.0], [10.0, 0.0, 0.0], [5.0, 30.0, 0.0]]);
+    let made = loft_rails_space(
+        &[-30.0, 30.0].map(|d| square(&straight, d)),
+        &[rail],
+        RailFit::Scale,
+        accuracy(TOL),
+        SpaceEnds::Capped,
+        &mut PlainCx::new().cx(&fine()),
+    )
+    .unwrap();
+    near(volume(&made.body), 14_000.0, 2e-3, "level curves");
 }
 
 /// An end asked to leave square, at any weight and to any order, leaves so by itself where the rail runs
