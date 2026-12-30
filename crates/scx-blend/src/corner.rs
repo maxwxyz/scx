@@ -707,11 +707,6 @@ pub struct BlendOptions {
     /// the new vertices made at the two of a pair stay two. The blend sets it; not for callers.
     #[doc(hidden)]
     pub opened: Vec<[VertexId; 2]>,
-    /// The vertices at which the blend of a smooth chain ends though the chain runs on: a wall's
-    /// foot touches the edges there, and the wall takes the blend's whole width. The blend sets it;
-    /// not for callers.
-    #[doc(hidden)]
-    pub pinched: Vec<VertexId>,
     /// The choice of single edges (row `PF9455`): a round of a listed edge ends as listed, any other
     /// as [`BlendOptions::surface_extension`]. For a blend that makes rounds of earlier operations
     /// again with a new one: each keeps the choice it was made with. Refused before anything is
@@ -726,33 +721,14 @@ pub struct BlendOptions {
     /// The style at single ends, over [`BlendOptions::ends`]. Each is a pick: one that can't be
     /// taken is refused before anything is built ([`crate::InsertError::EndStyle`]).
     pub end_at: Vec<crate::EndAt>,
-    /// How near the net of a blend's face is fitted to the blend. The blend sets it; not for
-    /// callers.
-    #[doc(hidden)]
-    pub net_goal: NetGoal,
 }
 
-/// How near the net of a blend's face is fitted to the blend ([`BlendOptions`], issue 1087). The
-/// blend sets it; not for callers.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum NetGoal {
-    /// Within the approximation tolerance.
-    #[default]
-    Approx,
-    /// Within a tenth of it: a face another blend's face is cut with where the two cross at a
-    /// small angle, which moves the crossing by many times what the nets are off.
-    Tenth,
-}
-
-impl NetGoal {
-    /// The goal where the approximation tolerance is `approx`.
-    pub(crate) fn within(self, approx: Length) -> Length {
-        match self {
-            Self::Approx => approx,
-            Self::Tenth => approx * 0.1,
-        }
+impl BlendOptions {
+    /// The style asked for the end of `edge` at `vertex`: its own ([`Self::end_at`]), else the one
+    /// for every end ([`Self::ends`]). Asked of the options a blend is built by, whose ends are in order
+    /// ([`crate::ends::own_style`]).
+    pub(crate) fn style_at(&self, edge: EdgeId, vertex: VertexId) -> crate::EndStyle {
+        crate::ends::own_style(&self.end_at, (edge, vertex)).unwrap_or(self.ends)
     }
 }
 
@@ -1171,8 +1147,8 @@ impl BlendOptions {
             listed: self.edge_extensions.as_slice(),
             ends: self.ends,
             opened: self.opened.as_slice(),
-            pinched: self.pinched.as_slice(),
             wall_foot: self.wall_foot,
+            end_at: self.end_at.as_slice(),
         }
     }
 
@@ -3554,10 +3530,7 @@ fn chord_corner(
                 || !(crate::turn::chord_turn(body, plan, corner)
                     || crate::turn::chamfer_side_turn(body, plan, corner)
                     || crate::turn::nets_side_turn(body, plan, corner)
-                    || crate::turn::chamfer_net_side_turn(body, plan, corner)
-                    // one of the two off its face: the overflow's own trim caps both on the
-                    // mitre
-                    || crate::cone_wall::turns(body, plan, asks, corner))
+                    || crate::turn::chamfer_net_side_turn(body, plan, corner))
         } else {
             sharp == 1 && !chord_turn_reaches(body, plan, asks, corner)
         })
