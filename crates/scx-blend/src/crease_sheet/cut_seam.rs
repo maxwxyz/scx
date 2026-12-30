@@ -28,6 +28,7 @@ use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
 
 use super::{Inside, Lies, START, sheet_of, trimmed_in};
+use crate::balance::Share;
 use crate::chain::Link;
 use crate::crease_trim::{Creased, Cut, end_face_plane};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_face};
@@ -595,7 +596,7 @@ pub(crate) fn cut_seam(
     let Some(sheet) = sheet_of(body, &rolled, to, budget, cx)? else {
         return Err(refused);
     };
-    let Some(made) = trimmed_in(body, &sheet, cx)? else {
+    let Some(made) = trimmed_in(body, &sheet, (Share::Apart, &mut *budget), cx)? else {
         return Err(refused);
     };
     if corners_told(body, &made.0, cx)? {
