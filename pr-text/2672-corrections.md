@@ -57,17 +57,17 @@ The 5988 lofts after it: every loft that was built is built, and none comes out 
 
 ## What is left
 
-- **A rail that goes far round the pipe at a small corner** is still read as if there were no corner, and nothing says so. The pipe is then too large or too small. Measured with circles of radius 5, 30 mm on both sides of the corner:
+- **A rail that goes far round the pipe at a small corner** is still read as if there were no corner, and nothing says so. The pipe is then too thick or too thin. Measured with circles of radius 5, the rail about eight places round the pipe and corners from 0.5 to 60 degrees:
 
-  | The rail goes round the pipe by | Right from a corner of | Off by at most below it |
-  |---|---:|---:|
-  | 10° | 0.5° | none seen |
-  | 30° | 1° | 0.8 % at 0.5° |
-  | 60° | 3° | 3.1 % at 2° |
-  | 90° | 12° | 16 % at 10° |
-  | 134° | 30° (built or refused by name) | 30 % at 20° |
+  | The rail goes round by | Legs of 30 mm: wrong up to a corner of | Worst | Legs of 10 mm: wrong up to | Worst |
+  |---:|---:|---:|---:|---:|
+  | 10° | right from 0.5° on | | right from 0.5° on | |
+  | 30° | 1° | 1.8 % | 4° | 3.4 % |
+  | 60° | 5° | 8.5 % | 16° | 9 % |
+  | 90° | 10° | 16.4 % | 60° and maybe more | 29.7 % |
+  | 134° | 20° | 30.4 % | 60° and maybe more | 31 % |
 
-  How far off it is depends on where on the pipe the rail runs. This needs an issue of its own.
+  With legs of 30 mm main is wrong at every corner I tried, and none of the values here is worse than main's. An issue of its own describes it with exact shapes.
 - **More than 135 degrees round the pipe past a corner** is refused with `loft_turn_undecided`: the rail does not say which way round it goes.
 - **Two sections laid in at the two ends of one chord of a drawn arc** are taken as standing on a straight run, square to it. With a section given within half a millimetre behind a tight arc of many chords that can be refused as `loft_turns_within`. None of the 5988 lofts is such a case.
 
