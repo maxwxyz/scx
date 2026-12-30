@@ -600,7 +600,9 @@ fn held(
                 } else {
                     foot
                 };
-                reach.meet(0, *k, foot.distance)?;
+                reach
+                    .meet(0, *k, foot.distance)
+                    .map_err(|e| found.named(e))?;
                 let k = (*k).min(per.len());
                 per.insert(
                     k,

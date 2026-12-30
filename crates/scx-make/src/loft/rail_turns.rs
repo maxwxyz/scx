@@ -2322,6 +2322,11 @@ mod tests {
         }
         let folds = rows.named(LoftError::Refused(LoftRefusal::Turning { span: 1 }));
         assert_eq!(folds, LoftError::Refused(LoftRefusal::Turning { span: 0 }));
+        // (the row laid in is named by the section before it)
+        for (section, given) in [(0, 0), (1, 0), (2, 1)] {
+            let off = |section| LoftError::Refused(LoftRefusal::OffSection { rail: 0, section });
+            assert_eq!(rows.named(off(section)), off(given), "{section}");
+        }
     }
 
     #[test]
