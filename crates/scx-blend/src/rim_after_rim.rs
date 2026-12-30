@@ -44,10 +44,11 @@ use scx_surface::{Sphere, Surface};
 
 use crate::cone_flat::{Region, runs_beside, taken_off};
 use crate::corner::BlendOptions;
-use crate::crease::{CreaseError, Nets, keep_side, rims_touch, unit};
+use crate::crease::{CreaseError, Nets, half_of, rims_touch, unit};
 use crate::insert::reported;
 use crate::keep_features::operand_origins;
 use crate::plan::convex;
+use crate::straight_on::{noted, reading};
 use crate::touching_faces::outward;
 use crate::{BlendAsk, Blended, InsertError, MadeFace, PlanError, Size};
 
@@ -95,7 +96,8 @@ fn rounds_a_rim(body: &Brep, f: FaceId, ball: &Sphere, zone: f64) -> bool {
 }
 
 /// The picks of `asks` by their plane face; `None` where one is not a circular round of an arc
-/// between a plane and a ball that holds the part.
+/// between a plane and a ball that holds the part, and where an ask has no edge, which is refused
+/// by name as anywhere else ([`PlanError::NoEdges`]).
 fn picks(body: &Brep, asks: &[BlendAsk], zone: f64) -> Option<Vec<Rim>> {
     let mut rims: Vec<Rim> = Vec::new();
     for (ask, a) in asks.iter().enumerate() {
@@ -103,7 +105,7 @@ fn picks(body: &Brep, asks: &[BlendAsk], zone: f64) -> Option<Vec<Rim>> {
             return None;
         };
         let round = r.mm();
-        if !(round > 0.0 && round.is_finite()) {
+        if a.edges.is_empty() || !(round > 0.0 && round.is_finite()) {
             return None;
         }
         for &e in &a.edges {
@@ -244,7 +246,8 @@ fn plan(
     Ok(Some(rims))
 }
 
-/// The ball cut by `rim`'s plane, its poles on the rim's axis, and the rim's edges on it.
+/// The ball cut by `rim`'s plane, its poles on the rim's axis, and the rim's edges on it, the work
+/// noted in the scratch.
 fn cap(rim: &Rim, cx: &mut Cx<'_>) -> Result<(Brep, Vec<EdgeId>), CreaseError> {
     let centre = rim.ball.frame().origin();
     // the ball's own seam direction, or its pole where the rim's axis is along that
@@ -261,7 +264,9 @@ fn cap(rim: &Rim, cx: &mut Cx<'_>) -> Result<(Brep, Vec<EdgeId>), CreaseError> {
         .body;
     let foot = centre + rim.out * (rim.at - centre).dot(rim.out);
     let big = 4.0 * rim.ball.radius().mm();
-    let cut = keep_side(&ball, foot, -rim.out, along, big, cx)?;
+    let half = |cx: &mut Cx<'_>| half_of(&ball, foot, -rim.out, along, big, cx);
+    let since = cx.scratch.charged();
+    let cut = noted(since, cx, half, |d| d.report.work)?.body;
     let edges = cut
         .edges()
         .filter(|e| {
@@ -281,7 +286,8 @@ const fn ends(kind: ErrorKind) -> bool {
     )
 }
 
-/// What `rim`'s round takes off the ball; `None` where it does not fit it.
+/// What `rim`'s round takes off the ball, the work noted in the scratch; `None` where it does not
+/// fit it.
 ///
 /// # Errors
 ///
@@ -312,7 +318,7 @@ fn strayed(body: &Brep, may: &[FaceId], changes: &Changes) -> bool {
 
 /// `asks` blended where they round rims of a ball that the rounds of other rims have run over
 /// (module docs); `None`, nothing built, anywhere else and where a setback or a swept turn is
-/// asked.
+/// asked. All of it is on one budget, noted in the scratch step by step, and the report states it.
 ///
 /// # Errors
 ///
@@ -331,22 +337,25 @@ pub(crate) fn first(
     let Some(acc) = Accuracy::new(cx.doc.resolution().approx()) else {
         return Ok(None);
     };
-    let mut budget = cx.budget();
-    let planned = plan(body, asks, acc, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    let Some(rims) = planned.map_err(InsertError::Plan)? else {
+    let since = cx.scratch.charged();
+    let planned = reading(since, cx, |budget, cx| {
+        plan(body, asks, acc, budget, cx.stop).map_err(InsertError::Plan)
+    });
+    let Some(rims) = planned? else {
         return Ok(None);
     };
     let may: Vec<FaceId> = rims.iter().flat_map(|r| r.may.iter().copied()).collect();
-    let mut work = budget.used();
     let mut at = body.clone();
     let mut changes = Changes::default();
     let mut blends = Vec::with_capacity(rims.len());
     for (chain, rim) in rims.iter().enumerate() {
-        let Some(region) = region(rim, chain, cx)? else {
+        let taken = |cx: &mut Cx<'_>| region(rim, chain, cx);
+        let work = |r: &Option<Region>| r.as_ref().map_or(0, |r| r.work);
+        let Some(region) = noted(since, cx, taken, work)? else {
             return Ok(None);
         };
-        let cut = match boolean(&at, &region.body, BooleanOp::Subtract, cx) {
+        let less = |cx: &mut Cx<'_>| boolean(&at, &region.body, BooleanOp::Subtract, cx);
+        let cut = match noted(since, cx, less, |d| d.report.work) {
             Ok(cut) => cut,
             Err(e) if ends(BooleanError::kind(&e)) => {
                 return Err(InsertError::Crease {
@@ -356,7 +365,6 @@ pub(crate) fn first(
             }
             Err(_) => return Ok(None),
         };
-        work += region.work + cut.report.work;
         let mapped = operand_origins(cut.changes, |e| match e {
             Entity::Face(f) if f == region.round => {
                 rim.edges.iter().map(|e| Origin::Edge(*e)).collect()
@@ -399,12 +407,134 @@ pub(crate) fn first(
             }));
         }
     }
-    let mut budget = cx.budget();
-    crate::room::room(&at, &changes, &made, &[], &mut budget, cx)?;
-    let report = reported(&at, work);
+    reading(since, cx, |budget, cx| {
+        crate::room::room(&at, &changes, &made, &[], budget, cx)
+    })?;
+    let report = reported(&at, cx.scratch.charged().saturating_sub(since));
     Ok(Some(Blended::new(
         Done::new(at, changes, report),
         made,
         Vec::new(),
     )))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_boolean::{Incidences, boolean_given};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::units::Length;
+
+    use super::*;
+
+    /// What `f` gives on a scratch of its own, with what it spent: noted there, or stated as `work`.
+    fn alone<T>(f: impl FnOnce(&mut Cx<'_>) -> T, work: impl FnOnce(&T) -> u64) -> (T, u64) {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let made = f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace));
+        let work = work(&made).max(scratch.charged());
+        (made, work)
+    }
+
+    fn ask(edges: Vec<EdgeId>) -> [BlendAsk; 1] {
+        [BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+        }]
+    }
+
+    /// The rims of `b` on its two planes `y = 10` and `z = 10`, as far as they are left.
+    fn rims(b: &Brep) -> [Vec<EdgeId>; 2] {
+        [Vec3::Y, Vec3::Z].map(|n| {
+            let flat = |f: FaceId| {
+                matches!(surface(b, f), Some(Surface::Plane(p)) if Vec3::from(p.frame().z()).dot(n).abs() > 0.5)
+            };
+            let round = |f: FaceId| matches!(surface(b, f), Some(Surface::Sphere(_)));
+            b.edges()
+                .filter(|e| e.fins().any(|f| flat(f.face)) && e.fins().any(|f| round(f.face)))
+                .map(scx_brep::Edge::id)
+                .collect()
+        })
+    }
+
+    /// The report and the scratch state every step: the plan, the ball and its cut, the round and
+    /// what it takes off, the cut of the body, and the check of the room, each measured by itself.
+    #[test]
+    fn every_step_is_in_the_report() {
+        let mm = Length::from_mm;
+        let (one, _) = alone(
+            |cx| {
+                let at = Point3::new(-20.0, -20.0, -20.0);
+                let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+                let block = scx_make::block(&at, [40.0, 30.0, 30.0].map(mm), cx).unwrap();
+                let ball = sphere(&Frame::WORLD, mm(200.0_f64.sqrt()), cx).unwrap();
+                let both = boolean(&block.body, &ball.body, BooleanOp::Intersect, cx).unwrap();
+                let first = ask(rims(&both.body)[0].clone());
+                crate::blend(&both.body, &first, cx).unwrap().done.body
+            },
+            |_| 0,
+        );
+        let asks = ask(rims(&one)[1].clone());
+        assert!(!asks[0].edges.is_empty());
+        let mut charged = 0;
+        let (done, _) = alone(
+            |cx| {
+                let done = first(&one, &asks, &BlendOptions::default(), cx)
+                    .unwrap()
+                    .unwrap();
+                charged = cx.scratch.charged();
+                done
+            },
+            |_| 0,
+        );
+        let work = done.done.report.work;
+        assert_eq!(work, charged);
+
+        let acc = Accuracy::new(one.resolution().approx()).unwrap();
+        let mut planning = Budget::unlimited();
+        let found = plan(&one, &asks, acc, &mut planning, &Stop::new()).unwrap();
+        let [rim] = &found.unwrap()[..] else {
+            panic!("one rim");
+        };
+        // the ball cut by the rim's plane, as `cap` makes it: the cut alone is a Boolean's work
+        let ((cap, edges), halved) = alone(|cx| cap(rim, cx).unwrap(), |_| 0);
+        let ball = |cx: &mut Cx<'_>| sphere(&Frame::WORLD, rim.ball.radius(), cx).unwrap();
+        let (ball, _) = alone(ball, |_| 0);
+        let half = |cx: &mut Cx<'_>| {
+            let foot = Point3::ORIGIN + rim.out * 10.0;
+            half_of(&ball.body, foot, -rim.out, Vec3::X, 60.0, cx).unwrap()
+        };
+        let (_, least) = alone(half, |d| d.report.work);
+        assert!(least > 0 && halved >= least, "{halved} of {least}");
+        let one_ask = ask(edges.clone());
+        let opts = BlendOptions::default();
+        let earlier = crate::plan::Earlier::default();
+        let (rounded, blended) = alone(
+            |cx| crate::insert::blend_past_touching(&cap, &one_ask, &opts, earlier, cx).unwrap(),
+            |d| d.done.report.work,
+        );
+        let (_, taken) = alone(
+            |cx| {
+                let (from, none) = (&rounded.done.body, Incidences::NONE);
+                boolean_given(&cap, from, BooleanOp::Subtract, &none, cx).unwrap()
+            },
+            |d| d.report.work,
+        );
+        let (region, all) = alone(|cx| taken_off(&cap, edges, 1.0, 0, cx).unwrap(), |r| r.work);
+        assert_eq!(all, blended + taken);
+        let (_, cut) = alone(
+            |cx| boolean(&one, &region.body, BooleanOp::Subtract, cx).unwrap(),
+            |d| d.report.work,
+        );
+        let mut room = Budget::unlimited();
+        let (at, changes, made) = (&done.done.body, &done.done.changes, &done.made);
+        alone(
+            |cx| crate::room::room(at, changes, made, &[], &mut room, cx).unwrap(),
+            |()| 0,
+        );
+        assert!(room.used() > 0);
+        assert_eq!(work, planning.used() + halved + all + cut + room.used());
+    }
 }

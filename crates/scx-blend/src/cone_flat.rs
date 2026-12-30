@@ -64,6 +64,7 @@ use crate::crease::{CreaseError, keep_side, unit};
 use crate::insert::{blend_past_touching, reported};
 use crate::keep_features::operand_origins;
 use crate::plan::{Bend, Character, Overflow, character};
+use crate::straight_on::noted;
 use crate::touching_faces::{angle, outward};
 use crate::{BlendAsk, Blended, InsertError, MadeBlend, MadeFace, PlanError, RollWhy, Size};
 
@@ -365,7 +366,8 @@ fn piece(rim: &Rim, [lo, hi]: [f64; 2], cx: &mut Cx<'_>) -> Result<Brep, CreaseE
         .body)
 }
 
-/// `whole` less itself with its edges `edges` rounded `round`: what that round takes off.
+/// `whole` less itself with its edges `edges` rounded `round`: what that round takes off. Its work is
+/// noted in the scratch as well.
 pub(crate) fn taken_off(
     whole: &Brep,
     edges: Vec<EdgeId>,
@@ -378,13 +380,12 @@ pub(crate) fn taken_off(
         size: Size::Radius(Length::from_mm(round)),
         section: Section::Circle,
     };
-    let rounded = blend_past_touching(
-        whole,
-        &[ask],
-        &BlendOptions::default(),
-        crate::plan::Earlier::default(),
-        cx,
-    )?;
+    let since = cx.scratch.charged();
+    let round = |cx: &mut Cx<'_>| {
+        let opts = BlendOptions::default();
+        blend_past_touching(whole, &[ask], &opts, crate::plan::Earlier::default(), cx)
+    };
+    let rounded = noted(since, cx, round, |m| m.done.report.work)?;
     let [made] = &rounded.made[..] else {
         return Err(InsertError::Crease {
             chain,
@@ -392,13 +393,12 @@ pub(crate) fn taken_off(
         });
     };
     let (facts, estimated) = contacts(&rounded.done.body, made.face, whole, cx)?;
-    let cut =
-        boolean_given(whole, &rounded.done.body, BooleanOp::Subtract, &facts, cx).map_err(|e| {
-            InsertError::Crease {
-                chain,
-                cause: CreaseError::Boolean(e),
-            }
-        })?;
+    let less =
+        |cx: &mut Cx<'_>| boolean_given(whole, &rounded.done.body, BooleanOp::Subtract, &facts, cx);
+    let cut = noted(since, cx, less, |d| d.report.work).map_err(|e| InsertError::Crease {
+        chain,
+        cause: CreaseError::Boolean(e),
+    })?;
     let of = Origin::Operand(Operand::from_raw(1), Entity::Face(made.face));
     let mut round = cut
         .changes
@@ -419,7 +419,7 @@ pub(crate) fn taken_off(
         round: face,
         blend: made.blend.clone(),
         estimated,
-        work: rounded.done.report.work + cut.report.work,
+        work: cx.scratch.charged().saturating_sub(since),
     })
 }
 

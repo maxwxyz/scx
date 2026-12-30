@@ -18,7 +18,7 @@
 
 use std::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, PlanError, Size, blend};
 use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -378,6 +378,61 @@ fn planes_written_as_nets_are_never_rolled_between() {
             }
         }
     }
+}
+
+/// An ask with no edge beside the rim that is left is refused by its place, as in any other blend.
+#[test]
+fn an_ask_with_no_edge_beside_the_second_rim_is_refused_by_name() {
+    let part = Part::touching([Vec3::X, -Vec3::Z]);
+    let b = part.body();
+    let first = round(part.rims(&b)[0].clone(), 1.0);
+    let one = blended(&b, &[first], Proofs::Sample).unwrap().done.body;
+    let left = || round(part.rims(&one)[1].clone(), 1.0);
+    let none = || round(Vec::new(), 1.0);
+    for (asks, ask) in [
+        (vec![none(), left()], 0),
+        (vec![left(), none()], 1),
+        (vec![none()], 0),
+    ] {
+        let got = blended(&one, &asks, Proofs::Sample).map(|_| ());
+        let want = InsertError::Plan(PlanError::NoEdges { ask });
+        assert_eq!(got, Err(want), "{} asks", asks.len());
+    }
+}
+
+/// The second round is on one budget: with less than it takes the blend says that its work ran out,
+/// however far it came, and what is built is built within the budget.
+#[test]
+fn the_second_round_is_built_within_its_budget() {
+    let part = Part::touching([Vec3::X, -Vec3::Z]);
+    let b = part.body();
+    let first = round(part.rims(&b)[0].clone(), 1.0);
+    let one = blended(&b, &[first], Proofs::Sample).unwrap().done.body;
+    let asks = [round(part.rims(&one)[1].clone(), 1.0)];
+    let ask = |limit: u64| {
+        let doc = Document::default();
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend(&one, &asks, &mut cx)
+    };
+    let work = ask(u64::MAX).unwrap().done.report.work;
+    // a step that stops at what is left of the budget may do less than without a limit
+    for limit in (0..32).map(|k| work * k / 32).chain([work - 1, work]) {
+        match ask(limit) {
+            Ok(got) => {
+                assert!(limit > work / 2, "{limit} of {work}");
+                let took = got.done.report.work;
+                assert!(took <= limit, "{limit} of {work}: {took}");
+                assert!((vol(&got.done.body) - ROUNDS[0].1).abs() < 1e-4);
+            }
+            Err(InsertError::Exhausted(e)) => assert_eq!(e.limit, limit),
+            Err(e) => panic!("{limit} of {work}: {e:?}"),
+        }
+    }
+    assert!(ask(work).is_ok());
 }
 
 /// What the second round cannot take safely is refused by name, not built: a pin or a hole that
