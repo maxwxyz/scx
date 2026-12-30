@@ -12,8 +12,9 @@
 //!
 //! **Which bodies.** Every face is a plane or a net within a thousandth of the zone of one
 //! ([`scx_local::Meter::flat`]), with solid on one side, and every edge a line or a curve as near to
-//! one. A body with a curved face is offset on its nets. So is one whose nets go on as themselves as
-//! far as their meets ask, as it was before.
+//! one. A body with a curved face is offset on its nets, a flat one then continued along its end
+//! tangents (`crate::meets`). So is one whose nets go on as themselves as far as their meets ask, as
+//! it was before.
 //!
 //! **What changes.** The moved copies are planes. The faces that stay are the caller's own: a shell
 //! puts its cavity into the body it was given.
