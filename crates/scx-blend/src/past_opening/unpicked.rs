@@ -557,7 +557,7 @@ fn made_on(
     let mut at: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
     for f in comes.keys().filter_map(|f| out.face(*f)) {
         m.charge(count(f.uses().count()), cx)?;
-        for e in f.uses().map(|u| u.edge()) {
+        for e in f.uses().map(scx_brep::Use::edge) {
             on.entry(e.id()).or_default().insert(f.id());
             for v in e.ends() {
                 at.entry(v).or_default().insert(f.id());
