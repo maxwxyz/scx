@@ -113,6 +113,14 @@ read the file back and check the outline and frame on Q. Repeat with
 another instruction sharing the shape. Removing Q must leave a broken
 reference, even when the other ply looks identical.
 
+`composite::Instruction` has the other instructions of AP242 edition 4 in the same way: areas with
+an outline and a frame, guide curves and edge sealings with a curve, strategy points and core
+samples with a point. To check them, give Q a guide curve and a strategy point at (4, 2) as well,
+and place the plate at 0 and at 80 mm. The point is at x = 4 in the part, and at x = 84 in the
+second place, whichever ply is laid first. `Instruction::located` tells a location that the file
+doesn't give from one that leads nowhere. `Instruction::documents` has the id of the document the
+file names. No document is opened. A kind that is not read is in `Composites::unread` by its name.
+
 ## Writing a scan
 
 Give `write::Scan::new` the name, part index and local points in millimetres. Set
