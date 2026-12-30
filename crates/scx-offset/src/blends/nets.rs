@@ -139,6 +139,7 @@ pub(super) fn picked(
                     // a round with this end no rail of its own
                     if let Some(other) = round(body, n, asked, &mut read, cx)?
                         && !other.supports.contains(&g)
+                        && !(other.split && goes_whole(other, n, asked))
                     {
                         taken.insert(n);
                         group.push((n, other));
@@ -238,6 +239,13 @@ fn carried(
         picked,
         stretches: None,
     })
+}
+
+/// Whether the round `f` and what it rolls on move alike, or not at all. Beside a face in pieces it
+/// then moves as a face, and a round that ends on it goes back up to it.
+fn goes_whole(r: Round, f: FaceId, asked: &BTreeMap<FaceId, Length>) -> bool {
+    let d = parted::by(asked, f);
+    r.supports.iter().all(|&s| parted::by(asked, s) == d)
 }
 
 /// Whether the round `f` and the faces `on` its sides are not all asked alike.
