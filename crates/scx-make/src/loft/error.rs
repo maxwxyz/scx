@@ -123,7 +123,9 @@ pub enum LoftRefusal {
         segment: usize,
     },
     /// A segment of a section has no length: an arc of no turn or no radius, a circle of no
-    /// radius, an elliptical arc of no turn or a cubic of no length.
+    /// radius or an elliptical arc of no turn, any of a section that is points only, or a curve of
+    /// one point in a section matched curve by curve whose partner has a length. Every other
+    /// segment that is one point within the resolution is left out.
     Degenerate {
         /// Which section.
         section: usize,
