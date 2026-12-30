@@ -73,6 +73,7 @@ mod flat_through;
 mod flat_to_a_bars_side;
 mod flush_notch;
 mod flush_rib;
+mod fold_limits;
 mod fold_past_face;
 mod folding_form_wall;
 mod form_box_shell;
