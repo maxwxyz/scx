@@ -9,6 +9,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 
 use super::*;
+use crate::crease_sheet::{rounds_met, trimmed_in};
 
 /// `f` with geometry promotion off, each step on `limit` units, and what it noted in the scratch.
 fn noted<T>(limit: Option<u64>, f: impl FnOnce(&mut Cx<'_>) -> T) -> (T, u64) {
@@ -24,11 +25,9 @@ fn noted<T>(limit: Option<u64>, f: impl FnOnce(&mut Cx<'_>) -> T) -> (T, u64) {
     (made, scratch.charged())
 }
 
-/// A ball of radius `10 sqrt 2` cut off at `y = 10` and at `z = 10`, every face a net, its two rims
-/// that touch rounded by 1: the work of the report is the work noted. On a part of that work
-/// nothing is built, and what was spent is noted all the same.
-#[test]
-fn the_work_is_noted_built_or_not() {
+/// A ball of radius `10 sqrt 2` cut off at `y = 10` and at `z = 10`, every face a net, and its two
+/// rims, which touch, asked for a round of 1.
+fn two_rims() -> (Brep, [BlendAsk; 1]) {
     let mm = Length::from_mm;
     let (smooth, _) = noted(None, |cx| {
         let corner = Frame::new(Point3::new(-20.0, -20.0, -20.0), Vec3::Z, Vec3::X).unwrap();
@@ -47,12 +46,24 @@ fn the_work_is_noted_built_or_not() {
         size: Size::Radius(mm(1.0)),
         section: Section::Circle,
     }];
+    (body, asks)
+}
+
+/// The work of the report is the work noted. On a part of that work nothing is built, and what was
+/// spent is noted all the same.
+#[test]
+fn the_work_is_noted_built_or_not() {
+    let (body, asks) = two_rims();
     let opts = BlendOptions::default();
     let (made, charged) = noted(None, |cx| first(&body, &asks, &opts, cx));
     let work = made.unwrap().unwrap().done.report.work;
     assert_eq!(work, charged);
-    for part in [4, 2] {
-        let limit = work - work / part;
+    let parts = [4, 2].map(|part| work - work / part);
+    for limit in (0..32)
+        .map(|k| work * k / 32)
+        .chain(parts)
+        .chain([work - 1])
+    {
         let (made, charged) = noted(Some(limit), |cx| first(&body, &asks, &opts, cx));
         let refused = made.map(|m| m.is_some());
         assert!(
@@ -63,5 +74,43 @@ fn the_work_is_noted_built_or_not() {
             "{limit}: {refused:?}"
         );
         assert!(charged > limit, "{limit}: {charged}");
+    }
+}
+
+/// The trim that sews the rounds into the body is on the budget of the rest: the splits, the
+/// imprints and the stitch are noted in the scratch, the readings between them are left to
+/// [`first`], and with any less than all of it the trim runs out, never makes less.
+#[test]
+fn the_trim_into_the_body_is_on_the_budget_of_the_rest() {
+    let (body, asks) = two_rims();
+    let asked = picked(&asks).unwrap();
+    let trimmed = |limit: u64| {
+        noted(None, |cx| {
+            let mut free = Budget::unlimited();
+            let found = touches(&body, &asked, &mut free, cx.stop).unwrap();
+            let Planned { rims, touches } = planned(&body, &found, &asked).unwrap();
+            let opts = BlendOptions::default();
+            let reads = opts.reads(cx.settings.proofs);
+            let of = (&rims[..], &touches[..]);
+            let sheet = rounds_met(&body, &asks, of, reads, &mut free, cx).unwrap();
+            let sheet = sheet.unwrap();
+            let before = cx.scratch.charged();
+            let mut budget = Budget::new(limit);
+            let made = trimmed_in(&body, &sheet, &mut budget, cx);
+            let steps = cx.scratch.charged() - before;
+            (made.map(|m| m.is_some()), budget.used(), steps)
+        })
+        .0
+    };
+    let (made, work, steps) = trimmed(u64::MAX);
+    assert_eq!(made, Ok(true));
+    assert!(0 < steps && steps <= work, "{steps} of {work}");
+    for limit in (0..32).map(|k| work * k / 32).chain([work - 1]) {
+        let (made, spent, _) = trimmed(limit);
+        assert!(
+            matches!(made, Err(InsertError::Exhausted(_))),
+            "{limit} of {work}: {made:?}"
+        );
+        assert!(spent > limit, "{limit} of {work}: {spent}");
     }
 }

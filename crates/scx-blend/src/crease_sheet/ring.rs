@@ -22,7 +22,7 @@
 //!   edge is a face of the sheet too, a *step* (the pin's `bevel_gap_patch`), on the wall's own
 //!   surface continued. The wall takes that surface before the trim, so a step is merged into it
 //!   after, equal to the bit;
-//! - the sheet is then trimmed and sewn in as any other ([`super::trimmed_in`]).
+//! - the sheet is then trimmed and sewn in as any other ([`super::trimmed`]).
 //!
 //! **Gaps.** Every use of a mitre, a cut and a step's sides records its own distance from the
 //! edge, proved within the tolerance ([`crate::geom::on_surfaces`]); an edge keeps the record
@@ -39,7 +39,7 @@ use scx_num::units::Resolution;
 use super::{
     Arc, BlendAsk, Brep, Budget, CreaseSheet, Curve, Curve2, Cx, EdgeId, EdgeShape, Extent1d,
     FaceId, GeomError, InsertError, Point3, RegionEdge, RegionFace, RegionUse, Sense, SheetFace,
-    Step, Surface, VertexId, loop_order, open_sheet, trimmed_in,
+    Step, Surface, VertexId, loop_order, open_sheet, trimmed,
 };
 use crate::crease_trim::Creased;
 use crate::geom::{BlendFace, FaceEnd, FaceRail, Rib, SideGap};
@@ -129,7 +129,7 @@ pub(crate) fn ring_trim(
     let Some((body, sheet)) = ring_sheet(body, asks, shared, budget, cx)? else {
         return Ok(None);
     };
-    trimmed_in(&body, &sheet, cx)
+    trimmed(&body, &sheet, cx)
 }
 
 /// A builder's refusal, which leaves the sheet unmade; a spent budget and a stop stay errors.

@@ -331,7 +331,7 @@ pub(crate) fn first(
     let mut budget = cx.budget();
     let before = cx.scratch.charged();
     let made = built(body, asks, opts, &asked, &mut budget, cx);
-    // the splits and the stitch are noted as they are done; the rest here, built or not
+    // the splits, the imprints and the stitches are noted as they are done; the rest here, built or not
     let noted = cx.scratch.charged().saturating_sub(before);
     cx.scratch.note_charged(budget.used().saturating_sub(noted));
     let Some((body, changes, made, corners)) = made? else {

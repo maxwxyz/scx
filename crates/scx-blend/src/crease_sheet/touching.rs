@@ -73,8 +73,8 @@ struct Ring {
 }
 
 /// `body` with every one of `rims` rounded, those that touch meeting in a sharp line (module
-/// docs). The splits of the rings and the stitch of the lamina are on `budget` with the rest and
-/// noted in the scratch ([`on_balance`]).
+/// docs). The splits of the rings, the stitch of the lamina and its trim into the body are on `budget`
+/// with the rest and noted in the scratch ([`on_balance`]).
 ///
 /// # Errors
 ///
@@ -88,6 +88,26 @@ pub(crate) fn rims_trim(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Result<Creased, Uncut>, InsertError> {
+    let sheet = match rounds_met(body, asks, (rims, touches), reads, budget, cx)? {
+        Ok(sheet) => sheet,
+        Err(uncut) => return Ok(Err(uncut)),
+    };
+    Ok(trimmed_in(body, &sheet, budget, cx)?.ok_or(Uncut(None)))
+}
+
+/// The one lamina of the rounds of all `rims`, those that touch cut back to the line they meet in.
+///
+/// # Errors
+///
+/// Those of [`rims_trim`].
+pub(crate) fn rounds_met(
+    body: &Brep,
+    asks: &[BlendAsk],
+    (rims, touches): (&[Rim], &[Touch]),
+    reads: crate::Reads<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Result<CreaseSheet, Uncut>, InsertError> {
     let mut rings: Vec<Ring> = Vec::with_capacity(rims.len());
     for (k, rim) in rims.iter().enumerate() {
         let Some(mut sheet) = ring(body, asks, rim, reads, budget, cx)? else {
@@ -109,10 +129,7 @@ pub(crate) fn rims_trim(
         };
         seams.extend(found);
     }
-    let Some(sheet) = joined(rings, &seams, budget, cx)? else {
-        return Ok(Err(Uncut(None)));
-    };
-    Ok(trimmed_in(body, &sheet, cx)?.ok_or(Uncut(None)))
+    Ok(joined(rings, &seams, budget, cx)?.ok_or(Uncut(None)))
 }
 
 /// The round of the whole of `rim` as one ring. `None` where the trace of an arc is not one run,
