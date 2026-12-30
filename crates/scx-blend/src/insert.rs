@@ -6085,7 +6085,7 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
         .map(|(f, _)| *f)
         .chain(faces.replaced.iter().map(|(f, _)| *f))
     {
-        let done = seam_cut_across(&mut draft, f, cx.doc, &mut budget, cx.stop)?;
+        let done = seam_cut_across(&mut draft, f, *cx.doc, &mut budget, cx.stop)?;
         cut |= done.cut;
         for owed in done.owed {
             cx.scratch.owe(owed, Some(Entity::Face(f)));
@@ -6115,12 +6115,12 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
 fn seam_cut_across(
     draft: &mut Draft,
     face: FaceId,
-    doc: &scx_brep::Document,
+    doc: scx_brep::Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<scx_brep::seam::SeamCut, InsertError> {
     use scx_brep::seam::SeamError;
-    scx_brep::seam::cut_across_holes(draft, face, doc, budget, stop).map_err(|cause| match cause {
+    scx_brep::seam::cut_across_holes(draft, face, &doc, budget, stop).map_err(|cause| match cause {
         SeamError::Unread { stopped: true, .. } => InsertError::Stopped,
         SeamError::Undecided { face, seam, edge } => {
             InsertError::SeamUndecided { face, seam, edge }
@@ -22321,7 +22321,7 @@ fn supports_parted(
         .map(|&(_, f)| f)
         .collect();
     for f in closing {
-        let done = seam_cut_across(draft, f, cx.doc, budget, cx.stop)?;
+        let done = seam_cut_across(draft, f, *cx.doc, budget, cx.stop)?;
         for owed in done.owed {
             cx.scratch.owe(owed, Some(Entity::Face(f)));
         }
@@ -28984,7 +28984,7 @@ impl Insert<'_> {
         }
         let doc = scx_brep::Document::with_resolution(self.res);
         let mut draft = self.draft.clone();
-        Ok(seam_cut_across(&mut draft, face, &doc, budget, self.stop)?.cut)
+        Ok(seam_cut_across(&mut draft, face, doc, budget, self.stop)?.cut)
     }
 
     /// `face`'s two loops through `v`, where two blends' rails meet (row `LP1-NG7`), made
@@ -29435,13 +29435,13 @@ impl Insert<'_> {
     /// round across a piece ([`Self::cut_seams`]): it parts the piece there, each part run the way the
     /// face's loop does. The face the round keeps is chained so too where a seam of it does that.
     ///
+    /// `off` are the faces rolled off that are to be chained with these, with the edges whose uses
+    /// leave them ([`Self::notched_slivers`]).
+    ///
     /// # Errors
     ///
     /// [`InsertError::Trim`] where the seam is not crossed at exactly two piece ends;
     /// [`InsertError::Loop`] where the face rolled off's loops do not close or turn as read.
-    ///
-    /// `off` are the faces rolled off that are to be chained with these, with the edges whose uses
-    /// leave them ([`Self::notched_slivers`]).
     fn back_on(
         &mut self,
         free: Vec<FreePiece>,
@@ -29899,13 +29899,13 @@ impl Insert<'_> {
     /// runs across it from the far edge to the rounded edge, so its two sides are two faces
     /// (the pin's 21 faces on 17991#8).
     ///
+    /// Gives each face rolled off that the round comes back onto elsewhere, with the rounded edge: its
+    /// loops close with those pieces too ([`Self::back_on`]).
+    ///
     /// # Errors
     ///
     /// [`InsertError::Trim`] where the far edge is not crossed at exactly two piece ends;
     /// [`InsertError::Loop`] where the face rolled off's loops do not close or turn as read.
-    ///
-    /// Gives each face rolled off that the round comes back onto elsewhere, with the rounded edge: its
-    /// loops close with those pieces too ([`Self::back_on`]).
     fn notched_slivers(
         &mut self,
         free: &[FreePiece],
@@ -30125,18 +30125,17 @@ impl Insert<'_> {
         for _ in loops.iter().flat_map(|l| &l.uses) {
             spend(budget, self.stop)?;
         }
-        let parts = match chained::parted(loops.clone(), &rec, budget, self.stop)? {
-            Some(parts) => parts,
-            // a seam the rails cross runs on through the round in the loops on its two sides: one
-            // of them may turn as no region does, and the two are one without it
-            None => {
-                let loops = chained::unseamed(loops, &seams, budget, self.stop)?
-                    .into_iter()
-                    .map(|lp| in_one_window(lp, &rec.surface).map(LoopRecord::new))
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| bad.clone())?;
-                chained::parted(loops, &rec, budget, self.stop)?.ok_or_else(|| bad.clone())?
-            }
+        let parts = if let Some(parts) = chained::parted(loops.clone(), &rec, budget, self.stop)? {
+            parts
+        } else {
+            // a seam the rails cross runs on through the round in the loops on its two sides: one of
+            // them may turn as no region does, and the two are one without it
+            let loops = chained::unseamed(loops, &seams, budget, self.stop)?
+                .into_iter()
+                .map(|lp| in_one_window(lp, &rec.surface).map(LoopRecord::new))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| bad.clone())?;
+            chained::parted(loops, &rec, budget, self.stop)?.ok_or_else(|| bad.clone())?
         };
         let mut parts = parts.into_iter();
         let kept = parts.next().ok_or_else(|| bad.clone())?;
