@@ -458,7 +458,7 @@ pub(super) fn cut_through(
         let [va, vb] = made[..] else {
             return Ok(None);
         };
-        merge_into(draft, [vb, va], work.budget, work.stop)?;
+        merge_into(draft, vb, va)?;
         draft.vertex_mut(va).ok_or_else(|| absent(va.into()))?.point = *p;
         far_v.push(va);
     }

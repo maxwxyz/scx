@@ -108,16 +108,8 @@ fn drafted(k: f64, w: f64, at: [f64; 3]) -> (Result<Done<Drafted>, OffsetError>,
     ];
     let neutral = Plane::new(frame);
     let angle = fmath::atan(s);
-    let done = with_cx(|cx| {
-        scx_offset::draft_faces(
-            &shelled,
-            &sides,
-            &neutral,
-            UnitVec3::Z,
-            scx_local::DraftAngle::FromPull(angle),
-            cx,
-        )
-    });
+    let done =
+        with_cx(|cx| scx_offset::draft_faces(&shelled, &sides, &neutral, UnitVec3::Z, angle, cx));
     (done, want)
 }
 

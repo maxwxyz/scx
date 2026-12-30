@@ -410,8 +410,7 @@ pub(crate) fn into_earlier(
         ..opts.clone()
     };
     let ends = reading(since, cx, |b, cx| {
-        // straight on through the earlier round, whatever an opening there does
-        crate::ends::asked(body, asks, &opts, crate::ends::Openings::Unread, b, cx)
+        crate::ends::asked(body, asks, &opts, b, cx.stop)
     })?;
     let Some((first, _)) = ends.iter().find(|(_, s)| *s == EndStyle::RunOn) else {
         return Ok(None);

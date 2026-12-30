@@ -17,7 +17,6 @@ mod choices;
 mod devices;
 mod items;
 mod plan;
-mod studies;
 
 fn results(bytes: &[u8]) -> Result<Results, ReadError> {
     scx_qif::read::results(bytes, &ReadOptions::default())

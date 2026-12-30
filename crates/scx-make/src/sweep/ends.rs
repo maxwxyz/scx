@@ -25,23 +25,19 @@
 //! not prove clear is refused [`Refusal::MeetsItself`]. The pin builds such a sweep in one
 //! piece, its walls through each other (`docs/12` `sweep-overlaps-itself`).
 
-use core::ops::Range;
-
 use scx_boolean::{BooleanError, BooleanOp, boolean_with};
 use scx_brep::op::Cx;
 use scx_brep::op::MergeFaces;
-use scx_brep::{Brep, Changes, FaceId, Origin, VertexId};
-use scx_num::budget::{Budget, Stop as Stopping, Stopped};
+use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin, VertexId};
+use scx_num::budget::{Budget, Stopped};
 use scx_num::certified::gamma;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, RegionBooleanError, Segment};
 
-use super::cornered::{Every, left_of};
-use super::walls::crossing::{Asks, Swept, charge, clear};
+use super::walls::crossing::{Asks, Swept, clear};
 use super::walls::{self, SweepFaces};
-use super::within::{Within, part};
 use super::{PathFrame, Placement, Shape, placements};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
@@ -162,10 +158,9 @@ fn halves(
     {
         return walls::build(profile, joins, plane, path, doc);
     }
-    let middle = pieces.len() / 2;
-    let (head, tail) = pieces.split_at(middle);
-    let head = part(path, head, |q| q, res)?;
-    let tail = part(path, tail, |q| middle + q, res)?;
+    let (head, tail) = pieces.split_at(pieces.len() / 2);
+    let head = path.alike(head, res)?;
+    let tail = path.alike(tail, res)?;
     let joint = place_end(&head, plane, doc)?;
     let tail_plane = Frame::new(
         joint.at,
@@ -173,12 +168,8 @@ fn halves(
         joint.apply(plane.x().as_vec()),
     )
     .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let halved = |half: &Path, from: Range<usize>, pose: &Frame, cx: &mut Cx<'_>| {
-        let within = Within::new(path, half, from);
-        halves(profile, joins, pose, half, true, cx).map_err(|e| within.error(e))
-    };
-    let first = halved(&head, 0..middle, plane, cx)?;
-    let second = halved(&tail, middle..pieces.len(), &tail_plane, cx)?;
+    let first = halves(profile, joins, plane, &head, true, cx)?;
+    let second = halves(profile, joins, &tail_plane, &tail, true, cx)?;
     // both halves are the sweep's own: merge across their construction edges
     let joined = boolean_with(
         &first.body,
@@ -191,18 +182,12 @@ fn halves(
         BooleanError::Cancelled => MakeError::Stopped(Stopped),
         e => MakeError::Unsupported(Unsupported::EndsJoin(e)),
     })?;
-    let mut budget = cx.budget();
-    let mut asks = Asks::new(&mut budget);
-    let union = (&joined.body, &joined.changes);
-    let faces = carried(
+    let mut faces = carried(
         [&first, &second],
-        union,
+        &joined.body,
+        &joined.changes,
         res.zone().mm(),
-        &mut asks,
-        cx.stop,
-    );
-    cx.scratch.note_charged(budget.used().min(budget.limit()));
-    let mut faces = faces?;
+    )?;
     // what the union itself left out, already on its body's entities (PF3374)
     faces
         .warnings
@@ -348,20 +333,13 @@ fn extent(profile: &Region) -> Option<(Point2, Point2)> {
 }
 
 /// The roles of the united body's faces: the head's (operand 0) and the tail's (operand 1)
-/// carried through the union's changes, each wall and cap to every face left of it: the other
-/// stretch may run through it, and what it leaves may be one face with a wall beside it. The
-/// start cap is the head's, the end cap the tail's; a cap the other covers entirely is gone.
-///
-/// # Errors
-///
-/// [`Unsupported::EndsWallLost`] for a wall no face is left of; [`Unsupported::CrossingWork`] where
-/// `asks`, which pays for each change and each wall before it is read, is spent.
+/// carried through the union's changes. The start cap is the head's, the end cap the tail's;
+/// a cap the other covers entirely is gone.
 fn carried(
     [head, tail]: [&Made<SweepFaces>; 2],
-    (body, changes): (&Brep, &Changes),
+    body: &Brep,
+    changes: &Changes,
     zone: f64,
-    asks: &mut Asks<'_>,
-    stop: &Stopping,
 ) -> Result<SweepFaces, MakeError> {
     // where operand `k`'s vertex went: as the union says, else the united body's vertex within
     // the zone of it (one vertex under the resolution; the union does not say so when the
@@ -377,31 +355,47 @@ fn carried(
         })
     };
     let (head, tail) = (&head.faces, &tail.faces);
-    let every = Every::of(&changes.faces, asks, stop)?;
-    let first = |f: FaceId| every.left(f);
-    let second = |g: FaceId| every.right(g);
-    let sides = head
+    let first = |f: FaceId| kept(body, changes, f);
+    let second = |g: FaceId| taken(changes, g);
+    let mut walls = Vec::with_capacity(head.walls.len() + tail.walls.len());
+    for (k, (side, map)) in head
         .walls
         .iter()
-        .map(|w| (w, &first as &dyn Fn(FaceId) -> Vec<FaceId>))
+        .map(|w| (w, &first as &dyn Fn(FaceId) -> Option<FaceId>))
         .chain(
             tail.walls
                 .iter()
-                .map(|w| (w, &second as &dyn Fn(FaceId) -> Vec<FaceId>)),
-        );
-    let mut walls = Vec::with_capacity(head.walls.len() + tail.walls.len());
-    for (k, (side, map)) in sides.enumerate() {
+                .map(|w| (w, &second as &dyn Fn(FaceId) -> Option<FaceId>)),
+        )
+        .enumerate()
+    {
         let lost = || MakeError::Unsupported(Unsupported::EndsWallLost { piece: k });
-        let mut left = |w: &Wall| {
-            charge(asks, w.count().max(1) as u64, stop)?;
-            left_of(w, map).ok_or_else(lost)
-        };
-        let loops = side.iter().map(|lp| lp.iter().map(&mut left).collect());
-        walls.push(loops.collect::<Result<Vec<Vec<Wall>>, MakeError>>()?);
+        let mut piece = Vec::with_capacity(side.len());
+        for lp in side {
+            let mut row = Vec::with_capacity(lp.len());
+            for w in lp {
+                row.push(match w {
+                    Wall::OnAxis => Wall::OnAxis,
+                    Wall::Buried => Wall::Buried,
+                    Wall::Face(f) => Wall::Face(map(*f).ok_or_else(lost)?),
+                    Wall::Split { before, after } => Wall::Split {
+                        before: map(*before).ok_or_else(lost)?,
+                        after: map(*after).ok_or_else(lost)?,
+                    },
+                    Wall::Pieces(fs) => Wall::Pieces(
+                        fs.iter()
+                            .map(|&f| map(f).ok_or_else(lost))
+                            .collect::<Result<_, _>>()?,
+                    ),
+                });
+            }
+            piece.push(row);
+        }
+        walls.push(piece);
     }
     Ok(SweepFaces {
-        start: every.capped(&head.start, &[]),
-        end: every.capped(&[], &tail.end),
+        start: head.start.iter().filter_map(|&f| first(f)).collect(),
+        end: tail.end.iter().filter_map(|&g| second(g)).collect(),
         walls,
         corners: Vec::new(),
         basis: None,
@@ -410,11 +404,15 @@ fn carried(
         // a half left out stays said (PF3374)
         warnings: {
             let solid = super::cornered::solid_of(body);
-            let mut w =
-                super::cornered::warned(head.warnings.clone(), &first, &|v| vertex(0, v), solid);
+            let mut w = super::cornered::warned(
+                head.warnings.clone(),
+                &|f| first(f).into_iter().collect(),
+                &|v| vertex(0, v),
+                solid,
+            );
             w.extend(super::cornered::warned(
                 tail.warnings.clone(),
-                &second,
+                &|g| second(g).into_iter().collect(),
                 &|v| vertex(1, v),
                 solid,
             ));
@@ -444,6 +442,26 @@ pub(super) fn kept(body: &Brep, changes: &Changes, f: FaceId) -> Option<FaceId> 
                 .iter()
                 .find(|(_, os)| os.contains(Origin::Face(f)))
                 .map(|(id, _)| *id)
+        })
+}
+
+/// Where face `g` of a Boolean's right operand (operand 1) went: the face made from it, else
+/// the face it merged into.
+pub(super) fn taken(changes: &Changes, g: FaceId) -> Option<FaceId> {
+    let o = Origin::Operand(Operand::from_raw(1), Entity::Face(g));
+    changes
+        .faces
+        .created
+        .iter()
+        .find(|(_, os)| os.contains(o))
+        .map(|(id, _)| *id)
+        .or_else(|| {
+            changes
+                .faces
+                .merged
+                .iter()
+                .find(|m| m.taken.contains(&o))
+                .map(|m| m.survivor)
         })
 }
 

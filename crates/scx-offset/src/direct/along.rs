@@ -46,8 +46,8 @@ use scx_surface::Surface;
 
 use super::pull::{carried, foot, landed, past_flush, read};
 use super::shoulder::{
-    Beside, Walls, advance, advance_over, heights, level, lump, neighbours, over_all, own_faces,
-    passed, passes_end, pieces, profile,
+    advance, advance_over, heights, level, lump, neighbours, over_all, own_faces, passed,
+    passes_end, pieces, profile,
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError};
 use crate::planar::{At, across, at, outer};
@@ -151,16 +151,9 @@ pub(crate) fn along(
     let mut budget = cx.budget();
     let analytic = cx.metered(&mut budget, |cx| read(body, asks, cx))?;
     let b = analytic.as_ref().unwrap_or(body);
-    let mut beside = Beside::default();
-    let Some(end) = b.face(id) else {
+    let Some(end) = b.face(id).filter(|&f| level(f, b, d.signum()).is_some()) else {
         return Ok(None);
     };
-    let square = super::end::scan(cx, &mut budget, |tick| {
-        level(end, b, d.signum(), &mut beside, tick)
-    })?;
-    if square.and_then(Walls::square).is_none() {
-        return Ok(None);
-    }
     let Some((p, out)) = outward_plane(end) else {
         return Ok(None);
     };
@@ -211,7 +204,8 @@ pub(crate) fn along(
     let on = made.as_ref().map_or(b, |m| &m.body);
     let by = d.signum() * travel;
     let rounds = if d < 0. {
-        foot(on, f, travel, &mut Beside::default(), &mut budget, cx)?.is_some()
+        cx.metered(&mut budget, |cx| foot(on, f, travel, cx))?
+            .is_some()
     } else {
         false
     };

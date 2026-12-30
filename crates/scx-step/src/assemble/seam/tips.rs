@@ -3,7 +3,6 @@
 //! runs to (row PF8939), and points where something touches the inside of the face (row PF8777).
 
 use core::cmp::Ordering;
-use std::collections::BTreeSet;
 
 use scx_brep::{EdgeId, EdgeUse, LoopRecord, UseGeom, UvSide, VertexId};
 use scx_curve::{AngleAxis, Curve2};
@@ -257,8 +256,7 @@ impl Assembler<'_> {
         if f.loops.iter().all(Vec::is_empty) {
             return Err(waits);
         }
-        // A set of what is met: a face may have tens of thousands of points.
-        let mut met: BTreeSet<VertexId> = f
+        let on_edges: Vec<VertexId> = f
             .loops
             .iter()
             .flatten()
@@ -267,12 +265,9 @@ impl Assembler<'_> {
             .collect();
         let mut points: Vec<VertexId> = Vec::new();
         for &v in &f.points {
-            if met.insert(v) {
+            if !on_edges.contains(&v) && !points.contains(&v) {
                 points.push(v);
             }
-        }
-        if points.is_empty() {
-            return Ok(());
         }
         let (zone, allowance) = (self.doc.resolution().zone().mm(), self.allowance());
         let mut loops = Vec::with_capacity(points.len());
@@ -300,16 +295,13 @@ impl Assembler<'_> {
             let edge = Self::collapsed_at(v, Some(far).filter(|&far| far > own));
             loops.push((edge, uv));
         }
-        let mut records = Vec::with_capacity(loops.len());
         for (edge, uv) in loops {
             let e = self.draft.add_edge(edge)?;
             let point = EdgeUse::new(e, Sense::Forward, UseGeom::Point(uv));
-            records.push(LoopRecord::new(vec![point]));
+            self.draft
+                .edit_face(id, |r| r.loops.push(LoopRecord::new(vec![point])))
+                .ok_or_else(|| waits.clone())?;
         }
-        // perf: all in one edit, as each copies and compares every loop of the face.
-        self.draft
-            .edit_face(id, |r| r.loops.extend(records))
-            .ok_or(waits)?;
         Ok(())
     }
 }

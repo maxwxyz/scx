@@ -100,13 +100,10 @@ fn a_raise_goes_on_to_the_vertex_a_later_join_keeps() {
         let blended = Blended::new(done, Vec::new(), Vec::new());
         let cx = &mut PlainCx::new();
         let points = [FIRST, at];
-        let done = crate::blended_fans::join(
-            (Changes::default(), points.to_vec(), Vec::new()),
-            blended,
-            &mut cx.cx(&doc),
-        )
-        .unwrap()
-        .done;
+        let done =
+            crate::blended_fans::join(Changes::default(), &points, blended, &mut cx.cx(&doc))
+                .unwrap()
+                .done;
         let [r] = &done.report.raised[..] else {
             panic!("{:?}", done.report.raised);
         };
@@ -120,10 +117,8 @@ fn a_raise_goes_on_to_the_vertex_a_later_join_keeps() {
         ];
         said.sort();
         assert_eq!(done.report.warnings, said);
-        // five units an edge taken on: three, and then the six the first has by then; the rest is the
-        // search for the vertices and the merges
-        assert!(cx.charged() > 15 + 30);
-        assert_eq!(done.report.work, 7 + cx.charged());
+        // five units an edge taken on: three, and then the six the first has by then
+        assert_eq!(done.report.work, 7 + 15 + 30);
     }
 }
 
@@ -150,8 +145,7 @@ fn a_raise_ends_on_a_vertex_that_reached_as_far_before() {
     let has = two.body.vertex(beside).unwrap().accuracy().unwrap().acc;
     assert_eq!(has.length(), mm(0.02));
     assert_eq!((told.raised, told.warnings), (Vec::new(), Vec::new()));
-    // five units an edge taken on, and one for the vertex merged
-    assert_eq!(told.work, 15 + 1);
+    assert_eq!(told.work, 15);
 }
 
 /// A plate with a pin on its side and a hole beside the pin's seam: the edge of the hole on the pin, whose round
@@ -210,14 +204,10 @@ fn a_raise_outlives_the_cut_of_a_seam_elsewhere() {
         cx,
     )
     .unwrap();
-    let (work, began) = (blended.done.report.work, cx.scratch.charged());
-    let joined =
-        crate::blended_fans::join((Changes::default(), vec![FIRST], Vec::new()), blended, cx)
-            .unwrap();
+    let work = blended.done.report.work;
+    let joined = crate::blended_fans::join(Changes::default(), &[FIRST], blended, cx).unwrap();
     let edges = joined.done.body.edges().len();
-    let charged = cx.scratch.charged() - began;
-    assert!(charged > 15);
-    assert_eq!(joined.done.report.work, work + charged);
+    assert_eq!(joined.done.report.work, work + 15);
     let out = seams_across(joined, cx).unwrap().done;
     assert!(out.body.edges().len() > edges, "no seam was cut");
     let [r] = &out.report.raised[..] else {
@@ -229,6 +219,5 @@ fn a_raise_outlives_the_cut_of_a_seam_elsewhere() {
         kind: WarningKind::AccuracyRaised,
     };
     assert!(out.report.warnings.contains(&told));
-    // and what the cut of the seams charged
-    assert_eq!(out.report.work, work + cx.scratch.charged() - began);
+    assert_eq!(out.report.work, work + 15);
 }
