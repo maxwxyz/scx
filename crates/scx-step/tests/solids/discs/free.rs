@@ -582,8 +582,26 @@ fn a_ring_along_a_parabola_as_such() {
     }
 }
 
-/// A ring may be as wide outside as a disc: up to the zone short of the tightest bend. A bow bends the
-/// most halfway, by its two sides of length 10: its speed there is 10 √2 / 4 for one of its knots, the
+/// How far (mm) short of the tightest bend a disc or a ring is built in all the tests here, wherever its
+/// seam is. Closer than a few thousandths the check of a body has no proof that the wall is not folded:
+/// it asks for one that holds with all controls off by half the zone.
+const PROVED: f64 = 0.02;
+
+/// That `text` is refused for its wall.
+fn no_wall(text: &str, what: &str) {
+    let why = why_not(text);
+    let wall = matches!(
+        why,
+        BuildError::Directrix {
+            cause: DirectrixFault::Wall,
+            ..
+        }
+    );
+    assert!(wall, "{what}: {why:?}");
+}
+
+/// A ring may be as wide outside as a disc: nearly up to the tightest bend. One closer to it than a wall
+/// is proved for is refused for that, and one that reaches it for the bend. A bow bends the most halfway, by its two sides of length 10: its speed there is 10 √2 / 4 for one of its knots, the
 /// second derivative is 20 √2 / 16 square to it, so the radius of curvature is 5 √2.
 #[test]
 fn a_ring_up_to_its_tightest_bend() {
@@ -592,8 +610,8 @@ fn a_ring_up_to_its_tightest_bend() {
     let bow_bend = 5.0 * 2.0_f64.sqrt();
     let axes = [10.0, 6.0];
     let round = [0.3, 0.3 + TAU];
-    let radii = |bend: f64, short: f64| (bend - short * zone, Some(1.0));
-    for (short, builds) in [(1.1, true), (0.9, false)] {
+    let radii = |bend: f64, short: f64| (bend - short, Some(1.0));
+    for short in [PROVED, 1.1 * zone, 0.9 * zone] {
         let on_bow = radii(bow_bend, short);
         let on_round = radii(3.6, short);
         let rows: [(&str, f64, String, Path<'_>, Radii, Faces); 2] = [
@@ -627,9 +645,13 @@ fn a_ring_up_to_its_tightest_bend() {
             ),
         ];
         for (what, bend, text, path, radii, faces) in rows {
-            let what = format!("{what}, short by {short} zones");
-            if builds {
+            let what = format!("{what}, short by {short}");
+            if short >= PROVED {
                 tube(&text, &path, radii, faces, &what);
+                continue;
+            }
+            if short > zone {
+                no_wall(&text, &what);
                 continue;
             }
             let why = why_not(&text);
@@ -946,10 +968,6 @@ fn a_spline_with_a_corner() {
 
 /// The tightest bend of a spline limits a disc wherever on it that is, and only where the disc comes by.
 /// The curvature is worked out here from the velocity of the spline alone.
-///
-/// In a plane a disc is swept up to the zone short of it. Where the spline leaves its plane the bend turns
-/// on, and the control net of a wall that only just goes forward turns back beside it: there a disc is
-/// swept up to 0.01 mm short.
 #[test]
 fn a_spline_up_to_its_tightest_bend() {
     let zone = Document::default().resolution().zone().mm();
@@ -984,11 +1002,11 @@ fn a_spline_up_to_its_tightest_bend() {
         bend(f64::midpoint(lo, hi))
     };
     let all = &[0.0, 1.0, 2.5, 3.0, 5.0][..];
-    for (what, spline, stops, short) in [
-        ("in a plane", &flat, all, 1.2 * zone),
-        ("a part of it", &flat, &[0.0, 0.75], 1.2 * zone),
-        ("in space", &climbs, all, 0.01),
-        ("a part of it", &climbs, &[0.0, 0.75], 0.01),
+    for (what, spline, stops) in [
+        ("in a plane", &flat, all),
+        ("a part of it", &flat, &[0.0, 0.75]),
+        ("in space", &climbs, all),
+        ("a part of it", &climbs, &[0.0, 0.75]),
     ] {
         let span = [stops[0], stops[stops.len() - 1]];
         let most = least(spline, span[0], span[1]);
@@ -999,8 +1017,7 @@ fn a_spline_up_to_its_tightest_bend() {
             "{what}: {most} {on_all}"
         );
         for inner in [None, Some(1.0)] {
-            // What the test finds is off by far less than a tenth of the zone.
-            let radii = (most - short, inner);
+            let radii = (most - PROVED, inner);
             Swept {
                 what,
                 spline,
@@ -1009,6 +1026,9 @@ fn a_spline_up_to_its_tightest_bend() {
                 walls: 1,
             }
             .check(0, false);
+            // What the test finds is off by far less than a tenth of the zone.
+            let radii = (most - 1.2 * zone, inner);
+            no_wall(&along(spline, span, radii, PLAIN, Unit::Mm), what);
             let radii = (most - 0.8 * zone, inner);
             let why = why_not(&along(spline, span, radii, PLAIN, Unit::Mm));
             let BuildError::Directrix {
@@ -1020,6 +1040,57 @@ fn a_spline_up_to_its_tightest_bend() {
             };
             assert!((told - most).abs() < 0.35 * zone, "{what}: {told} {most}");
         }
+    }
+}
+
+/// Where the seam is on the wall makes no difference to what is built: the same bow, turned about the way
+/// it starts in, has it all round the ring, once on the inside of the bend and once where the net of the
+/// wall is the farthest past its centre. The ring nearly reaches that centre.
+#[test]
+fn a_seam_anywhere_round_the_ring() {
+    let zone = Document::default().resolution().zone().mm();
+    let bow = one_span(2, &BOW);
+    let bend = 5.0 * 2.0_f64.sqrt();
+    let middle = 4.0;
+    let mut seams = Vec::new();
+    for k in 0..8 {
+        let (s, c) = fmath::sin_cos(TAU * f64::from(k) / 8.0);
+        let place = Place {
+            at: [0.0; 3],
+            z: [0.0, -s, c],
+            x: [1.0, 0.0, 0.0],
+        };
+        let path = Path {
+            at: &|t| bow.at(t),
+            stops: &[2.0, 6.0],
+            closed: false,
+            place,
+            unit: Unit::Mm,
+        };
+        let radii = (bend - PROVED, Some(1.0));
+        let text = along(&bow, [2.0, 6.0], radii, place, Unit::Mm);
+        let what = format!("turned by {k} eighths");
+        let faces = Faces { walls: 2, caps: 2 };
+        let body = tube(&text, &path, radii, faces, &what);
+        let round = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        let on = round.unwrap().surface().point(Point2::new(0.0, middle));
+        let (centre, _) = path.world(middle);
+        // The bow is its own mirror image in the diagonal, so the bend's centre is that way.
+        let (corner, _) = path.world(2.0);
+        let (end, _) = path.world(6.0);
+        let inside = (corner.midpoint(end) - centre).normalized().unwrap();
+        seams.push((on - centre).normalized().unwrap().dot(inside.as_vec()));
+        let radii = (bend - 1.1 * zone, Some(1.0));
+        no_wall(&along(&bow, [2.0, 6.0], radii, place, Unit::Mm), &what);
+    }
+    let least = |to: f64| {
+        let off = seams.iter().map(|s| (s - to).abs());
+        off.fold(f64::INFINITY, f64::min)
+    };
+    for to in [1.0, 0.5_f64.sqrt(), 0.0, -1.0] {
+        assert!(least(to) < 1e-6, "{to}: {seams:?}");
     }
 }
 
@@ -1123,8 +1194,7 @@ fn tells_its_work(text: &str, what: &str) {
 }
 
 /// The disc may be as wide as the part it is swept along lets it, which is wider than the whole
-/// ellipse does: right up to the zone short of the tightest bend there, and no farther. That bend is
-/// at an end of the long axis where the path comes by one, else at the end of the path closer to one.
+/// ellipse does: nearly up to the tightest bend there, and no farther. That bend is at an end of the long axis where the path comes by one, else at the end of the path closer to one.
 #[test]
 fn a_part_of_an_ellipse_up_to_its_tightest_bend() {
     let zone = Document::default().resolution().zone().mm();
@@ -1155,19 +1225,17 @@ fn a_part_of_an_ellipse_up_to_its_tightest_bend() {
                 place: PLAIN,
                 unit,
             };
-            for (short, builds) in [
-                (2.0, true),
-                (1.1, true),
-                (0.9, false),
-                (0.0, false),
-                (-0.1, false),
-            ] {
+            for short in [PROVED / zone, 1.1, 0.9, 0.0, -0.1] {
                 let r = bend - short * small;
                 let text = part_of_ellipse(axes, span, (r, None), PLAIN, unit);
                 let what = format!("{axes:?} {span:?} {unit:?}, short by {short} zones");
-                if builds {
+                if short > 2.0 {
                     let faces = Faces { walls: 1, caps: 2 };
                     tube(&text, &path, (r, None), faces, &what);
+                    continue;
+                }
+                if short > 1.0 {
+                    no_wall(&text, &what);
                     continue;
                 }
                 let why = why_not(&text);

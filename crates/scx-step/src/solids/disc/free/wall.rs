@@ -23,6 +23,8 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+use scx_num::budget::Stop;
+use scx_num::consts::ZONE_DEFAULT;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
@@ -31,7 +33,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{self, End};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::bezier::{Hb, Patch, patches};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, Regularity};
 use scx_surface::nurbs_health;
 
 use super::clear::Cell;
@@ -124,7 +126,9 @@ pub(super) fn fit<E>(
             };
             wall.by = offs.iter().map(|off| off.by).fold(0.0, f64::max);
             let forward = offs.iter().all(|off| off.forward);
-            if !(wall.by <= most && forward && nurbs_health(&wall.surface).is_healthy()) {
+            let tightest = stations.iter().map(|t| run.bend(*t)).fold(0.0, f64::max) * radius;
+            let around = way.closed && way.runs.len() == 1;
+            if !(wall.by <= most && forward && is_sound(&wall.surface, tightest, around)) {
                 sound = sound.and(Err(at));
             }
             if !(wall.by <= aim && forward) {
@@ -150,6 +154,25 @@ pub(super) fn fit<E>(
         }
     }
     Ok(kept)
+}
+
+/// Whether the check of a body finds no flaw in the wall `surface`, wherever round it the seam is; for
+/// `tightest` the radius of the tube is to that of the path's tightest bend, and `around` is whether it
+/// closes along the path.
+///
+/// The controls between two quarters of a circle are √2 as far out as the wall. Where that is past the
+/// centre of a bend their row turns back, and the check asks for a proof that the wall does not. Whether
+/// one of them is there is up to the seam, so the proof is asked for wherever one could be.
+fn is_sound(surface: &NurbsSurface<3>, tightest: f64, around: bool) -> bool {
+    let proved = || {
+        let closes = [ParamAxis::U, ParamAxis::V];
+        let closes = closes.get(..1 + usize::from(around)).unwrap_or_default();
+        surface
+            .certify_unfolded(closes, 0.5 * ZONE_DEFAULT, &Stop::new())
+            .is_ok_and(|known| known == Regularity::Regular)
+    };
+    let short = tightest * std::f64::consts::SQRT_2 < 1.0;
+    nurbs_health(surface).is_healthy() && (short || proved())
 }
 
 /// The stations of `run` to begin with, no more than a sixteenth of a turn apart: as many of the cells,
@@ -311,7 +334,6 @@ fn sections(way: &Way, stations: &[Vec<f64>]) -> Option<Vec<Sections>> {
     } else {
         0.0
     };
-    squared(&mut all, way, stations)?;
     let goes = |run: &Run, at: &Section, t: f64, spin: f64| -> Option<[Vec3; 3]> {
         let [_, v, a] = run.jet(t)?;
         let speed = v.length();
@@ -358,36 +380,6 @@ fn closed(all: &mut [Vec<Section>], stations: &[Vec<f64>]) -> Option<f64> {
     }
     *all.last_mut()?.last_mut()? = first;
     Some(turn)
-}
-
-/// Turns the seams of `all` by one angle, so that at the station where the path bends the most the
-/// bend's centre is a whole number of quarters round the circle from the seam.
-///
-/// The controls between two quarters lie farther out than the wall, by √2. A row of them that runs
-/// towards the centre of a bend goes past it and turns back there before the wall does; at a quarter's
-/// end the row is on the wall, and the two beside it are no nearer to the centre.
-fn squared(all: &mut [Vec<Section>], way: &Way, stations: &[Vec<f64>]) -> Option<()> {
-    let runs = way.runs.iter().zip(stations).zip(&*all);
-    let all_stations = runs.flat_map(|((run, stations), sections)| {
-        stations
-            .iter()
-            .zip(sections)
-            .map(move |(t, section)| (run, *t, section))
-    });
-    let bends = all_stations.map(|(run, t, section)| (run.bend(t), run, t, section));
-    let (_, run, t, section) = bends.max_by(|a, b| a.0.total_cmp(&b.0))?;
-    let [_, v, a] = run.jet(t)?;
-    let Some(up) = v.cross(a).normalized() else {
-        // It is straight.
-        return Some(());
-    };
-    let other = section.faces.cross(section.seam);
-    let turn = fmath::atan2(up.as_vec().dot(other), up.as_vec().dot(section.seam));
-    let (s, c) = fmath::sin_cos(turn);
-    for section in all.iter_mut().flatten() {
-        section.seam = section.seam * c + section.faces.cross(section.seam) * s;
-    }
-    Some(())
 }
 
 /// The wall of `radius` through the `sections` at the `stations`.
