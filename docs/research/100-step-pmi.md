@@ -1443,6 +1443,22 @@ Until a public mapping is verified, STEP export lists each omitted
 `Record::Surface` with `PmiCause::SurfaceMapping` or refuses it in strict mode.
 An independent semantic note can still be written as a note.
 
+## Records on construction geometry and free curves (12-30, scx issue 933)
+
+`Item::Construction`, `Item::Curves` and `Item::Curve` name a place in `Part::construction` and
+`Part::curves`. `On::of_part` makes an `On` of one, on no body. The writer names the entity the item
+was written as, with the representation that lists it (RP 4.1 §6.8), so the file has it once. An
+index past the end of its list is `PmiCause::NotWritten`, before the file is begun, and takes with it
+what rests on the record. The validation properties state no area for such an item. With a free curve
+in the feature they state no length either: that of the edges alone would be too little. A
+persistent identifier on one is refused (`step_id_geometry`).
+
+`on_items` puts a file's records on the bodies and on such items. The caller says which place each
+entity has in the lists it makes of the import, since it is the caller who makes them. The corpus
+names single members of a set, not the set: eight datum targets of ctc_02 are on one point each, two
+dimensions and two tolerances of stc_09 on one trimmed curve each. The writer's sets hold curves
+alone, so a point of a set is written as construction geometry. Both files come back that way.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - Group against union.
