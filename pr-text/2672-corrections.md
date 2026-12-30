@@ -57,7 +57,17 @@ The 5988 lofts after it: every loft that was built is built, and none comes out 
 
 ## What is left
 
-- **A rail that goes round the pipe much farther than the pipe bends** is read as before. At a corner of 3 degrees with the rail 90 degrees round, the pipe is 3.9 % too large, as it was before these commits, and nothing says so. From 10 degrees on it is right. I would leave that to a follow-up.
+- **A rail that goes far round the pipe at a small corner** is still read as if there were no corner, and nothing says so. The pipe is then too large or too small. Measured with circles of radius 5, 30 mm on both sides of the corner:
+
+  | The rail goes round the pipe by | Right from a corner of | Off by at most below it |
+  |---|---:|---:|
+  | 10° | 0.5° | none seen |
+  | 30° | 1° | 0.8 % at 0.5° |
+  | 60° | 3° | 3.1 % at 2° |
+  | 90° | 12° | 16 % at 10° |
+  | 134° | 30° (built or refused by name) | 30 % at 20° |
+
+  How far off it is depends on where on the pipe the rail runs. This needs an issue of its own.
 - **More than 135 degrees round the pipe past a corner** is refused with `loft_turn_undecided`: the rail does not say which way round it goes.
 - **Two sections laid in at the two ends of one chord of a drawn arc** are taken as standing on a straight run, square to it. With a section given within half a millimetre behind a tight arc of many chords that can be refused as `loft_turns_within`. None of the 5988 lofts is such a case.
 
