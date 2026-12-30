@@ -1101,6 +1101,7 @@ mod tests {
             face: top,
             between,
             seed: [on_top, on_side],
+            run_on: false,
         };
         let found = seam_section(&body, &blend, seam, x, TOL, &mut budget, &stop).unwrap();
         // asked of every edge of the block, the foot crosses the same one

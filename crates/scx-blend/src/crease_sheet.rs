@@ -117,7 +117,7 @@ const START: usize = 16;
 
 mod ring;
 
-pub(crate) use cut_seam::cut_seam;
+pub(crate) use cut_seam::{cut_seam, cut_seam_refused};
 pub(crate) use ring::{net_ring, ring_trim};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -541,8 +541,8 @@ impl CreaseSheet {
             }
         };
         // each piece kept where its inner point is in the body's material (a concave chain's,
-        // outside it); one on its
-        // boundary is not decided (the pin refuses it, `PieceOnBoundaryAwayFromCreases`)
+        // outside it); one on its boundary is not decided (the pin refuses it,
+        // `PieceOnBoundaryAwayFromCreases`)
         let mut budget = cx.budget();
         let Some(past) = self.cut_off(&pieces, &changes, first_end, cx.stop)? else {
             return Ok(None);
@@ -583,7 +583,9 @@ impl CreaseSheet {
             };
             match class {
                 PointClass::In(r) => {
-                    if body.region(r).is_some_and(|r| r.is_solid()) != (self.bend == Bend::Convex) {
+                    if body.region(r).is_some_and(scx_brep::Region::is_solid)
+                        != (self.bend == Bend::Convex)
+                    {
                         gone.push(f.id());
                     }
                 }
