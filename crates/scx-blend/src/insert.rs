@@ -29389,7 +29389,7 @@ impl Insert<'_> {
     /// both rims of a disc, the disc's seam in it): its seams are all notched first, and its loops
     /// chained once with every piece on it. A seam of the face that ends on the chain may leave the
     /// round across a piece ([`Self::cut_seams`]): it parts the piece there, each part run the way the
-    /// face's loop does.
+    /// face's loop does. The face the round keeps is chained so too where a seam of it does that.
     ///
     /// # Errors
     ///
@@ -29443,16 +29443,29 @@ impl Insert<'_> {
             parts.extend(self.parted_at(piece, &crossed, budget)?);
         }
         let mut free = parts;
+        let mut carried: Vec<VertexId> = Vec::with_capacity(self.cut_seams.len());
+        for c in &self.cut_seams {
+            spend(budget, self.stop)?;
+            carried.push(c.vertex);
+        }
+        carried.sort_unstable();
+        carried.dedup();
+        // the face kept only where a seam of its own leaves the round across a piece
+        for b in self.backs() {
+            if off.iter().any(|f| f.0 == b.kept) {
+                continue;
+            }
+            let mut parted = false;
+            for p in free.iter().filter(|p| p.0 == b.kept) {
+                parted |= self.parted_at(p.clone(), &carried, budget)?.len() > 1;
+            }
+            if parted {
+                off.push((b.kept, b.edges.to_vec()));
+            }
+        }
         for (face, edges) in off {
             let (mine, others): (Vec<_>, Vec<_>) = free.into_iter().partition(|p| p.0 == face);
             free = others;
-            let mut carried: Vec<VertexId> = Vec::with_capacity(self.cut_seams.len());
-            for c in &self.cut_seams {
-                spend(budget, self.stop)?;
-                carried.push(c.vertex);
-            }
-            carried.sort_unstable();
-            carried.dedup();
             let mut pieces: Vec<FacePiece> = Vec::with_capacity(mine.len());
             for piece in mine {
                 for (_, mut news, mut ends, _) in self.parted_at(piece, &carried, budget)? {
@@ -35073,12 +35086,12 @@ impl Insert<'_> {
         Ok(true)
     }
 
-    /// Whether the round rolls off `face` and back onto it ([`Self::back_on`]) by a piece not yet in
-    /// the face's loops whose rail passes `q`.
+    /// Whether a piece of a round that rolls off a face and back onto it ([`Self::back_on`]), one on
+    /// `face` (that face, or the one the round keeps) and not yet in its loops, passes `q`.
     fn comes_back_through(&self, face: FaceId, q: VertexId) -> bool {
         let through =
             |u: &EdgeUse| (self.draft.edge(u.edge)).is_some_and(|e| e.ends().contains(&q));
-        self.backs().iter().any(|b| b.off == face)
+        self.backs().iter().any(|b| b.off == face || b.kept == face)
             && (self.free_pieces.iter())
                 .any(|(on, news, ..)| *on == face && news.iter().any(through))
     }
@@ -35268,7 +35281,7 @@ impl Insert<'_> {
                 (0..n).filter(|k| !run.contains(k) && span(*k).is_some_and(|[_, b]| b == q));
             let p = match (to_q.next(), to_q.next()) {
                 (Some(p), None) => p,
-                // the rail there is a piece back on the face, written after ([`Self::back_on`])
+                // the rail there is a piece written after ([`Self::back_on`])
                 (None, _) if self.comes_back_through(face, q) => continue,
                 _ => return Err(bad),
             };
