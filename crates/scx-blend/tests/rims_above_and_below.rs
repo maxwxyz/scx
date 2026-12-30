@@ -414,3 +414,68 @@ fn a_third_chamfer_goes_with_the_two_that_cross() {
         }
     }
 }
+
+/// #649. A second hole whose cut crosses the bore's or the disc's, beside the thin wall where those two cross:
+/// one body, wherever the three seams are. The volumes are worked out in another program.
+#[test]
+fn a_third_rim_whose_cut_meets_one_of_the_two_is_cut_with_them() {
+    let place = Frame::WORLD;
+    for (x, rounds, chamfers) in [
+        // beside the bore, the wall 0.7 and 0.3 thick
+        (3.2, 3_119.006_075_451, 3_110.089_634_275),
+        (3.6, 3_119.037_657_540, 3_110.227_035_917),
+        // beside the disc's rim, the same
+        (-13.3, 3_119.006_366_866, 3_110.092_994_654),
+        (-13.7, 3_119.042_500_191, 3_110.249_613_437),
+    ] {
+        for (round, told) in [(true, rounds), (false, chamfers)] {
+            let want = volume_with([x, 1.0], [0.5; 3], round);
+            assert!((want - told).abs() < 1e-7, "{x}: {want} {told}");
+            for (i, seams) in SEAMS.into_iter().enumerate() {
+                // toward the wall the cuts cross in, and away from it
+                for seam in if i % 2 == 0 {
+                    [0.0, 180.0]
+                } else {
+                    [180.0, 37.0]
+                } {
+                    let (b, edges) = drilled(&place, seams, [x, 1.0], seam);
+                    let one = [ask(edges.to_vec(), 0.5, round)];
+                    for proofs in BOTH {
+                        let case = format!("{x}, round {round}, {seams:?}, {seam}, {proofs:?}");
+                        check(&case, blended(proofs, &b, &one), want);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The cuts of the two holes alone, the disc's rim left sharp: the bore's runs out over it at the thin
+/// wall. The wall between the holes is thicker than one round, as thick, and thinner.
+#[test]
+fn the_cuts_of_two_holes_side_by_side_beside_a_sharp_rim() {
+    let place = Frame::WORLD;
+    for (x, told) in [
+        (3.2, 3_123.842_789_138),
+        (3.35, 3_123.848_092_114),
+        (3.4, 3_123.851_221_239),
+        (3.6, 3_123.874_371_227),
+    ] {
+        let want = volume_with([x, 1.0], [0.0, 0.5, 0.5], true);
+        assert!((want - told).abs() < 1e-7, "{x}: {want} {told}");
+    }
+    // and with cuts of 0.3, which are clear of each other between the holes
+    let cuts = [(3.2, 0.5), (3.35, 0.5), (3.4, 0.5), (3.6, 0.5), (3.2, 0.3)];
+    for (x, size, round) in (cuts.map(|(x, s)| (x, s, true)).into_iter()).chain([(3.2, 0.3, false)])
+    {
+        let want = volume_with([x, 1.0], [0.0, size, size], round);
+        for seams in SEAMS {
+            let (b, [_, bore, hole]) = drilled(&place, seams, [x, 1.0], 0.0);
+            let one = [ask(vec![bore, hole], size, round)];
+            for proofs in BOTH {
+                let case = format!("{x}, {size}, round {round}, seams {seams:?}, {proofs:?}");
+                check(&case, blended(proofs, &b, &one), want);
+            }
+        }
+    }
+}
