@@ -2674,11 +2674,7 @@ fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(),
 /// rounds of the disc's rims (issue 2622). The pairs of faces need not tell: the pipe's wall ends on the
 /// surface of the disc's side, which runs on outside the rounds, so it stays clear of them.
 // perf: issue 2622: the edges of each such face are searched in pairs where their boxes meet.
-fn curved_loops_hold(
-    body: &Brep,
-    budget: &mut Budget,
-    cx: &mut Cx<'_>,
-) -> Result<(), OffsetError> {
+fn curved_loops_hold(body: &Brep, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     charged_on(budget, cx, |budget, stop| {
         loops_hold(body, |_, f| match in_plane(f) {
             Some(_) => Ok(Loops::Hold),
