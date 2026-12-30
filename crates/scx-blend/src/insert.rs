@@ -7894,6 +7894,11 @@ fn blend_ends_read(
         Err(refused) => {
             // what the refused blend noted is not said of a body another route makes
             drop(cx.scratch.take_owed(mark));
+            // a chain whose end face cuts the section its foot changes support at, asked with
+            // others (#2724): in turns
+            if let Some(made) = parted_in_turns(body, asks, opts, &refused, earlier, cx)? {
+                return Ok(made);
+            }
             // a blend's end beside a wall that covers part of its edge (rows PF8917, PF8927,
             // PF8928): built into that wall, the route the reading chose; where it builds nothing
             // the refusal is the answer, never a later route's cut under the wall
@@ -9414,6 +9419,82 @@ fn crossing_in_turns(
         in_turns(body, asks, turns, spent, later, opts, earlier, cx)
     })?;
     Ok(made.map(|(_, made)| owing_retry(made, mark, cx)))
+}
+
+/// The chain `refused` names, whose end face cuts the section its foot changes support at
+/// ([`crate::crease_sheet::cut_seam`], #2724), built alone, then the other asked edges on what it
+/// leaves: the sheet it is built as takes one chain.
+///
+/// `None` where `refused` is not that route's, no other edge is asked, one of the others meets the
+/// chain at a vertex (the corner there is one blend's), a setback is asked, or a turn refuses: the
+/// first refusal then stands.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect in a turn.
+fn parted_in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    refused: &InsertError,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let Some(parted) = crate::crease_sheet::cut_seam_refused(refused) else {
+        return Ok(None);
+    };
+    if !opts.setbacks.is_empty() {
+        return Ok(None);
+    }
+    let asked: Vec<(EdgeId, Option<Length>)> = asks
+        .iter()
+        .flat_map(|a| {
+            let size = match a.size {
+                crate::Size::Radius(d) | crate::Size::Chamfer(crate::Chamfer::Equal(d)) => Some(d),
+                _ => None,
+            };
+            a.edges.iter().map(move |&e| (e, size))
+        })
+        .collect();
+    let Some(chain_of) = chains_of(body, &asked) else {
+        return Ok(None);
+    };
+    let of = |e: EdgeId| {
+        let at = asked.iter().position(|x| x.0 == e)?;
+        chain_of.get(at).copied()
+    };
+    let Some(its) = of(parted) else {
+        return Ok(None);
+    };
+    let turn = |alone: bool| -> Vec<BlendAsk> {
+        asks.iter()
+            .map(|a| BlendAsk {
+                edges: (a.edges.iter().copied())
+                    .filter(|&e| (of(e) == Some(its)) == alone)
+                    .collect(),
+                size: a.size.clone(),
+                section: a.section,
+            })
+            .filter(|a| !a.edges.is_empty())
+            .collect()
+    };
+    let [alone, rest] = [turn(true), turn(false)];
+    let ends = |asks: &[BlendAsk]| -> Vec<VertexId> {
+        let edges = asks.iter().flat_map(|a| &a.edges);
+        edges
+            .filter_map(|&e| body.edge(e))
+            .flat_map(|e| [e.start().id(), e.end().id()])
+            .collect()
+    };
+    let others = ends(&rest);
+    if others.is_empty() || ends(&alone).iter().any(|v| others.contains(v)) {
+        return Ok(None);
+    }
+    let turns = [vec![alone, rest]];
+    let made = first_built(&turns, &mut cx.budget(), cx, |turns, spent, cx| {
+        in_turns(body, asks, turns, spent, Later::Carried, opts, earlier, cx)
+    })?;
+    Ok(made.map(|(_, made)| made))
 }
 
 /// (pin #42478, `touching_at_corners`) The asks whose edges are opposite each other at a corner,
