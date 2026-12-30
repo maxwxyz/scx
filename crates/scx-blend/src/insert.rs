@@ -5260,12 +5260,10 @@ fn picked_whole(
     if let Some(made) = crate::cone_flat::first(body, asks, opts, cx)? {
         return Ok(made);
     }
-    if let Some(made) = crate::touching_faces::first(body, asks, opts, cx)? {
+    if let Some(made) = crate::touching_rims::first(body, asks, opts, cx)? {
         return Ok(made);
     }
-    // a rim of a ball after the round of another rim has run over it: the same body as both
-    // rounds asked together (issue 2585)
-    if let Some(made) = crate::rim_after_rim::first(body, asks, opts, cx)? {
+    if let Some(made) = crate::touching_faces::first(body, asks, opts, cx)? {
         return Ok(made);
     }
     blend_rims(body, asks, opts, earlier, cx)
