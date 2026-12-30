@@ -3244,11 +3244,8 @@ fn back_on(
             }
             return Ok(Backed::Not);
         }
-        // a face an end face meets carries the ball on to the end ([`onto_ends`]); any other has
-        // to give it back before that
-        if to == Toward::End && meets_end_face(body, run, vertex, l.onto(), budget, stop)? {
-            return Ok(Backed::Not);
-        }
+        // toward the chain's end the face has to give the ball back before that, one that an end face
+        // meets as well (#3416): where it does not, it carries the ball on to the end ([`onto_ends`])
         match roll_on_chained(
             body,
             t.runs(),
@@ -3298,44 +3295,6 @@ fn back_on(
         return Ok(Backed::Not);
     }
     Ok(Backed::On(ls, out))
-}
-
-/// Whether a face at `v` other than `run`'s own two shares an edge with `face`, or is it.
-///
-/// # Errors
-///
-/// The budget's (a unit for each edge read, before it is read) and the stop's.
-fn meets_end_face(
-    body: &Brep,
-    run: &Run,
-    v: VertexId,
-    face: FaceId,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, TraceError> {
-    let mut ends: BTreeSet<FaceId> = BTreeSet::new();
-    for e in body.vertex(v).iter().flat_map(|x| x.edges()) {
-        stop.check()?;
-        budget.charge(1)?;
-        for fin in e.fins() {
-            if !run.faces().contains(&fin.face) {
-                ends.insert(fin.face);
-            }
-        }
-    }
-    for u in body
-        .face(face)
-        .iter()
-        .flat_map(|f| f.loops())
-        .flat_map(scx_brep::Loop::uses)
-    {
-        stop.check()?;
-        budget.charge(1)?;
-        if u.edge().fins().any(|fin| ends.contains(&fin.face)) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// What [`back_on`] finds of a run's mid-link roll-ons (row `PF4306`).
