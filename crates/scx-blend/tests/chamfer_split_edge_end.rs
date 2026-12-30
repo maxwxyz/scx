@@ -361,6 +361,26 @@ fn an_end_face_beside_a_later_piece_does_not_cut_it() {
     }
 }
 
+/// The turn at `x = 3.96` takes the short pieces before it away from 1.1 off the edge on. The arc comes
+/// to the last piece over its mitre there, and to none of the joints before it.
+#[test]
+fn an_end_face_comes_to_the_last_piece_past_the_short_ones() {
+    for slope in [1.39, 0.5] {
+        let whole = outline(&[3.96], slope);
+        for joints in [&[3.8, 3.96][..], &[3.7, 3.8, 3.96], &[3.6, 3.7, 3.8, 3.96]] {
+            for (degrees, mirror) in [(0.0, false), (60.0, true)] {
+                let plate = Plate::new(outline(joints, slope), degrees, mirror);
+                for d in [3.5, 3.8] {
+                    let truth = taken(&whole, d, d);
+                    for proofs in BOTH {
+                        plate.holds(Chamfer::Equal(mm(d)), truth, proofs);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The mitre of a sharp turn runs from the end face into it and out again: the middle piece's part
 /// would fall in two.
 #[test]

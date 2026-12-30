@@ -8,7 +8,14 @@
 //! region took what lies behind the end face as well: a step at the joint, and a body that checks.
 //!
 //! So each such face is followed from its round over the joints, and ends every region it comes to
-//! through the section two rounds share. Past a turn it can come close to the edge again without
+//! through the section two rounds share.
+//!
+//! A turn can take a short piece before it away: from some distance off the edge on, the section at
+//! the turn lies before the joint the piece starts at, and the rounds on either side of the piece
+//! meet there. So a joint the wall does not come to is not the end of the way. The later sections are
+//! asked too, each as far as it lies before the joints passed over.
+//!
+//! Past a turn it can come close to the edge again without
 //! passing the joint. Nothing of the part ends there, so it cuts nothing.
 
 use scx_brep::op::Cx;
@@ -28,8 +35,9 @@ const STEPS: usize = 40;
 ///
 /// Refused as [`RollWhy::Crowded`] where such a wall does not end that region alone: it stands on
 /// the round's edge too, or the round turns.
-// perf: one search by arithmetic over a section for each joint a wall comes to; a chain of one round,
-// or without a curved end face, pays nothing
+// perf: one search by arithmetic over a section for each joint a wall comes to and the next one, and a
+// clip of four points for each after that; a chain of one round, or without a curved end face, pays
+// nothing
 pub(super) fn passed(
     body: &Brep,
     rounds: &[Round],
@@ -52,6 +60,8 @@ pub(super) fn passed(
                 continue;
             }
             let mut at = (i, 1 - k);
+            // the joints on the way that the wall does not come to
+            let mut clear: Vec<Plane> = Vec::new();
             for _ in 1..rounds.len() {
                 budget.charge(rounds.len() as u64)?;
                 let Some(next) = beyond(rounds, at) else {
@@ -80,14 +90,17 @@ pub(super) fn passed(
                         .zip(r_end(rounds, at))
                         .zip(ends_of.get(at.0))
                         .and_then(|((a, &v), cuts)| Part::of(a, v, cuts, at.1));
-                    if near.is_some_and(|p| stands_in(&wall, &p.near, tol)) {
+                    if near.is_some_and(|p| stands_in(&wall, &before(&p.near, &clear), tol)) {
                         return Ok(Err(RollWhy::Crowded { vertex: v }));
                     }
                     break;
                 };
-                if !stands_in(&wall, &part.near, tol) {
-                    break;
+                at = (next.0, 1 - next.1);
+                if !stands_in(&wall, &before(&part.near, &clear), tol) {
+                    clear.push(part.joint);
+                    continue;
                 }
+                clear.clear();
                 if !part.ended_by(&wall, body, o, tol) {
                     return Ok(Err(RollWhy::Crowded { vertex: v }));
                 }
@@ -96,7 +109,6 @@ pub(super) fn passed(
                 {
                     slot.push(wall);
                 }
-                at = (next.0, 1 - next.1);
             }
         }
     }
@@ -151,6 +163,15 @@ fn beyond(rounds: &[Round], at: End) -> Option<End> {
     met.next().is_none().then_some(next)
 }
 
+/// A plane by a point of it and its normal.
+type Plane = (Point3, Vec3);
+
+/// The part of the convex `section` before every plane of `joints`.
+fn before(section: &[Point3; 4], joints: &[Plane]) -> Vec<Point3> {
+    let whole = section.to_vec();
+    joints.iter().fold(whole, |s, &(at, n)| clip(&s, at, -n))
+}
+
 /// The region of a straight round, between the planes it is cut at.
 struct Part {
     /// The direction along the edge from the end the wall comes from.
@@ -158,6 +179,8 @@ struct Part {
     /// The corners of the hull of its sections: at that end, and at the other.
     near: [Point3; 4],
     far: [Point3; 4],
+    /// The plane of the section at that end, its normal into the region.
+    joint: Plane,
 }
 
 impl Part {
@@ -181,10 +204,17 @@ impl Part {
                 })
             })
         };
+        let c = cuts.get(k)?.as_ref()?;
+        let into = if d.dot(c.normal) < 0.0 {
+            -c.normal
+        } else {
+            c.normal
+        };
         Some(Self {
             d,
             near: on(k)?,
             far: on(1 - k)?,
+            joint: (c.at, into),
         })
     }
 
@@ -219,7 +249,7 @@ fn out_of(wall: &EndWall, p: Point3) -> f64 {
 
 /// Whether `wall` takes something of the section with these corners, by more than `tol`: as
 /// [`ended_on`] ends a region, the solid on this side of a crease, the plane beyond it.
-fn stands_in(wall: &EndWall, section: &[Point3; 4], tol: f64) -> bool {
+fn stands_in(wall: &EndWall, section: &[Point3], tol: f64) -> bool {
     let below = |poly: &[Point3], at: Point3, up: Vec3| {
         poly.len() > 2 && poly.iter().any(|p| (*p - at).dot(up) < -tol)
     };
