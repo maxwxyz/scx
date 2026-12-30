@@ -37,6 +37,7 @@ mod pair;
 mod passes;
 mod pierce;
 mod points;
+mod rail_turns;
 mod rails;
 mod reverse;
 mod rolled;
