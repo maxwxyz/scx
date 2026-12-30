@@ -3,9 +3,14 @@
 //! points' relative allowance is 7 mm3 on this body and the whole chamfer removes less than 9.
 //! And the breakout edges chamfered over a chamfered cut (PF8623).
 
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size};
+use scx_brep::Document;
+use scx_brep::op::PlainCx;
 use scx_lab::case::Value;
-use scx_lab::run::{Mode, run_mode_body};
+use scx_lab::run::{Mode, blend_targets, run_mode_body};
 use scx_lab::{Point, load};
+use scx_num::units::Length;
+use scx_surface::blend::Section;
 
 const CASE: &str = include_str!("../cases/angled_corner_block.rhai");
 
@@ -372,5 +377,210 @@ fn a_bore_rims_round_is_cut_by_a_free_form_end_wall() {
                 assert_eq!(counts, Some((13, 33, 22)), "{at}");
             }
         }
+    }
+}
+
+/// PF11521: the breakout edges chamfered 5 over a cut chamfered 7.5, then the bore's rim chamfered
+/// with the top edges of those two flats: five chamfers that turn into each other at sharp corners.
+/// From between 1 and 1.5 a foot runs over the next edge. The truth is integrated over the plan with
+/// no kernel, each foot the size along its own face and each chamfer run on past its corners until
+/// it is out of the material; its two grids agree within 2e-5. Past 4.5 the rim itself is too tight.
+#[test]
+fn chamfers_round_the_rims_corners_run_over_each_others_edges() {
+    let truths = [
+        (0.5, 70_918.948_323),
+        (1.0, 70_914.929_932),
+        (1.5, 70908.121635),
+        (2.0, 70_898.432_877),
+        (2.5, 70_885.773_882),
+        (2.9, 70_873.448_644),
+        (3.5, 70_851.193_532),
+        (4.0, 70_829.101_568),
+        (4.4, 70_809.047_745),
+    ];
+    let mut off = Vec::new();
+    for (size, truth) in truths {
+        for nurbs in ["off", "on"] {
+            for mode in [Mode::Sample, Mode::Prove] {
+                let text = |t: &str| Value::Text(t.to_string());
+                let p: Point = [
+                    ("corner", text("none")),
+                    ("cut", text("chamfer")),
+                    ("cut_size", Value::Num(7.5)),
+                    ("side", text("chamfer")),
+                    ("side_size", Value::Num(5.0)),
+                    ("hole", text("chamfer")),
+                    ("hole_size", Value::Num(size)),
+                    ("nurbs", text(nurbs)),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+                let (m, _) = run_mode_body(&load(CASE, &p).unwrap_or_default(), mode);
+                let near = m.volume.is_some_and(|(v, _)| (v - truth).abs() < 5e-5);
+                if !near || !m.findings.is_empty() {
+                    off.push(format!(
+                        "{size} nurbs {nurbs} {mode:?}: {:?} for {truth}, {:?}",
+                        m.volume, m.outcome
+                    ));
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
+/// PF11519: past the bend of the bore's rim the chamfer is refused with one size whatever was asked:
+/// the sampled bend fit less the accuracy margin, checked by planning. The rim, between the bore and
+/// the cut's round, bends there at about 2.6933 (its curvature from the two faces', the foot along
+/// the bore).
+#[test]
+fn a_chamfer_past_the_rims_bend_names_the_sampled_fit() {
+    let p: Point = [
+        ("hole", Value::Text("chamfer".to_string())),
+        ("hole_size", Value::Num(2.7)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let case = load(CASE, &p).unwrap_or_default();
+    let last = case.nodes.len() - 1;
+    let (body, edges) =
+        blend_targets(&case, last, Mode::Sample).unwrap_or_else(|e| panic!("{e:?}"));
+    for size in [2.7, 3.0, 4.0] {
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(size))),
+            section: Section::Chord,
+        };
+        let doc = Document::default();
+        let refused = scx_blend::blend(&body, &[ask], &mut PlainCx::new().cx(&doc));
+        let Err(InsertError::TooLarge {
+            edge,
+            fits,
+            site: Some(_),
+        }) = refused
+        else {
+            panic!("{size}: {:?}", refused.map(|_| ()));
+        };
+        assert!(edges.contains(&edge), "{size}: {edge:?}");
+        assert!((fits - 2.683_288).abs() < 2e-6, "{size}: {fits}");
+    }
+}
+
+/// A block with one top edge rounded 15, its flat meeting the round at x = 45, cut by a skew upright
+/// wall whose rim stops at x = 45 + `eps`, on the round, at an end wall 150 degrees round from it:
+/// the rim's chamfer runs on past there, over the round's side. `hand` 1 has the part on the side
+/// where the chamfer's foot is over the side before the rim is, -1 on the other.
+const SKEW_RIM: &str = r#"
+describe("skew_rim", "A rounded block's skew wall, its rim chamfered on past the round's side");
+let hand = param("hand", 1.0, #{ min: -1.0, max: 1.0 });
+let eps = param("eps", 0.5, #{ min: 0.0, max: 5.0, unit: "mm" });
+let size = param("size", 1.0, #{ min: 0.0, max: 5.0, unit: "mm" });
+let up = [0.0, 0.0, 1.0];
+let block = box(frame([0.0, 0.0, 0.0], up), 60.0, 60.0, 20.0);
+let body = round(block, meeting(block, [60.0, 30.0, 20.0], [1.0, 0.0, 0.0], [60.0, 30.0, 20.0], up), 15.0);
+let h = sqrt(0.5);
+let at = |run, across| [45.0 + eps - h * run - hand * h * across, 30.0 + h * run - hand * h * across];
+let out = 28.0 * sin_deg(60.0);
+let sides = [at.call(-10.0, 0.0), at.call(0.0, 0.0), at.call(out, 14.0), at.call(-10.0, 28.0)];
+if hand > 0.0 { sides = [sides[3], sides[2], sides[1], sides[0]]; }
+let tool = extruded(frame([0.0, 0.0, -1.0], up, [1.0, 0.0, 0.0]), polygon(sides), 22.0);
+let body = intersect(body, tool);
+let on = at.call(-0.25, 0.0);
+let drop = 45.0 + eps + 0.25 * h - 45.0;
+let z = 5.0 + sqrt(225.0 - drop * drop);
+if size > 0.0 { body = chamfer(body, edges_at([[on[0], on[1], z]]), size); }
+expect(body, #{ check: "clean" });
+show(body);
+"#;
+
+/// What the chamfer of [`SKEW_RIM`] takes away, by its size, on the hand where the foot is over the
+/// side before the rim is: the sections past the rim's end start on the side's flat. Integrated apart
+/// from the kernel, the foot walked along the walls as they are.
+#[test]
+fn a_chamfer_runs_on_past_a_rounds_side_along_the_next_wall() {
+    let removed = |size: f64, mode: Mode| {
+        let volume = |size: f64| {
+            let p: Point = [
+                ("size", Value::Num(size)),
+                ("nurbs", Value::Text("on".to_string())),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+            let case = match load(SKEW_RIM, &p) {
+                Ok(c) => c,
+                Err(e) => panic!("{e:?}"),
+            };
+            let (m, _) = run_mode_body(&case, mode);
+            assert!(m.findings.is_empty(), "{size}: {:?}", m.findings);
+            m.volume.map(|(v, _)| v)
+        };
+        volume(0.0).zip(volume(size)).map(|(a, b)| a - b)
+    };
+    for mode in [Mode::Sample, Mode::Prove] {
+        for (size, truth) in [(1.0, 5.330_617), (2.0, 22.584_715)] {
+            let got = removed(size, mode);
+            assert!(
+                got.is_some_and(|r| (r - truth).abs() < 5e-5),
+                "{mode:?} {size}: {got:?}, not {truth}"
+            );
+        }
+    }
+}
+
+/// What the rim's chamfer of `size` takes away with the corner rounded 15 and the cut rounded `cut`,
+/// the part drawn (`nurbs` "off") or as nets ("on"), and the refusal's name where it is refused.
+fn rim(cut: f64, size: f64, nurbs: &str) -> (Option<f64>, String) {
+    let run = |hole: &str, nurbs: &str| {
+        let p: Point = [
+            ("cut_size", Value::Num(cut)),
+            ("hole", Value::Text(hole.to_string())),
+            ("hole_size", Value::Num(size)),
+            ("nurbs", Value::Text(nurbs.to_string())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let (m, _) = run_mode_body(&load(CASE, &p).unwrap_or_default(), Mode::Sample);
+        let refused = m.not_made.map(|n| n.name.clone());
+        (m.volume.map(|(v, _)| v), refused.unwrap_or_default())
+    };
+    let (after, outcome) = run("chamfer", nurbs);
+    let (before, _) = run("none", "off");
+    (before.zip(after).map(|(a, b)| a - b), outcome)
+}
+
+/// Past the rim's end the spine is over the flat beside the cut's round. The integral walks the
+/// foot along the walls as they are; the chamfer of 2.6 was off it by 0.0212. As drawn: as nets the
+/// walls end at the rim's end, and these sizes are refused there.
+#[test]
+fn the_rims_chamfer_past_its_end_is_held_from_the_walls_as_they_are() {
+    for (size, truth) in [(2.0, 27.690_162), (2.3, 37.347_807), (2.6, 48.583_180)] {
+        let (got, outcome) = rim(15.0, size, "off");
+        assert!(
+            got.is_some_and(|r| (r - truth).abs() < 2e-4),
+            "{size}: {got:?} ({outcome}), not {truth}"
+        );
+    }
+}
+
+/// Row PF11877: with the cut rounded 20 the foot passes the line where the round turns flat beyond
+/// the end of that edge, outside the part. Kept on the round, the chamfer would stand off by 1.4e-3
+/// at 2.3 and 5.1e-3 at 2.6, so it is refused, as drawn and as nets alike. At 1.0 no section in the
+/// part has its foot past the line, and it is built.
+#[test]
+fn a_chamfer_past_the_end_of_its_walls_smooth_edge_is_refused() {
+    for nurbs in ["off", "on"] {
+        for size in [2.3, 2.6] {
+            let (got, outcome) = rim(20.0, size, nurbs);
+            assert_eq!(outcome, "blend_past_seam_end", "{nurbs} {size}: {got:?}");
+        }
+        let (got, outcome) = rim(20.0, 1.0, nurbs);
+        assert!(
+            got.is_some_and(|r| (r - 5.675_132).abs() < 2e-5),
+            "{nurbs}: {got:?} ({outcome})"
+        );
     }
 }

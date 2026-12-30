@@ -501,6 +501,127 @@ fn a_face_goes_where_its_merged_pieces_went() {
     assert!(c.faces.kept(f).is_empty());
 }
 
+/// An operand's face goes to every new face made of it, alone or with another operand's, then to
+/// each face of the body that took in a piece of it. Not to the face it was only found lying on,
+/// and not by its number alone: another operand's face, the body's own and an edge of that number
+/// are not it.
+#[test]
+fn an_operands_face_goes_where_its_pieces_went() {
+    let (s, _) = edit_of(3);
+    let own = [s.faces[0], s.faces[1], s.faces[2]];
+    let [body, tool, other] = [0, 1, 2].map(Operand::from_raw);
+    let face = |n: u32| FaceId::from_raw(n);
+    let of = |operand, n| Origin::Operand(operand, Entity::Face(face(n)));
+    let mut d = s.draft;
+    let mut made = |from: &[Origin]| {
+        let record = FaceRecord::new(plane(0.0), [s.shell, s.shell], Vec::new());
+        let f = d.add_face(record).unwrap();
+        for &o in from {
+            d.derive(f, o).unwrap();
+        }
+        f
+    };
+    let whole = made(&[of(tool, 10)]);
+    let shared = made(&[of(tool, 11), of(other, 11)]);
+    // 12 in three pieces and 13 in two: the last of 12 and both of 13 go into the body's faces
+    let pieces = [(); 2].map(|()| made(&[of(tool, 12)]));
+    let gone = [12, 13, 13].map(|n| made(&[of(tool, n)]));
+    let named = made(&[of(body, 10)]);
+    let cut = made(&[Origin::Face(own[0])]);
+    // made of the tool's edge 15, so not of its face 15
+    made(&[Origin::Operand(tool, Entity::Edge(EdgeId::from_raw(15)))]);
+    for (piece, into) in gone.into_iter().zip([own[0], own[2], own[1]]) {
+        d.merge_face(piece, into).unwrap();
+    }
+    d.coincident(tool, face(14), own[0]).unwrap();
+    let (_, c) = done(d);
+    let went = |operand, f: FaceId| c.faces.from_operand(operand, f).collect::<Vec<_>>();
+    assert_eq!(went(tool, face(10)), [whole]);
+    assert_eq!(went(tool, face(11)), [shared]);
+    assert_eq!(went(other, face(11)), [shared]);
+    assert_eq!(went(tool, face(12)), [pieces[0], pieces[1], own[0]]);
+    assert_eq!(went(tool, face(13)), [own[1], own[2]]);
+    assert_eq!(c.faces.coincident.len(), 1);
+    for (operand, f) in [(tool, 14), (tool, 15), (other, 10), (other, 12)] {
+        assert_eq!(went(operand, face(f)), [], "face {f} of {operand:?}");
+    }
+    // the operand numbered 0 is one like the others; the body's own ids are for `kept`
+    assert_eq!(went(body, face(10)), [named]);
+    assert_eq!(went(body, own[0]), []);
+    assert_eq!(c.faces.kept(own[0]), [own[0], cut]);
+    // each kind goes by its own list
+    let mut edges = c.edges.from_operand(tool, EdgeId::from_raw(10));
+    assert_eq!(edges.next(), None);
+}
+
+/// A new face that took in a piece of the operand's face it is a piece of itself is one answer, not
+/// a new entity and a survivor: what a new face takes in joins its own origins, in one edit and in
+/// two joined. So with pieces that reach one face by several ways, and with a face of the body that
+/// took one in and then went into a new face.
+#[test]
+fn a_face_that_took_in_its_own_operand_s_piece_is_one_answer() {
+    fn made(d: &mut Draft, shell: ShellId, n: u32) -> FaceId {
+        let record = FaceRecord::new(plane(0.0), [shell, shell], Vec::new());
+        let f = d.add_face(record).unwrap();
+        let of = Entity::Face(FaceId::from_raw(n));
+        d.derive(f, Origin::Operand(Operand::from_raw(1), of))
+            .unwrap();
+        f
+    }
+    fn went(c: &Changes, n: u32) -> Vec<FaceId> {
+        let answers = c
+            .faces
+            .from_operand(Operand::from_raw(1), FaceId::from_raw(n));
+        answers.collect()
+    }
+    let (s, _) = edit_of(3);
+    let (own, shell, mut d) = (s.faces, s.shell, s.draft);
+    // 10 in two pieces, one into the other, which takes in 11 too
+    let new = made(&mut d, shell, 10);
+    for n in [10, 11] {
+        let piece = made(&mut d, shell, n);
+        d.merge_face(piece, new).unwrap();
+    }
+    // 12 in two pieces into one face of the body, one of them by way of a new face of 13
+    let way = made(&mut d, shell, 13);
+    for into in [way, own[0]] {
+        let piece = made(&mut d, shell, 12);
+        d.merge_face(piece, into).unwrap();
+    }
+    d.merge_face(way, own[0]).unwrap();
+    // 14 into the new face, and into a face of the body that then goes there as well
+    for into in [new, own[1]] {
+        let piece = made(&mut d, shell, 14);
+        d.merge_face(piece, into).unwrap();
+    }
+    d.merge_face(own[1], new).unwrap();
+    let (body, first) = done(d);
+    for n in [10, 11, 14] {
+        assert_eq!(went(&first, n), [new], "face {n}");
+    }
+    for n in [12, 13] {
+        assert_eq!(went(&first, n), [own[0]], "face {n}");
+    }
+
+    // The next edit started with `new`, so there it is a survivor. Joined, it is a new face again.
+    let mut d = body.edit();
+    let second = made(&mut d, shell, 10);
+    for (n, into) in [(10, new), (12, own[0]), (15, new)] {
+        let piece = made(&mut d, shell, n);
+        d.merge_face(piece, into).unwrap();
+    }
+    let (after, next) = done(d);
+    assert_eq!(went(&next, 10), [second, new]);
+    let both = first.then(next, &after, |k| k);
+    assert_eq!(went(&both, 10), [new, second]);
+    for n in [11, 14, 15] {
+        assert_eq!(went(&both, n), [new], "face {n}");
+    }
+    for n in [12, 13] {
+        assert_eq!(went(&both, n), [own[0]], "face {n}");
+    }
+}
+
 #[test]
 fn derive_refuses_what_it_cannot_name() {
     let (mut s, _) = edit_of(1);
@@ -1195,4 +1316,157 @@ fn leaving_out_is_one_pass() {
             .collect();
         assert_eq!(left, want, "{from} {step}");
     }
+}
+
+/// `then_by` on `grant` units, stopped at its payment `stop` where one is given: the changes, or which of the two
+/// ended it, with the units and the payments made.
+fn paid_then(
+    [first, next]: [&Changes; 2],
+    body: &Brep,
+    grant: usize,
+    stop: Option<usize>,
+) -> (Result<Changes, &'static str>, usize, usize) {
+    let (mut used, mut times) = (0, 0);
+    let got = first.clone().then_by(
+        next.clone(),
+        body,
+        |o| o,
+        |n| {
+            assert!(n <= 1024, "{n} on one payment");
+            if stop == Some(times) {
+                return Err("stopped");
+            }
+            times += 1;
+            used += n;
+            if used > grant { Err("spent") } else { Ok(()) }
+        },
+    );
+    (got, used, times)
+}
+
+/// What composing `both` costs: it gives what [`Changes::then`] does, and one unit short, or stopped at any
+/// payment, it ends there.
+fn price(both: [&Changes; 2], body: &Brep) -> usize {
+    let (got, used, times) = paid_then(both, body, usize::MAX, None);
+    let [first, next] = both.map(Clone::clone);
+    assert_eq!(got.unwrap(), first.then(next, body, |o| o));
+    assert!(paid_then(both, body, used, None).0.is_ok());
+    if used > 0 {
+        assert_eq!(paid_then(both, body, used - 1, None).0, Err("spent"));
+    }
+    // each of the first and the last, and some between
+    let every = (times / 50).max(1);
+    for k in (0..times).filter(|k| k % every == 0 || k + 10 > times) {
+        assert_eq!(paid_then(both, body, usize::MAX, Some(k)).0, Err("stopped"));
+    }
+    used
+}
+
+/// A piece cut from a face of many edges, then an edit of nothing: the two pieces are put in order by all that
+/// bounds them, so the price grows by a use and its edge for each edge more, though no edit names one.
+#[test]
+fn composing_is_paid_for_by_the_unchanged_boundary_it_reads() {
+    let of = |n: usize| {
+        let mut s = strip(n);
+        let d = &mut s.draft;
+        let uses = |d: &Draft| {
+            (s.bottom.iter())
+                .map(|&e| use_of(d, e, Sense::Forward))
+                .collect()
+        };
+        let lp = LoopRecord::new(uses(d));
+        let face = d
+            .add_face(FaceRecord::new(plane(0.0), [s.shell, s.shell], vec![lp]))
+            .unwrap();
+        let (body, _) = done(s.draft);
+        let mut d = body.edit();
+        let piece = d
+            .add_face(FaceRecord::new(plane(1.0), [s.shell, s.shell], Vec::new()))
+            .unwrap();
+        d.derive(piece, Origin::Face(face)).unwrap();
+        let (body, first) = done(d);
+        assert_eq!(first.faces.split.len(), 1);
+        let (after, next) = done(body.edit());
+        price([&first, &next], &after)
+    };
+    let [few, some, many] = [4, 40, 400].map(of);
+    assert_eq!((some - few, many - some), (2 * 36, 2 * 360));
+}
+
+/// One face the first edit makes of `n`, and `n` the next makes of that one: `n * n` origins come out, and each
+/// is paid for.
+#[test]
+fn composing_is_paid_for_by_every_origin_as_often_as_it_is_named() {
+    for n in [8, 64, 256] {
+        let (s, _) = edit_of(1);
+        let id = FaceId::from_raw;
+        let mut first = Changes::default();
+        let from = (0..n).map(|k| Origin::Face(id(k))).collect();
+        first.faces.created.push((id(1000), Origins::new(from)));
+        let mut next = Changes::default();
+        next.faces.created = (0..n)
+            .map(|k| (id(2000 + k), Origins::new(vec![Origin::Face(id(1000))])))
+            .collect();
+        next.faces.removed.push(id(1000));
+        let (body, _) = done(s.draft);
+        let used = price([&first, &next], &body);
+        let both = first.then(next, &body, |o| o);
+        let out: usize = (both.faces.created.iter())
+            .map(|(_, os)| os.as_slice().len())
+            .sum();
+        assert_eq!(out, (n * n) as usize);
+        assert!(used >= out, "{used} for {out}");
+    }
+}
+
+/// Entries that add nothing to what comes out are paid for as they are passed: a second edit's replacements of
+/// the first's own creations, each on a payment of its own, a stop in the middle of them heard; and the first's
+/// merges into survivors the second removes.
+#[test]
+fn composing_is_paid_for_by_the_entries_it_skips() {
+    let (s, _) = edit_of(1);
+    let (body, _) = done(s.draft);
+    let id = |k: usize| FaceId::from_raw(u32::try_from(k).unwrap());
+    let n = 8192;
+    let mut first = Changes::default();
+    first.faces.created = (0..n)
+        .map(|k| (id(1000 + k), Origins::new(vec![Origin::Free])))
+        .collect();
+    let run = |skipped: usize, stop: Option<usize>| {
+        let mut next = Changes::default();
+        next.faces.replaced = (0..skipped)
+            .map(|k| (id(1000 + k), Touch::Boundary))
+            .collect();
+        paid_then([&first, &next], &body, usize::MAX, stop)
+    };
+    let (none, used, times) = run(0, None);
+    for skipped in [1, 6, n] {
+        let (got, more, calls) = run(skipped, None);
+        assert_eq!(got, none, "{skipped}");
+        assert_eq!((more - used, calls - times), (skipped, skipped));
+    }
+    // after them come the creations once more, an entry and an origin each, and little else
+    let (_, all, calls) = run(n, None);
+    let within = calls - 2 * n - n / 2;
+    let (got, spent, _) = run(n, Some(within));
+    assert_eq!(got, Err("stopped"));
+    assert!(
+        spent < all - 2 * n && spent > all - 3 * n,
+        "{spent} of {all}"
+    );
+
+    let merges = |n: usize| {
+        let (mut first, mut next) = (Changes::default(), Changes::default());
+        first.faces.merged = (0..n)
+            .map(|k| Merge {
+                survivor: id(1000 + k),
+                absorbed: vec![id(20_000 + k)],
+                taken: Vec::new(),
+            })
+            .collect();
+        next.faces.removed = (0..n).map(|k| id(1000 + k)).collect();
+        price([&first, &next], &body)
+    };
+    // the merge three times, what it absorbed twice, the removal; both faces three times on their way out
+    assert_eq!(merges(300) - merges(100), 200 * 12);
 }

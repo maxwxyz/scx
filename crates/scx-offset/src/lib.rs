@@ -23,10 +23,12 @@ mod apex;
 mod bend_holes;
 mod between;
 mod blends;
+mod bosses;
 mod breakthrough;
 mod by_shell;
 mod capped;
 mod caps;
+mod closed;
 mod closes;
 mod coincident;
 mod consumed;
@@ -99,7 +101,7 @@ pub mod under;
 mod unsplit;
 mod used_up;
 
-pub use draft::draft_faces;
+pub use draft::{draft_faces, draft_faces_with};
 pub use error::{
     BlendWhy, HoleWhy, JoinWhy, KindWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError,
     OffsetSurfaceError, OffsetUnsupported, Part, SharedWhy, SheetWhy, ShellWhy, TopologyCause,

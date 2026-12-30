@@ -289,6 +289,119 @@ fn a_round_past_a_strip_a_little_narrower_than_the_rim_names_no_size() {
     close(vol(&at.done.body), want);
 }
 
+/// The largest radius a refusal of the size tells, read off its words; `None` where it tells none.
+fn told_limit(got: Result<Blended, InsertError>) -> Option<f64> {
+    let err = got.unwrap_err();
+    assert!(
+        matches!(&err, InsertError::Unrolled { overflow, .. }
+            if matches!(**overflow, Overflow::Off { .. })),
+        "{err:?}"
+    );
+    let said = err.to_string();
+    let Some((_, most)) = said.split_once("no larger than ") else {
+        eprintln!("no limit told: {said}");
+        return None;
+    };
+    assert_eq!(err.kind(), ErrorKind::Refused, "{said}");
+    Some(most.split_once(" mm").unwrap().0.parse().unwrap())
+}
+
+/// The block `5` wide at the top and 5 deep whose far side leans in under it, 3 across for 4 down,
+/// its rim there rounded 2.
+fn leaning_in() -> Brep {
+    let body = prism(&[[0.0, -5.0], [1.25, -5.0], [5.0, 0.0], [0.0, 0.0]]);
+    run(&body, edge_at(&body, 5.0, 0.0), 2.0).unwrap().done.body
+}
+
+/// A ball in the corner of the side `x = 0` and the top, wider than the strip on the top, rolls
+/// inside the rim round beyond. It fits while its diameter is no more than the way from the side to
+/// the rim's far point: 3 on the block 3 wide, and on the leaning one 1, the strip, and 2, the rim's
+/// radius (the strip is `5 - 2 cot(θ / 2)` with `tan(θ / 2) = 1 / 2` at a slope of 4 in 3). So 1.5
+/// on both: 1.49 builds, at its closed form, and 1.51 is refused with 1.5 told.
+#[test]
+fn a_round_thicker_than_the_part_tells_the_largest_that_fits() {
+    let plain = {
+        let (got, rim, _) = block(3.0, 2.0, 1.51);
+        let most = told_limit(got).unwrap();
+        assert!((most - 1.5).abs() < 1e-9, "{most}");
+        rim
+    };
+    let leaning = leaning_in();
+    let most = told_limit(run(&leaning, edge_at(&leaning, 0.0, 0.0), 1.51)).unwrap();
+    assert!((most - 1.5).abs() < 1e-9, "{most}");
+    // the leaning block less its rim's cut: the two tangents' kite, 2 by 4, less the sector
+    let leaning_area = 0.5 * (1.25 + 5.0) * 5.0 - 4.0 * (2.0 - fmath::atan2(2.0, 1.0));
+    let plain_area = 30.0 - 4.0 * (1.0 - PI / 4.0);
+    for (body, area) in [(&plain, plain_area), (&leaning, leaning_area)] {
+        close(vol(body), L * area);
+        let got = run(body, edge_at(body, 0.0, 0.0), 1.49).unwrap();
+        sound(&got.done.body);
+        close(
+            vol(&got.done.body),
+            L * (area - changed(1.0, 2.0, 1.49, false)),
+        );
+    }
+}
+
+/// The bound is half the block's width at other widths too, its rim rounded 2: 0.02 below it the
+/// round builds, 0.02 above it is refused with the bound.
+#[test]
+fn the_largest_round_told_is_half_the_blocks_width() {
+    for width in [2.8, 3.2, 3.6] {
+        let half = 0.5 * width;
+        let (got, rim, _) = block(width, 2.0, half - 0.02);
+        let got = got.unwrap();
+        sound(&got.done.body);
+        let took = changed(width - 2.0, 2.0, half - 0.02, false);
+        close(vol(&got.done.body), vol(&rim) - L * took);
+        let most = told_limit(block(width, 2.0, half + 0.02).0).unwrap();
+        assert!((most - half).abs() < 1e-6, "{width}: {most}");
+    }
+}
+
+/// The block's far side leans out under the top, 3 across for 4 down: the rim round ends before it
+/// is level with the side `x = 0`, and a ball past it goes on to the far side. The two faces set no
+/// limit, so none is told, though none past 1.63 touches both (`(1.26 + 2) / 2`; the strip is 1.26).
+#[test]
+fn a_round_that_would_go_on_past_the_rim_tells_no_limit() {
+    let body = prism(&[[0.0, -10.0], [9.76, -10.0], [2.26, 0.0], [0.0, 0.0]]);
+    let rim = run(&body, edge_at(&body, 2.26, 0.0), 2.0)
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(told_limit(run(&rim, edge_at(&rim, 0.0, 0.0), 1.72)), None);
+}
+
+/// The quarter disc of radius 10 and 3 thick, its lower rim rounded 2: its upper rim's round is no
+/// larger than 1.5, half the thickness, as on a straight block.
+#[test]
+fn a_round_thicker_than_a_disc_tells_the_largest_that_fits() {
+    use scx_num::frame::Sense;
+    let doc = Document::default();
+    let p = Point2::new;
+    let quarter = Region::new(
+        vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(0.0, 10.0), Sense::Forward),
+            Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let disc = made::extrude(&quarter, &Frame::WORLD, Span::new(mm(0.0), mm(3.0)), &doc)
+        .unwrap()
+        .body;
+    let rim = run_all(&disc, circle_edges(&disc, 10.0, 0.0), 2.0)
+        .unwrap()
+        .done
+        .body;
+    let top = || circle_edges(&rim, 10.0, 3.0);
+    sound(&run_all(&rim, top(), 1.4).unwrap().done.body);
+    let most = told_limit(run_all(&rim, top(), 1.56)).unwrap();
+    assert!((most - 1.5).abs() < 1e-9, "{most}");
+}
+
 /// `body` with the rim cylinder's seam turned by `by` turns (row `SE1c`): the same point
 /// set, the parameterisation moved, so the seam may lie anywhere on the rim's arc or off it.
 fn seam_turned(body: &Brep, by: f64) -> Brep {
@@ -1031,6 +1144,57 @@ fn a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
     let v = vol(&largest) - vol(&rim);
     let added = 17.728_653_346 + 16.8859 * (fits - 1.914_42);
     assert!((v - added).abs() < 1e-4, "at {fits}: {v}, not {added}");
+}
+
+/// Row `PF11637`: the same two feet chamfered by a radius. The chord stands where the ball touches the
+/// rim's round, not the equal distance along the flat and on round it, so 2 builds on the strip 2 to
+/// 4, and 3 on the straight one, where the equal chamfer's flat would dip under the round.
+///
+/// Truth, apart from the kernel: straight, the ball's centre stands `r1 + r` from the round's, and the
+/// area under the chord is a polygon less the round's segment. Slanted, the chord's surface over the
+/// `x, z` plane, the body's top taken off, integrated by Gauss-Legendre in 40 by 24 panels; within the
+/// flat the triangle `r^2 / 2`.
+#[test]
+fn a_chamfer_by_a_radius_stands_where_the_ball_touches_the_rim_s_round() {
+    let chamfer = |rim: &Brep, r: f64, proofs| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: vec![edge_at(rim, 0.0, 0.0)],
+            size: Size::Radius(mm(r)),
+            section: Section::Chord,
+        }];
+        blend(rim, &asks, &mut cx).map(|b| b.done.body)
+    };
+    let straight = step(3.0, 2.0, 1.0).1;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (r, added) in [
+            (0.8, 3.2),
+            (1.5, 9.299_706_477),
+            (2.0, 13.676_228_359),
+            (2.9, 21.350_392_096),
+            (3.0, 22.177_995_724),
+        ] {
+            let got = chamfer(&straight, r, proofs).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+            sound(&got);
+            let v = vol(&got) - vol(&straight);
+            assert!((v - added).abs() < 1e-6, "{proofs:?} {r}: {v}");
+        }
+        for (w0, w1, r, want) in [
+            (2.0, 4.0, 1.5, 1_658.724_532_8),
+            (2.0, 4.0, 1.9, 1_664.362_148_7),
+            (2.0, 4.0, 2.0, 1_665.830_343_0),
+            (2.5, 3.5, 2.0, 1_666.915_565_7),
+        ] {
+            let got = chamfer(&slanted_step(w0, w1), r, proofs);
+            let got = got.unwrap_or_else(|e| panic!("{w0}->{w1} at {r}: {e:?}"));
+            sound(&got);
+            let v = vol(&got);
+            assert!((v - want).abs() < 1e-4, "{proofs:?} {w0}->{w1} at {r}: {v}");
+        }
+    }
 }
 
 /// `body` with its rim's round (the cylinder of radius 1) written as the NURBS image of its

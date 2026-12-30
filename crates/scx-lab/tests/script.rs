@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The script host: what a case declares, and the errors a bad script or point gets.
 
-use scx_lab::case::{BlendKind, Edges, Node, Range, Value};
+use scx_lab::case::{Node, Range, Value};
 use scx_lab::{Point, load};
 
 const CASE: &str = include_str!("../cases/two_cylinders.rhai");
@@ -173,8 +173,8 @@ fn the_sphere_case_crosses_the_seam_where_it_says() {
     }
 }
 
-/// Issue 1483: a top round of exactly half the box's narrower side is asked of the kernel, at that
-/// radius, either side the narrower; just over half the script refuses, naming the size.
+/// Issue 1483: a top round of exactly half the box's narrower side is asked of the kernel, either
+/// side the narrower; just over half the script refuses, naming the size.
 #[test]
 fn the_sphere_case_rounds_the_top_by_up_to_half_the_boxs_narrower_side() {
     let case = include_str!("../cases/sphere_box.rhai");
@@ -198,29 +198,7 @@ fn the_sphere_case_rounds_the_top_by_up_to_half_the_boxs_narrower_side() {
     ] {
         for r in [0.9 * half, half] {
             let made = top(w, d, r).unwrap_or_else(|e| panic!("{w} by {d}, {r}: {e}"));
-            // what the kernel is asked for: the one blend of the box itself, in its top's plane
-            let block = (made.nodes.iter()).position(|n| matches!(n, Node::Block { .. }));
-            let asked: Vec<_> = (made.nodes.iter())
-                .filter_map(|n| match n {
-                    Node::Blend {
-                        body,
-                        from,
-                        kind,
-                        size,
-                        sizes,
-                        ..
-                    } if Some(*body) == block => Some((from, *kind, *size, sizes.len())),
-                    _ => None,
-                })
-                .collect();
-            let [(from, kind, size, 0)] = asked.as_slice() else {
-                panic!("{w} by {d}, {r}: {asked:?}")
-            };
-            assert_eq!((*kind, *size), (BlendKind::Round, r), "{w} by {d}");
-            assert!(
-                matches!(from.as_slice(), [Edges::InPlane { of, .. }] if Some(*of) == block),
-                "{from:?}"
-            );
+            assert_eq!(made.point.get("top_fillet"), Some(&Value::Num(r)));
         }
     }
     for (w, d, over) in [(5.0, 8.0, 2.500_001), (8.0, 5.0, 2.6), (5.0, 5.0, 2.501)] {

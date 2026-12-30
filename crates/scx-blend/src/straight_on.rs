@@ -67,7 +67,7 @@ use crate::{
 };
 
 /// How far a face's normal must lean out of a plane, as a sine, to be a side seen from outside.
-const OUT: f64 = 1e-6;
+pub(crate) const OUT: f64 = 1e-6;
 
 /// The end a step works for, which a refusal names, and where the operation began: every step has what the
 /// ones before it left of one budget ([`counted`]).
@@ -154,7 +154,7 @@ struct Run {
     flush: [bool; 2],
 }
 
-struct Kept {
+pub(crate) struct Kept {
     rim: EdgeId,
     centre: [f64; 2],
     radius: f64,
@@ -404,17 +404,22 @@ pub(crate) fn into_earlier(
     if !convex {
         return Ok(None);
     }
-    let opts = BlendOptions {
+    let mut opts = BlendOptions {
         ends: EndStyle::Square,
         end_at,
         ..opts.clone()
     };
     let ends = reading(since, cx, |b, cx| {
-        crate::ends::asked(body, asks, &opts, b, cx.stop)
+        // straight on through the earlier round, whatever an opening there does
+        crate::ends::asked(body, asks, &opts, crate::ends::Openings::Unread, b, cx)
     })?;
     let Some((first, _)) = ends.iter().find(|(_, s)| *s == EndStyle::RunOn) else {
         return Ok(None);
     };
+    // listed as picked
+    opts.end_at = reading(since, cx, |b, cx| {
+        Ok(crate::ends::in_order(&opts.end_at, b, cx.stop)?.into_owned())
+    })?;
     // a pass of a blend whose request is checked already
     let checked = Checked::default();
     blend(body, asks, (&opts, &checked), &ends, first, since, cx).map(Some)
@@ -718,7 +723,7 @@ fn planned(
 /// instead (Brett D134's outer edges, as [`crate::outline`] keeps them): a sharp convex line along
 /// the whole of the pick, `length` long, nearer than the ball's contact on that face.
 // perf: the ends of the two faces' edges against the pick's line
-fn far_rim(
+pub(crate) fn far_rim(
     body: &Brep,
     out: &RunOut,
     length: f64,
@@ -730,7 +735,9 @@ fn far_rim(
     let along = out.x.cross(out.y);
     for f in out.faces {
         let Some(face) = body.face(f) else { continue };
-        for x in face.uses().map(scx_brep::Use::edge) {
+        for u in face.uses() {
+            crate::opening::pay(budget, cx.stop)?;
+            let x = u.edge();
             let EdgeShape::Curve {
                 curve: Curve::Line(_),
                 ..
@@ -749,6 +756,7 @@ fn far_rim(
             if x.id() == out.edge || !level || !spans || near >= out.reach - tol {
                 continue;
             }
+            crate::on_edge::walk(x.fins().len() as u64, budget, cx.stop)?;
             let bend = crate::plan::character(body, x.id(), size, budget, cx.stop)
                 .map_err(InsertError::Plan)?;
             if bend == crate::plan::Character::Sharp(crate::plan::Bend::Convex) {
@@ -761,7 +769,7 @@ fn far_rim(
 
 /// The section of `out` as the ball of `r` that touches the far edge `rim` of one of its faces and
 /// the other face ([`crate::outline`]'s), its points told anew; `None` where there is no such ball.
-fn rest_on(body: &Brep, out: &mut RunOut, rim: EdgeId, r: f64) -> Option<Kept> {
+pub(crate) fn rest_on(body: &Brep, out: &mut RunOut, rim: EdgeId, r: f64) -> Option<Kept> {
     let on = body.edge(rim)?;
     let p = on.start().point() - out.origin;
     let p = [p.dot(out.x), p.dot(out.y)];

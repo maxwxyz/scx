@@ -16,7 +16,10 @@
 //!   kept is far more accurate on a smooth integrand, so the estimate bounds it with room.
 //! - Each rule is summed about its centre value `c` as `half (2 c + sum w (f - c))`, so a
 //!   constant integrand is integrated exactly whatever the weights' rounding (pin #15021).
-//! - No node lies at a piece's end, so a piece that ends on a knot never reads across it.
+//! - No node lies at a piece's end, so a piece that ends on a knot never reads across it. On a
+//!   piece a few floats wide a node can round onto the end: the callers that read a spline there
+//!   see to it ([`crate::narrow`]). Between a net's own knots so close the rules may differ or may
+//!   agree on a wrong value; what is known of that is stated by `face::passed_by`.
 //! - A piece is accepted when, per component, its estimate is within `accuracy` of the
 //!   larger of its own value and its width's share of the component's floor, or within a few
 //!   roundings of the integrand's own size. Otherwise it is halved, at most
@@ -231,10 +234,21 @@ impl<'a> Meter<'a> {
         self.budget.used()
     }
 
+    /// The budget's units left: what a search with a budget of its own may take at most.
+    pub(crate) const fn remaining(&self) -> u64 {
+        self.budget.remaining()
+    }
+
     /// Whether an integral since the last call stated a missed run by its estimate alone
     /// ([`Owed::MissedRun`](scx_num::cert::Owed::MissedRun)).
     pub(crate) fn take_missed(&mut self) -> bool {
         std::mem::take(&mut self.missed)
+    }
+
+    /// States that a trim may pass a line of its surface where no search showed it, and that the
+    /// error holds that by an estimate alone, as [`Meter::take_missed`] tells.
+    pub(crate) const fn miss(&mut self) {
+        self.missed = true;
     }
 
     /// The stop flag, for a search with a budget of its own.
