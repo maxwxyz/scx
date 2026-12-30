@@ -210,7 +210,10 @@ fn poly(pts: &[(f64, f64)]) -> Vec<Segment> {
 /// (the cliff's cut), and a larger one's front rail crosses only that edge's line, below its
 /// end, where the cut beyond the lower top is a face of its own on the riser's plane (row
 /// `BL35s`, the spoke end). Either way the round removes its section `A = (1 - pi/4) r^2`
-/// between two parallel end planes 20 apart: `20 A`.
+/// between two parallel end planes 20 apart: `20 A`. The sheared riser leans out along the edge,
+/// so a larger round is wider than its end face and stops square to the edge at the riser's foot
+/// (row `PF8133`): of `20 A` it leaves what lies past the foot and before the riser's plane,
+/// `int_0^h (h - u) (r - (r^2 - u^2)^1/2) du`, `h = r - 2`.
 #[test]
 fn a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_grows_the_end_face() {
     let step = [
@@ -229,7 +232,7 @@ fn a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_grows_the_end_face(
         (20.0, 12.0),
         (0.0, 12.0),
     ];
-    for profile in [step, sheared] {
+    for (profile, leans) in [(step, false), (sheared, true)] {
         for r in [1.5, 2.5, 3.0, 4.0, 6.0] {
             let b = extrude(poly(&profile), 0.0, 20.0);
             let e = edge_at(&b, p(10.0, 12.0, 0.0));
@@ -239,13 +242,51 @@ fn a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_grows_the_end_face(
                 section: Section::Circle,
             };
             let before = vol(&b);
-            let want = 20.0 * r * r * (1.0 - FRAC_PI_4);
+            let h = if leans { (r - 2.0_f64).max(0.0) } else { 0.0 };
+            let s = (r * r - h * h).sqrt();
+            let left = 0.5 * r * h * h - h * f64::midpoint(h * s, r * r * fmath::asin(h / r))
+                + (r * r * r - s * s * s) / 3.0;
+            let want = 20.0 * r * r * (1.0 - FRAC_PI_4) - left;
             let got = before - vol(&twice(&b, &[ask]));
             assert!(
                 (got - want).abs() <= 1e-9 * before,
                 "r {r}: {got} vs {want}"
             );
         }
+    }
+}
+
+/// The same end over a riser low beside the round (rows `BL35s`, PF10054). The lower top's edge on the
+/// riser's plane, `h` below the round's top, meets the round's circle once on the round, at
+/// `r - (r^2 - (r - h)^2)^1/2` from the front, and again as far past the round's middle, which is
+/// no crossing of this round: under `r (1 - cos 22.5)` the search's padded box held both, and
+/// the end was refused. The last crosses 1.44e-5 from the front, more than the resolution.
+#[test]
+fn a_run_out_over_a_low_riser_meets_the_round_only_where_the_round_is() {
+    for (r, h) in [(6.0, 0.4), (6.0, 0.02), (0.0014, 0.0001), (0.0014, 0.0012)] {
+        let step = [
+            (0.0, 0.0),
+            (40.0, 0.0),
+            (40.0, 12.0 - h),
+            (20.0, 12.0 - h),
+            (20.0, 12.0),
+            (0.0, 12.0),
+        ];
+        let b = extrude(poly(&step), 0.0, 20.0);
+        let ask = BlendAsk {
+            edges: vec![edge_at(&b, p(10.0, 12.0, 0.0))],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let out = twice(&b, &[ask]);
+        let want = 20.0 * r * r * (1.0 - FRAC_PI_4);
+        let got = vol(&b) - vol(&out);
+        assert!((got - want).abs() <= 1e-7, "r {r} h {h}: {got} vs {want}");
+        let at = p(20.0, 12.0 - h, r - (r * r - (r - h) * (r - h)).sqrt());
+        assert!(
+            out.vertices().any(|v| v.point().distance(at) < 1e-9),
+            "r {r} h {h}: no corner at {at:?}"
+        );
     }
 }
 

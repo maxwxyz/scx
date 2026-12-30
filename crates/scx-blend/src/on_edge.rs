@@ -101,16 +101,17 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{ExactRound, Section, Side, Size, Support};
 use scx_surface::{Cylinder, Plane, Surface, SurfaceError, pcurve_of, same_surface};
 
+use crate::balance::Share;
 use crate::carry_on::{stopped, stops};
 use crate::chain::{Reading, decide_sides, read};
 use crate::flat::{Halt, read_as, whole_plane};
 use crate::{
-    Bend, BlendAsk, EdgeRoll, InsertError, MadeBlend, MadeFace, MadeFill, Overflow, Plan, RollWhy,
-    TraceError,
+    Bend, BlendAsk, EdgeRoll, InsertError, MadeBlend, MadeCorner, MadeFace, Overflow, Plan,
+    RollWhy, TraceError,
 };
 
 /// What [`roll`] answers: the body, its changes, the made faces and fills (none).
-type Rolled = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
+type Rolled = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeCorner>);
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -221,7 +222,7 @@ pub(crate) fn folds(c: Point2, f: Point2, q: Point2, r: f64, tol: f64) -> bool {
 /// # Errors
 ///
 /// [`Halt`] where the budget runs out or the call is stopped.
-fn outward_at(
+pub(crate) fn outward_at(
     body: &Brep,
     f: FaceId,
     q: Point3,
@@ -357,6 +358,12 @@ pub(crate) struct Touch {
     /// but the round is built on those readings, which is geometry promotion (PF6194): with it
     /// disabled [`roll`] refuses the round.
     pub(crate) promoted: bool,
+    /// How far the surfaces the round is built on are from the faces' own, at most, together: nets
+    /// read as planes, and an end net continued. Counted by [`crate::outline`] only.
+    pub(crate) carried: f64,
+    /// The nets among a straight edge's two faces, each with a point and the natural unit normal
+    /// of the plane the section is read on (row `PF7782`). Read by [`crate::outline`] only.
+    pub(crate) nets: Vec<(FaceId, Point3, Vec3)>,
     pub(crate) off: FaceId,
     pub(crate) onto: FaceId,
     /// The far edge the ball touches.
@@ -371,6 +378,9 @@ pub(crate) struct Touch {
     /// (row `PF2305`). And a line edge's length along z.
     pub(crate) ends: Vec<FaceId>,
     pub(crate) length: f64,
+    /// A line edge between curved end faces: the run along z, past both, that the region is swept
+    /// over uncut ([`crate::outline`], row `PF9129`).
+    pub(crate) run: Option<[f64; 2]>,
     /// Line edges: the end faces not square to the edge, which cut the strip's region
     /// (module docs: **Ends**), each with its end's place along the edge from the strip's
     /// start (0 or `length`); empty where both are planes square to it.
@@ -402,7 +412,15 @@ pub(crate) struct Touch {
     /// A kept cylinder's axis in the section (row `PF1953`): `P F` is its arc about it, not a
     /// line.
     pub(crate) kept_centre: Option<Point2>,
+    /// Whether the ball held on this far edge has passed the other face's, a shorter one between sides that
+    /// lean in: said with the blend (row `PF9311`).
+    pub(crate) past_both: bool,
     pub(crate) kept_side: Side,
+    /// A chamfer (row `PF7858`): the section region is the triangle `P F Q`, its cut the chord
+    /// `F Q`; no ball, so `c` and `r` are read by nothing.
+    pub(crate) chord: bool,
+    /// The chamfer's side of the face it passes, where [`Self::chord`].
+    pub(crate) off_side: Option<Side>,
 }
 
 /// A round rolled past the face's far rim (row `PF5931`, [`Touch::rolled`]).
@@ -414,6 +432,10 @@ pub(crate) struct RolledPast {
     pub(crate) w: Point2,
     /// The ball's side of the face rolled off.
     pub(crate) off_side: Side,
+    /// Where `x` is within the resolution of the rim (row `PF8630`), how far past the face
+    /// rolled off, away from the ball, the section region goes: `P' F (arc) W W'` in place of
+    /// `P F (arc) X Q`, `P'` and `W'` that far past `P` and `W`.
+    pub(crate) past: Option<f64>,
 }
 
 /// An end face of a line edge's strip where some end is not a plane square to the edge (the
@@ -424,6 +446,8 @@ pub(crate) struct RolledPast {
 pub(crate) struct EndCut {
     /// The end face's surface.
     pub(crate) by: Surface,
+    /// How far `by` is from the end face's own surface, at most: a net read as its plane.
+    pub(crate) read: f64,
     /// Whether the strip is in front of the surface (the side its normal points to): the
     /// end face's outward normal at the strip's end points against the surface's.
     pub(crate) front: bool,
@@ -579,7 +603,10 @@ pub(crate) fn end_cut(
     } else {
         None
     };
-    let by = plane.map_or_else(|| face.surface().clone(), Surface::Plane);
+    let (by, read) = plane.map_or_else(
+        || (face.surface().clone(), 0.0),
+        |(p, off)| (Surface::Plane(p), off),
+    );
     // the face's outward normal is the surface's turned where the face's front is solid
     // ([`outward_at`]), so the strip, behind the outward normal, is in front of the surface
     // exactly there
@@ -602,7 +629,12 @@ pub(crate) fn end_cut(
         }
         _ => return Ok(None),
     };
-    Ok(Some(EndCut { by, front, reach }))
+    Ok(Some(EndCut {
+        by,
+        read,
+        front,
+        reach,
+    }))
 }
 
 /// The plane through `at` with normal `n`, pointing into the strip, as a cut: an end that is no
@@ -618,6 +650,7 @@ pub(crate) fn plane_cut(at: Point3, n: Vec3) -> Option<EndCut> {
     let frame = Frame::toward_first(at, n, &axes)?;
     Some(EndCut {
         by: Surface::Plane(Plane::new(frame)),
+        read: 0.0,
         front: true,
         reach: Reach::Plane(n),
     })
@@ -635,8 +668,11 @@ pub(crate) fn plane_cut(at: Point3, n: Vec3) -> Option<EndCut> {
 /// 18 degrees about z, read too far and the notch round refused `Unrolled`/`Concave`). `None`
 /// for a face with no bounded uv box or a surface that cannot be ranged or moved.
 pub(crate) fn span_along(face: scx_brep::Face<'_>, du: Vec3, at: Point3) -> Option<[f64; 2]> {
-    let s = face.surface();
-    let uv = face.uv_box()?;
+    span_over(face.surface(), face.uv_box()?, du, at)
+}
+
+/// [`span_along`] of the surface `s` over `uv`.
+pub(crate) fn span_over(s: &Surface, uv: Extent2d, du: Vec3, at: Point3) -> Option<[f64; 2]> {
     let frame = match s {
         Surface::Cylinder(c) => Some(*c.frame()),
         Surface::Cone(c) => Some(*c.frame()),
@@ -791,18 +827,18 @@ fn open_arc(
             .collect();
         beside.sort_unstable();
         beside.dedup();
-        let mut at_plane: Vec<(FaceId, Plane)> = Vec::new();
+        let mut at_plane: Vec<(FaceId, (Plane, f64))> = Vec::new();
         for f in &beside {
             let p = match whole_plane(body, *f, tol, budget, stop) {
                 Ok(p) => p,
                 Err(h) => return Some(Err(h)),
             };
             at_plane.extend(
-                p.filter(|p| Vec3::from(p.frame().z()).dot(a).abs() <= 1e-9)
+                p.filter(|(p, _)| Vec3::from(p.frame().z()).dot(a).abs() <= 1e-9)
                     .map(|p| (*f, p)),
             );
         }
-        let [(g, plane)] = at_plane.as_slice() else {
+        let [(g, (plane, plane_off))] = at_plane.as_slice() else {
             return None;
         };
         promoted |= is_net(body, *g);
@@ -830,6 +866,7 @@ fn open_arc(
             // plane's turned where the face's front is solid ([`end_cut`])
             let cut = EndCut {
                 by: Surface::Plane(*plane),
+                read: *plane_off,
                 front: body.face(*g)?.shell(FaceSide::Front).region().is_solid(),
                 reach: Reach::Plane(n),
             };
@@ -1354,6 +1391,8 @@ fn taken(
         kept,
         kept_as: s_kept,
         promoted,
+        carried: 0.0,
+        nets: Vec::new(),
         off,
         onto,
         far,
@@ -1363,6 +1402,7 @@ fn taken(
         over,
         ends,
         length,
+        run: None,
         cuts,
         reach,
         past,
@@ -1375,7 +1415,10 @@ fn taken(
         rolled: None,
         r,
         kept_centre,
+        past_both: false,
         kept_side: side_k,
+        chord: false,
+        off_side: None,
     }))
 }
 
@@ -1384,8 +1427,19 @@ fn taken(
 /// between the kept face and a surface tangent to the ball along the edge); with it, the
 /// ball's foot on the kept face, its rail there.
 pub(crate) fn kept_support(t: &Touch, res: Resolution) -> Option<(Support, Curve)> {
-    let s_kept = &t.kept_as;
-    let f3 = t.sect.lift(t.f);
+    support_at(t, &t.kept_as, t.kept_side, t.f, res)
+}
+
+/// The support `on`, the blend on its side `side`, its rail through the section's point `at`;
+/// with that rail.
+pub(crate) fn support_at(
+    t: &Touch,
+    on: &Surface,
+    side: Side,
+    at: Point2,
+    res: Resolution,
+) -> Option<(Support, Curve)> {
+    let f3 = t.sect.lift(at);
     let rail_k = match &t.spine {
         Curve::Line(l) => {
             let du = l.direction();
@@ -1397,23 +1451,37 @@ pub(crate) fn kept_support(t: &Touch, res: Resolution) -> Option<(Support, Curve
             let a: Vec3 = t.sect.frame.y().into();
             let o = t.sect.frame.origin();
             let x0: Vec3 = c.frame().x().into();
-            let fr = Frame::new(o + a * t.f.y, a, x0)?;
-            Curve::Circle(Circle::new(fr, Length::from_mm(t.f.x), c.sense()).ok()?)
+            let fr = Frame::new(o + a * at.y, a, x0)?;
+            Curve::Circle(Circle::new(fr, Length::from_mm(at.x), c.sense()).ok()?)
         }
         _ => return None,
     };
     let support = Support::new(
-        Arc::new(s_kept.clone()),
-        t.kept_side,
-        pcurve_of(&rail_k, s_kept, t.over, res).ok()?,
+        Arc::new(on.clone()),
+        side,
+        pcurve_of(&rail_k, on, t.over, res).ok()?,
     );
     Some((support, rail_k))
 }
 
 /// Whether `s` is the round of touch `t`: the torus about the axis through the ball's centre
-/// `C` (circle edge), or the cylinder of radius `r` along the edge through `C` (line edge).
+/// `C` (circle edge), or the cylinder of radius `r` along the edge through `C` (line edge); of a
+/// chamfer's ([`Touch::chord`]) the plane or cone its chord sweeps, the one face of the region
+/// through both its ends that is not square to the edge.
 pub(crate) fn is_round(t: &Touch, s: &Surface, tol: f64) -> Option<ExactRound> {
     let du: Vec3 = t.sect.frame.z().into();
+    if t.chord {
+        return match *s {
+            Surface::Cone(c) if t.sect.circle => Some(ExactRound::Cone(c)),
+            Surface::Plane(p) if !t.sect.circle => {
+                let n: Vec3 = p.frame().z().into();
+                let off = |x: Point2| (t.sect.lift(x) - p.frame().origin()).dot(n).abs();
+                (n.dot(du).abs() <= 1e-9 && off(t.f) <= tol && off(t.q) <= tol)
+                    .then_some(ExactRound::Plane(p))
+            }
+            _ => None,
+        };
+    }
     match *s {
         Surface::Torus(tor) if t.sect.circle => {
             let a: Vec3 = t.sect.frame.y().into();
@@ -1470,6 +1538,12 @@ pub(crate) fn is_round(t: &Touch, s: &Surface, tol: f64) -> Option<ExactRound> {
             };
             scx_surface::blend::SpindleRound::new(*view.frame(), view.major(), view.minor(), sense)
                 .map(ExactRound::Spindle)
+        }
+        // the ball of a round as wide as the bar, its centre on the axis (row `PF9277`)
+        Surface::Sphere(ball) if t.sect.circle => {
+            let d = ball.frame().origin() - t.sect.lift(t.c);
+            (d.length() <= tol && (ball.radius().mm() - t.c.distance(t.f)).abs() <= tol)
+                .then_some(ExactRound::Sphere(ball))
         }
         // the ball's: about C (a kept cylinder's arc sweeps a cylinder along it too)
         Surface::Cylinder(c) if !t.sect.circle => {
@@ -1691,7 +1765,7 @@ fn region(
             Err(e) => refused(e.kind(), cx)?,
         }
     } else {
-        cut_strip(&section, t, budget, cx)?
+        cut_strip(&section, t, Share::Apart, budget, cx)?
     };
     let Some(w) = w else {
         return Ok(None);
@@ -1742,7 +1816,7 @@ fn region(
 }
 
 /// What a refused step of a region answers: nothing, or the budget's or the stop's own cause.
-fn refused<T>(kind: ErrorKind, cx: &Cx<'_>) -> Result<Option<T>, InsertError> {
+pub(crate) fn refused<T>(kind: ErrorKind, cx: &Cx<'_>) -> Result<Option<T>, InsertError> {
     if stops(kind) {
         Err(stopped(kind, cx))
     } else {
@@ -1833,6 +1907,39 @@ pub(crate) fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
             },
         ),
     };
+    if t.chord {
+        let (a, b) = if ccw { (t.f, t.q) } else { (t.q, t.f) };
+        let segs = vec![
+            Segment::line(t.p, a),
+            Segment::line(a, b),
+            Segment::line(b, t.p),
+        ];
+        return Region::new(segs, Vec::new(), res).ok();
+    }
+    // row `PF8630`: a side `X Q` shorter than the resolution is none, and at `W` the arc runs along
+    // the face rolled off, so the region closes past that face instead
+    if let Some(RolledPast {
+        w, past: Some(d), ..
+    }) = t.rolled
+    {
+        let [p1, w1] = [t.p, w].map(|u| Point2::new(u.x + d, u.y));
+        let segs = if ccw {
+            vec![
+                kept(p1, t.f),
+                Segment::arc(t.c, t.f, w, short(t.f, w)),
+                Segment::line(w, w1),
+                Segment::line(w1, p1),
+            ]
+        } else {
+            vec![
+                Segment::line(p1, w1),
+                Segment::line(w1, w),
+                Segment::arc(t.c, w, t.f, short(w, t.f)),
+                kept(t.f, p1),
+            ]
+        };
+        return Region::new(segs, Vec::new(), res).ok();
+    }
     let segs = match (t.rolled.map(|x| x.x), ccw) {
         (None, true) => vec![
             kept(t.p, t.f),
@@ -1892,10 +1999,11 @@ pub(crate) fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
 pub(crate) fn cut_strip(
     section: &Region,
     t: &Touch,
+    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
-    let Some(strip) = cut_strip_parts(section, t, budget, cx)? else {
+    let Some(strip) = cut_strip_parts(section, t, share, budget, cx)? else {
         return Ok(None);
     };
     let o = t.sect.frame.origin();
@@ -1938,6 +2046,7 @@ pub(crate) fn cut_strip(
 fn cut_strip_parts(
     section: &Region,
     t: &Touch,
+    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
@@ -1956,7 +2065,12 @@ fn cut_strip_parts(
                 start: Length::from_mm(part.span[0]),
                 end: Length::from_mm(part.span[1]),
             };
-            let swept = match extrude(section, &t.sect.frame, span, cx) {
+            let swept = match share.run(
+                budget,
+                cx,
+                |cx| extrude(section, &t.sect.frame, span, cx),
+                |_| 0,
+            )? {
                 Ok(swept) => swept,
                 Err(e) => return refused(e.kind(), cx),
             };
@@ -1971,6 +2085,7 @@ fn cut_strip_parts(
                 part.cuts.iter().copied(),
                 inside,
                 &caps,
+                share,
                 budget,
                 cx,
             )?
@@ -1982,7 +2097,12 @@ fn cut_strip_parts(
                 Some(sofar) => {
                     budget.charge(1)?;
                     cx.stop.check()?;
-                    let u = match boolean(&sofar, &piece, BooleanOp::Union, cx) {
+                    let u = match share.run(
+                        budget,
+                        cx,
+                        |cx| boolean(&sofar, &piece, BooleanOp::Union, cx),
+                        |r| r.as_ref().map_or(0, |d| d.report.work),
+                    )? {
                         Ok(u) => u,
                         Err(e) => return refused(e.kind(), cx),
                     };
@@ -1999,7 +2119,12 @@ fn cut_strip_parts(
         start: Length::from_mm(-t.past),
         end: Length::from_mm(t.length + t.past),
     };
-    let swept = match extrude(section, &t.sect.frame, span, cx) {
+    let swept = match share.run(
+        budget,
+        cx,
+        |cx| extrude(section, &t.sect.frame, span, cx),
+        |_| 0,
+    )? {
         Ok(swept) => swept,
         Err(e) => return refused(e.kind(), cx),
     };
@@ -2018,6 +2143,7 @@ fn cut_strip_parts(
         t.cuts.iter().map(|(c, _)| c),
         inside,
         &caps,
+        share,
         budget,
         cx,
     )
@@ -2207,7 +2333,7 @@ fn cut_turn(
         })
         .collect();
     let cuts = t.arc_cuts.iter().flatten().map(|(c, _)| c);
-    cut_ends(swept.body, cuts, inside, &caps, budget, cx)
+    cut_ends(swept.body, cuts, inside, &caps, Share::Apart, budget, cx)
 }
 
 /// A point inside the section: a tenth of the way from P to the middle of F and Q (the arc
@@ -2228,11 +2354,12 @@ fn inside_section(t: &Touch) -> Point2 {
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn cut_ends<'c>(
+pub(crate) fn cut_ends<'c>(
     mut swept: Brep,
     cuts: impl Iterator<Item = &'c EndCut>,
     inside: Point3,
     caps: &[(Point3, Vec3)],
+    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
@@ -2241,7 +2368,12 @@ fn cut_ends<'c>(
         cx.stop.check()?;
         // perf: a split builds both sides and one is parted off, where a cylinder or plane end
         // was one Boolean with a tool body (ring tab test 620.9M -> 779.4M; SD179)
-        let sides = match split(&swept, &Tool::Surface(&c.by), cx) {
+        let sides = match share.run(
+            budget,
+            cx,
+            |cx| split(&swept, &Tool::Surface(&c.by), cx),
+            |r| r.as_ref().map_or(0, |s| s.done.report.work),
+        )? {
             Ok(sides) => sides,
             Err(e) => return refused(e.kind(), cx),
         };
@@ -2446,9 +2578,9 @@ mod tests {
         let strip = |t: &Touch, checked: bool, cx: &mut Cx<'_>| {
             let mut budget = Budget::unlimited();
             if checked {
-                cut_strip(&section, t, &mut budget, cx).unwrap()
+                cut_strip(&section, t, Share::Apart, &mut budget, cx).unwrap()
             } else {
-                cut_strip_parts(&section, t, &mut budget, cx).unwrap()
+                cut_strip_parts(&section, t, Share::Apart, &mut budget, cx).unwrap()
             }
         };
         let right = vol(&strip(&t, true, &mut cx).expect("the true reach cuts the strip"));
@@ -2486,6 +2618,7 @@ mod tests {
             (
                 EndCut {
                     by,
+                    read: 0.0,
                     front: false,
                     reach,
                 },
@@ -2661,6 +2794,7 @@ mod tests {
         let end = ArcEnd {
             cut: EndCut {
                 by: Surface::Plane(Plane::new(Frame::WORLD)),
+                read: 0.0,
                 front: false,
                 reach: Reach::Plane(Vec3::X),
             },

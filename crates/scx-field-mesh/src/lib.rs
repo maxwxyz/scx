@@ -4,25 +4,39 @@
 //! edge IDs. [`mesh_adaptive`] then contracts dual edges within octree
 //! ancestors to vary surface density without introducing transition cracks.
 //!
-//! A preview mesh, not a certificate. One vertex per mixed leaf cannot resolve
-//! arbitrary topology. Inspect `unresolved` before accepting any result.
+//! Crossing cycles in one leaf have separate vertices. Hidden roots can
+//! still change the topology. Inspect `unresolved` before accepting any result.
 //! Equal-sign leaves whose bounds include zero and disconnected sign patterns
 //! are reported. Additional subcell crossings can still escape detection.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod adaptive;
-pub use adaptive::{AdaptiveMesh, Coarsening, mesh_adaptive};
+pub mod annular;
+pub mod branch;
+mod contour;
+#[cfg(test)]
+mod contour_tests;
+pub mod crease;
+pub mod panel;
+pub mod radial;
+pub mod sections;
+pub mod sheet;
+pub use adaptive::{
+    AdaptiveMesh, AdaptivePreview, Coarsening, mesh_adaptive, mesh_adaptive_preview,
+};
 mod audit;
 mod bounded;
 pub mod embedding;
 mod error;
+pub mod screw;
+mod slivers;
 mod work;
 pub use bounded::{
     BoundedMesh, mesh_adaptive_with_bounds, mesh_with_bounds, mesh_with_bounds_and_budget,
 };
 use work::Work;
-pub use work::{mesh_refined_with_budget, mesh_with_budget};
+pub use work::{mesh_refined_with_budget, mesh_screened_with_budget, mesh_with_budget};
 
 // At most 30 levels preserve space for the upper grid corner in a u32.
 // Binary refinement cycles through three axes, up to 16 turns per axis.
@@ -51,7 +65,7 @@ pub struct Settings {
 #[derive(Default, Debug)]
 /// Indexed preview and remaining uncertainty.
 pub struct Mesh {
-    /// Cell vertices in field coordinates.
+    /// Cell and shared face vertices in field coordinates.
     pub vertices: Vec<Vec3>,
     /// Outward oriented vertex indices.
     pub triangles: Vec<[u32; 3]>,
@@ -83,7 +97,14 @@ struct Ring {
     ids: [Option<u32>; 4],
     positive: bool,
 }
+#[derive(Clone, Copy)]
+enum Purpose {
+    Preview,
+    Distance,
+    Screen,
+}
 struct Builder<'a, 'b> {
+    screen: bool,
     work: &'a mut Work<'b>,
     cells: Option<&'a mut Vec<Grid>>,
     field: &'a dyn Field,
@@ -92,6 +113,7 @@ struct Builder<'a, 'b> {
     reverse: Option<f64>,
     extra: usize,
     rings: BTreeMap<(Grid, usize), Ring>,
+    saddles: Vec<contour::Saddle>,
 }
 
 fn norm(p: Vec3) -> f64 {
@@ -124,7 +146,16 @@ fn corner(i: usize, b: Aabb) -> Vec3 {
 
 /// Pass bounds with positive clearance around the whole surface.
 pub fn mesh(field: &dyn Field, bounds: Aabb, settings: Settings) -> Result<Mesh, MeshError> {
-    Ok(extract(field, bounds, settings, false, 0, &mut Work::Legacy, None)?.0)
+    Ok(extract(
+        field,
+        bounds,
+        settings,
+        Purpose::Preview,
+        0,
+        &mut Work::Legacy,
+        None,
+    )?
+    .0)
 }
 
 /// As mesh, with a separate budget of interval queries to disprove
@@ -140,7 +171,7 @@ pub fn mesh_refined(
         field,
         bounds,
         settings,
-        false,
+        Purpose::Preview,
         queries,
         &mut Work::Legacy,
         None,
@@ -152,7 +183,7 @@ fn extract(
     field: &dyn Field,
     bounds: Aabb,
     settings: Settings,
-    measure: bool,
+    purpose: Purpose,
     extra: usize,
     work: &mut Work,
     cells: Option<&mut Vec<Grid>>,
@@ -182,21 +213,30 @@ fn extract(
         extra,
         settings,
         result: Mesh::default(),
-        reverse: measure.then_some(0.),
+        screen: matches!(purpose, Purpose::Screen),
+        reverse: matches!(purpose, Purpose::Distance).then_some(0.),
         rings: BTreeMap::new(),
+        saddles: Vec::new(),
     };
     builder.visit(bounds, [0; 3], depth)?;
-    for ((_, axis), ring) in builder.rings {
+    let splits = builder.separate_arcs()?;
+    for (key @ (_, axis), ring) in builder.rings {
         builder.work.step()?;
         let [Some(a), Some(b), Some(c), Some(d)] = ring.ids else {
             return Err(MeshError::IncompleteEdge);
         };
         let [a, b, c, d] = order_ring(&builder.result.vertices, [a, b, c, d], axis)?;
+        let start = builder.result.triangles.len();
         builder.result.triangles.extend(if ring.positive {
             [[a, b, c], [a, c, d]]
         } else {
             [[a, c, b], [a, d, c]]
         });
+        if let Some(arcs) = splits.get(&key) {
+            for arc in arcs {
+                arc.apply(&mut builder.result.triangles, start)?;
+            }
+        }
     }
     builder.work.poll()?;
     Ok((builder.result, builder.reverse))
@@ -331,6 +371,19 @@ impl Builder<'_, '_> {
         Ok(true)
     }
 
+    fn crossing(&mut self, mut a: Vec3, mut z: Vec3, negative: bool) -> Result<Vec3, MeshError> {
+        for _ in 0..EDGE_BISECTIONS {
+            self.work.step()?;
+            let m = mid(a, z);
+            if self.inside(m)? == negative {
+                a = m;
+            } else {
+                z = m;
+            }
+        }
+        Ok(mid(a, z))
+    }
+
     fn leaf(&mut self, b: Aabb, cell: Grid) -> Result<(), MeshError> {
         let mut signs = [false; 8];
         for (i, s) in signs.iter_mut().enumerate() {
@@ -342,11 +395,21 @@ impl Builder<'_, '_> {
             }
             return Ok(());
         }
-        if disconnected(signs, true) || disconnected(signs, false) {
+        let ambiguous = disconnected(signs, true) || disconnected(signs, false);
+        if ambiguous || (self.screen && !self.work.regular(self.field, b, signs)?) {
             self.result.unresolved.push(b);
         }
-        let id = u32::try_from(self.result.vertices.len()).map_err(|_| MeshError::Budget)?;
-        let mut hits = Vec::with_capacity(12);
+        // A face with alternating signs or two separate cycles requires
+        // disconnected corners of at least one sign. Keep the common path cheap.
+        let cycles = if ambiguous {
+            self.cycles(b, cell, signs)?
+        } else {
+            contour::Cycles::default()
+        };
+        let base = self.result.vertices.len();
+        let mut groups: [Vec<Vec3>; 4] = std::array::from_fn(|_| Vec::new());
+        // Reserve the common single fit once. Further cycles are rare.
+        groups[0].reserve(12);
         for axis in 0..3 {
             let u = (axis + 1) % 3;
             let v = (axis + 2) % 3;
@@ -369,42 +432,62 @@ impl Builder<'_, '_> {
                     }
                     ring
                 } else {
-                    let (mut a, mut z) = (corner(low, b), corner(high, b));
-                    for _ in 0..EDGE_BISECTIONS {
-                        self.work.step()?;
-                        let m = mid(a, z);
-                        if self.inside(m)? == positive {
-                            a = m;
-                        } else {
-                            z = m;
-                        }
-                    }
+                    let hit = self.crossing(corner(low, b), corner(high, b), positive)?;
                     self.rings.entry((key, axis)).or_insert_with(|| Ring {
                         ids: [None; 4],
                         positive,
-                        hit: mid(a, z),
+                        hit,
                     })
                 };
+                let index = cycles.index(axis, low)?;
+                let id = u32::try_from(base.checked_add(index).ok_or(MeshError::Budget)?)
+                    .map_err(|_| MeshError::Budget)?;
                 *ring.ids.get_mut(slot).ok_or(MeshError::InvalidInput)? = Some(id);
-                hits.push(ring.hit);
+                groups
+                    .get_mut(index)
+                    .ok_or(MeshError::InvalidInput)?
+                    .push(ring.hit);
             }
         }
-        let point = fit(self.field, b, &hits, self.work)?;
-        if let Some(reverse) = &mut self.reverse {
-            if !point
-                .into_iter()
-                .zip(b.min)
-                .zip(b.max)
-                .all(|((x, lo), hi)| lo <= x && x <= hi)
-            {
-                return Err(MeshError::Precision);
+        let groups = groups
+            .get(..cycles.count())
+            .ok_or(MeshError::InvalidInput)?;
+        let mut centers = [[0.; 3]; 4];
+        let centers = centers
+            .get_mut(..groups.len())
+            .ok_or(MeshError::InvalidInput)?;
+        for (center, hits) in centers.iter_mut().zip(groups) {
+            *center = centroid(hits)?;
+        }
+        let mut fits = [[0.; 3]; 4];
+        let fits = fits
+            .get_mut(..groups.len())
+            .ok_or(MeshError::InvalidInput)?;
+        for ((point, hits), &center) in fits.iter_mut().zip(groups).zip(centers.iter()) {
+            *point = fit(self.field, b, hits, center, self.work)?;
+        }
+        for (i, (&point, &center)) in fits.iter().zip(centers.iter()).enumerate() {
+            let point = if reversed(fits, centers, i) {
+                separate_fit(point, center, centers, i)
+            } else {
+                point
+            };
+            if let Some(reverse) = &mut self.reverse {
+                if !point
+                    .into_iter()
+                    .zip(b.min)
+                    .zip(b.max)
+                    .all(|((x, lo), hi)| lo <= x && x <= hi)
+                {
+                    return Err(MeshError::Precision);
+                }
+                *reverse = reverse.max(bounded::diagonal(b)?);
             }
-            *reverse = reverse.max(bounded::diagonal(b)?);
+            if let Some(cells) = &mut self.cells {
+                cells.push(cell);
+            }
+            self.result.vertices.push(point);
         }
-        if let Some(cells) = &mut self.cells {
-            cells.push(cell);
-        }
-        self.result.vertices.push(point);
         Ok(())
     }
 }
@@ -426,16 +509,67 @@ fn disconnected(s: [bool; 8], sign: bool) -> bool {
     seen != mask
 }
 
-// Minimize mean squared distance to tangent planes by projected gradient
-// descent. The average normal outer product has spectral norm <= 1.
-// Regularize toward the crossing centroid in underconstrained directions.
-fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3], work: &mut Work) -> Result<Vec3, MeshError> {
+// Whether a fit's order against some other cycle's fit is reversed or tied
+// in projection on the line between their crossing centroids. Fits that
+// keep their order stay where the tangent planes put them, even if another
+// centroid is closer.
+fn reversed(fits: &[Vec3], centers: &[Vec3], i: usize) -> bool {
+    let (Some(&p), Some(&c)) = (fits.get(i), centers.get(i)) else {
+        return false;
+    };
+    fits.iter().zip(centers).enumerate().any(|(j, (&q, &d))| {
+        let [x, y, z] = sub(p, q);
+        let [u, v, w] = sub(c, d);
+        i != j && x * u + y * v + z * w <= 0.0
+    })
+}
+
+// If another crossing centroid is as close or closer, try steps of
+// 1/2, 1/4 and 1/8 toward our own. Stop before crossing a bisector.
+// This neighbour need not be the one whose order is reversed.
+// Use a bounded search and keep the unresolved flag in all cases.
+fn separate_fit(point: Vec3, center: Vec3, centers: &[Vec3], i: usize) -> Vec3 {
+    let outside = |p| {
+        let distance = norm(sub(p, center));
+        centers
+            .iter()
+            .enumerate()
+            .any(|(j, &other)| i != j && norm(sub(p, other)) <= distance)
+    };
+    if !outside(point) {
+        return point;
+    }
+    let mut candidate = center;
+    for _ in 0..3 {
+        let next = mid(point, candidate);
+        if outside(next) {
+            break;
+        }
+        candidate = next;
+    }
+    candidate
+}
+
+fn centroid(hits: &[Vec3]) -> Result<Vec3, MeshError> {
     let mut center = *hits.first().ok_or(MeshError::InvalidInput)?;
     for (i, p) in hits.iter().enumerate().skip(1) {
         for (c, a) in center.iter_mut().zip(p) {
             *c += (a - *c) / (i + 1) as f64;
         }
     }
+    Ok(center)
+}
+
+// Minimize mean squared distance to tangent planes by projected gradient
+// descent. The average normal outer product has spectral norm <= 1.
+// Regularize toward the crossing centroid in underconstrained directions.
+fn fit(
+    field: &dyn Field,
+    b: Aabb,
+    hits: &[Vec3],
+    center: Vec3,
+    work: &mut Work,
+) -> Result<Vec3, MeshError> {
     let mut planes = Vec::new();
     for &p in hits {
         match work.gradient(field, p) {

@@ -13,8 +13,9 @@
 //!
 //! **Truth.** No closed form for the rounded groove: the bar is the pin's volume for the same
 //! input (solidcore at the comparison pin, 8 faces each), to the rounds' fitting: the body's
-//! area times the resolution's approximation tolerance. Each body is Full-check clean with the
-//! pin's 8 faces.
+//! area times the resolution's approximation tolerance. Each body is Full-check clean with 7
+//! faces: the cylinder's round goes on past the torus's seam as one face (row `PF7705`), where
+//! the pin splits its own (docs/12 `seam-split-blend-face`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -71,7 +72,7 @@ fn check(r: f64, proofs: Proofs, pin: f64) {
     let out = rounded(r, proofs);
     let case = format!("r {r} {proofs:?}");
     sound(&case, &out);
-    assert_eq!(out.faces().count(), 8, "{case}: faces");
+    assert_eq!(out.faces().count(), 7, "{case}: faces");
     let tol = area(&out) * Resolution::DEFAULT.approx().mm();
     let v = vol(&out);
     assert!(
@@ -103,5 +104,44 @@ fn a_flat_nut_groove_rounds_at_3_to_4_in_both_modes() {
         check(3.0, proofs, 5_165.879_343_01);
         check(3.5, proofs, 5_151.593_097);
         check(4.0, proofs, 5_136.839_211);
+    }
+}
+
+/// Row `PF6070`: under Sample no edge of the rounded groove kinks beside its ends. At X the two
+/// nets touch, and their fits miss each other there by a hair, so that their crossing turns off
+/// onto the rails' branch just before it. The mitre's trace followed that turn: 25 degrees at
+/// r 4 and 8 at r 3.5, inside the last 0.02 mm. It keeps the branch it came in on.
+#[test]
+fn a_flat_nut_groove_s_mitres_run_straight_into_the_rails_crossing() {
+    for r in [3.0, 3.5, 4.0] {
+        let out = rounded(r, Proofs::Sample);
+        for e in out.edges() {
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let at = |w: f64| curve.point(interval.min() + interval.length() * w);
+            let length: f64 = (0..64)
+                .map(|i| at(f64::from(i) / 64.0).distance(at(f64::from(i + 1) / 64.0)))
+                .sum();
+            // the last 0.03 mm at either end, in 12 chords: a rib there bends under a degree
+            let share = (0.03 / length).min(0.5);
+            for end in [0.0, 1.0] {
+                let w = |i: u32| (end - share * f64::from(i) / 12.0).abs();
+                let chords: Vec<_> = (0..12)
+                    .map(|i| (at(w(i + 1)) - at(w(i))).normalized().unwrap().as_vec())
+                    .collect();
+                for a in &chords {
+                    for b in &chords {
+                        let turn = scx_num::fmath::atan2(a.cross(*b).length(), a.dot(*b));
+                        assert!(
+                            turn < 3.0_f64.to_radians(),
+                            "r {r}, {:?}, end {end}: turns {} degrees",
+                            e.id(),
+                            turn.to_degrees()
+                        );
+                    }
+                }
+            }
+        }
     }
 }

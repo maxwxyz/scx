@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 
 use scx_num::cert::Recorded;
 use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
@@ -430,6 +431,44 @@ impl<'a, S: Stage> Face<'a, S> {
     pub fn uses(self) -> impl DoubleEndedIterator<Item = Use<'a, S>> + Clone {
         self.loops().flat_map(Loop::uses)
     }
+
+    /// The use at `position` of the loop `index`, with no walk.
+    pub(crate) fn use_at(self, [index, position]: [usize; 2]) -> Option<Use<'a, S>> {
+        let rec = self.rec.loops.get(index)?;
+        let lp = Loop {
+            face: self,
+            index,
+            rec,
+        };
+        let rec = rec.uses.get(position)?;
+        Some(Use { lp, position, rec })
+    }
+
+    /// Where parameter `t` of edge `e` lies on the face's surface ([`Use::uv_at`]), on the
+    /// first of its uses where `e` is a seam; `None` where the face does not use `e`.
+    ///
+    /// perf: walks the face's loops up to `e`. Where every edge of a face is asked, ask
+    /// [`crate::FirstUses`].
+    #[must_use]
+    pub fn uv_on_edge(self, e: EdgeId, t: f64) -> Option<Point2> {
+        self.uses().find(|u| u.rec.edge == e).map(|u| u.uv_at(t))
+    }
+
+    /// Where the face's corner at `v` lies on its surface: the start of the first use that
+    /// leaves `v` ([`Use::start_uv`]). A seam's corner has one such place on each side of the
+    /// seam: with an edge in hand, ask [`Face::uv_on_edge`]. `None` where no use leaves `v`.
+    ///
+    /// perf: walks the loops, as [`Face::uv_on_edge`] does.
+    #[must_use]
+    pub fn uv_at_corner(self, v: VertexId) -> Option<Point2> {
+        let tables = self.at.t;
+        self.uses()
+            .find(|u| {
+                let edge = tables.edges.get(u.rec.edge);
+                edge.is_some_and(|g| g.start(u.rec.sense) == v)
+            })
+            .map(Use::start_uv)
+    }
 }
 
 /// A loop of a face.
@@ -528,6 +567,29 @@ impl<'a, S: Stage> Use<'a, S> {
     #[must_use]
     pub const fn geom(self) -> &'a UseGeom {
         &self.rec.geom
+    }
+
+    /// Where parameter `t` of its edge lies on its face's surface, read from its image. The
+    /// surface's nearest point to the edge's may be elsewhere: a surface that turns back over
+    /// itself past the face passes through one point twice.
+    #[must_use]
+    pub fn uv_at(self, t: f64) -> Point2 {
+        match &self.rec.geom {
+            UseGeom::Point(at) => *at,
+            UseGeom::Pcurve { curve, .. } => curve.point(t),
+        }
+    }
+
+    /// [`Self::uv_at`] where the use starts, in its own sense.
+    #[must_use]
+    pub fn start_uv(self) -> Point2 {
+        match &self.rec.geom {
+            UseGeom::Point(at) => *at,
+            UseGeom::Pcurve { curve, interval } => curve.point(match self.rec.sense {
+                Sense::Forward => interval.min(),
+                Sense::Reversed => interval.max(),
+            }),
+        }
     }
 
     /// The pcurve's recorded bound, inside the body's resolution too; `None` for one exact on
@@ -705,6 +767,17 @@ impl<'a, S: Stage> Edge<'a, S> {
 }
 
 impl<'a> Edge<'a, Finished> {
+    /// The point at the middle of its curve's interval, or its vertex where it is
+    /// collapsed. `None` where that is not finite.
+    #[must_use]
+    pub fn middle(self) -> Option<Point3> {
+        let p = match self.shape() {
+            EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
+            EdgeShape::Collapsed => self.start().point(),
+        };
+        p.is_finite().then_some(p)
+    }
+
     /// The uses on faces selected by `keep`, in radial order as in [`Self::uses`].
     /// Tests the face of each fin before looking through its loops for the use.
     pub fn uses_on(

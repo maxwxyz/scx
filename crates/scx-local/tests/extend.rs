@@ -17,8 +17,8 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use common::{
-    class, doc, edge_through, mm, one_area, parabola_arc, parabola_sheet_to, plain, procedural_box,
-    procedural_sheet, rel, round_blend, stepped, total_area, with_cx,
+    and_mirrored, class, doc, edge_through, mm, one_area, parabola_arc, parabola_sheet_to, plain,
+    procedural_box, procedural_sheet, rel, round_blend, stepped, total_area, with_cx,
 };
 use scx_brep::op::Done;
 use scx_brep::{Brep, EdgeId, EdgeShape};
@@ -532,7 +532,7 @@ fn a_ruling_turns_round_its_cylinder() {
 /// A quarter of the cone of radius 10 at height 0 opening at 30 degrees, heights 0 to 10.
 /// The top parallel moved 4 along the generators rises `4·cos 30°`; the area is the quarter
 /// frustum's `(π/4)(r0 + r1)·slant`. The bottom one moved 25 passes the apex (20 down the
-/// generator): refused.
+/// generator): refused. The same in a mirror.
 #[test]
 fn a_cone_s_parallel_moves_along_its_generators() {
     let a = PI / 6.0;
@@ -541,20 +541,24 @@ fn a_cone_s_parallel_moves_along_its_generators() {
     let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);
     let rad = |v: f64| 10.0 + k * v;
     let top = edge_through(&b, [0.0, rad(10.0), 10.0]);
-    let out = natural(&b, top, 4.0);
+    let bottom = edge_through(&b, [0.0, 10.0, 0.0]);
     let v1 = 10.0 + 4.0 * fmath::cos(a);
     let want = PI / 4.0 * (rad(0.0) + rad(v1)) * v1 / fmath::cos(a);
-    assert!(
-        rel(total_area(&out), want) < 1e-12,
-        "{} {want}",
-        total_area(&out)
-    );
-    assert!((vbox(&out)[5] - v1).abs() < 1e-9);
-    assert_eq!(counts(&out), (1, 4, 4));
-    assert_eq!(class(&out), Class::Sheet);
-    let bottom = edge_through(&b, [0.0, 10.0, 0.0]);
-    let err = run(&b, &[bottom], 25.0, Continuation::Natural).unwrap_err();
-    assert_eq!(refusal(err), ExtendRefusal::PastCentre(bottom));
+    for (b, up) in and_mirrored(&b).into_iter().zip([1.0, 1.0, -1.0]) {
+        let out = natural(&b, top, 4.0);
+        assert!(
+            rel(total_area(&out), want) < 1e-12,
+            "{} {want}",
+            total_area(&out)
+        );
+        let box_ = vbox(&out);
+        let far = if up > 0.0 { box_[5] } else { -box_[2] };
+        assert!((far - v1).abs() < 1e-9);
+        assert_eq!(counts(&out), (1, 4, 4));
+        assert_eq!(class(&out), Class::Sheet);
+        let err = run(&b, &[bottom], 25.0, Continuation::Natural).unwrap_err();
+        assert_eq!(refusal(err), ExtendRefusal::PastCentre(bottom));
+    }
 }
 
 /// The quarter cone above, its ruling at angle 0 grown by 2 (solidcore#33017): every point of
@@ -3525,5 +3529,41 @@ fn two_opposite_sides_with_straight_neighbours_are_moved_together() {
         for (x, y) in [(-d / 0.8, 0.0), (10.0 + d / 0.8, 0.0)] {
             assert!(near_vertex(&out, [x, y, 0.0], 1e-6), "{d} {x}");
         }
+    }
+}
+
+/// The pin's `the_two_edges_of_a_half_disc_each_move` and SolidCraft's
+/// `surface_extend_moves_either_edge_of_a_half_disc` (#36941, #37363): a flat face of two edges.
+/// The half disc's chord moved 3 out keeps the arc and adds a straight edge along its tangent at
+/// each end, a 20 x 3 strip: `50 pi + 60`. Its arc moved 3 out is the half circle of radius 13,
+/// the chord lengthened to its ends: `84.5 pi`.
+#[test]
+fn either_edge_of_a_half_disc_moves() {
+    let b = plate(
+        vec![
+            line([-10.0, 0.0], [10.0, 0.0]),
+            arc([0.0, 0.0], [10.0, 0.0], [-10.0, 0.0]),
+        ],
+        vec![],
+    );
+    for (at, want, area, n) in [
+        (
+            [0.0, 0.0, 0.0],
+            [-10.0, -3.0, 0.0, 10.0, 0.0, 0.0],
+            50.0 * PI + 60.0,
+            4,
+        ),
+        (
+            [0.0, 10.0, 0.0],
+            [-13.0, 0.0, 0.0, 13.0, 0.0, 0.0],
+            84.5 * PI,
+            2,
+        ),
+    ] {
+        let out = natural(&b, edge_through(&b, at), 3.0);
+        assert!(near_box(vbox(&out), want), "{at:?}: {:?}", vbox(&out));
+        assert_eq!(counts(&out), (1, n, n), "{at:?}");
+        assert!((total_area(&out) - area).abs() < 1e-9 * area, "{at:?}");
+        assert_eq!(class(&out), Class::Sheet, "{at:?}");
     }
 }

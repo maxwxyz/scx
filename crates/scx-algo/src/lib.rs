@@ -8,6 +8,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod bernstein;
+pub mod box_grid2d;
 pub mod box_tree;
 pub mod cdt;
 pub mod error;
@@ -19,6 +20,7 @@ pub mod krawczyk;
 pub mod local_solve1d;
 pub mod local_solve_nd;
 pub mod ode;
+pub mod point_grid;
 pub mod point_set;
 pub mod polynomial;
 pub mod pseudo_box;

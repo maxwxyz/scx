@@ -177,20 +177,22 @@ fn octa(r: f64) -> (Brep, [Point3; 6]) {
     (solid(&v, &faces), v)
 }
 
-/// Row `BL29c`: the pentagonal apex's five rounds alone. The pin builds it (21 faces).
+/// Row `BL29c`: the pentagonal apex's five rounds alone. The pin builds it (21 faces), its
+/// patch of the least degree certified, 907.732621900553; scx's is of degree 9 (row `PF8801`).
 #[test]
-fn the_pentagonal_apex_s_rounds_build_as_the_pin_s() {
+fn the_pentagonal_apex_s_rounds_build() {
     let (body, apex) = pentagonal();
     let asks = [round(edges_at(&body, apex), 1.0)];
-    built(&body, &asks, &BlendOptions::default(), 907.732_621_900_553);
+    built(&body, &asks, &BlendOptions::default(), 907.733_760_616);
 }
 
-/// Row `BL29c`: every edge of the pentagonal pyramid. The pin builds it (31 faces).
+/// Row `BL29c`: every edge of the pentagonal pyramid. The pin builds it (31 faces),
+/// 866.754978385445, the apex's patch as above.
 #[test]
-fn the_pentagonal_pyramid_rounded_everywhere_builds_as_the_pin_s() {
+fn the_pentagonal_pyramid_rounded_everywhere_builds() {
     let (body, _) = pentagonal();
     let asks = [round(body.edges().map(scx_brep::Edge::id).collect(), 1.0)];
-    built(&body, &asks, &BlendOptions::default(), 866.754_978_385_445);
+    built(&body, &asks, &BlendOptions::default(), 866.756_117_101);
 }
 
 /// Row `BL29c`: the rectangle a hair off square, whose inner planes meet on a ridge about 4.5e-6
@@ -427,9 +429,9 @@ fn three_of_four_rounds_at_an_octahedron_vertex_take_the_setback_fill() {
         edge(&body, v[4], v[2]),
     ];
     let out = filled(&body, &[round(three, 1.0)]);
-    // 8 planes, 3 rounds and the fill's 7 pieces, the crease spring two sides (row
-    // `PF5177`; the pin: 8, 3 and 1)
-    assert_eq!(out.faces().count(), 18);
+    // 8 planes, 3 rounds and the fill's 8 pieces, the sharp edge a side as a round is (row
+    // `PF8521`; the pin: 8, 3 and 1)
+    assert_eq!(out.faces().count(), 19);
     let (v, pin) = (vol(&out), 1_329.489_350_370_805);
     assert!(
         (v - pin).abs() < FILLS_APART * pin,
@@ -459,8 +461,8 @@ fn three_of_four_rounds_at_a_skew_apex_take_the_setback_fill() {
     let body = solid(&c, &rings);
     let three = (0..3).map(|i| edge(&body, c[4], c[i])).collect();
     let out = filled(&body, &[round(three, 1.0)]);
-    // 5 planes, 3 rounds and the fill's 7 pieces
-    assert_eq!(out.faces().count(), 15);
+    // 5 planes, 3 rounds and the fill's 8 pieces
+    assert_eq!(out.faces().count(), 16);
     // no truth for a fill: below the pyramid (800/3) and above it less the three rounds'
     // whole wedges (measured 262.607373436018)
     let v = vol(&out);

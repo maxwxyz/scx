@@ -169,7 +169,9 @@ impl Reading<'_> {
         let around = hull.finish();
         let mut surfaces = Vec::with_capacity(2);
         for (face, surface) in [(*fa, *sa), (*fb, *sb)] {
-            let trimmed = self.reader.surface(surface).map_err(|x| x.within(face))?;
+            let (trimmed, loss) = geom::refined::on_face(ex, &mut self.reader, face, surface, rec)?;
+            let rounding = geom::refined::rounding(loss);
+            let rec = &mut geom::refined::remaining(rec, rounding);
             let (read, _) = geom::untrimmed(&trimmed);
             let reach_box = geom::reaches(read).then_some(around).flatten();
             let (surf, deviation) = geom::cornered(read, rec, &[ps, pe], reach_box.as_ref())
@@ -193,7 +195,10 @@ impl Reading<'_> {
             }
             let ext = trace_box(&surf, fp.at, fq.at, chord)
                 .ok_or_else(|| apart(Apart::NoBox { face }))?;
-            let acc = deviation.map_or(Some(Accuracy::ZERO), Accuracy::new);
+            let acc = Accuracy::new(geom::refined::combined(
+                deviation.unwrap_or(Length::ZERO),
+                rounding,
+            ));
             surfaces.push((surf, ext, acc));
         }
         let [(a, ae, acc_a), (b, be, acc_b)] = surfaces.as_slice() else {
@@ -235,11 +240,8 @@ impl Reading<'_> {
                 .collect(),
             Answer::Closed(_) => Vec::new(),
             Answer::Traced(t) => {
-                if let Some(owed) = t.owed {
-                    // The intersector's own fallback (its doc's `Owed`), carried to the build's
-                    // operation as its answer asks.
-                    self.owed.push(owed);
-                }
+                // What the intersector's answer owes, carried to the build's operation as it asks.
+                self.owed.extend(t.debts());
                 t.branches
                     .into_iter()
                     .map(|br| Piece {
@@ -402,7 +404,7 @@ impl Reading<'_> {
             let g = reference(peer, p, 3)?;
             let same = boolean(peer, p, 4)?;
             let [s, e] = if in_order { ends } else { [ends[1], ends[0]] };
-            let curve = self.written_curve(peer, g, [s, e], same, false, rec)?;
+            let (curve, run) = self.written_curve(peer, g, [s, e], same, false, rec)?;
             if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
                 continue;
             }
@@ -420,7 +422,7 @@ impl Reading<'_> {
                 }
             }
             // The other edge's arc, along its curve from where it starts.
-            let [t0, t1] = if same { feet } else { [feet[1], feet[0]] };
+            let [t0, t1] = if run.same { feet } else { [feet[1], feet[0]] };
             let span = (t1 - t0).rem_euclid(turn);
             let Some(arc) = Extent1d::new(t0, t0 + span).filter(|_| span > 0.0) else {
                 return Ok(Loops::Unproved);

@@ -9,6 +9,7 @@
 
 use scx_field::{Aabb, Error, Field, Interval, Provider, Vec3};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::{fmath::hypot, vector2d::Vec2};
 use std::collections::BTreeMap;
 
@@ -46,6 +47,8 @@ pub trait NativeSolid {
         Err(Error::Unsupported)
     }
     /// Compute the derivative without starting a separate search budget.
+    /// For a [`native::BrepSolid`] without an analytic primitive shortcut,
+    /// the projection search may visit every face even with an index.
     fn normal_with(&self, _p: Vec3, _budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
         stop.check().map_err(|_| Error::Cancelled)?;
         Err(Error::Unsupported)
@@ -64,6 +67,16 @@ struct Envelope {
     revision: u64,
     source: Box<dyn NativeSolid>,
     clearance: f64,
+}
+
+fn kernel_error(kind: ErrorKind) -> Error {
+    match kind {
+        ErrorKind::Exhausted => Error::Limit,
+        ErrorKind::Cancelled => Error::Cancelled,
+        ErrorKind::Refused => Error::Refused,
+        ErrorKind::Defect => Error::Defect,
+        ErrorKind::Unsupported => Error::Unsupported,
+    }
 }
 
 fn finite(x: f64) -> Result<f64, Error> {
@@ -342,9 +355,13 @@ impl NativeSolid for Cylinder {
     }
 }
 
+pub mod body;
 mod solid;
 pub use solid::Solid;
 pub mod native;
+pub mod quilt;
 pub mod ray;
+pub mod sweep;
 #[cfg(test)]
 mod tests;
+pub mod triangle;

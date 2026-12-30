@@ -164,7 +164,13 @@ pub(crate) fn join(
     blended: Blended,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } = blended;
+    let Blended {
+        done,
+        made,
+        corners,
+        ends: _,
+    } = blended;
+    let corners = crate::made_corner::traced(corners, &split);
     let mut body = done.body;
     let mut changes = split.then(done.changes, &body, |o| o);
     let zone = body.resolution().zone().mm();
@@ -194,6 +200,6 @@ pub(crate) fn join(
     Ok(Blended::new(
         scx_brep::op::Done::new(body, changes, report),
         made,
-        fills,
+        corners,
     ))
 }

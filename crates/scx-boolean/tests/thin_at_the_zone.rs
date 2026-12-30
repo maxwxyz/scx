@@ -40,6 +40,7 @@ use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -217,6 +218,12 @@ fn crescent(r: f64, e: f64, delta: f64) -> f64 {
 /// covering how far the lost volume `lost` stands from the exact `want`, and a face named
 /// left out; else nothing recorded and the volume exact.
 fn opened_within(done: &Done<NoItems>, lost: f64, want: f64, tag: &str) -> bool {
+    opened_beside(done, lost, want, 0.0, tag)
+}
+
+/// [`opened_within`], the bound over at most `beside` mm² more than the area: what a wall that
+/// runs along the film, and is within the zone too, may add to it (PF7541).
+fn opened_beside(done: &Done<NoItems>, lost: f64, want: f64, beside: f64, tag: &str) -> bool {
     let named = done.report.warnings.iter().any(|w| {
         matches!(
             w.kind,
@@ -235,7 +242,13 @@ fn opened_within(done: &Done<NoItems>, lost: f64, want: f64, tag: &str) -> bool 
         }
         [r] => {
             assert_eq!(r.how, Removal::Opened, "{tag}");
-            assert!((r.bound - r.area * ZONE).abs() <= 1e-15 * r.bound, "{tag}");
+            // At least the zone thick, and no more than the reach the pair was read at (PF7541).
+            let least = r.area * ZONE;
+            assert!(
+                r.bound >= least && r.bound <= (least + beside * ZONE) * (1.0 + 1e-4),
+                "{tag}: bound {} against {least}",
+                r.bound
+            );
             assert!(
                 (lost - want).abs() <= r.bound,
                 "{tag}: lost {lost} against {want}, bound {}",
@@ -1390,9 +1403,70 @@ fn a_capsule_whose_ball_poles_sit_at_its_touch_opens_as_one_turned_does() {
             let tag = format!("d {d} poles up {up}");
             let got = done(&blk, &capsule(d, up), BooleanOp::Subtract);
             lost[k] = whole - volume(&got.body);
-            let opened = opened_within(&got, lost[k], want, &tag);
+            // The balls run on from the rod under the block's top: their tips are in the film. A
+            // cap of a ball of 2 twice the film deep is under 0.026 across, all round a film 10
+            // long and under 0.02 wide.
+            let opened = opened_beside(&got, lost[k], want, 20.1 * 0.026, &tag);
             assert_eq!(opened, -ZONE < d && d < ZONE, "{tag}");
         }
         assert!((lost[0] - lost[1]).abs() <= 1e-9 * want, "d {d}: {lost:?}");
+    }
+}
+
+/// PF10175: two blind holes of one radius from both faces of a block, on one axis or `d` off it,
+/// their floors `g` apart. The floor between them is opened within the zone and kept past it.
+/// Their walls end `g` apart too: at the zone to a rounding (`12.5 -+ 5e-6`), and with the axes
+/// apart from well under it to past it, that pair was left to the general intersector, which
+/// took seconds to minutes to find nothing, and marked the body as sampled for it. No search and
+/// no debt now. Either hole first, both modes.
+#[test]
+fn two_blind_holes_whose_floors_end_the_zone_apart_need_no_search() {
+    let doc = Document::default();
+    let blk = boxed([0.0, 0.0, 0.0], [60.0, 40.0, 25.0]);
+    let through = 60.0 * 40.0 * 25.0 - PI * 64.0 * 25.0;
+    for (g, d) in [
+        (0.9e-5, 0.0),
+        (1e-5, 0.0),
+        (1.1e-5, 0.0),
+        (0.8e-5, 3e-6),
+        (1.2e-5, 3e-6),
+    ] {
+        let low = cyl([30.0, 20.0, 0.0], 8.0, 12.5 - g / 2.0);
+        let high = 12.5 + g / 2.0;
+        let up = cyl([30.0 + d, 20.0, high], 8.0, 25.0 - high);
+        for (first, second) in [(&low, &up), (&up, &low)] {
+            let one = done(&blk, first, BooleanOp::Subtract).body;
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let tag = format!("g {g} d {d} {proofs:?}");
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let two = boolean(&one, second, BooleanOp::Subtract, &mut cx)
+                    .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                full_clean(&two.body, &mut cx, &tag);
+                assert!(
+                    !two.report
+                        .warnings
+                        .iter()
+                        .any(|w| matches!(w.kind, WarningKind::Decided { .. })),
+                    "{tag}: {:?}",
+                    two.report.warnings
+                );
+                // The floor that is kept is `g` thick; the one opened, `g` of the hole's area.
+                let kept = PI * 64.0 * g;
+                let v = volume(&two.body);
+                if g > ZONE * 1.01 {
+                    assert!((v - through - kept).abs() < 1e-7, "{tag}: {v}");
+                    assert!(two.body.removed().is_empty(), "{tag}");
+                } else {
+                    assert!((v - through).abs() < kept, "{tag}: {v}");
+                    let [r] = two.body.removed() else {
+                        panic!("{tag}: {:?}", two.body.removed());
+                    };
+                    assert_eq!(r.how, Removal::Opened, "{tag}");
+                    assert!(r.bound >= kept * 0.999, "{tag}: {}", r.bound);
+                }
+            }
+        }
     }
 }

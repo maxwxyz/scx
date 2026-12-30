@@ -41,7 +41,8 @@
 //! tangent plane, square to the spine, read in the plane of the two feet's normals. A
 //! distance and angle is converted at the middle: by the wedge where
 //! both supports' sections square to the edge are lines, and beside a curved face by the
-//! true chamfer's feet, its line ending on that face (row `BL30`, `crate::angle`).
+//! true chamfer's feet, its line ending on that face (row `BL30`, `crate::angle`). One whose feet
+//! stand past those faces is asked by its two distances (row `PF9530`, `crate::angle_feet`).
 //!
 //! A chamfer is a chord, or a conic tangent to both faces at its feet (row `PF1391`, the
 //! pin's two-distance fillet: [`crate::two_distance_conic`]); asked with another section it
@@ -189,7 +190,8 @@ impl EdgeLaw {
 
     /// The B-spline law of `measure` asking for `round` ([`LawRound`]): degree `degree` (one
     /// to three), clamped `knots` (nondecreasing, the first and last `degree + 1` each equal,
-    /// no interior knot repeated more than `degree` times) and control values `values`, the
+    /// no interior knot repeated more than `degree` times; an end knot repeated more often goes,
+    /// with the control value it leaves without effect) and control values `values`, the
     /// first at vertex `from` and the knots' range mapped onto the edge, or the chain of edges,
     /// evenly along its length (row `PF5833`; along an edge with a corner of the law inside it,
     /// or whose length cannot be measured, evenly in the edge's parameter:
@@ -217,7 +219,12 @@ impl EdgeLaw {
             knots: knots.len(),
             values: values.len(),
         };
-        if !(1..LAW_VALUES).contains(&p) || knots.len() != values.len() + p + 1 {
+        // the degree before anything counts with it
+        if !(1..LAW_VALUES).contains(&p) {
+            return Err(bad);
+        }
+        let (knots, values) = without_idle_ends(p, knots, values);
+        if knots.len() != values.len() + p + 1 {
             return Err(bad);
         }
         // the pin's count bound, `law_ok`'s `2..=MAX_LAW_RADII` (two or fewer values with
@@ -763,6 +770,38 @@ impl Lengthwise {
     }
 }
 
+/// `knots` and `values` of a law of `degree` without the control values that have no effect: each
+/// repeat of an end knot past `degree + 1` carries an outermost value whose basis function has no
+/// length to act over, and goes with it (solidcore's `FilletLaw::without_idle_ends`, #38560).
+fn without_idle_ends<'a>(
+    degree: usize,
+    knots: &'a [f64],
+    values: &'a [Length],
+) -> (&'a [f64], &'a [Length]) {
+    let idle = |same: usize| same.saturating_sub(degree + 1);
+    let first = idle(
+        knots
+            .iter()
+            .take_while(|&k| Some(k) == knots.first())
+            .count(),
+    );
+    let last = idle(
+        knots
+            .iter()
+            .rev()
+            .take_while(|&k| Some(k) == knots.last())
+            .count(),
+    );
+    let kept = (
+        knots.get(first..knots.len().saturating_sub(last)),
+        values.get(first..values.len().saturating_sub(last)),
+    );
+    match kept {
+        (Some(k), Some(v)) => (k, v),
+        _ => (knots, values),
+    }
+}
+
 /// Inserts knot `u` (inside the knots' range) once into the degree-`p` B-spline of knots
 /// `knots` and control values `pts` (Boehm): the curve is unchanged.
 fn insert_knot(knots: &mut Vec<f64>, pts: &mut Vec<f64>, p: usize, u: f64) {
@@ -791,6 +830,14 @@ fn insert_knot(knots: &mut Vec<f64>, pts: &mut Vec<f64>, p: usize, u: f64) {
 }
 
 /// A chamfer's distances back from the edge along its two faces (module docs).
+///
+/// **One face on both sides.** A wall drawn as one closed curve with a sharp tip is one face, and
+/// it is on both sides of the tip's edge, so there `along` does not say which side is meant. The
+/// first size is then along the side the edge runs forward on: that of the face's use of the edge
+/// with [`Sense::Forward`](scx_num::frame::Sense), which has the face on the left of the edge
+/// seen from the face's front. The other side takes the second size, or lies at the angle's far
+/// end. To swap the two, swap the sizes. On a rim of such a wall `along` tells the wall from the
+/// cap as on any other edge (rows `PF9583`, `PF9605`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Chamfer {
@@ -802,7 +849,8 @@ pub enum Chamfer {
         first: Length,
         /// The setback along the other face.
         second: Length,
-        /// The face the first setback is along; one of each asked edge's two faces.
+        /// The face the first setback is along; one of each asked edge's two faces. Where one
+        /// face is both, see [`Chamfer`].
         along: FaceId,
     },
     /// The point whose feet are the rails `first` off `along` and `second` off the edge's
@@ -813,7 +861,8 @@ pub enum Chamfer {
         first: Length,
         /// The offset from the other face.
         second: Length,
-        /// The face the first offset is from; one of each asked edge's two faces.
+        /// The face the first offset is from; one of each asked edge's two faces. Where one
+        /// face is both, see [`Chamfer`].
         along: FaceId,
     },
     /// `distance` back along `along`, the chamfer at `angle` (radians) to that face.
@@ -822,9 +871,45 @@ pub enum Chamfer {
         distance: Length,
         /// The chamfer's angle to `along`, `0 < angle < π - a` for the wedge angle `a`.
         angle: f64,
-        /// The face the setback and angle are measured on.
+        /// The face the setback and angle are measured on. Where one face is on both sides of
+        /// the edge, see [`Chamfer`].
         along: FaceId,
     },
+}
+
+/// A chamfer's size held from the edge at every station ([`Size::held`]), in the trace's
+/// support order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Held {
+    /// The setbacks along the two faces: asked, or a distance and angle's at the wedge read.
+    pub setbacks: [Length; 2],
+    /// The angle asked and the support, 0 or 1, it and its distance are held at.
+    pub angle: Option<(f64, usize)>,
+}
+
+impl Held {
+    /// The definition's size, held from the edge.
+    #[must_use]
+    pub fn size(&self) -> DefSize {
+        let [d0, d1] = self.setbacks;
+        match self.angle {
+            None => DefSize::Chords(self.setbacks),
+            Some((angle, on)) => DefSize::Angled {
+                distance: if on == 0 { d0 } else { d1 },
+                angle,
+                on,
+            },
+        }
+    }
+
+    /// This size with its supports in the other order: the angle stays on its own support.
+    pub(crate) fn other_way(self) -> Self {
+        let [d0, d1] = self.setbacks;
+        Self {
+            setbacks: [d1, d0],
+            angle: self.angle.map(|(angle, on)| (angle, 1 - on)),
+        }
+    }
 }
 
 impl Chamfer {
@@ -909,15 +994,46 @@ impl Size {
         }
     }
 
+    /// Whether the size on `section` is a chamfer of distances on the chord profile, which
+    /// is held at every station: each foot the asked distance from the edge along its face's
+    /// section in the plane square to the edge ([`DefSize::Chords`]), on every link of every
+    /// chain alike (row `PF1992`, Brett's ruling D70 = B, D59); or a distance and an angle,
+    /// held at every station alike ([`DefSize::Angled`], row `PF9077`, the pin's #37347).
+    /// Explicit offsets and a two-distance conic keep their wedge's offsets.
+    #[must_use]
+    pub fn held_law(&self, section: Section) -> bool {
+        section == Section::Chord
+            && matches!(
+                self,
+                Self::Chamfer(
+                    Chamfer::Equal(_) | Chamfer::Distances { .. } | Chamfer::DistanceAngle { .. }
+                )
+            )
+    }
+
     /// A chamfer's setbacks in the trace's support order, `faces`, to be held at every
     /// station where the trace holds them ([`DefSize::Setbacks`]; module docs), else `None`: a radius, a chord width,
-    /// a law, or a distance and angle (whose second setback follows the wedge).
+    /// or a law. A distance and angle on the chord profile ([`Size::held_law`]) gives its
+    /// setbacks at the wedge `wedge`, or its distance for both where the angle leaves no room
+    /// there: they are its reach, its law is [`Held::size`]. On a conic it is `None`.
     ///
     /// # Errors
     ///
     /// [`SizeError::NotPositive`] for a setback not finite and above zero,
-    /// [`SizeError::NotAlong`] for `along` not one of `faces`.
-    pub fn held(&self, edge: EdgeId, faces: [FaceId; 2]) -> Result<Option<[Length; 2]>, SizeError> {
+    /// [`SizeError::NotAlong`] for `along` not one of `faces`, [`SizeError::AngleOutOfRange`].
+    pub fn held(
+        &self,
+        edge: EdgeId,
+        faces: [FaceId; 2],
+        wedge: f64,
+        section: Section,
+    ) -> Result<Option<Held>, SizeError> {
+        let distances = |setbacks| {
+            Ok(Some(Held {
+                setbacks,
+                angle: None,
+            }))
+        };
         let positive = |l: Length| {
             if l.mm().is_finite() && l.mm() > 0.0 {
                 Ok(l)
@@ -928,7 +1044,7 @@ impl Size {
         match *self {
             Self::Chamfer(Chamfer::Equal(d)) => {
                 let d = positive(d)?;
-                Ok(Some([d, d]))
+                distances([d, d])
             }
             Self::Chamfer(Chamfer::Distances {
                 first,
@@ -937,10 +1053,33 @@ impl Size {
             }) => {
                 let d = [positive(first)?, positive(second)?];
                 match faces {
-                    [f, _] if f == along => Ok(Some(d)),
-                    [_, f] if f == along => Ok(Some([d[1], d[0]])),
+                    [f, _] if f == along => distances(d),
+                    [_, f] if f == along => distances([d[1], d[0]]),
                     _ => Err(SizeError::NotAlong { edge, face: along }),
                 }
+            }
+            Self::Chamfer(Chamfer::DistanceAngle {
+                distance,
+                angle,
+                along,
+            }) if self.held_law(section) => {
+                let d = positive(distance)?;
+                angle_in_range(angle)?;
+                let far = d.mm() * fmath::sin(angle) / fmath::sin(wedge + angle);
+                let far = if angle + wedge < PI && far.is_finite() {
+                    Length::from_mm(far)
+                } else {
+                    d
+                };
+                let (setbacks, on) = match faces {
+                    [f, _] if f == along => ([d, far], 0),
+                    [_, f] if f == along => ([far, d], 1),
+                    _ => return Err(SizeError::NotAlong { edge, face: along }),
+                };
+                Ok(Some(Held {
+                    setbacks,
+                    angle: Some((angle, on)),
+                }))
             }
             _ => Ok(None),
         }
@@ -1109,9 +1248,7 @@ impl Size {
                 along,
             } => {
                 let d = positive(distance)?;
-                if !(angle.is_finite() && angle > 0.0) {
-                    return Err(SizeError::AngleOutOfRange { angle });
-                }
+                angle_in_range(angle)?;
                 if angle + wedge >= PI {
                     return Err(SizeError::AngleTooLarge {
                         edge,
@@ -1130,6 +1267,21 @@ impl Size {
             [_, f] if f == along => Ok([d[1], d[0]]),
             _ => Err(SizeError::NotAlong { edge, face: along }),
         }
+    }
+}
+
+/// A chamfer's `angle` lies between the face it is asked on and that face's other side, inside
+/// `(0, π)`: checked before its sine or cosine is read, which a full turn more leaves as they were
+/// (row `PF11621`).
+///
+/// # Errors
+///
+/// [`SizeError::AngleOutOfRange`].
+pub(crate) fn angle_in_range(angle: f64) -> Result<(), SizeError> {
+    if angle > 0.0 && angle < PI {
+        Ok(())
+    } else {
+        Err(SizeError::AngleOutOfRange { angle })
     }
 }
 
@@ -1205,7 +1357,7 @@ pub enum SizeError {
         /// The body's zone.
         zone: Length,
     },
-    /// A chamfer's angle is not finite and above zero.
+    /// A chamfer's angle is not inside `(0, π)`.
     AngleOutOfRange {
         /// The angle, radians.
         angle: f64,
@@ -1354,10 +1506,11 @@ pub enum SizeError {
         edge: EdgeId,
         /// The face in the way.
         face: FaceId,
-        /// For an equal chamfer that cuts: a size whose line clears the faces beside every edge
-        /// of the chain, one a rounding wider not doing so; the largest that does where one of
-        /// the two faces is straight in the section. `None` where the chain's sections are not
-        /// all exact, a foot of that size is off its face, or the ask is another.
+        /// A size (the first distance, a second one in the asked proportion) whose line clears the
+        /// faces beside every edge of the chain and whose feet stand on them, one a rounding
+        /// wider not doing so; the largest that does where one of the two faces is straight in
+        /// the section. `None` where the chain's sections are not all exact, a foot of that size is
+        /// off its face, or the ask is another.
         fits: Option<Length>,
     },
     /// A distance-and-angle chamfer beside a curved face whose supports have no class that
@@ -1399,6 +1552,34 @@ pub enum SizeError {
         /// larger setback for unequal setbacks, the ball's radius for equal ones).
         fits: Length,
     },
+}
+
+impl SizeError {
+    /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        if let Self::NoWedge { edge, .. }
+        | Self::AngleTooLarge { edge, .. }
+        | Self::Folds { edge, .. }
+        | Self::NotAlong { edge, .. }
+        | Self::LawLength { edge, .. }
+        | Self::LawNotOnEdge { edge, .. }
+        | Self::LawNotMapped { edge, .. }
+        | Self::LawNotPositive { edge, .. }
+        | Self::LawEndsApart { edge, .. }
+        | Self::LawBreaks { edge, .. }
+        | Self::LawChain { edge, .. }
+        | Self::ChamferThroughFace { edge, .. }
+        | Self::AngleNotHeld { edge, .. }
+        | Self::ConicNotStraight { edge, .. }
+        | Self::ConicFolds { edge, .. }
+        | Self::ConicNoRoom { edge, .. } = &mut self
+        {
+            *edge = to(*edge);
+        }
+        self
+    }
 }
 
 impl SizeError {
@@ -1454,10 +1635,7 @@ impl fmt::Display for SizeError {
                 zone.mm()
             ),
             Self::AngleOutOfRange { angle } => {
-                write!(
-                    f,
-                    "the chamfer's angle {angle} is not finite and above zero"
-                )
+                write!(f, "the chamfer's angle {angle} is not inside (0, pi)")
             }
             Self::NoWedge { wedge, .. } => {
                 write!(f, "the wedge {wedge} at the edge is not inside (0, pi]")
@@ -1619,7 +1797,7 @@ impl scx_brep::Located for SizeError {
 
 #[cfg(test)]
 mod tests {
-    use super::{EdgeLaw, Size};
+    use super::{DefSize, EdgeLaw, Held, Size};
 
     /// A size is as small with laws of up to 99 pieces as it was with eight (24 bytes): the
     /// law's pieces are on the heap behind the `Arc` (row PF1526).
@@ -1627,6 +1805,24 @@ mod tests {
     fn a_size_carries_no_law_storage() {
         assert!(size_of::<Size>() <= 24, "{}", size_of::<Size>());
         assert!(size_of::<EdgeLaw>() <= 128, "{}", size_of::<EdgeLaw>());
+    }
+
+    /// A distance and angle turned round keeps its distance and its angle on the face they were
+    /// asked on, which is then the other support.
+    #[test]
+    fn a_held_size_turned_round_stays_on_its_own_face() {
+        use scx_num::units::Length;
+        let mm = Length::from_mm;
+        let held = Held {
+            setbacks: [mm(2.0), mm(3.0)],
+            angle: Some((0.7, 0)),
+        };
+        let turned = held.other_way();
+        assert_eq!(turned.setbacks, [mm(3.0), mm(2.0)]);
+        assert!(
+            matches!(turned.size(), DefSize::Angled { distance, on: 1, .. } if distance == mm(2.0))
+        );
+        assert_eq!(turned.other_way(), held);
     }
 
     /// Which breaks an edge's share keeps: one is left out only where the piece beyond it reads

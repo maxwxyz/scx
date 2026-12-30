@@ -25,7 +25,7 @@
 
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, norm3_upper};
-use scx_nurbs::{Approach, MAX_DEGREE, NurbsCurve};
+use scx_nurbs::{Approach, MAX_DEGREE, NurbsCurve, numerator_off};
 
 /// How much narrower than its span a range is before its derivative comes from the
 /// direction's blossoms ([`hodograph`]) rather than the differences of its points.
@@ -171,7 +171,9 @@ fn hull_with<const D: usize>(
 }
 
 /// The homogeneous Bezier points of span `s`'s piece over `[a, b]`, `a < b` inside the
-/// span, each enclosed (the blossoms `f(a^(p-j), b^j)` by de Boor's recurrence in [`Ivl`]).
+/// span, each enclosed (the blossoms `f(a^(p-j), b^j)` by de Boor's recurrence in [`Ivl`]);
+/// less `w about` where that is given. They are of the curve as it is stored, its numerators
+/// the ones [`NurbsCurve::point`] reads.
 pub(crate) fn controls<const D: usize>(
     curve: &NurbsCurve<D>,
     s: usize,
@@ -180,6 +182,21 @@ pub(crate) fn controls<const D: usize>(
     about: Option<[f64; D]>,
 ) -> Option<Vec<Homog<D>>> {
     blossoms(curve, s, a, b, about, false)
+}
+
+/// The point of `curve` at `t` less `about`, enclosed to the size of that difference and not of
+/// the coordinates ([`less`]): the blossom `f(t, ..., t)` of the homogeneous points less
+/// `w about`, over its weight. [`NurbsCurve::point_less`] takes `w about` in intervals, whose
+/// rounding is of the coordinates' size. `None` as [`controls`], and for a `t` with no span.
+pub(crate) fn point_from<const D: usize>(
+    curve: &NurbsCurve<D>,
+    t: f64,
+    about: [f64; D],
+) -> Option<[Ivl; D]> {
+    let s = curve.knot_vector().span(t, Approach::Above).ok()?;
+    let at = controls(curve, s, t, t, Some(about))?;
+    let h = at.first()?;
+    Some(h.p.map(|x| x / h.w))
 }
 
 /// How far two polynomial curves of one degree are apart at one parameter, at most, over all of
@@ -285,40 +302,53 @@ fn blossoms<const D: usize>(
 ) -> Option<Vec<Homog<D>>> {
     let p = curve.degree();
     let first = s.checked_sub(p)?;
-    // With `about`, each point is `w (P - about)`, the difference taken before the weight:
-    // the blossom is affine in the points, so its result is the blossom's `w (C - about)`,
-    // accurate to the size of that difference rather than of the coordinates.
+    // With `about`, each point is `H - w about`, `H` the stored numerator ([`less`]): the
+    // blossom is affine in the points, so its result is the blossom's `w (C - about)`, accurate
+    // to the size of that difference rather than of the coordinates.
     //
     // A weight scale is a free factor of a rational curve, so the weights are taken as a
-    // power of two times themselves that brings the largest to `[1, 2)` (exact: every
-    // product of the recurrence keeps its relative size, so a weight of 1e-300 or 1e300
-    // neither underflows nor overflows, and the quotients and derivative are unchanged).
-    let norm = match curve.weights() {
-        Some(ws) => weight_norm(ws.get(first..=first + p)?),
-        None => 1.0,
-    };
+    // power of two times themselves that brings the largest to `[1, 2)` where that is exact
+    // ([`exact_norm`]): every product of the recurrence keeps its relative size, so a weight of
+    // 1e-300 or 1e300 neither underflows nor overflows, and the quotients and derivative are
+    // unchanged.
+    let norm = exact_norm(curve, first..=first + p)?;
     let control = |k: usize| -> Option<Homog<D>> {
         let w = match curve.weights() {
             Some(w) => *w.get(k)? * norm,
             None => 1.0,
         };
-        let pt = curve.points().get(k)?;
-        let p = match about {
-            Some(o) => {
-                let mut out = [Ivl::from(0.0); D];
-                for ((x, &c), &o) in out.iter_mut().zip(pt).zip(&o) {
-                    *x = (Ivl::from(c) - Ivl::from(o)) * Ivl::from(w);
+        let p = match (about, curve.weighted_points()) {
+            (Some(o), Some(wp)) => less(wp.get(k)?, (w, norm), &o),
+            (Some(o), None) => {
+                let mut x = curve.points().get(k)?.map(Ivl::from);
+                for (x, o) in x.iter_mut().zip(o) {
+                    *x = (*x - Ivl::from(o)) * Ivl::from(w);
                 }
-                out
+                x
             }
-            None => match curve.weighted_points() {
-                Some(wp) => wp.get(k)?.map(|x| Ivl::from(x * norm)),
-                None => pt.map(Ivl::from),
-            },
+            (None, Some(wp)) => wp.get(k)?.map(|x| Ivl::from(x * norm)),
+            (None, None) => curve.points().get(k)?.map(Ivl::from),
         };
         Some(Homog { p, w: Ivl::from(w) })
     };
     blossoms_of(curve, s, a, b, derivative, control)
+}
+
+/// The stored numerators `h` of a control point under a weight, less `w o`: `H - w o`, `w` that
+/// weight and `H` the numerators times `norm`, a power of two that scales both exactly
+/// ([`exact_norm`]), and the product taken with its error ([`numerator_off`]), so the difference
+/// is as near as its own size and not the coordinates'. Not `w (P - o)`: `H` is only near `w P`,
+/// by a rounding that a derivative takes over a knot gap (row PF9132), and by all of the
+/// coordinate where the product underflowed (row PF8799). The point's box and every derivative's
+/// take their coefficients here, so they are boxes of the one curve that
+/// [`NurbsCurve::point`] reads.
+#[inline]
+fn less<const D: usize>(h: &[f64; D], (w, norm): (f64, f64), o: &[f64; D]) -> [Ivl; D] {
+    let mut out = [Ivl::from(0.0); D];
+    for ((x, &h), &o) in out.iter_mut().zip(h).zip(o) {
+        *x = numerator_off(h * norm, w, o).unwrap_or(Ivl::new(0.0, 0.0));
+    }
+    out
 }
 
 /// [`blossoms`] of the homogeneous points `control` gives, by their index in the curve.
@@ -342,23 +372,56 @@ fn blossoms_of<const D: usize>(
     for i in 0..=p {
         *d.get_mut(i)? = control(first + i)?;
     }
-    // One level of the triangle at `u` (the direction at a level up to `lead`).
-    let level = |d: &mut [Homog<D>; MAX_DEGREE + 1], r: usize, u: f64| -> Option<()> {
-        let u = Ivl::from(u);
-        for i in (r..=p).rev() {
-            let lo = *knots.get(first + i)?;
-            let hi = *knots.get(s + 1 + i - r)?;
-            let span = Ivl::from(hi) - Ivl::from(lo);
-            let (alpha, beta) = if r <= lead {
-                let inv = Ivl::from(1.0) / span;
-                (inv, -inv)
-            } else {
-                ((u - Ivl::from(lo)) / span, (Ivl::from(hi) - u) / span)
-            };
-            *d.get_mut(i)? = d.get(i - 1)?.lerp(*d.get(i)?, alpha, beta);
+    // Every blossom finishes on the central knot interval. Repeated
+    // knots use it in the earlier rows too, including the entire
+    // triangle on a Bezier piece. Reuse its factors at each endpoint.
+    let weights = |lo: f64, hi: f64, u: f64, direction: bool| {
+        let (lo, hi, u) = (Ivl::from(lo), Ivl::from(hi), Ivl::from(u));
+        let span = hi - lo;
+        if direction {
+            let inv = Ivl::from(1.0) / span;
+            (inv, -inv)
+        } else {
+            ((u - lo) / span, (hi - u) / span)
         }
-        Some(())
     };
+    let left = *knots.get(s)?;
+    let right = *knots.get(s + 1)?;
+    let at_a = weights(left, right, a, p <= lead);
+    // perf: a line's points are one step each, with no row to share or factor to reuse.
+    if p == 1 {
+        let [d0, d1, ..] = d;
+        let mut q = Vec::with_capacity(count);
+        q.push(d0.lerp(d1, at_a.0, at_a.1));
+        if !derivative {
+            let (alpha, beta) = weights(left, right, b, false);
+            q.push(d0.lerp(d1, alpha, beta));
+        }
+        return Some(q);
+    }
+    let at_b = if count == 1 {
+        at_a
+    } else {
+        weights(left, right, b, false)
+    };
+    let level =
+        |d: &mut [Homog<D>; MAX_DEGREE + 1], r: usize, u: f64, at: (Ivl, Ivl)| -> Option<()> {
+            for i in (r..=p).rev() {
+                let lo = *knots.get(first + i)?;
+                let hi = *knots.get(s + 1 + i - r)?;
+                let (alpha, beta) = if r == p
+                    || (r > lead
+                        && lo.to_bits() == left.to_bits()
+                        && hi.to_bits() == right.to_bits())
+                {
+                    at
+                } else {
+                    weights(lo, hi, u, r <= lead)
+                };
+                *d.get_mut(i)? = d.get(i - 1)?.lerp(*d.get(i)?, alpha, beta);
+            }
+            Some(())
+        };
     // Blossom f(a^(p-j), b^j), or f(δ, a^(p-1-j), b^j): level r takes b for its last j
     // arguments, and with `derivative` level 1 takes the direction, whose blossom is the
     // difference over the knot interval (`alpha = 1 / span`, `beta = -1 / span`). Every
@@ -371,27 +434,53 @@ fn blossoms_of<const D: usize>(
     let mut e = [Homog::<D>::ZERO; MAX_DEGREE + 1];
     for r in 0..=p {
         if r > 0 {
-            level(&mut d, r, a)?;
+            level(&mut d, r, a, at_a)?;
         }
         if r < lead {
             continue;
         }
         e.get_mut(r..=p)?.copy_from_slice(d.get(r..=p)?);
         for k in r + 1..=p {
-            level(&mut e, k, b)?;
+            level(&mut e, k, b, at_b)?;
         }
         *q.get_mut(p - r)? = *e.get(p)?;
     }
     Some(q)
 }
 
-/// The power of two that brings the largest of `ws` into `[1, 2)`, or 1 where that is not
-/// a finite positive normal weight (an unusable weight is left to the caller's checks).
+/// [`weight_norm`] of the weights of the control points `at` where every one of them and every
+/// stored numerator is scaled by it exactly, else 1: a weight far below the largest is rounded
+/// when it is scaled down among the subnormals, and an enclosure made from it holds another
+/// curve (row PF8613). `None` for points the curve does not have.
+fn exact_norm<const D: usize>(
+    curve: &NurbsCurve<D>,
+    at: core::ops::RangeInclusive<usize>,
+) -> Option<f64> {
+    let (Some(weights), Some(weighted)) = (curve.weights(), curve.weighted_points()) else {
+        return Some(1.0);
+    };
+    let (weights, weighted) = (weights.get(at.clone())?, weighted.get(at)?);
+    let norm = weight_norm(weights);
+    // A power of two times a double is exact where the product is a normal double, or zero: but
+    // the least normal one may be a product rounded up to it.
+    let exact = |&x: &f64| {
+        let scaled = (x * norm).abs();
+        x == 0.0 || (scaled > f64::MIN_POSITIVE && scaled.is_finite())
+    };
+    let all = norm == 1.0 || (weights.iter().all(exact) && weighted.iter().flatten().all(exact));
+    Some(if all { norm } else { 1.0 })
+}
+
+/// The power of two that brings the largest of `ws` into `[1, 2)`, the greatest there is where
+/// that is too small a weight for it (a subnormal one), or 1 where that is not a finite positive
+/// weight (an unusable weight is left to the caller's checks).
 fn weight_norm(ws: &[f64]) -> f64 {
     let m = ws.iter().copied().fold(0.0_f64, f64::max);
     let biased = (m.to_bits() >> 52) & 0x7ff;
     if m.is_finite() && (1..=2045).contains(&biased) {
         f64::from_bits((2046 - biased) << 52)
+    } else if m > 0.0 && biased == 0 {
+        f64::from_bits(2046 << 52)
     } else {
         1.0
     }
@@ -667,17 +756,13 @@ fn boxes_over<const D: usize, const K: usize>(
             let last = kv.span(y, Approach::Below).ok()?.max(first);
             let start = first.checked_sub(p)?;
             // a weight scale is a free factor of the curve ([`blossoms`])
-            let norm = weight_norm(ws.get(start..=last)?);
+            let norm = exact_norm(curve, start..=last)?;
             let points = curve.points();
+            let stored = curve.weighted_points()?;
             let o = *points.get(start)?;
             let mut a_boxes = hodograph_boxes(curve, x, y, |i| {
-                let w = Ivl::from(ws.get(i)? * norm);
-                let pt = points.get(i)?;
-                Some(core::array::from_fn(|j| {
-                    (Ivl::from(pt.get(j).copied().unwrap_or(f64::NAN))
-                        - Ivl::from(o.get(j).copied().unwrap_or(f64::NAN)))
-                        * w
-                }))
+                let w = ws.get(i)? * norm;
+                Some(less(stored.get(i)?, (w, norm), &o))
             })?;
             let mut w_boxes =
                 hodograph_boxes(curve, x, y, |i| Some([Ivl::from(ws.get(i)? * norm)]))?;
@@ -784,11 +869,14 @@ fn hodograph_boxes<const D: usize, const E: usize>(
         let scale = Ivl::from((p - k + 1) as f64);
         for j in 0..q.len().checked_sub(1)? {
             let i = start + j;
-            let gap = Ivl::from(*knots.get(i + p + 1)?) - Ivl::from(*knots.get(i + k)?);
+            // The knots are exact: only two equal ones leave a point with no support. The
+            // enclosure of a gap under 1e-300 holds zero, and its quotient is the whole line.
+            let (below, above) = (*knots.get(i + k)?, *knots.get(i + p + 1)?);
             let next = *q.get(j + 1)?;
             let row = q.get_mut(j)?;
             *row = match (*row, next) {
-                (Some(c0), Some(c1)) if gap.lo > 0.0 => {
+                (Some(c0), Some(c1)) if below < above => {
+                    let gap = Ivl::from(above) - Ivl::from(below);
                     let mut d = c1;
                     for (v, y0) in d.iter_mut().zip(c0) {
                         *v = (*v - y0) * scale / gap;
@@ -816,6 +904,65 @@ mod tests {
 
     fn holds(b: Ivl, x: f64) -> bool {
         b.lo <= x && x <= b.hi
+    }
+
+    /// Weights `257 x 2^-1015`, `2^60` and `2^60`: scaled by the last, the first falls between two
+    /// subnormals, and as a double it was rounded by a part in 257 (row PF8613). All three points
+    /// have the `x` they are taken about, so the first blossom's `x` is zero, and its weight is the
+    /// first point's. At `x = 2^90` the rounding is more than an interval's least widening, 1e-300,
+    /// which hides it at a part's size. A weight a rounding under `2^-962` is scaled to halfway
+    /// between the greatest subnormal and the least normal double, and rounds to the normal one.
+    #[test]
+    fn a_weight_far_below_the_others_is_not_rounded() {
+        let two_to = |n: i64| f64::from_bits(u64::try_from(1023 + n).unwrap() << 52);
+        let big = two_to(60);
+        let cases = [
+            (two_to(90), 257.0 * two_to(-1015)),
+            (two_to(100), two_to(-962).next_down()),
+        ];
+        let both = cases.into_iter().map(|(x, small)| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[x, 0.0], [x, 1.0], [x, 2.0]];
+            let c = NurbsCurve::<2>::new(knots, points, Some(vec![small, big, big])).unwrap();
+            (small, controls(&c, 2, 0.0, 1.0, Some([x, 0.0])).unwrap())
+        });
+        for (small, q) in both {
+            assert!(holds(q[0].p[0], 0.0), "{:?}", q[0].p);
+            // The scale is free, one for all three: as the last weight's, a power of two.
+            let scale = q[2].w.lo / big;
+            assert!(
+                holds(q[0].w * Ivl::from(1.0 / scale), small),
+                "{:?}",
+                q[0].w
+            );
+            assert!(holds(q[2].w * Ivl::from(1.0 / scale), big), "{:?}", q[2].w);
+        }
+    }
+
+    /// Control points at height `2^-16` under a weight of `2^-1060`, which stores them at zero:
+    /// the boxes of the point and of the first three derivatives are the stored curve's, whose
+    /// height is zero all along, over the whole span and over parts of it (row PF8799). The
+    /// point's box is as narrow as that curve; a derivative's holds it.
+    #[test]
+    fn the_boxes_hold_a_curve_whose_numerators_underflow() {
+        let y = 1.0 / 65_536.0;
+        let w = f64::from_bits(1 << 14);
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0, y], [1.0, y], [2.0, 2.0 * y], [4.0, y]];
+        let c = NurbsCurve::<2>::new(knots, points, Some(vec![w, 2.0 * w, w, w])).unwrap();
+        assert_eq!(c.point(0.5, Approach::Above).unwrap()[1], 0.0);
+        for (a, b) in [(0.0, 1.0), (0.25, 0.5), (0.5, 0.5 + 1.0 / 4096.0)] {
+            let h = hull(&c, a, b).unwrap();
+            let ds = derivatives::<2, 3>(&c, a, b, (h.point, h.d)).unwrap();
+            assert_eq!(
+                hull_point(&c, a, b).unwrap().map(|x| x.lo),
+                h.point.map(|x| x.lo)
+            );
+            assert!(holds(h.point[1], 0.0) && h.point[1].hi - h.point[1].lo < 1e-9);
+            for x in [h.d[1], ds[0][1], ds[1][1], ds[2][1]] {
+                assert!(holds(x, 0.0), "{a} {b}: {x:?}");
+            }
+        }
     }
 
     /// A cubic of two spans and a rational quadratic quarter circle: the hull over each
@@ -1152,6 +1299,58 @@ mod tests {
         assert!(derivatives::<2, 2>(&quarter, 0.2, 0.5, (seed.point, seed.d)).is_some());
     }
 
+    /// A span shorter than the 1e-300 an interval difference is widened by is still a span: its
+    /// second derivative, `2^1001` here, is not left out of the boxes.
+    #[test]
+    fn the_derivative_boxes_keep_a_span_shorter_than_the_rounding() {
+        let gap = f64::from_bits((1023 - 1000) << 52);
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, gap, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+        let c = NurbsCurve::<2>::new(kv, pts, None).unwrap();
+        let exact = 2.0 / gap;
+        let boxes = derivatives::<2, 2>(&c, 0.0, 1.0, NO_SEED);
+        assert!(
+            boxes.is_none_or(|[_, d2]| d2[0].lo <= exact && exact <= d2[0].hi),
+            "{exact:e} not in {boxes:?}"
+        );
+    }
+
+    /// The same curve for first spans of `2^-900` to `2^-1074`, with and without weights, over the
+    /// whole domain, the short span alone, and on past the start: its second derivative there is
+    /// `2^(e + 1)`, past the largest double from `2^-1023` on. A box is given for every span the
+    /// widening leaves above zero, and none for the others, where the quotient is the whole line.
+    #[test]
+    fn the_second_derivative_over_a_short_span_is_held_or_not_told() {
+        for e in [900_u32, 990, 996, 997, 1000, 1022, 1023, 1074] {
+            // 2^-e, a subnormal number past 2^-1022
+            let bits = if e < 1023 {
+                u64::from(1023 - e) << 52
+            } else {
+                1 << (1074 - e)
+            };
+            let gap = f64::from_bits(bits);
+            let exact = 2.0 / gap;
+            let pts = vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+            for weights in [None, Some(vec![1.0; 4]), Some(vec![0.25; 4])] {
+                let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, gap, 1.0, 1.0, 1.0]).unwrap();
+                let c = NurbsCurve::<2>::new(kv, pts.clone(), weights).unwrap();
+                for (a, b) in [(0.0, 1.0), (0.0, gap), (-gap, gap)] {
+                    let whole = ([Ivl::whole(); 2], [Ivl::whole(); 2]);
+                    let boxes = derivatives::<2, 2>(&c, a, b, whole);
+                    if e < 997 && c.weights().is_none() {
+                        assert!(boxes.is_some(), "2^-{e} {a:e} {b:e}");
+                    }
+                    if e >= 997 {
+                        assert!(boxes.is_none(), "2^-{e} {a:e} {b:e}: {boxes:?}");
+                    }
+                    if let Some([_, d2]) = boxes {
+                        assert!(holds(d2[0], exact), "2^-{e} {a:e} {b:e}: {d2:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Rational curves (row `PF992`): a quarter circle, a short quartic piece of weights
     /// near 11 (as cut from a longer arc), and a cubic of two spans. Over ranges of several
     /// widths, inside and past the domain (wholly past an end too, by
@@ -1298,6 +1497,76 @@ mod tests {
         out
     }
 
+    /// Factors used again, and the line's short way, give the bounds of a triangle per blossom
+    /// bit for bit: every degree to nine and the highest, in the plane and in space, with and
+    /// without weights, over knots repeated any number of times on either side of the span, over
+    /// a net with no repeated knot at all (a periodic curve's), and at a zero knot of both signs.
+    #[test]
+    fn reused_factors_equal_a_triangle_per_blossom() {
+        fn check<const D: usize>(p: usize, knots: &[f64], s: usize) -> usize {
+            let n = knots.len() - p - 1;
+            let pts: Vec<[f64; D]> = (0..n)
+                .map(|i| core::array::from_fn(|j| ((7 * i + 3 * j) % 11) as f64 * 0.31 - 1.0))
+                .collect();
+            let ws = (0..n).map(|i| 1.0 + 0.19 * (i % 5) as f64).collect();
+            let bits = |h: &Homog<D>| {
+                let x = h.p.iter().chain([&h.w]);
+                x.flat_map(|x| [x.lo.to_bits(), x.hi.to_bits()])
+                    .collect::<Vec<_>>()
+            };
+            let (l, r) = (knots[s], knots[s + 1]);
+            let at = |t: f64| l + (r - l) * t;
+            let mut seen = 0;
+            for weights in [None, Some(ws)] {
+                let kv = KnotVector::new(p, knots.to_vec()).unwrap();
+                let c = NurbsCurve::<D>::new(kv, pts.clone(), weights).unwrap();
+                for (a, b) in [
+                    (l, r),
+                    (l, at(0.3)),
+                    (at(0.7), r),
+                    (at(0.2), at(0.9)),
+                    (at(0.4), at(0.4).next_up()),
+                ] {
+                    for derivative in [false, true] {
+                        let got = blossoms(&c, s, a, b, None, derivative).unwrap();
+                        let want = each_triangle(&c, s, a, b, derivative);
+                        assert_eq!(got.len(), want.len());
+                        for (g, w) in got.iter().zip(&want) {
+                            assert_eq!(
+                                bits(g),
+                                bits(w),
+                                "degree {p} {knots:?} span {s} [{a}, {b}] derivative {derivative}"
+                            );
+                            seen += 1;
+                        }
+                    }
+                }
+            }
+            seen
+        }
+        let both = |p, knots: &[f64], s| check::<2>(p, knots, s) + check::<3>(p, knots, s);
+        let mut seen = 0;
+        for p in (1..=9).chain([MAX_DEGREE]) {
+            let some = |m: usize| p <= 9 || m == 1 || m + 1 >= p;
+            for left in (1..=p).filter(|&m| some(m)) {
+                for right in (1..=p).filter(|&m| some(m)) {
+                    let mut knots = vec![-0.7; p + 1];
+                    knots.extend(core::iter::repeat_n(0.1, left));
+                    knots.extend(core::iter::repeat_n(0.43, right));
+                    knots.extend(vec![1.9; p + 1]);
+                    seen += both(p, &knots, p + left);
+                }
+            }
+            let single: Vec<f64> = (0..2 * p + 4).map(|i| 0.37 * i as f64).collect();
+            seen += both(p, &single, p + 1);
+            let mut signed = vec![-0.0; p + 1];
+            signed[p] = 0.0;
+            signed.extend(vec![1.0; p + 1]);
+            seen += both(p, &signed, p);
+        }
+        assert!(seen > 50_000, "{seen}");
+    }
+
     /// Sharing the triangle at `a` across blossoms runs the same interval operations on
     /// the same operands as one triangle per blossom: every bound of every blossom (points
     /// and hodograph, polynomial and rational) is bit for bit the same.
@@ -1339,6 +1608,21 @@ mod tests {
                 (4, 0.45, 0.4500001),
             ] {
                 check(c, s, a, b);
+            }
+        }
+        // Repeated interior knots share the final interval in earlier rows too.
+        for multiplicity in [2, 3] {
+            let mut knots = vec![0.0; 4];
+            knots.extend(std::iter::repeat_n(0.5, multiplicity));
+            knots.extend([1.0; 4]);
+            let n = 4 + multiplicity;
+            let ws = (0..n).map(|i| 1.0 + 0.1 * i as f64).collect();
+            for weights in [None, Some(ws)] {
+                let pts = (0..n).map(|i| [i as f64, (i % 3) as f64]).collect();
+                let c = NurbsCurve::new(KnotVector::new(3, knots.clone()).unwrap(), pts, weights)
+                    .unwrap();
+                check(&c, 3, 0.05, 0.5);
+                check(&c, 3 + multiplicity, 0.5, 0.97);
             }
         }
         // The shortest hodograph (one point) and the longest live row.

@@ -18,7 +18,7 @@
 //! `gap` the corners' distance (with the rounding of the points), `slope` the largest
 //! one-sided normal's slope against the frame's normal, the maximum over the pairs of
 //! quadrants the segment may lie in (their `H` enclosed), and the sum over the knot lines
-//! it may cross: each crossing jumps the height's slope by at most the normals' turn `J`
+//! it may cross: each crossing jumps the height's slope by at most its gradient's jump `J`
 //! across the line there, enclosed from both pieces' own formulas ([`joint_jump`]), and a
 //! segment from the corner crosses a line's half at most `k` times, its degree along the
 //! line. An enclosed remainder, not a sampled one. A knot line whose iso-curve has no
@@ -81,7 +81,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::patch::Patch;
 
-use super::{Contact, height_hessian_of, height_hessian_over};
+use super::{Contact, height_hessian_of, height_hessian_over, over};
 
 mod bracket;
 mod hairpin;
@@ -116,6 +116,35 @@ fn creases(s: &Surface, axis: ParamAxis) -> Vec<f64> {
         .filter(|&(at, mult)| mult >= kv.degree() && at > d.min() && at < d.max())
         .map(|(at, _)| at)
         .collect()
+}
+
+/// The crease lines of the net `s` along `axis` from `lo` to `hi`, both taken in, where the box they
+/// bound reads them: [`creases`] on every copy it meets of a net with a period, and each place one
+/// copy meets the next, a crease however often its knot is repeated, as a net need not close smoothly.
+/// `None` where they cannot be told, or two copies do not meet on one row of points
+/// ([`Surface::closes_on_one_row`]): the surface may step there.
+fn creases_over(s: &Surface, axis: ParamAxis, lo: f64, hi: f64) -> Option<Vec<f64>> {
+    let Surface::Nurbs(n) = s else {
+        return Some(Vec::new());
+    };
+    let ends = n.knot_vector(axis).ends();
+    let repeats = n.period(axis).is_some();
+    let mut out = Vec::new();
+    for l in n.knot_lines(axis, lo.next_down(), hi.next_up())? {
+        // Without a period the end piece is carried on past the domain's end.
+        if !repeats && (l.own == ends.0 || l.own == ends.1) {
+            continue;
+        }
+        let turns = |side| Some(n.copy_span(axis, l.at, side)?.turns);
+        let joins = turns(Approach::Below)? != turns(Approach::Above)?;
+        if joins && !s.closes_on_one_row(axis) {
+            return None;
+        }
+        if joins || l.times >= n.degree(axis) {
+            out.push(l.at);
+        }
+    }
+    Some(out)
 }
 
 /// The crease corner of `s` in the extent `e` nearest `at`, where its point lies within
@@ -324,7 +353,7 @@ impl<'s> Corner<'s> {
             }
         }
         let mut b = self.gap + 2.0 * self.slope * r + worst;
-        // Each crossing of a knot line jumps the height's slope by the normals' turn there,
+        // Each crossing of a knot line jumps the height's gradient there ([`joint_jump`]),
         // which moves `f` by at most that times `|x|`. The turns are read as finely as
         // half the room left under the resolution needs (the bound holds either way).
         let crossings: usize = la.iter().chain(&lb).map(|l| l.crossings).sum();
@@ -336,7 +365,7 @@ impl<'s> Corner<'s> {
             let want = room / (2.0 * crossings as f64 * r);
             for (net, lines) in [(&self.nets[0], &la), (&self.nets[1], &lb)] {
                 for l in lines {
-                    let turn = joint_jump(net.s, l.axis, l.at, l.part, want)?;
+                    let turn = joint_jump(net.s, l.axis, l.at, l.part, self.frame[2], want)?;
                     b += l.crossings as f64 * turn * r;
                 }
             }
@@ -617,12 +646,10 @@ impl Corner<'_> {
                     let (Some(a), Some(b)) = (na.quads.get(*ia), nb.quads.get(*ib)) else {
                         return false;
                     };
-                    let g = a.grad - b.grad;
-                    let l = Ivl::from(g.x) * x[0] + Ivl::from(g.y) * x[1];
-                    let round = 64.0 * f64::EPSILON * (a.grad.length() + b.grad.length());
-                    let here = if l.lo > round {
+                    let l = linear_term(a.grad, b.grad, x);
+                    let here = if l.lo > 0.0 {
                         1.0
-                    } else if l.hi < -round {
+                    } else if l.hi < 0.0 {
                         -1.0
                     } else {
                         return false;
@@ -709,16 +736,13 @@ impl Corner<'_> {
         for (ia, ha) in &qa {
             for (ib, hb) in &qb {
                 let (ga, gb) = (na.quads.get(*ia)?.grad, nb.quads.get(*ib)?.grad);
-                let g = ga - gb;
-                let l = Ivl::from(g.x) * x[0] + Ivl::from(g.y) * x[1];
-                // The gradients' rounding, a few ulps of their size.
-                let round = 64.0 * f64::EPSILON * (ga.length() + gb.length());
+                let l = linear_term(ga, gb, x);
                 let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
                 let q = m[0] * sq(x[0]) + Ivl::from(2.0) * m[1] * x[0] * x[1] + m[2] * sq(x[1]);
-                let (lead, against) = if l.lo > round {
-                    (l.lo - round, -q.lo)
-                } else if l.hi < -round {
-                    (-l.hi - round, q.hi)
+                let (lead, against) = if l.lo > 0.0 {
+                    (l.lo, -q.lo)
+                } else if l.hi < 0.0 {
+                    (-l.hi, q.hi)
                 } else {
                     return None;
                 };
@@ -932,17 +956,68 @@ fn bend(net: &Net<'_>, q: &Quadrant, k: usize, r: f64) -> Option<f64> {
 /// The most pieces [`joint_jump`] cuts a knot line's part into.
 const JOINT_PIECES: usize = 1024;
 
-/// The most the normal turns across the crease knot line `at` of `s` along `axis` (a line
-/// of constant `u` for [`ParamAxis::U`]) over its part in the uv box `bx`, enclosed; `None`
-/// where it cannot be. Over a piece of the line the normals of the pieces below and above
-/// it, `S_u x S_v` from each one's own formula ([`Patch::at_from`]), are enclosed: the turn
-/// is at most `|n- x n+| / (|n-| |n+|)` over the piece. A piece whose bound is above
+/// The most the slope of `s`'s height along `normal` jumps, in all, along a straight segment
+/// of the plane across it over which the uv box `bx` is a chart, at the crease knot lines the
+/// segment crosses; 0 where the box holds none, `None` where a jump cannot be enclosed.
+///
+/// Between two knots across it a crease line is one polynomial (or rational) curve over the
+/// plane, of the degree along it, so a straight line that does not hold it meets it at most
+/// that many times: each such piece of each line adds its degree times its own jump
+/// ([`joint_jump`], read to `want` where it can be), the pieces' budgets summed, as a segment
+/// may cross every piece of a zigzag line. Only finitely many directions from a point hold a
+/// piece or pass a knot corner; the bound of the height holds along them as the limit of
+/// their neighbours'.
+pub(super) fn creased(s: &Surface, bx: Extent2d, normal: Vec3, want: f64) -> Option<f64> {
+    let Surface::Nurbs(n) = s else {
+        return Some(0.0);
+    };
+    let mut sum = 0.0;
+    for (axis, other) in [(ParamAxis::U, ParamAxis::V), (ParamAxis::V, ParamAxis::U)] {
+        let sides = |a: ParamAxis| match a {
+            ParamAxis::U => (bx.x_min(), bx.x_max()),
+            ParamAxis::V => (bx.y_min(), bx.y_max()),
+        };
+        let (lo, hi) = sides(axis);
+        // The line's part, cut at the knots across it, on whichever copies of the net it runs.
+        let (from, to) = sides(other);
+        let mut cuts = vec![from];
+        cuts.extend(n.knot_lines(other, from, to)?.map(|l| l.at));
+        cuts.push(to);
+        for at in creases_over(s, axis, lo, hi)? {
+            for w in cuts.windows(2) {
+                let &[a, b] = w else { continue };
+                let part = match axis {
+                    ParamAxis::U => Extent2d::from_bounds(lo, a, hi, b)?,
+                    ParamAxis::V => Extent2d::from_bounds(a, lo, b, hi)?,
+                };
+                sum += joint_jump(s, axis, at, part, normal, want)? * n.degree(other) as f64;
+            }
+        }
+    }
+    Some(sum)
+}
+
+/// The most the gradient of `s`'s height along the unit `normal`, over the plane across it, jumps
+/// across the crease knot line `at` of `s` along `axis` (a line of constant `u` for
+/// [`ParamAxis::U`]) over its part in the uv box `bx`, enclosed; `None` where it cannot be. Over a piece of the line the normals of the pieces below and above
+/// it, `S_u x S_v` from each one's own formula ([`Patch::at_from`]), are enclosed. A normal
+/// `N` gives the gradient `-(N . e1, N . e2) / (N . n)`, `n` that unit and `e1`, `e2` the
+/// plane's axes, so the difference of two is the part of `N- x N+` across `n` over `(N- . n) (N+ . n)`: at most `|N- x N+|` over that. (The sine
+/// of the normals' turn, over `|N-| |N+|`, is less: 0.707 for the slopes 0 and 1.) A piece whose bound is above
 /// `want` is halved, up to [`JOINT_PIECES`] pieces in all, so the answer is the largest
-/// piece's bound then (`want` or below where it is met). A joint that is G1 to within the
-/// resolution (a face's tangent extension, PF2409, fitted: its control legs need not be
-/// collinear) turns by the enclosures' width. A part of the line that crosses a knot
+/// piece's bound then (`want` or below where it is met). The cross of the two normals is also read as
+/// the partial along the line times the line's fold ([`Surface::joint_fold`], row PF7255), the lesser of the two taken: a
+/// smooth joint turns by rounding alone, at any length of the piece. A part of the line that crosses a knot
 /// across it is not enclosed (`None`).
-fn joint_jump(s: &Surface, axis: ParamAxis, at: f64, bx: Extent2d, want: f64) -> Option<f64> {
+fn joint_jump(
+    s: &Surface,
+    axis: ParamAxis,
+    at: f64,
+    bx: Extent2d,
+    normal: Vec3,
+    want: f64,
+) -> Option<f64> {
+    let normal = over(normal);
     let Surface::Nurbs(n) = s else {
         return None;
     };
@@ -950,12 +1025,19 @@ fn joint_jump(s: &Surface, axis: ParamAxis, at: f64, bx: Extent2d, want: f64) ->
         ParamAxis::U => (bx.y_min(), bx.y_max(), ParamAxis::V),
         ParamAxis::V => (bx.x_min(), bx.x_max(), ParamAxis::U),
     };
-    if n.knot_vector(other)
-        .breakpoints()
-        .any(|(k, _)| lo < k && k < hi)
-    {
+    if n.knot_lines(other, lo, hi)?.next().is_some() {
         return None;
     }
+    // On another copy the line is written round and its place on the net's own is enclosed: taken out
+    // by a line's rounding, it holds the knot itself, where the two pieces meet.
+    let own = |side| Some(n.copy_span(axis, at, side)?.turns == 0.0);
+    let on = if own(Approach::Below)? && own(Approach::Above)? {
+        Ivl::from(at)
+    } else {
+        let (a, b) = n.knot_vector(axis).ends();
+        let off = 8.0 * f64::EPSILON * (at.abs() + a.abs() + b.abs());
+        Ivl::new(at - off, at + off)
+    };
     let low = |v: Ivl| {
         if v.lo > 0.0 || v.hi < 0.0 {
             v.lo.abs().min(v.hi.abs())
@@ -963,30 +1045,41 @@ fn joint_jump(s: &Surface, axis: ParamAxis, at: f64, bx: Extent2d, want: f64) ->
             0.0
         }
     };
-    let least = |x: Vec3<Ivl>| len3(low(x.x), low(x.y), low(x.z));
     let most = |x: Vec3<Ivl>| len3(x.x.mag(), x.y.mag(), x.z.mag());
+    // The cross of the two normals is also the partial along the line times one polynomial, which
+    // is 0 along a smooth joint.
+    // perf: four rows of points and some 24 products of polynomials a line's part, for the halving
+    // of a smooth joint to `JOINT_PIECES`.
+    let fold = s.joint_fold(axis, at, (lo, hi));
     let turn = |t0: f64, t1: f64| -> Option<f64> {
         let (m, u, v, sides) = match axis {
             ParamAxis::U => (
                 Point2::new(at, t0),
-                Ivl::from(at),
+                on,
                 Ivl::new(t0, t1),
                 [[Approach::Below, Approach::Above], [Approach::Above; 2]],
             ),
             ParamAxis::V => (
                 Point2::new(t0, at),
                 Ivl::new(t0, t1),
-                Ivl::from(at),
+                on,
                 [[Approach::Above, Approach::Below], [Approach::Above; 2]],
             ),
         };
         let [below, above] = sides.map(|sd| {
             let j = Patch::at_from(s, m, sd)?.jet(u, v)?;
-            Some(j.su.cross(j.sv))
+            let along = match axis {
+                ParamAxis::U => j.sv,
+                ParamAxis::V => j.su,
+            };
+            Some((j.su.cross(j.sv), along))
         });
-        let (nb, na) = (below?, above?);
-        let den = least(nb) * least(na);
-        let t = most(nb.cross(na)) / den;
+        let ((nb, along), (na, _)) = (below?, above?);
+        let den = low(nb.dot(normal)) * low(na.dot(normal));
+        let turn = fold.map_or(f64::INFINITY, |f| {
+            (Ivl::from(f) * Ivl::from(most(along))).hi
+        });
+        let t = most(nb.cross(na)).min(turn) / den;
         (den > 0.0 && t.is_finite()).then_some(t)
     };
     // Pieces still to read, and the count made: a piece over `want` is halved while the
@@ -1011,6 +1104,16 @@ fn joint_jump(s: &Surface, axis: ParamAxis, at: f64, bx: Extent2d, want: f64) ->
 /// The length of `(a, b, c)`.
 fn len3(a: f64, b: f64, c: f64) -> f64 {
     hypot(hypot(a, b), c)
+}
+
+/// The first-order term `(ga - gb) . x` over unit directions `x`, widened by the gradients'
+/// rounding (`64 * EPSILON * (|ga| + |gb|)`).
+fn linear_term(ga: Vec2, gb: Vec2, x: [Ivl; 2]) -> Ivl {
+    let g = ga - gb;
+    let l = Ivl::from(g.x) * x[0] + Ivl::from(g.y) * x[1];
+    // The gradients' rounding, a few ulps of their size.
+    let round = 64.0 * f64::EPSILON * (ga.length() + gb.length());
+    l + Ivl::new(-round, round)
 }
 
 /// The square of an interval, never below zero.

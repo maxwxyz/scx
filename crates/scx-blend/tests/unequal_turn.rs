@@ -229,7 +229,7 @@ fn mitred(at: &Placed, c: usize, r: [f64; 2], swap: bool, tol: f64) -> Brep {
     let got = run(&body, &asks).unwrap_or_else(|e| panic!("{c} {r:?} {swap}: {e:?}"));
     let out = got.done.body.clone();
     assert_eq!(
-        (out.faces().len(), got.fills.len()),
+        (out.faces().len(), got.fills().len()),
         (8, 0),
         "{c} {r:?} {swap}"
     );
@@ -269,6 +269,36 @@ fn the_mitre_is_the_same_asked_either_way_mirrored_and_placed_anyhow() {
                         sound(&out, Scope::Import);
                     }
                 }
+            }
+        }
+    }
+}
+
+// The axis separation is below the corner reach but too large
+// for the equal-radius ellipse to stand on both cylinders.
+#[test]
+fn close_radii_on_one_plane_still_need_the_cylinder_intersection() {
+    let at = &placements()[0];
+    for d in [-1.25e-5, 1.25e-5] {
+        for swap in [false, true] {
+            let out = mitred(at, 0, [4.0, 4.0 + d], swap, 1e-9);
+            sound(&out, Scope::Full);
+        }
+    }
+}
+
+/// The ellipse stands for the section while half the axes' gap and the radii's difference
+/// together, 1.5 of the difference here, are within half the zone: to 3.333e-6. Just under it, just
+/// over it and well over it the body is the same solid, laid on the axes or off them.
+#[test]
+fn the_mitre_is_right_on_both_sides_of_the_ellipses_reach() {
+    let all = placements();
+    for at in [&all[0], &all[3]] {
+        for d in [3.3e-6, 3.4e-6, 6e-6] {
+            for r in [[4.0, 4.0 + d], [4.0 - d, 4.0]] {
+                // the ellipse is off the larger round by up to 5e-6
+                let out = mitred(at, 0, r, false, 1e-7);
+                sound(&out, Scope::Full);
             }
         }
     }
@@ -321,7 +351,7 @@ fn unequal_rounds_beside_a_reflex_angle_are_mitred() {
             }
             let got = run(&body, &asks).unwrap_or_else(|e| panic!("{r:?}: {e:?}"));
             let out = &got.done.body;
-            assert_eq!((out.faces().len(), got.fills.len()), (10, 0), "{r:?}");
+            assert_eq!((out.faces().len(), got.fills().len()), (10, 0), "{r:?}");
             let (v, want) = (vol(out), step_truth(r));
             assert!((v - want).abs() <= 1e-11 * want, "{r:?}: {v} {want}");
             if !swap {
@@ -362,7 +392,7 @@ fn rounds_near_the_faces_size_are_the_pins() {
     for (r, pin) in LARGE_STEP {
         let got = run(&body, &[ask(x, r[0]), ask(z, r[1])]).unwrap();
         let out = &got.done.body;
-        assert_eq!((out.faces().len(), got.fills.len()), (10, 0), "{r:?}");
+        assert_eq!((out.faces().len(), got.fills().len()), (10, 0), "{r:?}");
         assert!((vol(out) - pin).abs() <= 1e-11 * pin, "{r:?}: {}", vol(out));
     }
 }

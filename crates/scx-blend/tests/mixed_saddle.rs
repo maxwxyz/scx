@@ -14,7 +14,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, Size, blend, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -150,6 +150,24 @@ fn built(body: &Brep, asks: &[BlendAsk], name: &str) -> Brep {
 /// the result and the asked edges some made face names.
 fn blended_named(body: &Brep, asks: &[BlendAsk], name: &str) -> (Brep, Vec<EdgeId>) {
     let out = with_cx(|cx| blend(body, asks, cx)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    named_by_asks(body, asks, out, name)
+}
+
+/// [`blended`] rolling past the far edges of faces narrower than the rounds, as the pin does with
+/// several picks (by default each round keeps its face's far edge: PF7336, Brett D123).
+fn rolled(body: &Brep, asks: &[BlendAsk], name: &str) -> (Brep, usize) {
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    let out =
+        with_cx(|cx| blend_with(body, asks, &opts, cx)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let spheres = made_spheres_as_defined(&out, name);
+    (named_by_asks(body, asks, out, name).0, spheres)
+}
+
+/// The names of `out`'s made faces checked against the asks, and the edges they name.
+fn named_by_asks(body: &Brep, asks: &[BlendAsk], out: Blended, name: &str) -> (Brep, Vec<EdgeId>) {
     let plan = scx_blend::plan(
         body,
         asks,
@@ -218,15 +236,7 @@ fn blended_named(body: &Brep, asks: &[BlendAsk], name: &str) -> (Brep, Vec<EdgeI
     (out.done.body, named)
 }
 
-/// Every made face of `asks` on `body` that is a sphere is the sphere its record defines (row
-/// `PF5630` review 1218zzBG: the fixed ball's face and its definition one analytic class, the
-/// same centre and radius); returns how many there are.
-fn spheres_as_defined(body: &Brep, asks: &[BlendAsk], name: &str) -> usize {
-    let out = with_cx(|cx| blend(body, asks, cx)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-    made_spheres_as_defined(&out, name)
-}
-
-/// [`spheres_as_defined`] on a result: a made sphere face's record is that sphere (centre and
+/// How many sphere faces a result made: a made sphere face's record is that sphere (centre and
 /// radius to 1e-9), and a record that is a sphere makes a sphere face (review 1218zzBV).
 fn made_spheres_as_defined(out: &Blended, name: &str) -> usize {
     let mut n = 0;
@@ -827,6 +837,79 @@ fn a_split_corner_edge_names_each_half_by_the_chain_holding_it() {
     }
 }
 
+/// Row `PF8295` (t2 1274C): an L-shaped plate's inner corner, two bottom edges and the concave
+/// edge between them, asked with two rounds of 14 and 8 along the far wall, whose bands cross and
+/// so go in two passes. The corner goes in the second, whose round wrapped round the concave
+/// round's arc (row `BL32`) has an edge no asked body holds: it is told as of a chain of the
+/// corner's bottom edges and that chain's ask, wherever those stand in the request. The two
+/// groups are apart, so together they take what each takes alone.
+#[test]
+fn a_wrap_made_in_the_second_pass_is_of_its_own_corner_s_chain() {
+    let pts = [
+        [-60.0, -10.0],
+        [0.0, -10.0],
+        [0.0, -40.0],
+        [20.0, -40.0],
+        [20.0, 10.0],
+        [-60.0, 10.0],
+    ];
+    let b = prism(&pts, 0.0, 20.0);
+    let [long, flange, upright, top, low] = [
+        p(-30.0, -10.0, 0.0),
+        p(0.0, -25.0, 0.0),
+        p(0.0, -10.0, 10.0),
+        p(20.0, -15.0, 20.0),
+        p(20.0, -15.0, 0.0),
+    ]
+    .map(|q| edge_at(&b, q));
+    let far = [ask(top, 14.0), ask(low, 8.0)];
+    let far_takes = vol(&b) - vol(&built(&b, &far, "far wall"));
+    for (r, rho) in [(2.0, 2.0), (3.0, 2.0), (2.0, 3.0)] {
+        let feet = BlendAsk {
+            edges: vec![long, flange],
+            ..ask(long, r)
+        };
+        let corners = [
+            vec![ask(long, r), ask(flange, r), ask(upright, rho)],
+            vec![feet, ask(upright, rho)],
+        ];
+        for corner in corners {
+            let name = format!("r {r}, {rho}, {} asks", corner.len());
+            let takes = vol(&b) - vol(&built(&b, &corner, &name));
+            let last = [corner.clone(), far.to_vec()].concat();
+            let first = [far.to_vec(), corner].concat();
+            for asks in [last, first] {
+                let out =
+                    with_cx(|cx| blend(&b, &asks, cx)).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let (tol, budget) = (
+                    Document::default().resolution().approx(),
+                    &mut Budget::unlimited(),
+                );
+                let plan = scx_blend::plan(&b, &asks, tol, budget, &Stop::new()).unwrap();
+                let mut wraps = 0;
+                for m in &out.made {
+                    assert!(out.done.body.face(m.face()).is_some(), "{name}: {m:?}");
+                    let links = plan.chains()[m.chain()].chain().links();
+                    let holds = |e: EdgeId| links.iter().any(|l| l.covers(e));
+                    if b.edge(m.edge()).is_some() {
+                        assert!(holds(m.edge()), "{name}: {m:?}");
+                        assert!(asks[m.ask()].edges.contains(&m.edge()), "{name}: {m:?}");
+                        continue;
+                    }
+                    wraps += 1;
+                    let foot = [long, flange].into_iter().find(|&e| holds(e));
+                    let foot = foot.unwrap_or_else(|| panic!("{name}: {m:?}"));
+                    assert!(asks[m.ask()].edges.contains(&foot), "{name}: {m:?}");
+                }
+                assert_eq!(wraps, 1, "{name}");
+                assert_clean(&out.done.body, &name);
+                let took = vol(&b) - vol(&out.done.body);
+                assert!(rel(took, far_takes + takes) < 1e-9, "{name}: {took}");
+            }
+        }
+    }
+}
+
 /// Row `PF5630` (the pin's `issue_34105_three_edges_at_thin_block_corner_round_past_thickness`,
 /// past the thickness): the three edges at a top corner of a `10 x 10 x 3` block rounded
 /// `r > 3` build in two passes. The second pass's arc (the foot the upright's round leaves on
@@ -836,7 +919,8 @@ fn a_split_corner_edge_names_each_half_by_the_chain_holding_it() {
 /// ([`blended`]), `[7, 14, 9]` faces, edges and vertices as the pin's, and its volume the
 /// closed form [`plate_corner`] (the pin's figures at 3.5, 4 and 5, probe at pin `ca90a33b45`);
 /// so is `3.000001`, a millionth past. All four top and four upright edges at `3.5` build to
-/// the pin test's closed form.
+/// the pin test's closed form. All rolling past the floor's edges, as the pin does; the corner of
+/// rounds that keep them is `far_edge_in_a_request`'s.
 #[test]
 fn thin_block_corner_rounded_past_its_thickness() {
     for (r, pin) in [
@@ -853,10 +937,10 @@ fn thin_block_corner_rounded_past_its_thickness() {
         ];
         let name = format!("r {r}");
         let asks = [ask(e[0], r), ask(e[1], r), ask(e[2], r)];
-        let out = blended(&b, &asks, &name);
+        let (out, spheres) = rolled(&b, &asks, &name);
         assert_clean(&out, &name);
         assert_eq!(counts(&out), [7, 14, 9], "{name}");
-        assert_eq!(spheres_as_defined(&b, &asks, &name), 1, "{name}");
+        assert_eq!(spheres, 1, "{name}");
         let want = plate_corner(10.0, 10.0, 3.0, r);
         if let Some(pin) = pin {
             assert!(
@@ -885,9 +969,9 @@ fn thin_block_corner_rounded_past_its_thickness() {
     .into_iter()
     .map(|q| ask(edge_at(&b, q), r))
     .collect();
-    let out = blended(&b, &all, "all four corners at 3.5");
+    let (out, spheres) = rolled(&b, &all, "all four corners at 3.5");
     assert_clean(&out, "all four corners at 3.5");
-    assert_eq!(spheres_as_defined(&b, &all, "all four corners at 3.5"), 4);
+    assert_eq!(spheres, 4);
     // the pin test's closed form, `a = r - h` past the thickness
     let a = r - 3.0;
     let int_r =
@@ -945,7 +1029,7 @@ fn a_frustum_rim_rounded_to_its_axis_names_no_sphere_it_does_not_define() {
 /// interior controls, keeping the shared trim and its tangents.
 #[test]
 fn a_mixed_corner_meets_the_wall_only_at_its_boundary() {
-    use scx_blend::{BlendOptions, TurnChoice, blend_with};
+    use scx_blend::TurnChoice;
     use scx_brep::op::PlainCx;
     use scx_check::{Finding, Undecided};
     use scx_num::math::Affine;
@@ -1038,7 +1122,7 @@ fn a_mixed_corner_meets_the_wall_only_at_its_boundary() {
 /// tangent angle can hide a reversal near the end of their common rib.
 #[test]
 fn the_transverse_tangent_keeps_its_side_up_to_a_collapsed_end() {
-    use scx_blend::{BlendOptions, TurnChoice, blend_with};
+    use scx_blend::TurnChoice;
     use scx_brep::UseGeom;
     use scx_nurbs::Approach;
     let doc = Document::default();

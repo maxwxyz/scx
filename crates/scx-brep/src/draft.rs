@@ -20,12 +20,13 @@
 mod curve_join;
 mod heal;
 mod lumps;
+mod open;
 mod radial;
 mod reverse;
 mod split;
 mod transform;
 
-pub(crate) use heal::{joined_geom, larger};
+pub(crate) use heal::{joined_bound, joined_geom, larger};
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -56,6 +57,7 @@ use crate::touched::Touched;
 use crate::view::{At, Drafting, Edge, Face, Region, Shell, Vertex};
 
 pub use heal::{EdgeJoin, FaceMerge, Healed, Left, Refusal, Why};
+pub use open::{JoinedRegions, OpenError, Voids};
 pub use radial::{Coincident, FinOrderError, RadialOrder};
 pub use reverse::ReverseError;
 pub use split::SplitError;
@@ -709,6 +711,18 @@ impl Draft {
         check::ends_on_vertices(&self.t, doc.resolution(), edge, geom).err()
     }
 
+    /// The length of `edge` where [`Draft::finish`] refuses it as too short under `doc`
+    /// ([`GeometryCause::EdgeTooShort`](crate::GeometryCause::EdgeTooShort), the same rule): for a caller that
+    /// takes such an edge out first. `None` where it is long enough, has no curve or a pending one, or the
+    /// draft does not hold it.
+    #[must_use]
+    pub fn edge_short(&self, edge: EdgeId, doc: &Document) -> Option<scx_num::units::Length> {
+        if self.pending.contains(&edge) {
+            return None;
+        }
+        check::edge_short(self.t.edges.get(edge)?, doc.resolution())
+    }
+
     // Removing.
 
     /// Removes the region. The outside region cannot be removed: `None`.
@@ -916,17 +930,6 @@ impl Draft {
     /// that body's list too, so its result answers for both.
     pub fn note_removed(&mut self, r: Removed) {
         self.t.leaving_out().removed.push(r);
-    }
-
-    /// Raises the bound of the feature at `at` of [`Draft::removed`] to `bound`, where it is less:
-    /// an operation that knows more of what a step of it left out than the step did (PF7149's
-    /// moves, until PF7541). Nothing where there is no such feature or `bound` is NaN.
-    pub fn raise_removed(&mut self, at: usize, bound: f64) {
-        if let Some(r) = self.t.leaving_out().removed.get_mut(at)
-            && bound > r.bound
-        {
-            r.bound = bound;
-        }
     }
 
     /// [`Draft::note_removed`] of a feature collapsed into the contact `piece`

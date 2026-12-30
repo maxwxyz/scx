@@ -48,7 +48,7 @@
 //! frame only; [`widest`] still reads the first face's tangent plane. Over the ball each
 //! face is a graph over it: [`general::height_hessian_over`] proves the
 //! plane a chart of the face over a uv box holding the face's part of the ball
-//! ([`general::ball_box`] cut to the face's own uv box, row `PF1502`: a face's points all
+//! ([`general::ball_cover`] within the face's own uv box, rows `PF1502`, `PF7997`: a face's points all
 //! have parameters in its box, and a patch is not read past its domain; then cut to the
 //! least box over the parts of it whose certified image is not proved past the ball, row
 //! `PF2380`, [`near_part`]) and encloses the height's Hessian there. Where no chart over that box
@@ -203,6 +203,12 @@
 //! - a shared edge's band decides only where its mean-value segments stay outside the disc;
 //! - the tangent read's bins take their neighbours within `asin(gap / (seam - off - gap))`
 //!   about `A'` ([`straddle`]).
+//!
+//! The first of these is asked before the chart route reads anything past a run: an inner disc
+//! is no wider than the allowance less the edge-end gap, so where the runs alone put the seam
+//! that far out ([`seam_fills`], row `PF10522`) and do not separate the faces' slopes, the
+//! corner is left [`Local::Tangent`] there and then, where the whole reading might have left it
+//! [`Local::Open`]. Neither proves anything of the pair.
 //!
 //! **The apart cone over a pole face** (row `PF2704`, from the PF2643 review). The height of
 //! a pole face is read only over the region of its own box about `A'`, which the along lines
@@ -451,10 +457,45 @@
 //! and the band's; past the allowance, or with the sectors meeting outside `E`'s cone (the
 //! faces folded onto one side, or crossing beside `E`), the verdict is as without it.
 //!
+//! **A face ends at its trims.** The sectors are read from the edges, but a face is bounded by
+//! its trims, so it has points outside its sector, between an edge `F` and `F`'s trim. Draw in
+//! the plane, at each parameter `q` of `F`, the segment from `F(q)` to the trim's point `z(q)`.
+//! Moved along these segments, the loop of the edges becomes the loop of the trims, and a point
+//! enclosed by one loop and not by the other is crossed on the way: the projection `x` of such a
+//! point `p = x + h(x) n` lies on one of the segments. With `|F(q) - z(q)| <= t`, `x` is within
+//! `t` of the projection of `z(q)`, and by the mean value theorem along the segment, in the
+//! face's convex graph domain, `|p - z(q)| <= t s`, `s` its slope bound `sqrt(1 + G^2)`. So `p`
+//! is within `t (1 + s)` of `F`, an edge of the face. Beside a shared edge the band above holds
+//! `p`. Beside any other the ball's bound takes `t (1 + s)`, and past the allowance there is no
+//! ball ([`Rims::bound`], `t` as the trim is proved to lie: the edge's record may be far
+//! wider), unless no common point lies in such a strip at all: past the inner
+//! disc each face lies between its trims, so where the sectors of the trims' own directions
+//! ([`Rims::clear`]) share no bin with the cone (outside the shared edges' cones, which then
+//! hold no other trim) no strip counts. Those sectors are read past a disc of their own
+//! ([`Rims::disc`]): a common point's direction from `V'` past the inner disc is in the cone,
+//! so by the mean value theorem from `V'` its height changes by at most the gradient's part
+//! along the cone's directions, `g`, and one within `x` of `V'` lies within
+//! `x sqrt(1 + g^2)` of `V`, and `V`'s height bound. Two steep faces leaning opposite ways
+//! from the plane meet along a line that hardly rises, and there that disc is far wider than
+//! the inner one, whose bound takes the whole slope (the breakout of a leaning ring's hole,
+//! row `PF8397`: slopes of 20, an inner disc of 4.8e-7). Where the two planes come
+//! near parallel the gradients, and with them the cone, are read ever wider, and the disc
+//! falls back to the inner one. By the same step the face from `V'` toward a common point of
+//! the ball keeps within `r sqrt(1 + g^2)` of `V`, so a piece of a trim past that bounds none of
+//! them, though on a steep face it may lie over `V'`. A face's other edges lie past the ball, but
+//! the strip beside one may reach into it: there the ball's bound takes its `t (1 + s)` too,
+//! or, past the allowance, the ball stops short of the strip ([`Rims::beside_far`]). None of it
+//! counts where the whole edge lies farther than `r + t` from `V'` in the plane: `x` is within
+//! `t` of the projection of `F(q)`, so past `r`. That needs no slope and no height, and decides
+//! the far edges of a pole face, whose height is read over the whole reach by its largest
+//! curvature and may be bounded by hundreds of mm (row `PF8728`). A face
+//! read by its pole factor has no convex domain, and `p` is bounded there by its height:
+//! within `2 (t + H)` of `F`, `H` the most the face rises from the plane in its reach.
+//!
 //! **Verdict.** Where the cone shares no bin with both sectors, no point of both faces lies
 //! in the ball past the inner disc: every true crossing point of a piece within the ball
 //! scores at most the inner bound. Where it does and the normals are not proved apart, the
-//! faces are tangent at `V` and are not separated there: the pair is undecided naming `V`
+//! check could not separate the faces at `V`: the pair is undecided naming `V`
 //! ([`Why::TangentCorner`](crate::Why::TangentCorner)). Otherwise nothing is proved and the
 //! search goes on as without the ball.
 
@@ -475,11 +516,13 @@ use scx_nurbs_surface::{Boundary, ParamAxis, PoleFactor};
 use scx_ssi::general;
 use scx_surface::Surface;
 
-use super::band::KeptSpeeds;
+use super::band::{KeptSpeeds, Trims};
 use super::{Bound, box_lower, line_apart};
 use crate::gaps::{allowance, trim_bound};
 
 mod half_space;
+#[cfg(test)]
+mod trim_strip_tests;
 #[cfg(test)]
 mod two_pass_tests;
 
@@ -499,8 +542,8 @@ pub(super) enum Local {
     /// The faces meet only within the inner disc inside the ball: a true crossing point
     /// within `r` of `at` scores at most `inner`.
     Ball { at: Point3, r: f64, inner: f64 },
-    /// The faces are tangent at `vertex` and the geometry there does not separate them
-    /// within `r` of `at`.
+    /// The faces' slopes were not proved apart at `vertex` and the geometry there does not
+    /// separate them within `r` of `at`: no proof that they are tangent.
     Tangent {
         vertex: VertexId,
         at: Point3,
@@ -1349,25 +1392,37 @@ const GROWTH_SAMPLES: usize = 8;
 /// a ball past it is only left open, never decided.
 const MOST_GROWTH: f64 = 1024.0;
 
-/// How far [`graph_domain`] grows the face's cells, in cells of [`near_cells`]'s finest size
-/// (each `cell` wide in `u` and `v`; counted in the longer of the two sides), chosen once from
-/// the geometry before anything is proved
+/// What [`domain_growth`] divides the distance to `K`'s boundary by. A choice of method, as the
+/// growth is: `covers` and [`one_to_one`] prove the domain either way.
+#[derive(Clone, Copy, Debug)]
+enum Stretch {
+    /// `J`'s least singular value, on both axes: room to spare along the faster one, which a
+    /// curved face's images take up.
+    Least,
+    /// Each axis's own: how far apart the images of two lines of constant `u` a unit apart lie,
+    /// `|det J| / |P_v|`, and of constant `v`, `|det J| / |P_u|`. Read only where [`Least`] proves
+    /// no graph. A round 14.4 mm a unit along its run and 1.8 across it was grown past the end
+    /// of the run eight times as far as `K` asked, where the polynomial of its short last span
+    /// turns back (row `PF7563`).
+    ///
+    /// [`Least`]: Stretch::Least
+    Each,
+}
+
+/// How far [`graph_domain`] grows the face's cells in `u` and in `v`, `cell` the sides of
+/// [`near_cells`]'s finest cell, chosen once from the geometry before anything is proved
 /// (row `PF2923`): the polygon's boundary must map off `K`, and `K`, a convex hull, reaches
 /// past the image of a face whose trim or domain end bends away from it (1207's V15: the
 /// strip's end `v = 1` bends off the face, and `K` holds a lens up to 0.14 wide past it).
 /// For each point `q` read along the sides of the cells' hull `U0` ([`GROWTH_SAMPLES`] a
-/// side) whose image `P(q)` lies in `K`, the distance from `P(q)` to `K`'s boundary over
-/// `sigma` is about how far in uv `q` must move for its image to leave `K`. `sigma` is the
-/// least singular value of `P`'s Jacobian at one point, the middle of `U0`'s box: an
-/// estimate of how much `P` stretches near there, not a bound on its stretch over `U`
-/// (review chart-review-5 N3). Being the least singular value, it bounds the stretch along
-/// `u` and along `v` alike from below, so one uv distance moves `q` far enough along either
-/// axis (rows `PF3031`, `PF3033`: on a face whose cells are far longer one way, a torus round
-/// beside a notch at 1e-7 by 1e-4 in uv or a fill patch's corner 15 times longer in `u`, the
-/// distance counted in the shorter side and grown in cells of each side grew `U` past where
-/// the face's continuation is a graph, or past [`MOST_GROWTH`], and the corner's ball was
-/// left open). The growth is the largest such distance, in cells of the longer side, plus
-/// [`LEAST_GROWTH`] so the boundary clears `K` (the least growth alone where the Jacobian
+/// side) whose image `P(q)` lies in `K`, the distance from `P(q)` to `K`'s boundary, over how
+/// far `P` stretches a unit of uv ([`Stretch`]), `J` the Jacobian of `P` at one point, the
+/// middle of `U0`'s box: an estimate of how much `P` stretches near there, not a bound on its
+/// stretch over `U` (review chart-review-5 N3). The growth is the largest such distance, a uv
+/// length on each axis (rows `PF3031`, `PF3033`: counted in cells of each side it grew `U` past
+/// where the face's continuation is a graph, or past [`MOST_GROWTH`], on a face whose cells are
+/// far longer one way), plus [`LEAST_GROWTH`] cells of each axis so the boundary clears `K` (the
+/// least growth alone where the Jacobian
 /// is not read or is singular; a point whose `P` is not read adds nothing). A choice of
 /// method, not a bound: too little leaves the boundary's image on `K` and `covers` fails;
 /// too much reaches where the surface is not proved one to one (the G2 corner's fill, row
@@ -1378,28 +1433,35 @@ const MOST_GROWTH: f64 = 1024.0;
 /// for a `U` many periods or many charts wide, read piece by piece before its proof fails.
 /// perf: one point enclosure per point read and one first-order enclosure.
 fn domain_growth(
+    by: Stretch,
     s: &Surface,
     u0: &[Point2],
     k: &[Point2],
     cell: (f64, f64),
     v: Point3,
     [e1, e2]: [Vec3; 2],
-) -> Option<f64> {
+) -> Option<(f64, f64)> {
+    let least = (LEAST_GROWTH * cell.0, LEAST_GROWTH * cell.1);
     let Some(j) = span(u0)
         .and_then(|b| Extent2d::from_bounds(b.mid().x, b.mid().y, b.mid().x, b.mid().y))
         .and_then(|m| s.jet1_over(m))
     else {
-        return Some(LEAST_GROWTH);
+        return Some(least);
     };
     let (su, sv) = (j.su.map(Ivl::mid), j.sv.map(Ivl::mid));
     let (a, b, c, d) = (su.dot(e1), sv.dot(e1), su.dot(e2), sv.dot(e2));
-    // The least singular value of [[a, b], [c, d]]: |det| over the larger one.
-    let frob = a * a + b * b + c * c + d * d;
     let det = (a * d - b * c).abs();
-    let larger = (0.5 * (frob + ((frob * frob - 4.0 * det * det).max(0.0)).sqrt())).sqrt();
-    let sigma = det / larger;
-    if !(sigma.is_finite() && sigma > 0.0) {
-        return Some(LEAST_GROWTH);
+    let (hu, hv) = match by {
+        Stretch::Least => {
+            // The least singular value of [[a, b], [c, d]]: |det| over the larger one.
+            let frob = a * a + b * b + c * c + d * d;
+            let larger = (0.5 * (frob + ((frob * frob - 4.0 * det * det).max(0.0)).sqrt())).sqrt();
+            (det / larger, det / larger)
+        }
+        Stretch::Each => (det / fmath::hypot(b, d), det / fmath::hypot(a, c)),
+    };
+    if !(hu.is_finite() && hu > 0.0 && hv.is_finite() && hv > 0.0) {
+        return Some(least);
     }
     let mut most = 0.0_f64;
     let along = u0.iter().enumerate().flat_map(|(i, &p)| {
@@ -1428,12 +1490,12 @@ fn domain_growth(
             .fold(f64::INFINITY, f64::min);
         most = most.max(to_edge);
     }
-    let growth = most / sigma / cell.0.max(cell.1);
-    if !growth.is_finite() {
-        return Some(LEAST_GROWTH);
+    let (gu, gv) = (most / hu, most / hv);
+    let cells = gu.max(gv) / cell.0.max(cell.1);
+    if !cells.is_finite() {
+        return Some(least);
     }
-    let growth = growth + LEAST_GROWTH;
-    (growth <= MOST_GROWTH).then_some(growth)
+    (cells + LEAST_GROWTH <= MOST_GROWTH).then_some((gu + least.0, gv + least.1))
 }
 
 /// The plane's coordinates `P(u) = ((S(u) - v) . e1, (S(u) - v) . e2)` of surface `s` over
@@ -1749,7 +1811,7 @@ fn graph_domain(
     bx: Extent2d,
     cells: &[(Extent2d, Option<Extent3d>)],
     foot: Point2,
-    growth: impl FnOnce(&[Point2], (f64, f64)) -> Option<f64>,
+    growth: impl FnOnce(&[Point2], (f64, f64)) -> Option<(f64, f64)>,
     covers: impl Fn(&[Point2]) -> bool,
 ) -> Option<Vec<Point2>> {
     let finest = 1.0 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
@@ -1763,14 +1825,11 @@ fn graph_domain(
             .flat_map(|&(c, _)| corners_of(c))
             .chain(std::iter::once(foot)),
     );
-    let growth = growth(&u0, cell)?;
-    // The distance [`domain_growth`] chose, one uv length on both axes, and the least growth
-    // in each axis's own cells (rows `PF3031`, `PF3033`).
+    // A uv length on each axis ([`domain_growth`]).
     // perf: on long cells the domain now holds where it did not, so more balls are proved
     // and their holes cut; rig booleans/4431 +1.61% (92.95e9 -> 94.45e9 instructions),
     // docs/research/88 "check-undecided-1 slice 1".
-    let along = (growth - LEAST_GROWTH).max(0.0) * cell.0.max(cell.1);
-    let (gu, gv) = (along + LEAST_GROWTH * cell.0, along + LEAST_GROWTH * cell.1);
+    let (gu, gv) = growth(&u0, cell)?;
     let grow = |c: Extent2d| {
         Extent2d::from_bounds(
             c.x_min() - gu,
@@ -1974,19 +2033,19 @@ fn hull(a: Ivl, b: Ivl) -> Ivl {
 }
 
 /// The uv box over which face `f`'s surface is read about `foot` for a ball of `reach`
-/// (module doc, "The plane"): [`general::ball_box`] cut to the face's own uv box, where
+/// (module doc, "The plane"): [`general::ball_cover`] within the face's own uv box, where
 /// every point of the face has its parameters. Chosen up front: the face's points are all
 /// the ball needs, and the cut keeps the box off a patch's parameters past its domain
-/// (2903's corner patches, whose vertex foot is a domain corner).
+/// (2903's corner patches, whose vertex foot is a domain corner). It holds the part of the
+/// face joined to `V` within the reach however the parameters slow down beside `foot` (row
+/// `PF7997`: a box sized from the partials there alone ended before a ridge in the ball).
 /// `own` is the face's uv box ([`Face::uv_box`]); without one the ball's box is read whole.
 /// The box is then cut to [`near_part`] about `s(foot)`: the parameters whose image may
-/// come within `reach` (row `PF2380`).
+/// come within `reach` (row `PF2380`), [`general::image_slack`] added, as `s.point(foot)` is a
+/// rounding of it.
 fn chart_box(s: &Surface, own: Option<Extent2d>, foot: Point2, reach: f64) -> Option<Extent2d> {
-    let bx = general::ball_box(s, foot, reach)?;
-    let bx = match own {
-        Some(own) => bx.intersect(own)?,
-        None => bx,
-    };
+    let bx = general::ball_cover(s, foot, reach, own)?;
+    let reach = (reach + general::image_slack(s, foot)?) * (1.0 + 4.0 * f64::EPSILON);
     near_part(s, bx, s.point(foot), reach)
 }
 
@@ -2265,14 +2324,83 @@ fn far_end(faces: [Face<'_>; 2], vertex: VertexId, v: Point3) -> Option<f64> {
 /// A choice of method: the ball is any radius that leaves each edge before it ends.
 const FAR_SHARE: f64 = 0.9;
 
+/// A crossing pair's bands, corner balls and holes can all ask how the same
+/// NURBS edge leaves the same ball. Keep the last answer per oriented end.
+/// The pair belongs to one immutable body. The edge, vertex, end, centre and
+/// radius therefore fix both the run (even through a pass-through vertex)
+/// and every input of `leaving`. Neither calculation uses the proof budget.
+#[derive(Default)]
+pub(super) struct KeptCorners {
+    ends: std::collections::BTreeMap<(EdgeId, VertexId, bool), Departure>,
+    graphs: std::collections::BTreeMap<(scx_brep::FaceId, VertexId), KeptGraph>,
+}
+
+struct Departure {
+    ball: [u64; 4],
+    directions: Vec<Vec3<Ivl>>,
+}
+
+/// A band can ask for the same chart as the corner it leads to.
+/// Keep only a successful graph, for the same net, trim and exact box,
+/// foot, reach, centre, allowance and projection frame. No decision
+/// about a pair, the gap or a ball is reused.
+struct KeptGraph {
+    net: std::sync::Arc<scx_nurbs_surface::NurbsSurface<3>>,
+    inputs: [u64; 20],
+    graph: Graph,
+}
+
+impl KeptCorners {
+    fn directions(
+        &mut self,
+        edge: Edge<'_>,
+        vertex: VertexId,
+        start: bool,
+        v: Point3,
+        r: f64,
+    ) -> Option<Vec<Vec3<Ivl>>> {
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            return None;
+        };
+        let read = || leaving(curve, run(edge, vertex, start, v, r)?, start, v, r);
+        if !matches!(curve, Curve::Nurbs(_)) {
+            return read();
+        }
+        let key = (edge.id(), vertex, start);
+        let ball = [v.x, v.y, v.z, r].map(f64::to_bits);
+        let ends = &mut self.ends;
+        if let Some(d) = ends.get(&key)
+            && d.ball == ball
+        {
+            return Some(d.directions.clone());
+        }
+        let directions = read()?;
+        ends.insert(
+            key,
+            Departure {
+                ball,
+                directions: directions.clone(),
+            },
+        );
+        Some(directions)
+    }
+}
+
 /// Face `f`'s passage through `vertex` (at `v`), or `None` where it is not one plain pass
 /// (module doc).
-fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> {
-    passage_of(pass_uses(f, vertex)?, vertex, v, r)
+fn passage(
+    corner_reads: &mut KeptCorners,
+    f: Face<'_>,
+    vertex: VertexId,
+    v: Point3,
+    r: f64,
+) -> Option<Passage> {
+    passage_of(corner_reads, pass_uses(f, vertex)?, vertex, v, r)
 }
 
 /// The passage of one pass `(w, u)` (its out use and in use, [`passes`]) through `vertex`.
 fn passage_of(
+    corner_reads: &mut KeptCorners,
     (w, u): (scx_brep::Use<'_>, scx_brep::Use<'_>),
     vertex: VertexId,
     v: Point3,
@@ -2297,7 +2425,7 @@ fn passage_of(
         } else {
             interval.max()
         };
-        let d = leaving(curve, run(e, vertex, at_start, v, r)?, at_start, v, r)?;
+        let d = corner_reads.directions(e, vertex, at_start, v, r)?;
         let at = curve.point(tv);
         if let (Some(slot), Some(x)) = (edges.get_mut(k), ends.get_mut(k)) {
             *slot = (d, (at - v).length());
@@ -2555,6 +2683,8 @@ struct PoleRegion<'a> {
     /// The plane distance from `A'` within which the region at each distance is one arc
     /// between the bounding lines (the reach the face was read to, its face gap added).
     reach: f64,
+    /// How far, at most, a point of the face within `reach` lies from the plane through `V`.
+    rise: f64,
 }
 
 impl PoleRegion<'_> {
@@ -2660,6 +2790,8 @@ fn pole_regions<'a>(
             fan: &read.dirs,
             off,
             reach,
+            rise: ((read.kmax * reach + read.lean) * reach + read.gap + off)
+                * (1.0 + 16.0 * f64::EPSILON),
         })
     })
 }
@@ -2695,7 +2827,8 @@ fn edge_ball(
     cone: &Dirs,
     m: Reach<'_>,
     centred: &dyn Fn() -> Option<[f64; 2]>,
-    trims: &[(EdgeId, [f64; 2])],
+    trims: &Trims,
+    rims: &Rims<'_>,
 ) -> Option<Local> {
     let (edges, own) = shared_edge(passages, ccw, [arcs_a, arcs_b], [sec_a, sec_b])?;
     // A gap piece that leaves the inner disc must reach a shared edge's end (module doc, "Each
@@ -2716,10 +2849,14 @@ fn edge_ball(
     if ca.meets_outside(sec_a, sec_b, &own) {
         return None;
     }
+    let slots: Vec<[usize; 2]> = edges.iter().map(|&(_, k)| [k, other(k)]).collect();
+    let clear = std::cell::OnceCell::new();
     // Each edge's band bound on the slopes given; the ball's bound is the largest (with two
-    // shared edges, a point of both faces past the inner disc lies beside one of them).
-    let bound = |slopes: [f64; 2]| -> Option<f64> {
-        edges.iter().try_fold(0.0_f64, |b, &(id, k)| {
+    // shared edges, a point of both faces past the inner disc lies beside one of them), with
+    // the unshared edges' strips' where one may hold a common point (module doc, "A face ends
+    // at its trims").
+    let bound = |slopes: [f64; 2], r: f64| -> Option<(f64, f64)> {
+        let band = edges.iter().try_fold(0.0_f64, |b, &(id, k)| {
             let x = edge_bound(
                 body,
                 faces,
@@ -2733,11 +2870,17 @@ fn edge_ball(
                 slopes,
             )?;
             Some(b.max(x))
-        })
+        })?;
+        let (r, far) = rims.beside_far(slopes, r, &m)?;
+        let band = band.max(far);
+        if let Some(b) = *clear.get_or_init(|| rims.clear(&ca, (&own, &slots), &m)) {
+            return Some((r, band.max(b)));
+        }
+        Some((r, band.max(rims.bound(&slots, slopes, &m)?)))
     };
-    let (r, inner) = match bound(m.slopes) {
-        Some(b) => (m.r, b),
-        None if m.least < m.r => (m.least, centred().and_then(bound)?),
+    let (r, inner) = match bound(m.slopes, m.r) {
+        Some(x) => x,
+        None if m.least < m.r => centred().and_then(|s| bound(s, m.least))?,
         None => return None,
     };
     Some(Local::Ball { at: m.v, r, inner })
@@ -2754,7 +2897,7 @@ fn edge_bound(
     jumps: [Option<&Jump>; 2],
     ccw: [bool; 2],
     m: &Reach<'_>,
-    trims: &[(EdgeId, [f64; 2])],
+    trims: &Trims,
     (id, k): (EdgeId, usize),
     own: &Dirs,
     slopes: [f64; 2],
@@ -2796,13 +2939,13 @@ fn edge_bound(
     // PF2541), never past what the gaps prove of it (`gaps::allowance`); else the record, or
     // the trim's lift measured where the record is under the allowance (`gaps::trim_bound`).
     // The band is the wider.
-    let measured = trims.iter().find(|(e, _)| *e == id).map(|&(_, t)| t);
+    let laid = trims.laid(id);
     let mut sides = [0.0; 2];
     for (i, (side, f)) in sides.iter_mut().zip(faces).enumerate() {
         let u = edge.uses().find(|u| u.face().id() == f.id())?;
-        *side = match measured {
+        *side = match laid {
             Some(t) => t.get(i)?.min(allowance(u, zone)),
-            None => trim_bound(u, [edge.accuracy()], zone)?,
+            None => trims.bound(u, zone)?,
         };
     }
     if !sides.iter().all(|s| s.is_finite()) {
@@ -2907,6 +3050,383 @@ fn sector([(o0, ol), (i0, il)]: [(f64, f64); 2], ccw: bool) -> Option<Dirs> {
         s.arc(i0, (o0 + ol - i0).rem_euclid(tau));
     }
     Some(s)
+}
+
+/// How far from `V'` a point of a graph with the gradient `(gx, gy)` over the plane, in the
+/// directions `cone`, may lie in the plane to be within `room` of the graph's point over `V'`
+/// (module doc, "A face ends at its trims"): the wider the cone, the less.
+fn disc_along((gx, gy): (Ivl, Ivl), room: f64, cone: &Dirs) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let step = core::f64::consts::TAU / BINS as f64;
+    let mut along = 0.0_f64;
+    for (i, _) in cone.0.iter().enumerate().filter(|(_, x)| **x) {
+        #[allow(clippy::cast_precision_loss)]
+        let t0 = i as f64 * step;
+        let (c, s) = cos_sin(t0, t0 + step);
+        along = along.max((gx * c + gy * s).mag());
+    }
+    room * (1.0 - 32.0 * f64::EPSILON) / (1.0 + along * along).sqrt()
+}
+
+/// [`disc_along`] with the room `allowed` leaves past the graph's height `lift` over `V'` and
+/// the vertex's `gap`, rounded down.
+fn disc_at((grad, lift): ((Ivl, Ivl), f64), allowed: f64, gap: f64, cone: &Dirs) -> f64 {
+    disc_along(
+        grad,
+        allowed * (1.0 - 32.0 * f64::EPSILON) - lift - gap,
+        cone,
+    )
+}
+
+/// A bound on the height over `V'` of a face sloping at most `steep` (`sqrt(1 + |grad h|^2)`)
+/// from its own point at `foot`: `steep` times how far that point lies from `v`, by its
+/// enclosure. `s.point(foot)` is rounded, and far from the origin it may be `v` itself where
+/// the face passes beside it. `None` where the point has no enclosure.
+fn foot_lift(s: &Surface, foot: Point2, v: Point3, steep: f64) -> Option<f64> {
+    let far = (s.box_over(Extent2d::from_point(foot)?)?).max_distance_to_point(v);
+    let lift = steep * far * (1.0 + 16.0 * f64::EPSILON);
+    lift.is_finite().then_some(lift)
+}
+
+/// The two faces' boundaries at the vertex as their trims run, for the points of a face between
+/// an unshared edge and its trim (module doc, "A face ends at its trims").
+struct Rims<'a> {
+    vertex: VertexId,
+    /// Each face's surface at its pcurves' parameters.
+    surfaces: [&'a Surface; 2],
+    /// Each face's passes through the vertex, out use and in use, the one the ball is proved
+    /// on first.
+    ways: [Vec<(scx_brep::Use<'a>, scx_brep::Use<'a>)>; 2],
+    /// Each pass's gap piece, in the order of `ways`.
+    jumps: [Vec<Option<Jump>>; 2],
+    /// The faces' other edges, by face: each at least the ball's radius from the vertex, but
+    /// its trim may come nearer.
+    far: Vec<(usize, scx_brep::Use<'a>)>,
+    /// Which way round each face's sector is swept ([`sector`]).
+    ccw: [bool; 2],
+    /// Each face's height gradient over the plane, enclosed, and a bound on its height at `V'`.
+    heights: [((Ivl, Ivl), f64); 2],
+    /// The plane's axes.
+    axes: [Vec3; 2],
+    /// The body's zone, in mm.
+    zone: f64,
+}
+
+/// How wide a trim's piece may be seen from the vertex before [`Rims::trim_arc`] halves it, in
+/// degrees: a choice of method, each piece held by its own box.
+const TRIM_DEGREES: f64 = 2.0;
+
+/// How many boxes [`Rims::trim_arc`] reads at most: a bound on the work, past which the arc is
+/// not read.
+const TRIM_BOXES: usize = 4096;
+
+impl<'a> Rims<'a> {
+    /// Use `x`, a pass's out use (`out`) or in use, and the uses its face's loop runs on into
+    /// at each vertex within `r` of `v`, each with the parameters the pass reads it over: the
+    /// half next to the vertex of a ring through it. `None` where the loop passes such a
+    /// vertex otherwise ([`pass_uses`]), or more than [`THROUGH`] of them.
+    fn uses(
+        &self,
+        x: scx_brep::Use<'a>,
+        out: bool,
+        v: Point3,
+        r: f64,
+    ) -> Option<Vec<(scx_brep::Use<'a>, Extent1d)>> {
+        let mut found = Vec::new();
+        let mut x = x;
+        for _ in 0..=THROUGH {
+            let e = x.edge();
+            let EdgeShape::Curve { interval, .. } = e.shape() else {
+                return None;
+            };
+            if ring(e, self.vertex) {
+                let mid = 0.5 * (interval.min() + interval.max());
+                let half = if at_start(x, self.vertex, out) {
+                    Extent1d::new(interval.min(), mid)
+                } else {
+                    Extent1d::new(mid, interval.max())
+                };
+                found.push((x, half?));
+                return Some(found);
+            }
+            found.push((x, *interval));
+            let far = if out { x.end() } else { x.start() };
+            if far.id() == self.vertex || (far.point() - v).length() > r {
+                return Some(found);
+            }
+            let (w, u) = pass_uses(x.face(), far.id())?;
+            let (from, to) = if out { (u, w) } else { (w, u) };
+            if from.edge().id() != e.id() {
+                return None;
+            }
+            x = to;
+        }
+        None
+    }
+
+    /// An arc holding the directions from `V'`, in the plane, of every point of face `k`'s trims
+    /// along [`Rims::uses`] at least `m.inner` and at most `m.r` from it, and within
+    /// `away` of the vertex in space: the hull of their
+    /// pieces' boxes', each piece halved until its box is seen within [`TRIM_DEGREES`].
+    // perf: a pcurve's box and its image's box per piece, where a strip is asked for only.
+    fn trim_arc(
+        &self,
+        k: usize,
+        x: scx_brep::Use<'a>,
+        out: bool,
+        away: f64,
+        m: &Reach<'_>,
+    ) -> Option<(f64, f64)> {
+        let s = self.surfaces.get(k)?;
+        let widest = TRIM_DEGREES.to_radians();
+        let mut arc: Option<(f64, f64)> = None;
+        let mut left = TRIM_BOXES;
+        for (x, over) in self.uses(x, out, m.v, m.r)? {
+            let UseGeom::Pcurve { curve: pc, .. } = x.geom() else {
+                return None;
+            };
+            let mut todo = vec![(over.min(), over.max())];
+            while let Some((a, b)) = todo.pop() {
+                left = left.checked_sub(1)?;
+                let p = pc.enclose_over(a, b);
+                // A piece too long to enclose is halved as one seen too wide.
+                let image = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
+                    .and_then(|uv| s.box_over(uv));
+                // On a face steep over the plane a piece far off may lie over the vertex.
+                if let Some(b) = &image
+                    && let near = [
+                        Ivl::new(b.x_min(), b.x_max()),
+                        Ivl::new(b.y_min(), b.y_max()),
+                        Ivl::new(b.z_min(), b.z_max()),
+                    ]
+                    && box_lower(m.v, &near) > away
+                {
+                    continue;
+                }
+                if let Some(at) = image.and_then(|b| plane_box(b, m.v, self.axes)) {
+                    let (px, py) = (
+                        Ivl::new(at.x_min(), at.x_max()),
+                        Ivl::new(at.y_min(), at.y_max()),
+                    );
+                    let near = (px.mig() * px.mig() + py.mig() * py.mig()).sqrt();
+                    let far = (px.mag() * px.mag() + py.mag() * py.mag()).sqrt();
+                    if far * (1.0 + 4.0 * f64::EPSILON) < m.inner
+                        || near * (1.0 - 4.0 * f64::EPSILON) > m.r
+                    {
+                        continue;
+                    }
+                    if let Some(c) = cone(px, py).filter(|c| c.1 <= widest) {
+                        arc = Some(match arc {
+                            None => c,
+                            Some(h) => arc_hull(h, c)?,
+                        });
+                        continue;
+                    }
+                }
+                let mid = 0.5 * (a + b);
+                // Neighbouring numbers are not cut.
+                if mid <= a || mid >= b {
+                    return None;
+                }
+                todo.push((mid, b));
+                todo.push((a, mid));
+            }
+        }
+        arc
+    }
+
+    /// The radius about `V'`, at least the inner disc's, within which a common point in the
+    /// directions `cone` lies within the allowance of the vertex, and the bound there.
+    fn disc(&self, cone: &Dirs, m: &Reach<'_>) -> (f64, f64) {
+        let mut best = (m.inner, m.in_bound);
+        for (&(grad, lift), region) in self.heights.iter().zip(&m.pole_regions) {
+            // No segment from `V'` is over a pole face's region for certain.
+            let x = disc_at((grad, lift), m.allowed, m.gap, cone);
+            if region.is_none() && x > best.0 {
+                best = (x, m.allowed);
+            }
+        }
+        best
+    }
+
+    /// The bound on the common points about the vertex ([`Rims::disc`]) where past that disc no
+    /// direction of `cone` lies between both faces' trims, but beside the shared edges (their
+    /// cones `own`, and their slots in the two faces' first passes): then no common point past
+    /// the disc lies between an unshared edge and its trim. `None` where one may, a trim is not
+    /// read, or a gap piece leaves the disc.
+    fn clear(
+        &self,
+        cone: &Dirs,
+        (own, slots): (&Dirs, &[[usize; 2]]),
+        m: &Reach<'_>,
+    ) -> Option<f64> {
+        let (inner, disc) = self.disc(cone, m);
+        let m = &Reach { inner, ..*m };
+        let read = || -> Option<bool> {
+            let mut beside = own.clone();
+            let mut unshared = Dirs::none();
+            let mut whole = [Dirs::none(), Dirs::none()];
+            for (k, (ways, jumps)) in self.ways.iter().zip(&self.jumps).enumerate() {
+                // The face from `V'` toward a common point of the ball lies this near `V`
+                // (module doc, "A face ends at its trims").
+                let &(grad, lift) = self.heights.get(k)?;
+                let away = match m.pole_regions.get(k)? {
+                    Some(_) => f64::INFINITY,
+                    None => (m.r / disc_along(grad, 1.0, cone) + lift) * (1.0 + 4.0 * f64::EPSILON),
+                };
+                for (i, (&(w, u), j)) in ways.iter().zip(jumps).enumerate() {
+                    if j.is_some_and(|j| j.reach(m.v) >= m.inner) {
+                        return None;
+                    }
+                    let arcs = [
+                        self.trim_arc(k, w, true, away, m)?,
+                        self.trim_arc(k, u, false, away, m)?,
+                    ];
+                    whole.get_mut(k)?.join(&sector(arcs, *self.ccw.get(k)?)?);
+                    for (slot, (from, len)) in arcs.into_iter().enumerate() {
+                        if is_shared(slots, (k, i, slot)) {
+                            beside.arc(from, len);
+                        } else {
+                            unshared.arc(from, len);
+                        }
+                    }
+                }
+            }
+            let [a, b] = &whole;
+            Some(!cone.meets_outside(a, b, &beside) && !beside.meets(&unshared, &unshared))
+        };
+        read()?.then_some(disc)
+    }
+
+    /// The bound on how far a point of either face between an unshared edge and its trim lies
+    /// from that edge, the vertex's gap added: `t (1 + s)`, `t` the trim's proved distance
+    /// and `s` the face's slope bound of `slopes`. `None` past the allowance, or where such a
+    /// face is read by its pole factor, whose region is not convex.
+    // perf: a trim's distance measured per unshared edge, where [`Rims::clear`] does not hold only.
+    fn bound(&self, slots: &[[usize; 2]], slopes: [f64; 2], m: &Reach<'_>) -> Option<f64> {
+        let mut widest = 0.0_f64;
+        for (k, (ways, slope)) in self.ways.iter().zip(slopes).enumerate() {
+            for (i, &(w, u)) in ways.iter().enumerate() {
+                for (slot, (x, out)) in [(w, true), (u, false)].into_iter().enumerate() {
+                    if is_shared(slots, (k, i, slot)) {
+                        continue;
+                    }
+                    if m.pole_regions.get(k)?.is_some() {
+                        return None;
+                    }
+                    for (x, _) in self.uses(x, out, m.v, m.r)? {
+                        let t = trim_bound(x, [None], self.zone)?;
+                        widest = widest.max(t * (1.0 + slope));
+                    }
+                }
+            }
+        }
+        Some((widest + m.gap) * (1.0 + 16.0 * f64::EPSILON)).filter(|&b| b <= m.allowed)
+    }
+
+    /// The radius, at most `r`, and the bound a ball keeps beside the strips of the faces' other
+    /// edges (module doc, "A face ends at its trims"): a strip that may reach into it is within
+    /// the bound, or, where that is past the allowance, past the radius. `None` where the ball
+    /// then ends in its inner disc.
+    // perf: a certified box of each such edge per ball, halved where it lies within the ball's
+    // radius and the strip's width; a trim's distance only where the edge does.
+    fn beside_far(&self, slopes: [f64; 2], r: f64, m: &Reach<'_>) -> Option<(f64, f64)> {
+        // The faces are read this far from the vertex: a strip's point must reach its trim point
+        // within it.
+        let read = r + 2.0 * m.allowed;
+        let (mut r, mut widest) = (r, 0.0_f64);
+        for &(k, x) in &self.far {
+            let slope = *slopes.get(k)?;
+            // How far from the edge a point of its strip lies, for a trim within `t` of it. A
+            // face read by its pole factor has no convex domain for the slope: there the
+            // point's height and its trim point's are each within `rise` of the plane.
+            let region = m.pole_regions.get(k)?;
+            let width = |t: f64| {
+                let w = match region {
+                    None => t * (1.0 + slope),
+                    Some(p) => 2.0 * (t + p.rise),
+                };
+                w * (1.0 + 16.0 * f64::EPSILON)
+            };
+            let want = r + width(allowance(x, self.zone));
+            let off = match x.edge().shape() {
+                EdgeShape::Collapsed => (x.edge().start().point() - m.v).length(),
+                EdgeShape::Curve { curve, interval } => {
+                    let (lo, hi) = (interval.min(), interval.max());
+                    let p = curve.enclose_over(lo, hi);
+                    let off = edge_lower(m.v, curve, &[p.x, p.y, p.z]);
+                    if off > want {
+                        continue;
+                    }
+                    off.max(split_lower(m.v, curve, lo, hi, want, CAP_DEPTH))
+                }
+            };
+            if off > want || self.off_the_plane_disc(x, r + allowance(x, self.zone), m) {
+                continue;
+            }
+            let t = trim_bound(x, [None], self.zone)?;
+            let strip = width(t);
+            if strip <= m.allowed {
+                if off * (1.0 - 4.0 * f64::EPSILON) <= r + strip {
+                    widest = widest.max(strip);
+                }
+            } else {
+                // From a point of the strip to its trim point: along the face, or, on a face
+                // read by its pole factor at every plane distance within its reach, in the plane.
+                let way = if region.is_some() { t } else { t * slope };
+                r = r.min((off - strip).min(read - way) * (1.0 - 16.0 * f64::EPSILON));
+            }
+        }
+        (r > m.inner).then_some((r, widest))
+    }
+
+    /// Whether every point of use `x`'s edge is proved to lie farther than `want` from the
+    /// vertex in the plane (module doc, "A face ends at its trims"): with `want` the ball's radius
+    /// and the most the trim lies from the edge, no point of the strip between them lies over the
+    /// ball, however high the face may rise.
+    // perf: up to `CAP_DEPTH` halvings of an edge the bound in space leaves.
+    fn off_the_plane_disc(&self, x: scx_brep::Use<'a>, want: f64, m: &Reach<'_>) -> bool {
+        let clear = |b: Option<Extent2d>| {
+            b.is_some_and(|b| {
+                let (px, py) = (
+                    Ivl::new(b.x_min(), b.x_max()),
+                    Ivl::new(b.y_min(), b.y_max()),
+                );
+                let near = (px.mig() * px.mig() + py.mig() * py.mig()).sqrt();
+                near * (1.0 - 4.0 * f64::EPSILON) > want
+            })
+        };
+        let (curve, over) = match x.edge().shape() {
+            EdgeShape::Collapsed => {
+                let held = Extent3d::from_point(x.edge().start().point());
+                return clear(held.and_then(|b| plane_box(b, m.v, self.axes)));
+            }
+            EdgeShape::Curve { curve, interval } => (curve, (interval.min(), interval.max())),
+        };
+        let mut todo = vec![(over, CAP_DEPTH)];
+        while let Some(((lo, hi), depth)) = todo.pop() {
+            let p = curve.enclose_over(lo, hi);
+            let held = Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi);
+            if clear(held.and_then(|b| plane_box(b, m.v, self.axes))) {
+                continue;
+            }
+            let mid = 0.5 * (lo + hi);
+            // A half whose own middle is within `want` is never proved past it.
+            let q = curve.point(mid) - m.v;
+            let [qx, qy] = self.axes.map(|e| q.dot(e));
+            if depth == 0 || !(lo < mid && mid < hi) || fmath::hypot(qx, qy) <= want {
+                return false;
+            }
+            todo.push(((lo, mid), depth - 1));
+            todo.push(((mid, hi), depth - 1));
+        }
+        true
+    }
+}
+
+/// Whether slot `slot` of face `k`'s pass `i` is one of the shared edges' `slots`.
+fn is_shared(slots: &[[usize; 2]], (k, i, slot): (usize, usize, usize)) -> bool {
+    i == 0 && slots.iter().any(|x| x.get(k) == Some(&slot))
 }
 
 /// The straight gap piece of a face's loop at the vertex (module doc, "Each edge from its own
@@ -3105,6 +3625,26 @@ fn passage_arcs(
     Some(arcs)
 }
 
+/// Whether the surfaces of `faces`, as read (`surfaces`), run on into each other at `vertex`: a
+/// tangent plane of the second there lies within `allowed` of the first's out to `r` from it. It only chooses how a pair is asked, and proves nothing. `false` where a normal
+/// is not had.
+pub(super) fn runs_on(
+    [a, b]: [Face<'_>; 2],
+    [sa, sb]: [&Surface; 2],
+    vertex: VertexId,
+    r: f64,
+    allowed: f64,
+) -> bool {
+    let normal = |f: Face<'_>, s: &Surface| {
+        s.normal(foot(f, vertex)?, [Approach::Above; 2])
+            .map(scx_num::vector3d::UnitVec3::as_vec)
+    };
+    match (normal(a, sa), normal(b, sb)) {
+        (Some(m), Some(n)) => m.cross(n).length() * r <= allowed,
+        _ => false,
+    }
+}
+
 /// What the geometry at `vertex` (at `v`, of edge-end gap `gap`, [`super::corners`]) proves
 /// for faces `a` and `b` at allowance `allowed`, against branches of largest claim `claim`
 /// (module doc), reaching at least `least` (a dropped tube end run's reach from the vertex,
@@ -3113,6 +3653,7 @@ fn passage_arcs(
 /// parameters (a blend's placed net, row `PF1653`).
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(super) fn local(
+    corner_reads: &mut KeptCorners,
     body: &Brep,
     [a, b]: [Face<'_>; 2],
     [sa, sb]: [&Surface; 2],
@@ -3122,7 +3663,7 @@ pub(super) fn local(
     allowed: f64,
     claim: f64,
     least: f64,
-    trims: &[(EdgeId, [f64; 2])],
+    trims: &Trims,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Local {
@@ -3228,6 +3769,7 @@ pub(super) fn local(
         jas.get(ia).copied().flatten(),
         jbs.get(ib).copied().flatten(),
     ];
+    let own_surfaces = [sa, sb];
     let [sa, sb] = at.surfaces([sa, sb]);
     let At {
         v,
@@ -3298,22 +3840,23 @@ pub(super) fn local(
     if r.is_nan() || r <= room {
         return Local::Open;
     }
-    let main = |ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)], i: usize| {
-        ways.get(i).and_then(|&p| passage_of(p, vertex, v, r))
+    let mut main = |ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)], i: usize| {
+        ways.get(i)
+            .and_then(|&p| passage_of(corner_reads, p, vertex, v, r))
     };
     let (Some(pa), Some(pb)) = (main(&ways_a, ia), main(&ways_b, ib)) else {
         return Local::Open;
     };
     // Each face's other passes, each with its gap piece (module doc, "A face passing twice").
-    let others = |ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)],
-                  js: &[Option<Jump>],
-                  i: usize|
+    let mut others = |ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)],
+                      js: &[Option<Jump>],
+                      i: usize|
      -> Option<Vec<(Passage, Option<Jump>)>> {
         ways.iter()
             .zip(js)
             .enumerate()
             .filter(|&(k, _)| k != i)
-            .map(|(_, (&p, &j))| Some((passage_of(p, vertex, v, r)?, j)))
+            .map(|(_, (&p, &j))| Some((passage_of(corner_reads, p, vertex, v, r)?, j)))
             .collect()
     };
     let (Some(xa), Some(xb)) = (others(&ways_a, &jas, ia), others(&ways_b, &jbs, ib)) else {
@@ -3342,10 +3885,13 @@ pub(super) fn local(
     // `V'` holding the seam, inside which its graph is not claimed (module doc, "A pole face
     // past its band"); zero without one.
     let mut seam = 0.0_f64;
-    for (k, ((s, o), foot)) in [((sa, own[0]), feet[0]), ((sb, own[1]), feet[1])]
-        .into_iter()
-        .enumerate()
-    {
+    // A regular face is read before a pole face, whose reading may end early by its gradient
+    // ([`seam_fills`]).
+    let mut order = [(0, sa, own[0], feet[0]), (1, sb, own[1], feet[1])];
+    if matches!(poles, [Some(_), None]) {
+        order.reverse();
+    }
+    for (k, s, o, foot) in order {
         let reach_k = r + (s.point(foot) - v).length();
         if let Some(p) = poles.get(k).and_then(Option::as_ref) {
             // Reader A (module doc, "A face collapsed to the vertex"): orientation and gradient
@@ -3360,7 +3906,30 @@ pub(super) fn local(
             // best of 3 in two runs) and 0.3% to loft_tip's test (12.81G -> 12.85G); no pin
             // counterpart (row `PF2998`).
             let past = (reach_k + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
-            let Some(read) = pole_read(s, p, o, past, budget, stop) else {
+            let by =
+                |chart: bool, budget: &mut Budget| pole_read_by(s, p, o, past, chart, budget, stop);
+            let read = match by(false, budget) {
+                Some(read) => Some(read),
+                // The chart route leaves a seam disc, and with no inner disc wider than it
+                // nothing below gives a ball: the corner is left tangent where this early
+                // reading does not separate the two faces' slopes (two poles' are not asked).
+                None if seam_fills(
+                    p,
+                    o,
+                    room,
+                    match poles {
+                        [Some(_), Some(_)] => None,
+                        _ => grads.get(1 - k).copied(),
+                    },
+                    budget,
+                    stop,
+                ) =>
+                {
+                    return Local::Tangent { vertex, at: v, r };
+                }
+                None => by(true, budget),
+            };
+            let Some(read) = read else {
                 return Local::Open;
             };
             if read.dirs.0.iter().all(|&x| x) {
@@ -3411,9 +3980,13 @@ pub(super) fn local(
         // `K` (`plane_hull`) is read with them: within `about` of `V`, the inner disc (under
         // the allowance), the apexes and the tangency (within it too), and the foot.
         let past = (reach_k + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
-        let Some(wide) = chart_box(s, o, foot, past) else {
+        let (Some(wide), Some(slack)) =
+            (chart_box(s, o, foot, past), general::image_slack(s, foot))
+        else {
             return Local::Open;
         };
+        // the cells are read about `s.point(foot)`, a rounding of the point the reach is from
+        let past = (past + slack) * (1.0 + 4.0 * f64::EPSILON);
         // A face passing twice: every pass's ends within the chart's box (row `PF5395`).
         let held = |e: &Extent2d| {
             e.x_min() >= wide.x_min()
@@ -3425,7 +3998,9 @@ pub(super) fn local(
             return Local::Open;
         }
         // `K` read coarse first, then fine where no graph is proved over the coarse one.
-        // perf: a ball proved over the coarse `K` reads its face's trim to 5 halvings, not 7.
+        // perf: a ball proved over the coarse `K` reads its face's trim to 5 halvings, not 7. The
+        // domain grown by each axis's own stretch (row `PF7563`) is read only for a face left with
+        // no graph over either.
         let read_cells =
             [NEAR_FIRST_HALVINGS, NEAR_CELL_HALVINGS].map(|h| (h, std::cell::OnceCell::new()));
         let cells_k = |tier: usize| {
@@ -3452,22 +4027,75 @@ pub(super) fn local(
         };
         // The box's graph is read once for both `K`s (review chart-review-5 N2).
         let boxed = std::cell::OnceCell::new();
-        let graph = |tier: usize| {
+        let graph = |tier: usize, by: Stretch| {
             let covers_k = |u: &[Point2]| {
                 cells_k(tier).is_some_and(|(_, hull)| covers(s, u, hull, v, [e1, e2]))
             };
             let near = || {
                 let (cells, hull) = cells_k(tier)?;
-                let growth = |u0: &[Point2], cell| domain_growth(s, u0, hull, cell, v, [e1, e2]);
+                let growth =
+                    |u0: &[Point2], cell| domain_growth(by, s, u0, hull, cell, v, [e1, e2]);
                 graph_domain(wide, cells, foot, growth, covers_k)
             };
             graph_over(s, wide, foot, [e1, e2, n], &boxed, covers_k, near)
+        };
+        let read = || {
+            graph(0, Stretch::Least)
+                .or_else(|| graph(1, Stretch::Least))
+                .or_else(|| graph(0, Stretch::Each))
+                .or_else(|| graph(1, Stretch::Each))
+        };
+        let found = match (s, [a, b].get(k), charts.get(k)) {
+            (Surface::Nurbs(net), Some(face), Some(None)) => {
+                let key = (face.id(), vertex);
+                let inputs = [
+                    wide.x_min(),
+                    wide.y_min(),
+                    wide.x_max(),
+                    wide.y_max(),
+                    foot.x,
+                    foot.y,
+                    past,
+                    allowed,
+                    v.x,
+                    v.y,
+                    v.z,
+                    e1.x,
+                    e1.y,
+                    e1.z,
+                    e2.x,
+                    e2.y,
+                    e2.z,
+                    n.x,
+                    n.y,
+                    n.z,
+                ]
+                .map(f64::to_bits);
+                if let Some(g) = corner_reads.graphs.get(&key)
+                    && std::sync::Arc::ptr_eq(&g.net, net)
+                    && g.inputs == inputs
+                {
+                    Some(g.graph)
+                } else {
+                    read().inspect(|&graph| {
+                        corner_reads.graphs.insert(
+                            key,
+                            KeptGraph {
+                                net: net.clone(),
+                                inputs,
+                                graph,
+                            },
+                        );
+                    })
+                }
+            }
+            _ => read(),
         };
         let Some(Graph {
             h,
             up,
             grad: (gx, gy),
-        }) = graph(0).or_else(|| graph(1))
+        }) = found
         else {
             return Local::Open;
         };
@@ -3478,6 +4106,9 @@ pub(super) fn local(
         // The height over a planar point is within sqrt(1 + |grad h|^2) of the distance
         // along the normal.
         let steep = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
+        let Some(lift) = foot_lift(s, foot, v, steep) else {
+            return Local::Open;
+        };
         if let (Some(c), Some(g), Some(l), Some(x)) = (
             ccw.get_mut(k),
             grads.get_mut(k),
@@ -3487,9 +4118,39 @@ pub(super) fn local(
             *x = steep;
             *c = up;
             *g = (gx, gy);
-            *l = steep * (s.point(foot) - v).length();
+            *l = lift;
         }
     }
+    // Each face's trims at the vertex, the pass the ball is proved on first.
+    let rims = {
+        let (mut ways, mut jumps) = ([ways_a.clone(), ways_b.clone()], [jas.clone(), jbs.clone()]);
+        for (k, i) in [ia, ib].into_iter().enumerate() {
+            if let (Some(w), Some(j)) = (ways.get_mut(k), jumps.get_mut(k)) {
+                w.rotate_left(i);
+                j.rotate_left(i);
+            }
+        }
+        let away = |x: &scx_brep::Use<'_>| {
+            let e = x.edge();
+            e.start().id() != vertex && e.end().id() != vertex
+        };
+        let far = [a, b].into_iter().enumerate().flat_map(|(k, f)| {
+            let uses = f.loops().flat_map(scx_brep::Loop::uses);
+            uses.filter(away).map(move |x| (k, x))
+        });
+        let far = far.collect();
+        Rims {
+            vertex,
+            surfaces: own_surfaces,
+            ways,
+            jumps,
+            far,
+            ccw,
+            heights: [(grads[0], lifts[0]), (grads[1], lifts[1])],
+            axes: [e1, e2],
+            zone: body.resolution().zone().mm(),
+        }
+    };
     // The least ball a shared edge's band may take, and each face's centred slope over it
     // (`edge_ball`), read once and only where the slopes over the whole ball do not fit.
     let least_ball = (beat / rim).max(least);
@@ -3498,7 +4159,10 @@ pub(super) fn local(
         *read_centred.get_or_init(|| {
             let [ca, cb] = [(sa, own[0], feet[0]), (sb, own[1], feet[1])].map(|(s, o, foot)| {
                 let off = (s.point(foot) - v).length();
-                centred_slope(s, o, foot, least_ball + off, [e1, e2, n])
+                // Past the ball by twice the allowance, as the chart is: a band's and a strip's
+                // segments end at a trim point up to that far out.
+                let past = (least_ball + off + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
+                centred_slope(s, o, foot, past, [e1, e2, n])
             });
             ca.zip(cb).map(|(a, b)| [a, b])
         })
@@ -3597,6 +4261,7 @@ pub(super) fn local(
                 reach,
                 &centred,
                 trims,
+                &rims,
             )
         {
             return ball;
@@ -3666,7 +4331,7 @@ pub(super) fn local(
             // Both faces graphs over convex domains holding `V'` and every zero in the ball:
             // the segment from `V'` to a zero lies over both, and `|D(V')|` is within the two
             // lifts.
-            e = e.max((lifts[0] + lifts[1]) / least);
+            e = e.max((lifts[0] + lifts[1]) / least * (1.0 + 16.0 * f64::EPSILON));
         }
         false
     } else {
@@ -3853,14 +4518,29 @@ pub(super) fn local(
         reach,
         &centred,
         trims,
+        &rims,
     ) {
         return ball;
     }
-    if cone_dirs.is_empty() || !ca.meets(&sec_a, &sec_b) {
+    // An empty cone leaves no common point past the inner disc, between an edge and its trim
+    // neither.
+    let strips = if cone_dirs.is_empty() {
+        Some((r, 0.0))
+    } else if ca.meets(&sec_a, &sec_b) {
+        None
+    } else {
+        let near = (rims.clear(&ca, (&Dirs::none(), &[]), &reach))
+            .or_else(|| rims.bound(&[], slopes, &reach));
+        near.and_then(|b| {
+            let (r, far) = rims.beside_far(slopes, r, &reach)?;
+            Some((r, b.max(far)))
+        })
+    };
+    if let Some((r, strips)) = strips {
         Local::Ball {
             at: v,
             r,
-            inner: in_bound,
+            inner: in_bound.max(strips),
         }
     } else if tangent {
         Local::Tangent { vertex, at: v, r }
@@ -4798,6 +5478,118 @@ fn pole_read(
         .or_else(|| pole_read_by(s, p, own, reach, true, budget, stop))
 }
 
+/// The part of a pole's side the face's own uv box `own` holds, `(low, high)` along it.
+fn pole_along(p: &PoleFactor, own: Option<Extent2d>) -> Option<(f64, f64)> {
+    let dom = p.factor().domain();
+    let (lo, hi) = match (p.across(), own) {
+        (ParamAxis::U, Some(o)) => (dom.y_min().max(o.y_min()), dom.y_max().min(o.y_max())),
+        (ParamAxis::V, Some(o)) => (dom.x_min().max(o.x_min()), dom.x_max().min(o.x_max())),
+        (ParamAxis::U, None) => (dom.y_min(), dom.y_max()),
+        (ParamAxis::V, None) => (dom.x_min(), dom.x_max()),
+    };
+    (lo <= hi).then_some((lo, hi))
+}
+
+/// The [`POLE_CELLS`] cells a pole's side is first cut into, over its part `(lo, hi)`.
+fn pole_cells((lo, hi): (f64, f64)) -> impl DoubleEndedIterator<Item = Ivl> {
+    let step = (hi - lo) / f64::from(POLE_CELLS);
+    (0..POLE_CELLS).map(move |i| {
+        let end = if i + 1 == POLE_CELLS {
+            hi
+        } else {
+            lo + step * f64::from(i + 1)
+        };
+        Ivl::new(lo + step * f64::from(i), end)
+    })
+}
+
+/// The run `[0, lam]` of `λ` from a pole's side, in the parameter across.
+fn pole_run(p: &PoleFactor, lam: f64) -> Ivl {
+    let (b0, b1) = p.band();
+    let h = b1 - b0;
+    let run = (lam * h).min(h);
+    if p.end() == b1 {
+        Ivl::new(b1 - run, b1)
+    } else {
+        Ivl::new(b0, b0 + run)
+    }
+}
+
+/// Whether the seam disc of every reading the chart route can give of this pole face
+/// ([`pole_read_by`], [`PoleRead::delta`]) is at least `room` wide, told from the runs alone,
+/// before any rest is read (row `PF10522`). [`local`]'s inner disc is at most `room` wide and
+/// must be wider than the seam, so no ball can come of such a reading.
+///
+/// Why no reading is missed: a reading covers the whole side, and over any piece of a cell,
+/// however halved, its run is at least the shortest of [`POLE_RUNS`]. So its `delta` is at
+/// least that run's `λ` times an upper bound of `|P|` over the piece, which is no less than
+/// the least `|P|` over the cell's shortest run. One cell where that product reaches `room`
+/// settles it. A cell not read says nothing, and only a face off its factor's surface
+/// ([`PoleFactor::face_gap`]) has a seam.
+///
+/// `other` is the gradient of the face beside it over the plane, `None` where that is a pole
+/// face too. The answer is yes only once the difference of the two gradients holds zero, this
+/// face's joined over the shortest runs read so far: this early reading did not separate the two
+/// slopes. That chooses only the reason an undecided pair is given, and it can differ from a
+/// whole reading's, which may cut its cells finer and separate them, or fail further out and
+/// leave the corner open. The seam argument above does not depend on it. Where the runs do
+/// separate the slopes the rest is read, and tells.
+fn seam_fills(
+    p: &PoleFactor,
+    own: Option<Extent2d>,
+    room: f64,
+    other: Option<(Ivl, Ivl)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    if !p.face_gap().is_some_and(|g| g > 0.0) {
+        return false;
+    }
+    let Some(side) = pole_along(p, own) else {
+        return false;
+    };
+    let run = pole_run(p, POLE_RUNS[0]);
+    let into = if p.end() == p.band().1 {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let lam = p.lambda(run).mag();
+    let mut fills = false;
+    let mut slope: Option<(Ivl, Ivl)> = None;
+    for along in pole_cells(side) {
+        if stop.is_set() || budget.charge(1).is_err() {
+            return false;
+        }
+        let (uv, from) = match p.across() {
+            ParamAxis::U => ([run, along], [into, Approach::Above]),
+            ParamAxis::V => ([along, run], [Approach::Above, into]),
+        };
+        let Some(read) = p.plane_reading_over(uv, from) else {
+            continue;
+        };
+        let [px, py] = read.along;
+        let least = (px.mig() * px.mig() + py.mig() * py.mig()).sqrt();
+        fills |= lam * least * (1.0 - 8.0 * f64::EPSILON) >= room;
+        let Some((ox, oy)) = other else {
+            if fills {
+                return true;
+            }
+            continue;
+        };
+        if let Some((_, gx, gy)) = p.reduced_over(uv, from).and_then(slope_of) {
+            let lean = Ivl::new(-read.lean, read.lean);
+            let (gx, gy) = (gx + lean, gy + lean);
+            let (x, y) = slope.map_or((gx, gy), |(x, y)| (x.join(gx), y.join(gy)));
+            if fills && cone(x - ox, y - oy).is_none() {
+                return true;
+            }
+            slope = Some((x, y));
+        }
+    }
+    false
+}
+
 /// [`pole_read`] by one route for every cell: the band reading (`chart` false: the face past
 /// each run proved past `reach + gap` of `A` in space) or the chart route (`chart` true: the
 /// face past each run read on its own chart, [`rest_read`], with the run's plane reach in
@@ -4840,35 +5632,17 @@ fn pole_read_by(
     } else {
         Approach::Above
     };
-    let dom = p.factor().domain();
-    let (along_lo, along_hi) = match (p.across(), own) {
-        (ParamAxis::U, Some(o)) => (dom.y_min().max(o.y_min()), dom.y_max().min(o.y_max())),
-        (ParamAxis::V, Some(o)) => (dom.x_min().max(o.x_min()), dom.x_max().min(o.x_max())),
-        (ParamAxis::U, None) => (dom.y_min(), dom.y_max()),
-        (ParamAxis::V, None) => (dom.x_min(), dom.x_max()),
-    };
-    if along_hi.is_nan() || along_hi < along_lo {
-        return None;
-    }
+    let (along_lo, along_hi) = pole_along(p, own)?;
     let box_of = |along: Ivl, across: Ivl| match p.across() {
         ParamAxis::U => ([across, along], [into, Approach::Above]),
         ParamAxis::V => ([along, across], [Approach::Above, into]),
     };
     let h = b1 - b0;
     let mut out: Option<PoleRead> = None;
-    let step = (along_hi - along_lo) / f64::from(POLE_CELLS);
     // the cells, last first (popped in order), each with its halvings
-    let mut cells: Vec<(Ivl, u32)> = (0..POLE_CELLS)
+    let mut cells: Vec<(Ivl, u32)> = pole_cells((along_lo, along_hi))
         .rev()
-        .map(|i| {
-            let lo = along_lo + step * f64::from(i);
-            let hi = if i + 1 == POLE_CELLS {
-                along_hi
-            } else {
-                along_lo + step * f64::from(i + 1)
-            };
-            (Ivl::new(lo, hi), 0)
-        })
+        .map(|along| (along, 0))
         .collect();
     while let Some((along, depth)) = cells.pop() {
         // One unit and a poll of `stop` per cell read, as every piece the check bounds
@@ -4877,14 +5651,7 @@ fn pole_read_by(
             return None;
         }
         // the run of `λ` from the side, in the across parameter
-        let run_of = |lam: f64| {
-            let run = (lam * h).min(h);
-            if high {
-                Ivl::new(b1 - run, b1)
-            } else {
-                Ivl::new(b0, b0 + run)
-            }
-        };
+        let run_of = |lam: f64| pole_run(p, lam);
         // The least run `[0, λ1]` (of `POLE_RUNS`) read whole whose rest of the cell (`λ` past
         // `λ1`, to the face's far end) is proved past `reach` of `A` by its image
         // ([`past_reach`]): every point of the cell within `reach` is then read. A run past
@@ -4986,7 +5753,7 @@ fn pole_read_by(
             let m = match (middle, about.map(|c| c.sum())) {
                 (Some(mut a), Some(b)) => {
                     for (x, y) in a.iter_mut().zip(b) {
-                        *x = meet(*x, y);
+                        *x = x.narrowed(y);
                     }
                     a
                 }
@@ -4996,7 +5763,7 @@ fn pole_read_by(
             let (up, gx, gy) = slope_of(m)?;
             // the gradient about the corner, where its terms are each kept from the plane
             let (gx, gy) = match about.and_then(|c| slope_about(&c)) {
-                Some((u, x, y)) if u == up => (meet(gx, x), meet(gy, y)),
+                Some((u, x, y)) if u == up => (gx.narrowed(x), gy.narrowed(y)),
                 _ => (gx, gy),
             };
             Some((read, up, gx, gy, rest, delta, uv))
@@ -5145,13 +5912,6 @@ fn slope_about(c: &scx_nurbs_surface::CornerTerms) -> Option<(bool, Ivl, Ivl)> {
         };
     }
     out
-}
-
-/// The common part of two enclosures of one quantity (`a` where they do not meet, which only
-/// a non-finite end can make).
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
 /// The tangent case's expansion of a pole face and the regular face beside it, both about
@@ -5460,7 +6220,7 @@ fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
     if !vanishes_at(f, vertex) {
         return None;
     }
-    let r = (2.0 * rho.mm() * allowed).sqrt();
+    let r = (2.0 * bs.scale()? * rho.mm() * allowed).sqrt();
     (r.is_finite() && r > 0.0).then_some(r)
 }
 
@@ -5518,8 +6278,13 @@ pub(super) fn vanishing_run(
     let Surface::Nurbs(net) = s else {
         return out;
     };
-    let supports = bs.base().blend().supports();
-    let [s0, s1] = [supports[0].surface(), supports[1].surface()];
+    // the supports where the face stands (row PF8767)
+    let [Some(s0), Some(s1)] = bs.base().blend().supports().each_ref().map(|s| {
+        let placed = s.surface().transformed(bs.place());
+        placed.ok().map(|(s, _)| s)
+    }) else {
+        return out;
+    };
     let theirs: Vec<VertexId> = g
         .loops()
         .flat_map(|l| l.uses().map(|u| u.start().id()).collect::<Vec<_>>())
@@ -5547,7 +6312,7 @@ pub(super) fn vanishing_run(
             };
             let run = Run {
                 net,
-                sups: [s0, s1],
+                sups: [&s0, &s1],
                 allowed,
                 dir,
                 stop,
@@ -6242,6 +7007,7 @@ fn edge_lower(v: Point3, curve: &Curve, bx: &[Ivl; 3]) -> f64 {
 /// `None` where the face does not pass the vertex plainly, a speed is not finite or the
 /// foot lies too far.
 pub(super) fn hole(
+    corner_reads: &mut KeptCorners,
     f: Face<'_>,
     s: &Surface,
     uv: Extent2d,
@@ -6251,7 +7017,7 @@ pub(super) fn hole(
     toward: &[Extent2d],
     kept: &mut KeptSpeeds,
 ) -> Option<Extent2d> {
-    let p = passage(f, vertex, at, r)?;
+    let p = passage(corner_reads, f, vertex, at, r)?;
     // Where the face's seam runs into the vertex, the hole runs on past the box's end across
     // it ([`across_seam`]); [`seam_copies`] carries it to the other end.
     // The runs are read beside the foot ([`runs_about`], row `PF2838`).
@@ -6939,6 +7705,39 @@ pub(super) fn less(bx: Extent2d, hole: Extent2d) -> Vec<Extent2d> {
     .collect()
 }
 
+/// The sides of the holes `holes` of the face box `bx` that stand less than a sliver apart
+/// ([`SLIVER`] of `bx`) moved to the innermost of them. Two corners on one side of a face have
+/// holes of one width but for a rounding; cut out one after the other, they left the strip between
+/// the two widths as a box of its own, `4e-16` wide and as long as the side, which the
+/// intersector can't take a step inside (issue 610, two rounds that cross in a ridge). A hole only
+/// shrinks here, so nothing is taken out that was not proved.
+pub(super) fn levelled<'h>(bx: Extent2d, holes: impl Iterator<Item = &'h mut Extent2d>) {
+    let mut holes: Vec<&mut Extent2d> = holes.collect();
+    // each side by the coordinate that grows into the hole
+    let read = |h: &Extent2d| [h.x_min(), -h.x_max(), h.y_min(), -h.y_max()];
+    let slivers = [bx.x_length(), bx.x_length(), bx.y_length(), bx.y_length()].map(|l| l * SLIVER);
+    for (side, sliver) in slivers.into_iter().enumerate() {
+        let at = |h: &Extent2d| read(h).get(side).copied().unwrap_or(f64::NAN);
+        holes.sort_by(|p, q| at(q).total_cmp(&at(p)));
+        let mut inner = f64::INFINITY;
+        for h in &mut holes {
+            let own = at(h);
+            if inner - own >= sliver || inner == f64::INFINITY {
+                inner = own;
+                continue;
+            }
+            let mut sides = read(h);
+            if let Some(x) = sides.get_mut(side) {
+                *x = inner;
+            }
+            let [x0, x1, y0, y1] = sides;
+            if let Some(less) = Extent2d::from_bounds(x0, y0, -x1, -y1) {
+                **h = less;
+            }
+        }
+    }
+}
+
 /// `bx` less every box of `holes`, as few boxes as a sweep across either axis gives
 /// (row `SD249`): the box is cut into slabs at the holes' sides along one axis, each slab's
 /// free stretches across it are what the holes crossing it leave, and a stretch carried on
@@ -7198,6 +7997,67 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn a_kept_departure_is_for_one_edge_end_and_one_ball() {
+        let doc = scx_brep::Document::default();
+        let Ok(body) = scx_record::read_text(
+            include_str!("../../tests/data/loft_tangent_tip.scx.txt"),
+            &doc,
+            scx_record::Limits::default(),
+        ) else {
+            panic!("the loft is read")
+        };
+        let mut kept = KeptCorners::default();
+        let mut checked = 0;
+        for e in body.edges() {
+            let EdgeShape::Curve {
+                curve: curve @ Curve::Nurbs(_),
+                ..
+            } = e.shape()
+            else {
+                continue;
+            };
+            for (start, end) in [(true, e.start()), (false, e.end())] {
+                let id = end.id();
+                let at = end.point();
+                for r in [0.1, 0.1, 0.5, 0.5, 0.1, 100.0] {
+                    let fresh = run(e, id, start, at, r)
+                        .and_then(|over| leaving(curve, over, start, at, r));
+                    assert_eq!(kept.directions(e, id, start, at, r), fresh);
+                    if fresh.is_some() {
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 0);
+        assert!(kept.ends.len() > 1);
+    }
+
+    /// Holes whose sides differ by a rounding are brought to the innermost of them, so no hole
+    /// grows; a hole that is wider or narrower by more keeps its sides.
+    #[test]
+    fn holes_a_rounding_apart_get_one_side() {
+        let hole = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let bx = hole(0.0, 0.0, 10.0, 4.0);
+        // two on the side y = 0, a rounding apart at the top, and one on it twice as deep
+        let was = [
+            hole(0.0, 0.0, 1.0, 0.5),
+            hole(9.0, 0.0, 10.0, 0.5 + 1e-15),
+            hole(4.0, 0.0, 5.0, 1.0),
+        ];
+        let mut now = was;
+        levelled(bx, now.iter_mut());
+        assert_eq!((now[0], now[2]), (was[0], was[2]));
+        assert_eq!(now[1], hole(9.0, 0.0, 10.0, 0.5));
+        // the same whichever comes first
+        let mut turned = [was[1], was[0]];
+        levelled(bx, turned.iter_mut());
+        assert_eq!(turned, [now[1], now[0]]);
+    }
 
     /// Row PF2913: a hole's copy a period across a seam holds the hole's points moved
     /// exactly. The hole's low side plus the period rounds up by an ulp (checked by the exact
@@ -7509,6 +8369,27 @@ mod tests {
         (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt()
     }
 
+    /// The box a ball's part of a face is read over holds a ridge in the ball past the parameters
+    /// that the partials at the vertex ask for (row `PF7997`).
+    #[test]
+    fn a_ball_s_part_of_a_face_holds_a_ridge_where_the_parameters_slow_down() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_testkit::data::slowed_net;
+        let net = slowed_net(5.0, |x| if (6.0..6.4).contains(&x) { 1.0 } else { 0.0 });
+        let points = Net::new(net.points.len() / 2, 2, net.points).unwrap();
+        let us = KnotVector::new(3, net.knots_u).unwrap();
+        let vs = KnotVector::new(1, net.knots_v).unwrap();
+        let ridged = NurbsSurface::new(us, vs, points, None).unwrap();
+        let ridged = Surface::Nurbs(std::sync::Arc::new(ridged));
+        let at = |u: f64| ridged.point(Point2::new(u, 0.0));
+        let (foot, reach) = (Point2::new(0.0, 0.0), 6.5);
+        assert!(at(17.0).z > 0.9 && at(17.0).distance(at(0.0)) < reach);
+        let own = Extent2d::from_bounds(-60.0, -60.0, 60.0, 60.0);
+        let bx = chart_box(&ridged, own, foot, reach).unwrap();
+        assert!(bx.x_max() >= 17.0 && bx.x_min() <= -17.0, "{bx:?}");
+    }
+
     /// About a torus's outer equator (the crown rim's round, minor 0.5 on major 9.5), the
     /// height over the tangent plane has no gradient at the foot and curvature 2 across (row
     /// `PF2343`). Over the least ball the band takes (the rim angle's radius, 0.0121 at the
@@ -7808,23 +8689,25 @@ mod tests {
         let k = corners_of(about).to_vec();
         let u0 = corners_of(cell).to_vec();
         let step = 1.28 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
-        let growth = domain_growth(&plane, &u0, &k, (step, step), v, frame);
+        let growth = domain_growth(Stretch::Least, &plane, &u0, &k, (step, step), v, frame);
+        let far = 1.0 + 2.0 * step;
         assert!(
-            growth.is_some_and(|g| (g - 102.0).abs() < 1e-6),
+            growth.is_some_and(|(u, v)| (u - far).abs() < 1e-8 && (v - far).abs() < 1e-8),
             "{growth:?}"
         );
         let covers_k = |u: &[Point2]| covers(&plane, u, &k, v, frame);
         let cells = [(cell, plane.box_over(cell))];
         let foot = Point2::new(0.0, 0.0);
-        assert!(graph_domain(bx, &cells, foot, |_, _| Some(LEAST_GROWTH), covers_k).is_none());
-        let chosen = |u: &[Point2], c| domain_growth(&plane, u, &k, c, v, frame);
+        let least = |_: &[Point2], c: (f64, f64)| Some((LEAST_GROWTH * c.0, LEAST_GROWTH * c.1));
+        assert!(graph_domain(bx, &cells, foot, least, covers_k).is_none());
+        let chosen = |u: &[Point2], c| domain_growth(Stretch::Least, &plane, u, &k, c, v, frame);
         assert!(graph_domain(bx, &cells, foot, chosen, covers_k).is_some());
     }
 
     /// Rows `PF3031`, `PF3033`: on cells 20 times shorter in `v` than in `u`, the growth is
-    /// counted in the longer side (the same 102 cells as on square cells of that side), not
-    /// in the shorter one, where it would ask past [`MOST_GROWTH`] (2002 cells) and leave the
-    /// ball open; the domain grown by it leaves `K`, and grows `v` by the same uv distance.
+    /// measured against [`MOST_GROWTH`] in the longer side, not in the shorter one, where it
+    /// would ask past it (2002 cells) and leave the ball open; the domain grown by it leaves
+    /// `K`, and grows `v` by the same uv distance.
     #[test]
     fn a_domain_growth_on_long_cells_is_counted_in_the_longer_side() {
         use scx_num::frame::Frame;
@@ -7847,16 +8730,64 @@ mod tests {
         let k = corners_of(about).to_vec();
         let u0 = corners_of(cell).to_vec();
         let step = 1.28 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
-        let growth = domain_growth(&plane, &u0, &k, (step, step / 20.0), v, frame);
+        let growth = domain_growth(
+            Stretch::Least,
+            &plane,
+            &u0,
+            &k,
+            (step, step / 20.0),
+            v,
+            frame,
+        );
+        let far = (1.0 + 2.0 * step, 1.0 + 0.1 * step);
         assert!(
-            growth.is_some_and(|g| (g - 102.0).abs() < 1e-6),
+            growth.is_some_and(|(u, v)| (u - far.0).abs() < 1e-8 && (v - far.1).abs() < 1e-8),
             "{growth:?}"
         );
         let covers_k = |u: &[Point2]| covers(&plane, u, &k, v, frame);
         let cells = [(cell, plane.box_over(cell))];
         let foot = Point2::new(0.0, 0.0);
-        let chosen = |u: &[Point2], c| domain_growth(&plane, u, &k, c, v, frame);
+        let chosen = |u: &[Point2], c| domain_growth(Stretch::Least, &plane, u, &k, c, v, frame);
         assert!(graph_domain(bx, &cells, foot, chosen, covers_k).is_some());
+    }
+
+    /// Row `PF7563`: a net's `x = 30 u - 10 u^2` runs on past its end `u = 1` and turns back at
+    /// 1.5. `K` reaches 0.5 past the net's corner both ways, 0.05 of `u` and 0.5 of `v`: grown by
+    /// what each axis asks, the face is a graph over `K`; grown by 0.5 along `u` as well it is
+    /// none, its image folded there.
+    #[test]
+    fn a_domain_grows_along_each_axis_by_its_own_stretch() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let knots = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat());
+        let points = [0.0, 15.0, 20.0].map(|x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
+        let points = Net::new(3, 2, points.concat()).unwrap();
+        let net = NurbsSurface::new(knots(2).unwrap(), knots(1).unwrap(), points, None).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(net));
+        let axes = [Vec3::X, Vec3::Y];
+        let foot = Point2::new(1.0, 1.0);
+        let v = s.point(foot);
+        let cell = Extent2d::from_bounds(0.95, 0.6, 1.0, 1.0).unwrap();
+        let bx = Extent2d::from_bounds(-0.28, -0.28, 1.0, 1.0).unwrap();
+        let k = corners_of(Extent2d::from_bounds(-0.5, -0.5, 0.5, 0.5).unwrap());
+        let covers_k = |u: &[Point2]| covers(&s, u, &k, v, axes);
+        let cells = [(cell, s.box_over(cell))];
+        let read = |by: Stretch| {
+            let growth = |u0: &[Point2], c| domain_growth(by, &s, u0, &k, c, v, axes);
+            let domain = || graph_domain(bx, &cells, foot, growth, covers_k);
+            let boxed = std::cell::OnceCell::new();
+            graph_over(
+                &s,
+                cell,
+                foot,
+                [axes[0], axes[1], Vec3::Z],
+                &boxed,
+                covers_k,
+                domain,
+            )
+        };
+        assert!(read(Stretch::Each).is_some());
+        assert!(read(Stretch::Least).is_none());
     }
 
     /// Row `PF2944` (review chart-review-5 N1): a growth past [`MOST_GROWTH`] cells is not
@@ -7884,12 +8815,23 @@ mod tests {
         let k = corners_of(about).to_vec();
         let u0 = corners_of(cell).to_vec();
         let step = 0.064 / f64::from(1_u32 << NEAR_CELL_HALVINGS);
-        assert!(domain_growth(&plane, &u0, &k, (2.0 * step, 2.0 * step), v, frame).is_some());
-        assert!(domain_growth(&plane, &u0, &k, (step, step), v, frame).is_none());
+        assert!(
+            domain_growth(
+                Stretch::Least,
+                &plane,
+                &u0,
+                &k,
+                (2.0 * step, 2.0 * step),
+                v,
+                frame
+            )
+            .is_some()
+        );
+        assert!(domain_growth(Stretch::Least, &plane, &u0, &k, (step, step), v, frame).is_none());
         let covers_k = |u: &[Point2]| covers(&plane, u, &k, v, frame);
         let cells = [(cell, plane.box_over(cell))];
         let foot = Point2::new(0.0, 0.0);
-        let chosen = |u: &[Point2], c| domain_growth(&plane, u, &k, c, v, frame);
+        let chosen = |u: &[Point2], c| domain_growth(Stretch::Least, &plane, u, &k, c, v, frame);
         assert!(graph_domain(bx, &cells, foot, chosen, covers_k).is_none());
     }
 
@@ -8049,6 +8991,7 @@ mod tests {
                 panic!("both quads have edges")
             };
             local(
+                &mut KeptCorners::default(),
                 &body,
                 [a, b],
                 [a.surface(), b.surface()],
@@ -8058,7 +9001,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 0.0,
-                &[],
+                &Trims::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
@@ -8113,6 +9056,7 @@ mod tests {
         };
         let ask = |least: f64| {
             let l = local(
+                &mut KeptCorners::default(),
                 &body,
                 [q0, q],
                 [q0.surface(), q.surface()],
@@ -8122,7 +9066,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 least,
-                &[],
+                &Trims::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             );
@@ -8164,6 +9108,7 @@ mod tests {
             panic!("both quads have edges")
         };
         let Local::Ball { at, r, .. } = local(
+            &mut KeptCorners::default(),
             &body,
             [q0, q],
             [q0.surface(), q.surface()],
@@ -8173,7 +9118,7 @@ mod tests {
             1e-5,
             0.0,
             0.0,
-            &[],
+            &Trims::default(),
             &mut Budget::unlimited(),
             &Stop::new(),
         ) else {
@@ -8183,6 +9128,7 @@ mod tests {
             panic!("a quad has a box")
         };
         let Some(h) = hole(
+            &mut KeptCorners::default(),
             q0,
             q0.surface(),
             uv,
@@ -8239,6 +9185,7 @@ mod tests {
             panic!("both quads have edges")
         };
         let Local::Ball { at, r, .. } = local(
+            &mut KeptCorners::default(),
             &body,
             [q0, q],
             [q0.surface(), q.surface()],
@@ -8248,7 +9195,7 @@ mod tests {
             1e-5,
             0.0,
             0.0,
-            &[],
+            &Trims::default(),
             &mut Budget::unlimited(),
             &Stop::new(),
         ) else {
@@ -8269,7 +9216,17 @@ mod tests {
             into(f.y, uv.y_min(), uv.y_max()),
         );
         let s = q0.surface();
-        let Some(h) = hole(q0, s, uv, middle, at, r, &[], &mut KeptSpeeds::default()) else {
+        let Some(h) = hole(
+            &mut KeptCorners::default(),
+            q0,
+            s,
+            uv,
+            middle,
+            at,
+            r,
+            &[],
+            &mut KeptSpeeds::default(),
+        ) else {
             panic!("the quad has a hole")
         };
         let cells = spent(q0, s, uv, middle, at, r, h);
@@ -8368,6 +9325,7 @@ mod tests {
             panic!("both quads have edges")
         };
         let Local::Ball { at, r, .. } = local(
+            &mut KeptCorners::default(),
             &body,
             [q0, q],
             [q0.surface(), q.surface()],
@@ -8377,7 +9335,7 @@ mod tests {
             1e-5,
             0.0,
             0.0,
-            &[],
+            &Trims::default(),
             &mut Budget::unlimited(),
             &Stop::new(),
         ) else {
@@ -8408,6 +9366,7 @@ mod tests {
         };
         let (Some(plain), Some(grown)) = (
             hole(
+                &mut KeptCorners::default(),
                 q0,
                 q0.surface(),
                 uv,
@@ -8418,6 +9377,7 @@ mod tests {
                 &mut KeptSpeeds::default(),
             ),
             hole(
+                &mut KeptCorners::default(),
                 q0,
                 q0.surface(),
                 uv,
@@ -8563,6 +9523,7 @@ mod tests {
                 };
                 for v in e.ends() {
                     let l = local(
+                        &mut KeptCorners::default(),
                         &body,
                         [a, b],
                         [a.surface(), b.surface()],
@@ -8572,7 +9533,7 @@ mod tests {
                         1e-5,
                         1e-4,
                         0.0,
-                        &[],
+                        &Trims::default(),
                         &mut Budget::unlimited(),
                         &Stop::new(),
                     );
@@ -8670,6 +9631,7 @@ mod tests {
             panic!("both quads have edges")
         };
         let Local::Ball { at, r, .. } = local(
+            &mut KeptCorners::default(),
             &body,
             [q0, q],
             [q0.surface(), q.surface()],
@@ -8679,7 +9641,7 @@ mod tests {
             1e-5,
             0.0,
             0.0,
-            &[],
+            &Trims::default(),
             &mut Budget::unlimited(),
             &Stop::new(),
         ) else {
@@ -8711,6 +9673,7 @@ mod tests {
         // The run's far corner at 0.999 r from the vertex.
         let run = run_to((0.999 * 0.999 - 1e-6_f64).sqrt() * r);
         let Some(square) = hole(
+            &mut KeptCorners::default(),
             q0,
             q0.surface(),
             uv,
@@ -9044,6 +10007,7 @@ mod tests {
                 panic!("walls have edges")
             };
             match local(
+                &mut KeptCorners::default(),
                 &body,
                 [*a, *b],
                 [a.surface(), b.surface()],
@@ -9053,7 +10017,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 0.0,
-                &[],
+                &Trims::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             ) {
@@ -9097,7 +10061,7 @@ mod tests {
             let far = far_end([*a, *b], v.id(), at).unwrap_or(0.0);
             assert!((far - 2.0).abs() < 1e-9, "{far}");
             for f in [*a, *b] {
-                let Some(p) = passage(f, v.id(), at, 0.5) else {
+                let Some(p) = passage(&mut KeptCorners::default(), f, v.id(), at, 0.5) else {
                     panic!("no passage of {:?} at {:?}", f.id(), v.id())
                 };
                 // the seam is no boundary of the wall's points: both slots are the ring
@@ -9117,6 +10081,7 @@ mod tests {
                 panic!("faces have edges")
             };
             match local(
+                &mut KeptCorners::default(),
                 &body,
                 [*a, *b],
                 [a.surface(), b.surface()],
@@ -9126,7 +10091,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 0.0,
-                &[],
+                &Trims::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             ) {
@@ -9512,6 +10477,72 @@ mod tests {
         assert_eq!(seen.len(), 4, "{seen:?}");
     }
 
+    /// Row `PF10522`: the seam disc a chart read leaves is told from the runs alone. Over the
+    /// octant with its pole on either side across either parameter, its factor moved 1e-13 so
+    /// that the face has a gap: no `room` wider than the read's `delta` is filled, half of
+    /// `delta` is unless the face beside it is kept apart, and it costs one unit a cell at
+    /// most. A face on its factor's surface has no seam, so nothing is filled.
+    #[test]
+    fn a_chart_read_s_seam_is_told_from_its_runs() {
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let rows = [
+            [
+                ([0.0, 0.0, 1.0], 1.0),
+                ([1.0, 0.0, 1.0], c),
+                ([1.0, 0.0, 0.0], 1.0),
+            ],
+            [
+                ([0.0, 0.0, 1.0], c),
+                ([1.0, 1.0, 1.0], c * c),
+                ([1.0, 1.0, 0.0], c),
+            ],
+            [
+                ([0.0, 0.0, 1.0], 1.0),
+                ([0.0, 1.0, 1.0], c),
+                ([0.0, 1.0, 0.0], 1.0),
+            ],
+        ];
+        let transpose = |r: &[[([f64; 3], f64); 3]; 3]| {
+            core::array::from_fn::<_, 3, _>(|i| core::array::from_fn::<_, 3, _>(|j| r[j][i]))
+        };
+        let flip = |r: &[[([f64; 3], f64); 3]; 3]| {
+            core::array::from_fn::<_, 3, _>(|i| core::array::from_fn::<_, 3, _>(|j| r[i][2 - j]))
+        };
+        for net in &[rows, flip(&rows), transpose(&rows), transpose(&flip(&rows))] {
+            let (surf, p) = bezier(net);
+            let [x, y, z] = p.apex();
+            let Some(moved) = p.moved_to([x, y, z + 1e-13]) else {
+                panic!("the factor is moved")
+            };
+            assert!(moved.face_gap().is_some_and(|g| g > 0.0));
+            let (mut all, stop) = (Budget::unlimited(), Stop::new());
+            let Some(read) = pole_read_by(&surf, &moved, None, 0.3, true, &mut all, &stop) else {
+                panic!("the octant is read on its chart")
+            };
+            let fills = |p: &PoleFactor, room: f64, other: Option<(Ivl, Ivl)>| {
+                let mut b = Budget::unlimited();
+                let fills = seam_fills(p, None, room, other, &mut b, &stop);
+                assert!(b.used() <= u64::from(POLE_CELLS), "{}", b.used());
+                fills
+            };
+            assert!(read.delta > 0.0);
+            assert!(fills(&moved, 0.5 * read.delta, None), "{}", read.delta);
+            assert!(
+                !fills(&moved, read.delta * (1.0 + 1e-9), None),
+                "{}",
+                read.delta
+            );
+            // beside a level face the two are tangent; beside one at 45 degrees to the plane
+            // they are apart, and the rest must be read
+            let level = |x: f64| Some((Ivl::from(x), Ivl::from(0.0)));
+            assert!(fills(&moved, 0.5 * read.delta, level(0.0)));
+            assert!(!fills(&moved, 0.5 * read.delta, level(1.0)));
+            if p.face_gap() == Some(0.0) {
+                assert!(!fills(&p, 0.5 * read.delta, None));
+            }
+        }
+    }
+
     /// Row `PF2704`: a pole face one of whose bounding along lines bends away from it. The
     /// flat fan in `z = 0` from the pole at the origin, between the along line
     /// `(2λ, -λ²)` (the parabola `y = -x²/4`, bending clockwise) and the ray `(0, 2λ)`, lies
@@ -9623,6 +10654,7 @@ mod tests {
             fan: &read.dirs,
             off: 0.0,
             reach: 0.5 + read.gap,
+            rise: 0.0,
         };
         let (inner, r) = (0.05, 0.3);
         // the bending side's edge: its line's arcs, at most `sec θ` over their chords
@@ -9708,6 +10740,7 @@ mod tests {
             fan: &read.dirs,
             off: 0.0,
             reach: 0.5 + read.gap,
+            rise: 0.0,
         };
         let (inner, r) = (0.05, 0.3);
         let (band, t, fg, slope) = (1e-3_f64, 4e-4_f64, 2e-4_f64, 3.0_f64);
@@ -10246,7 +11279,7 @@ mod tests {
     /// Opposite walls share no bin: the expansion reads nothing for them.
     #[test]
     fn two_walls_collapsed_to_one_apex_are_expanded_about_it_together() {
-        use scx_num::hash::Rng;
+        use scx_base::hash::Rng;
         let w = walls();
         let foot = Point2::new(0.5, 1.0);
         let Some(pa) = pole_at_foot(&w[0], foot) else {
@@ -10627,6 +11660,7 @@ mod tests {
         };
         let ask = |allowed: f64| {
             local(
+                &mut KeptCorners::default(),
                 &body,
                 [a, b],
                 [a.surface(), b.surface()],
@@ -10636,7 +11670,7 @@ mod tests {
                 allowed,
                 1e-4,
                 0.0,
-                &[],
+                &Trims::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )

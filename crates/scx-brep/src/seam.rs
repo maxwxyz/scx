@@ -87,7 +87,7 @@ pub use across::{crossings, crossings_off_ends, plane_crossings_at};
 pub use lift::LiftGone;
 pub use read::{
     Bound, Contacts, EndOn, Event as SeamEvent, Found, Met, OnWall, SeamEdge, SeamPiece, SeamUse,
-    Stand, Turn, Undecided, Unproved, Unread, is_slit, seam_edges,
+    Stand, Turn, Undecided, Unproved, Unread, is_slit, seam_edges, seam_edges_paid,
 };
 pub use split::{SeamSplit, SplitJoin, join_across_seam, seam_split};
 pub use through::{turn_seam_through, turn_seam_through_fitting};
@@ -882,12 +882,14 @@ impl Hull {
         }
         let mut arcs = self.arcs.clone();
         arcs.sort_by(|p, q| p.0.total_cmp(&q.0));
-        // Sweep once round, from the first arc's start, keeping the covered end.
+        // Sweep once round, from the first arc's start, keeping the covered end. An arc that runs
+        // on past the whole turn covers the angles after the seam too.
+        let past = arcs.iter().map(|&(s, w)| s + w - 1.0).fold(0.0, f64::max);
         let Some(&(first, w0)) = arcs.first() else {
             return vec![Gap::WHOLE];
         };
         let mut gaps = Vec::new();
-        let mut end = first + w0;
+        let mut end = (first + w0).max(past);
         let ends = arcs.iter().skip(1).copied().chain([(first + 1.0, 0.0)]);
         for (s, w) in ends {
             if s > end {
@@ -2290,23 +2292,38 @@ fn write_all_fitting(
     let (face, s) = surface;
     draft.edit_face(face, |r| r.surface = s);
     for &f in core::iter::once(&face).chain(neighbours) {
-        let cause = match (draft.write_pcurves_under(f, &doc, proofs), fit.as_mut()) {
-            (Ok(()), _) => continue,
-            (Err(cause @ PcurveWriteError::NeedsFit { .. }), Some((budget, stop))) => {
-                match draft.write_pcurves_fitting(f, &doc, Proofs::Prove, budget, stop) {
-                    Ok(fitted) if fitted.iter().all(|u| u.proved && u.raise.is_none()) => {
-                        continue;
-                    }
-                    Ok(_) => cause,
-                    Err(other) => other,
-                }
-            }
-            (Err(cause), _) => cause,
-        };
-        saved.restore(draft);
-        return Err(SeamError::Pcurves { face: f, cause });
+        let fit = fit.as_mut().map(|(budget, stop)| (&mut **budget, *stop));
+        if let Err(cause) = write_one_fitting(draft, f, doc, proofs, fit) {
+            saved.restore(draft);
+            return Err(SeamError::Pcurves { face: f, cause });
+        }
     }
     Ok(())
+}
+
+/// The pcurves of face `f` written exactly, or, where the exact writer asks for a fit and `fit`
+/// gives its budget, by the fitting writer, every fitted use proved with no raise
+/// ([`write_all_fitting`]'s rule); else the refusal, the face possibly written.
+fn write_one_fitting(
+    draft: &mut Draft,
+    f: FaceId,
+    doc: Document,
+    proofs: Proofs,
+    fit: Option<(&mut Budget, &Stop)>,
+) -> Result<(), PcurveWriteError> {
+    let cause = match draft.write_pcurves_under(f, &doc, proofs) {
+        Err(cause @ PcurveWriteError::NeedsFit { .. }) => cause,
+        done => return done,
+    };
+    let Some((budget, stop)) = fit else {
+        return Err(cause);
+    };
+    let fitted = draft.write_pcurves_fitting(f, &doc, Proofs::Prove, budget, stop)?;
+    if fitted.iter().all(|u| u.proved && u.raise.is_none()) {
+        Ok(())
+    } else {
+        Err(cause)
+    }
 }
 
 /// Turns `face`'s seam as `room` places it: the surface's frame turned about its axis and
@@ -3228,7 +3245,7 @@ pub fn turn_back(
                             })?
                             .carry(draft, t.face);
                         joint
-                            .join_running_on(draft)
+                            .join_running_on(draft, *doc)
                             .map(|_| ())
                             .map_err(|cause| SeamError::Join {
                                 face: t.face,
@@ -3303,7 +3320,8 @@ pub struct SeamCut {
 /// split, the seam's stretches inside the holes dropped, each hole's loop merged into the
 /// seam's loop. The crossings are decided before anything is written ([`across`]). A split
 /// keeps each use's pcurve as the restriction of the one it had, so the faces across the
-/// holes keep theirs; the face's own are written again on its surface. A stretch whose two ends
+/// holes keep theirs; the face's own are written again on its surface, exactly or, where an edge
+/// has no exact pcurve there (a rail on a net, PF6147), by a fit proved with no raise. A stretch whose two ends
 /// both lie on two loops of the face cannot be kept on one face and is left out, and an edge the
 /// seam ended on there is whole again. Not cut, the draft unchanged, where the face has no seam or
 /// nothing crosses it.
@@ -3311,8 +3329,8 @@ pub struct SeamCut {
 /// # Errors
 ///
 /// [`SeamError::Undecided`] where a crossing is not decided or the cut would part the face,
-/// those of [`across`]'s writer, and [`SeamError::Pcurves`] where the exact writer refuses
-/// the face's pcurves again; the draft is then unchanged.
+/// those of [`across`]'s writer, and [`SeamError::Pcurves`] where the face's pcurves are
+/// refused again; the draft is then unchanged.
 pub fn cut_across_holes(
     draft: &mut Draft,
     face: FaceId,
@@ -3347,7 +3365,8 @@ pub fn cut_across_holes(
     };
     let mut next = draft.clone();
     let left = across::write(&mut next, face, &a)?;
-    next.write_pcurves(face, doc)
+    // perf: a fit of each edge the cut face's surface has no exact pcurve of (a rail on a net)
+    write_one_fitting(&mut next, face, *doc, Proofs::Prove, Some((budget, stop)))
         .map_err(|cause| SeamError::Pcurves { face, cause })?;
     chain::join_inner(&mut next, &left, *doc);
     *draft = next;
@@ -3679,6 +3698,70 @@ mod tests {
         assert!((g.start() - 120.0 / 360.0).abs() <= 2.0 * w);
         assert!((g.width() - 270.0 / 360.0).abs() <= 3.0 * w);
         assert!(h.holds(75.0 / 360.0) && !h.holds(200.0 / 360.0));
+    }
+
+    /// The gaps are the angles no arc holds, and a seam is placed in one, also where an arc runs
+    /// on past the whole turn and over the first one after it.
+    #[test]
+    fn the_gaps_are_free_where_an_arc_runs_past_the_whole_turn() {
+        for arcs in [
+            // the last arc ends at a fifth of a turn, past the first
+            &[(0.01, 0.02), (0.35, 0.25), (0.6, 0.25), (0.95, 0.25)][..],
+            // before the first, and at its middle
+            &[(0.1, 0.02), (0.35, 0.25), (0.95, 0.1)],
+            &[(0.1, 0.1), (0.35, 0.25), (0.95, 0.2)],
+            // two of them, the longer not the last
+            &[(0.01, 0.02), (0.5, 0.2), (0.9, 0.25), (0.95, 0.1)],
+            // one arc alone
+            &[(0.9, 0.2)],
+        ] {
+            let mut h = Hull::new();
+            for &(from, width) in arcs {
+                arc(&mut h, 2.0, from * 360.0, (from + width) * 360.0);
+            }
+            let gaps = h.gaps();
+            for i in 0..1000 {
+                let t = (f64::from(i) + 0.5) / 1000.0;
+                let free = gaps.iter().any(|g| (t - g.start).rem_euclid(1.0) < g.width);
+                assert_eq!(free, !h.holds(t), "{arcs:?} at {t}");
+            }
+            match place(&h, FaceId::from_raw(0)).unwrap() {
+                SeamRoom::Turn { by, .. } => assert!(!h.holds(by), "{arcs:?}: {by}"),
+                SeamRoom::Clear { .. } => assert!(!h.holds(0.0), "{arcs:?}"),
+            }
+        }
+    }
+
+    /// Every set of three arcs that start and end on an eighth of a turn (exact in a float): the
+    /// gaps are the runs of eighths no arc covers, one over the seam in one piece, and none where
+    /// the arcs close the circle.
+    #[test]
+    fn the_gaps_of_arcs_on_eighths_are_the_runs_left_uncovered() {
+        let arcs: Vec<(u32, u32)> = (0..8).flat_map(|s| (1..8).map(move |w| (s, w))).collect();
+        let covers = |&(s, w): &(u32, u32)| (0..w).fold(0_u32, |m, i| m | 1 << ((s + i) % 8));
+        let eighths = |n: u32| f64::from(n) / 8.0;
+        for p in &arcs {
+            for q in &arcs {
+                for r in &arcs {
+                    let set = [p, q, r];
+                    let covered = set.iter().fold(0, |m, a| m | covers(a));
+                    let free = |i: u32| covered & 1 << (i % 8) == 0;
+                    let mut want: Vec<(f64, f64)> = (0..8)
+                        .filter(|&i| free(i) && !free(i + 7))
+                        .map(|i| (eighths(i), eighths((1..8).find(|&n| !free(i + n)).unwrap())))
+                        .collect();
+                    let h = Hull {
+                        arcs: set.map(|&(s, w)| (eighths(s), eighths(w))).to_vec(),
+                        ..Hull::new()
+                    };
+                    let mut got: Vec<(f64, f64)> =
+                        h.gaps().iter().map(|g| (g.start, g.width)).collect();
+                    got.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    want.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    assert_eq!(got, want, "{set:?}");
+                }
+            }
+        }
     }
 
     /// A line beside the axis covers the angles between its ends; a ruling one angle.

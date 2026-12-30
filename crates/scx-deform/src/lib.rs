@@ -59,7 +59,7 @@ use scx_brep::{
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -389,7 +389,8 @@ fn scaled_use(
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => b,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => b,
     };
     let acc = Accuracy::new(acc).ok_or(())?;
     Ok(Some(Arc::new(Recorded { acc, basis })))
@@ -416,7 +417,7 @@ fn widened(
         Some(Basis::Certified(c) | Basis::Unproven(c)) => {
             Basis::Unproven(Cert { bound: total, ..c })
         }
-        Some(b @ (Basis::Sampled { .. } | Basis::Deferred { .. } | Basis::Decided { .. })) => b,
+        Some(b) if b.owes().is_some() => b,
         _ => Basis::Measured,
     };
     Ok(Some(Arc::new(Recorded { acc, basis })))
@@ -919,16 +920,11 @@ fn fitted(
             .ok()?;
         Curve2::Nurbs(Arc::new(moved))
     };
-    let bound = Length::from_mm(fit.bound);
-    let recorded = Recorded {
-        acc: Accuracy::new(bound)?,
-        basis: Basis::Certified(Cert {
-            claim: Claim::PcurveOnSurface,
-            bound,
-            method: Method::Interval,
-            reads: Reads::NONE,
-        }),
-    };
+    let recorded = Recorded::certified(
+        Claim::PcurveOnSurface,
+        Method::Interval,
+        Length::from_mm(fit.bound),
+    )?;
     Some((
         UseGeom::Pcurve {
             curve: pcurve,
@@ -975,16 +971,11 @@ fn placed(
         }
         _ => return None,
     };
-    let bound = Length::from_mm(bound);
-    let recorded = Recorded {
-        acc: Accuracy::new(bound)?,
-        basis: Basis::Certified(Cert {
-            claim: Claim::PcurveOnSurface,
-            bound,
-            method: Method::Interval,
-            reads: Reads::NONE,
-        }),
-    };
+    let recorded = Recorded::certified(
+        Claim::PcurveOnSurface,
+        Method::Interval,
+        Length::from_mm(bound),
+    )?;
     Some((
         UseGeom::Pcurve {
             curve,

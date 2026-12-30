@@ -21,7 +21,7 @@ use scx_blend::{BlendOptions, TurnChoice};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Finding, Findings, Scope, Undecided};
+use scx_check::{Finding, Findings, Scope, Undecided, Why};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
@@ -185,20 +185,11 @@ fn findings_as_input(
     }
 }
 
-/// The cases whose round's check leaves two rounds' faces' crossing undecided under Prove
-/// (row PF4758): the equal-radius rounds meet at the shared rails' crossing on the top plane,
-/// tangent there to it and to each other, and the pair's intersection is left unresolved (a
-/// few 1e-6 across). No finding; the pin calls them valid.
-const PF4758: &[(f64, f64, f64, f64, f64)] = &[
-    (8.0, 6.0, 18.0, 22.0, 2.0),
-    (10.0, 6.0, 18.0, 22.0, 2.0),
-    (10.0, 6.0, 18.0, 22.0, 1.5),
-];
-
 /// Every case the pin builds builds under `proofs` and takes off the pin's volume (1e-8
 /// relative). Its Full check finds nothing but the input's own pinch (PF4742), and leaves
-/// undecided only what the input left (the pinch's radial orders) or, under Prove, PF4758's
-/// pairs.
+/// undecided only what the input left (the pinch's radial orders). Every smooth corner is proved:
+/// row PF8099's two (8 3 18 26, r 2/2) by the trims' finer lifts (row PF9681) and by the closed form
+/// of level tubes of one radius (issue #636), which decides PF4758's pairs too.
 fn builds_as_the_pin(proofs: Proofs) {
     // consecutive cases share their input body (they differ in r2): its Full check and volume
     // are read once per input
@@ -221,15 +212,28 @@ fn builds_as_the_pin(proofs: Proofs) {
         );
         findings_as_input((&input.body, before_found), o, found, &case);
         assert_eq!(pinched(rt, cx, rc), !found.list.is_empty(), "{case}");
-        let owed = matches!(proofs, Proofs::Prove) && PF4758.contains(&(rt, h, cx, rc, r2));
         let pairs = found
             .undecided
             .iter()
             .filter(|u| matches!(u, Undecided::SsiRefused { .. }))
             .count();
-        assert!(owed || pairs == 0, "{case}: {:?}", found.undecided);
+        assert_eq!(pairs, 0, "{case}: {:?}", found.undecided);
+        let corners = found
+            .undecided
+            .iter()
+            .filter(|u| {
+                matches!(
+                    u,
+                    Undecided::FacesCross {
+                        why: Why::TangentCorner { .. },
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(corners, 0, "{case}: {:?}", found.undecided);
         assert_eq!(
-            found.undecided.len() - pairs,
+            found.undecided.len() - pairs - corners,
             before_found.undecided.len(),
             "{case}: {:?}",
             found.undecided

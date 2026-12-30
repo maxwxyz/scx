@@ -127,6 +127,27 @@ pub enum BridgeError {
     AlignSeam,
     /// A closed chain blends only to a closed chain, and an open one to an open one.
     ClosedOpen,
+    /// Closed curves in both directions of a boundary surface (a network round a torus): the
+    /// surface would close both ways, which is not built.
+    ClosedBothWays {
+        /// The first closed u-curve.
+        u: usize,
+        /// The first closed v-curve, counted after the u-curves.
+        v: usize,
+    },
+    /// The curves of one direction of a boundary surface are all closed (rings round a tube) or
+    /// all open.
+    ClosedAndOpen {
+        /// The first closed curve.
+        closed: usize,
+        /// The first open one of its direction.
+        open: usize,
+    },
+    /// A closed curve of a boundary surface held G1 or G2, which is not built.
+    ClosedHeld {
+        /// The curve.
+        curve: usize,
+    },
     /// The two chains coincide: there is nothing to blend.
     Coincide,
     /// The blend's boundaries are not decided within the document's zone of its chains (past
@@ -349,6 +370,20 @@ impl fmt::Display for BridgeError {
             }
             Self::ClosedOpen => f.write_str(
                 "a closed chain blends only to a closed chain, and an open one to an open one",
+            ),
+            Self::ClosedBothWays { u, v } => write!(
+                f,
+                "curves {u} and {v} are both closed: closed curves in both directions are not \
+                 built"
+            ),
+            Self::ClosedAndOpen { closed, open } => write!(
+                f,
+                "curve {closed} is closed and curve {open} is open: the curves of one direction \
+                 are all closed or all open"
+            ),
+            Self::ClosedHeld { curve } => write!(
+                f,
+                "curve {curve} is closed: a closed curve is not held to the face beside it"
             ),
             Self::Coincide => f.write_str("the two chains coincide: there is nothing to blend"),
             Self::GapPastZone { gap, stations } => write!(
@@ -1373,12 +1408,16 @@ fn between_pairs(
 /// A blend between two chains of edges of two bodies (the pin's `blend_between`): each side
 /// leaves the face its chain bounds, repeating that face up to its requested continuity, and
 /// the two sides blend station to station. Each side leaves its face square to the chain, on
-/// the side towards the other chain's middle ([`Leave::Across`]), so the
+/// the side towards the other chain's middle ([`Leave::Across`]: one side for the whole chain,
+/// also where a long rim turns away from that middle), so the
 /// blend carries the face on past its edge and its ends meet faces that run square to the
 /// chains without a corner; a side given an `align` point leaves towards it instead, projected
 /// into the face ([`Leave::Along`]). The support face's tangent plane must hold at
 /// least [`MIN_IN_PLANE`] of the direction towards the other chain (or the `align` point): one
 /// face that bounds the whole chain and does, or each edge's own that holds most of it.
+/// Without an `align` point, the face of a chain that runs once round a free boundary of it (a
+/// ring's edge) needs no minimum projection, so the other chain's middle may be right above its
+/// own (row PF11492).
 ///
 /// **Corners.** The blend is one face between two chains that turn no corner (a run of tangent
 /// lines and arcs, a round rim), closed along closed chains without a crease at its seam
@@ -1514,7 +1553,9 @@ fn chain_lines<'b>(
         middle(&pa, closed).ok_or(BridgeError::Coincide)?,
         middle(&pb, closed).ok_or(BridgeError::Coincide)?,
     );
-    let line = |s: &ChainSide<'b>, own: Point3, other: Point3| {
+    // one budget for the two sides: they are chosen in one step
+    let mut budget = cx.budget();
+    let mut line = |s: &ChainSide<'b>, own: Point3, other: Point3| {
         // the pin's `Leave::Along` for an aligned side, `Leave::Across` otherwise
         let (to, how, none) = match s.align {
             Some(p) => (p, Leave::Along, BridgeError::AlignSeam),
@@ -1522,8 +1563,19 @@ fn chain_lines<'b>(
         };
         let toward = (to - own).normalized().map(Vec3::from).ok_or(none)?;
         let res = cx.doc.resolution();
-        ChainLine::new(s.body, s.chain, closed, toward, how, MIN_IN_PLANE, res)
-            .map_err(BridgeError::Frames)
+        ChainLine::new(
+            s.body,
+            s.chain,
+            closed,
+            toward,
+            how,
+            MIN_IN_PLANE,
+            s.order,
+            res,
+            &mut budget,
+            cx.stop,
+        )
+        .map_err(BridgeError::Frames)
     };
     Ok((line(a, ma, mb)?, line(b, mb, ma)?))
 }
@@ -2069,10 +2121,14 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// curves across it starting on it, or one curve across held curves (row PF1825); with only
 /// the `v` curves held
 /// the families are swapped, so the patch's per-curve refusals count the `v` curves first.
+/// Closed curves in one direction are rings round a tube ([`scx_make::tube`], solidcraft#34061):
+/// the face is closed round them, on one seam edge along the first curve across.
 /// A sheet; its face and edges are new.
 ///
 /// # Errors
 ///
+/// [`BridgeError::ClosedBothWays`], [`BridgeError::ClosedAndOpen`] and
+/// [`BridgeError::ClosedHeld`] for closed curves no tube is made of;
 /// [`BridgeError::Curves`] for no curve in a direction with curves in the other, one curve
 /// with none, or one curve each way not held;
 /// [`BridgeError::NoFace`] for a held curve that is not an edge or a chain;
@@ -2103,6 +2159,9 @@ pub fn boundary_surface(
         {
             return Err(BridgeError::PointInside { curve: at + k });
         }
+    }
+    if let Some(made) = tube_of(u, v, cx)? {
+        return Ok(made);
     }
     if v.is_empty() && u.len() >= 2 {
         // Curves in one direction: the skin through them (the pin's `network_surface` with no
@@ -2214,6 +2273,82 @@ pub fn boundary_surface(
         body: m.body,
         faces: plain(m.faces.face),
     })
+}
+
+/// The tube of a network with closed curves (the pin's `network_surface`, #35147), or `None`
+/// where every curve is open: the rings on their own or with curves across them, given either
+/// way round.
+fn tube_of(
+    u: &[BoundaryCurve],
+    v: &[BoundaryCurve],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Made<BoundaryFace>>, BridgeError> {
+    let doc = *cx.doc;
+    let sides = |cs: &[BoundaryCurve], at: usize| -> Result<Vec<PatchSide>, BridgeError> {
+        cs.iter()
+            .enumerate()
+            .map(|(k, c)| side_of(at + k, c, doc))
+            .collect()
+    };
+    let (us, vs) = (sides(u, 0)?, sides(v, u.len())?);
+    let closed = |sides: &[PatchSide], at: usize| -> Result<Vec<bool>, BridgeError> {
+        sides
+            .iter()
+            .enumerate()
+            .map(|(k, s)| scx_make::is_ring(at + k, s, &doc).map_err(BridgeError::Patch))
+            .collect()
+    };
+    let (cu, cv) = (closed(&us, 0)?, closed(&vs, u.len())?);
+    let first = |c: &[bool]| c.iter().position(|x| *x);
+    let (curves, across, rings, lines, is_ring, at, across_at, ring) =
+        match (first(&cu), first(&cv)) {
+            (None, None) => return Ok(None),
+            (Some(a), Some(b)) => {
+                return Err(BridgeError::ClosedBothWays {
+                    u: a,
+                    v: u.len() + b,
+                });
+            }
+            (Some(k), None) => (u, v, us, vs, cu, 0, u.len(), k),
+            (None, Some(k)) => (v, u, vs, us, cv, u.len(), 0, k),
+        };
+    let open = curves
+        .iter()
+        .zip(&is_ring)
+        .position(|(c, r)| !r && !matches!(c.source, CurveSource::Point(_)));
+    if let Some(open) = open {
+        return Err(BridgeError::ClosedAndOpen {
+            closed: at + ring,
+            open: at + open,
+        });
+    }
+    let held = |cs: &[BoundaryCurve]| cs.iter().position(|c| c.order != EndOrder::G0);
+    if let Some(k) = held(curves) {
+        return Err(BridgeError::ClosedHeld { curve: at + k });
+    }
+    // the curves across a tube lie inside the network
+    if let Some(k) = held(across) {
+        return Err(BridgeError::InnerHeld {
+            curve: across_at + k,
+        });
+    }
+    let seamed = scx_make::seamed(&rings, &lines, cx).map_err(BridgeError::Patch)?;
+    for (sides, order, at) in [
+        (seamed.rings(), seamed.ring_order(), at),
+        (seamed.across(), seamed.across_order(), across_at),
+    ] {
+        for (s, k) in sides.iter().zip(order) {
+            refuse_corners(core::slice::from_ref(s), at + k)?;
+        }
+    }
+    let m = scx_make::tube(&seamed, cx).map_err(BridgeError::Patch)?;
+    Ok(Some(Made {
+        body: m.body,
+        faces: BoundaryFace {
+            face: m.faces.face,
+            basis: None,
+        },
+    }))
 }
 
 /// [`BridgeError::Corner`] for the first of `sides` (curve `at` the first) that turns at a
@@ -2543,6 +2678,9 @@ impl scx_brep::Located for BridgeError {
             | Self::BetweenStations(..)
             | Self::AlignSeam
             | Self::ClosedOpen
+            | Self::ClosedBothWays { .. }
+            | Self::ClosedAndOpen { .. }
+            | Self::ClosedHeld { .. }
             | Self::Coincide
             | Self::GapPastZone { .. }
             | Self::Curves { .. }

@@ -48,7 +48,9 @@ These come from the owner's rules and from the faults in section 11. Every later
 5. **Tolerances are data.** There is one resolution per document. Accuracies are recorded on the
    entities that need them. No tolerance is raised silently.
 6. **The same answer every time.** The answer does not depend on thread count, call order, cache
-   state, a save and load or, in the end, platform.
+   state, a save and load or, in the end, platform. Nor does it depend on where a surface's seam
+   lies: an operation handles a seam it meets and never turns it out of the way
+   ([conventions §3](07-conventions.md#3-parameter-domains), rule 5).
 7. **Typed errors.** Each crate has its own error type, and each failure has a cause an app can match
    on.
 8. **Knowledge, not structure.** Algorithms come from solidcore. Layout, caching and interfaces are
@@ -69,24 +71,26 @@ first and know nothing of bodies. `scx-brep` is the body data model, `scx-bodyq`
 and the check, exchange and operation crates sit above. Couplings measured between solidcore's
 operation areas set the order of the operation crates (C3).
 
-The layer is the longest path from `scx-num`. "Depends on" lists direct dependencies only;
-`cargo xtask layers` checks them as each crate is ported. "Kernel lines" is the non-test lines of
-the pin's kernel crate that research 56's proof assigns to the crate (Appendix C.4, with the four
+The base layer (`scx-base`) holds shared non-numeric helpers with no workspace dependencies, and
+layer 0 (`scx-num`) stands on it. The layer is the longest path from `scx-num`. "Depends on" lists
+direct dependencies only; `cargo xtask layers` checks them as each crate is ported. "Kernel lines"
+is the non-test lines of the pin's kernel crate that research 56's proof assigns to the crate (Appendix C.4, with the four
 added edges; MEASURED). A crate that also takes a whole pin crate of 1.3 is larger by it, as the
 column says; "—" means the crate takes no kernel code. The figures move as crates are ported.
 
 | Layer | Crate | Holds | Depends on | Kernel lines |
 |---:|---|---|---|---:|
-| 0 | `scx-num` | vectors, points, frames, rigid and affine transforms, extents (finite by construction) and parameter domains, intervals and Taylor models (with the certified section's intervals and series), pseudo-boxes, placements, units and tolerance newtypes, `Cert` and `Basis`, constants, platform-independent transcendentals (`fmath`), error-free transforms, the fixed hash and `Rng` | std | 16,992 |
+| base | `scx-base` | shared non-numeric helpers used across unrelated crates: the five error kinds and source-chain formatter (`error`), the fixed hash and `Rng` (`hash`), disjoint sets of indices or keys (`union_find`). What goes in: (1) no geometry, tolerances or numerics; (2) depends on nothing else in the workspace; (3) needed by several unrelated crates; (4) settled behaviour, documented, with its own thorough tests. **Migration note:** new code imports `scx_base::error::{ErrorKind, chain}` directly; the re-exports in `scx-num` are only for crates not yet switched and will be removed once all crates have moved | std | — |
+| 0 | `scx-num` | vectors, points, frames, rigid and affine transforms, extents (finite by construction) and parameter domains, intervals and Taylor models (with the certified section's intervals and series), pseudo-boxes, placements, units and tolerance newtypes, `Cert` and `Basis`, constants, platform-independent transcendentals (`fmath`), error-free transforms, binomial coefficients as doubles (`binomial`) | base | 16,992 |
 | 1 | `scx-algo` | polynomials and root isolation (with `bernstein_roots`), 1-D and n-D local solvers, Krawczyk, the global solver, the ODE core of the mass integrator, deterministic sorting and grouping, a box tree over `Extent`, point sets, the `Executor` trait | num | 17,515 |
-| 1 | `scx-nurbs` | knots, basis, Bézier, NURBS curves as plain data: evaluation, splitting, degree change, curve fitting and approximation, curve enclosures and deviations, IGES entity 126 | num | 28,669 |
+| 1 | `scx-nurbs` | knots, basis, Bézier (with the spans whose points carry error bounds, `bezier_net`), NURBS curves as plain data: evaluation, splitting, degree change, curve fitting and approximation, curve enclosures and deviations, IGES entity 126 | num | 28,669 |
 | 1 | `scx-p21` | STEP Part 21 read and write, Part 42 entities as data, units, product structure | num | — (part of `solidcore-step`) |
 | 2 | `scx-nurbs-surface` | NURBS surfaces as plain data: evaluation, surface fitting and approximation, match and seam, Gordon and n-sided patches at the NURBS level, surface enclosures and deviations, the `Nurbs` record, IGES entity 128 | nurbs, algo | 19,386 |
-| 2 | `scx-curve` | every free curve kind, 2-D and 3-D (analytic, B-spline, the 2-D curves of pcurves), `Curve` and its dispatch, evaluation generic over the scalar, natural parameterisation, `restrict`, transforms, closed-form properties, curve-curve queries and joins, length bounds, `Procedural` | nurbs, algo | 63,747 |
+| 2 | `scx-curve` | every free curve kind, 2-D and 3-D (analytic, B-spline, the 2-D curves of pcurves), `Curve` and its dispatch, evaluation generic over the scalar, natural parameterisation, `restrict`, transforms, closed-form properties, curve-curve queries and joins, the certificates of a NURBS curve on a circle (`certificate`), length bounds, `Procedural` | nurbs, algo | 63,747 |
 | 3 | `scx-surface` | every surface kind: analytic, NURBS, procedural (offset, blend with its section, station and certificate mathematics, sweep); the one blend section generator (chord, circle, Gⁿ orders 2-4 with fullness solved per station, conic) and the blend's exact classes, with the conic's rational quadratic extrusion and revolution beside the circle's (research 61 §7); `AnyCurve` with the curves defined on surfaces and in volumes and the intersection curve with its point refinement on two surfaces; the volume maps and their images; `SurfaceFn` approximation; the geometry queries: point inversion, projection with the tracer, curve-surface intersection, recognition (with exact blends), plane fitting, distance, certified gap bounds | curve, nurbs-surface | 201,369 |
 | 3 | `scx-planar` | 2-D regions from loops, their Booleans and offsets, profiles, arc conversion and loop recognition, fill, cell grids, projection of curves into a plane, bounded 2-D intersections for drawings | curve, algo, num | 14,915 |
 | 4 | `scx-sketch` | constraint residuals over dual numbers and their solver, sketch arc arithmetic | planar | 363 |
-| 4 | `scx-teeth` | spline (and later gear) tooth outlines, their planning and seats. `InvoluteRack::standard` names the ISO 4156-1 30° fillet root basic rack once: pressure angle 30°, addendum 0.5 m, dedendum 0.9 m, tip round 0.4 m, no shift, no thinning (`round_face` is in `scx-bodyq`, not here) | planar, algo, num, nurbs | 7,512 |
+| 4 | `scx-teeth` | spline (and later gear) tooth outlines, their planning and seats. `InvoluteRack::standard` names the ISO 4156-1 30° fillet root basic rack once: pressure angle 30°, addendum 0.5 m, dedendum 0.9 m, tip round 0.4 m, no shift, no thinning (`round_face` is in `scx-bodyq`, not here; the two share `scx_num::seat`) | planar, algo, num, nurbs | 7,512 |
 | 4 | `scx-dxf` | DXF read and write of 2-D paths | planar | — |
 | 4 | `scx-sheetmetal` | flat pattern and fold of sheet metal parts, from a stated `Sheet` (building one from a body is a later row; research 78 Q8) | planar, algo | 7,358 |
 | 4 | `scx-ssi` | surface-surface intersection: marching and the B-spline patch intersector; the plane section of a surface | surface | 18,118 (+ the `ssi` and `solidcore-ssi` crates) |
@@ -96,15 +100,15 @@ column says; "—" means the crate takes no kernel code. The figures move as cra
 | 5 | `scx-mass` | mass properties: area, volume, centroid, moments, the signed volume, the volume of a faceted body, face and loop measures, the area of a section sheet | brep | 4,792 |
 | 5 | `scx-bodyq` | reads on finished bodies: point, curve and ray classification, ray firing, the sides at a meeting (`sides_along`, `side_at_touch`; the pin's `ShellRayWorld` and `VertexSector` as reads), the tangent-contact witness, the tight face and body boxes (certified, not kept), distance by certified critical points with a stated tie-break and a `unique` flag, contact, ray hits naming the most specific entity, Betti numbers, the sliver and thin-place finder, pick, continuity, tangent chains, face measures, recognition of planar profiles | brep, planar, ssi | 73,693 |
 | 6 | `scx-check` | the full validity check: integrity, the body validation, the geometric validity checks that intersect surfaces (with no two faces crossing away from their shared edges), the clearance reports (with two vertices within coincidence), and the outward test (the check, then a signed volume); the result contract (2.3) | bodyq, ssi, mass | 8,653 |
-| 6 | `scx-stitch` | sewing sheets along coincident edges and vertices, gap closing, orientation, shell nesting, and `rebase` to a new resolution | bodyq | 12,766 |
+| 6 | `scx-stitch` | sewing sheets along coincident edges and vertices, gap closing, orientation, shell nesting, and `rebase` to a new resolution | bodyq, mass, check | 12,766 |
 | 6 | `scx-hlr` | hidden lines, silhouettes, projected outlines and view projection | bodyq, ssi | 10,948 |
 | 7 | `scx-boolean` | the cellular merge, union, subtract, intersect (n-ary union and cut over the merge's regions), sections and cuts, imprint in a stated dimension order (with its vertex-sector choice), split by surface or sheet (both sides, either may be empty), trims of sheets by sheets, body-body and face-face intersection, the planar Boolean of two sheets, caller-stated incidences verified, tangent contact settled by stated facts, then closed form, then tracing, the same-body shortcut, interference (apart, touching or overlapping, with the common's volume); face and edge merge are `scx-brep` Draft methods it calls | bodyq, ssi, mass | 47,303 |
-| 7 | `scx-step` | the mapping between STEP and bodies: geometry, solids and sheets; product structure into placed instances; export writes the resolution as the context uncertainty, with per-entity accuracies | p21, stitch, check | — (`solidcore-step`, `step-export`) |
+| 7 | `scx-step` | the mapping between STEP and bodies: geometry, solids and sheets; product structure into placed instances; export writes the resolution as the context uncertainty, with per-entity accuracies | p21, bodyq, stitch, check | — (`solidcore-step`, `step-export`) |
 | 7 | `scx-deform` | global deformation of bodies through the volume maps bend, twist and unbend (no B-spline volume; topology unchanged, the result contract runs outside) | brep, surface | — |
 | 8 | `scx-make` | primitives, extrude, revolve, sweep (the solid sweep reads the tool's silhouette), loft with its certificate, skins, Coons and network patches, sheets between sheets, planar prisms, faces from surfaces, the radial sweep, ruled sheets | boolean, stitch, check, planar, hlr, ssi | 34,082 |
 | 8 | `scx-repair` | certified repairs, none needing Booleans: the heal of short edges, sliver faces and tolerance defects found by the check; sewing within a gap; hole patches; analytic face rebuild | brep, surface, check, stitch, make | 1,240 |
 | 9 | `scx-local` | move (without reblend), replace and delete faces with the gap healed (defeature), fillet removal and identification (one entry; research 78 LO6, widened by research 80 BL19), untrim, extend, dome, face draft | make, mass, boolean, bodyq, ssi, surface, curve, nurbs-surface, brep | 9,374 |
-| 9 | `scx-mesh` | mesh to B-rep reconstruction accepted by a distance proof, mesh reduction with a certified deviation on request, faceted bodies, STL (3MF deferred to its own crate; research 78 Q7) | make, boolean, tess, mass, planar, algo, brep | 5,565 |
+| 9 | `scx-mesh` | mesh to B-rep reconstruction accepted by a distance proof, mesh reduction with a certified deviation on request, faceted bodies, STL (3MF deferred to its own crate; research 78 Q7) | make, boolean, mass, planar, algo, brep | 5,565 |
 | 9 | `scx-taper` | tapered extrusion (the face draft is in `scx-local`) | make, planar, ssi, surface | 773 |
 | 10 | `scx-blend` | fillet and chamfer on the new fillet system only, the generic rolling-ball construction (constant and variable; chamfer by two distances or by distance and angle, as the chord section): the `Section` enum (chord, circle, G2-G4 with a typed fullness, conic) in the fillet spec; the corner events End, Join, Turn, Ball, Chamfer, Roll-over and Setback, the Setback ending in one N-sided hole fill that records `Unproven` when it cannot certify; the exact round classes with no flag; overflow trimmed at the crease; refusals that name the size; full rounds; law-curve intersection; the shared station, trace, intersector, corner helpers and face insertion. Not ported: the analytic try-chain, the old Linear and Circular section classes, the old 4x3, 3x2, Nx2 and NxN corner classes, the Eiffel tower and secant solvers (about 10,000 to 15,000 lines; research 61 §0.7, §7). (Corrected 11-27: this row said "G2 and conic fillets are deferred (research 60 §6)". G2 is solidcore's new-system Gⁿ section and is ported; the conic is adopted as new work; research 61 §7) | local, repair | 150,425 (about 135,000 to 140,000 ported) |
 | 11 | `scx-offset` | offset faces, shell, thicken, thin features, sheet offsets, local operations; a rounded join (face slabs, edge tubes, vertex balls) as a second join mode, never a fallback; reblend carries each blend's recorded section, so a G2 or conic round stays one (research 61 §7; the pin forces a circle); the shell's Boolean route where the rim is not one face gaining one hole | blend, taper, boolean | 36,702 |
@@ -117,6 +121,12 @@ found by integrating faces, and a reconstructed mesh reads the body's exact volu
 A fifth edge, `scx-boolean` → `scx-mass`, was added on 11-27 (research 60 §6, Q3): interference
 reports the volume of the common. It makes no cycle and moves no layer, since `scx-mass` is layer 5
 and `scx-boolean` layer 7.
+
+A sixth, `scx-stitch` → `scx-check`, was added on 12-24 (row PF6547): a sheet stitched onto a solid
+fills the space it closes only where the faces it brings together, those the fill removes among
+them, are proved not to cross, by the crossing test the full check runs, so the two cannot
+disagree. `scx-check` depends on nothing at or above
+`scx-stitch`, so it makes no cycle; `layers.txt` lists it below already.
 
 Step 8's edges were added on 11-29 (research 78 §6.2, coordinator ruling E; each is a capability
 that needs it). `scx-local` adds boolean (the merge and select of the heal), bodyq (continuity and
@@ -148,6 +158,7 @@ These are not core. The feature families among them (07 §10, research 89) depen
 | `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (planned FC1: tab and slot, plate contact, machinability) | boolean, make, bodyq, mass, check |
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
+| `scx-qif` | QIF 3.0 (ISO 23952) documents: a part's model and its PMI as features, datums and characteristics, with the caller's persistent identifiers, written and read, and measured results read with the requirement each answers, on scx-step's geometry mapping and division into solids | brep, step; `quick-xml` (§1.6) |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |
 | `scx-difftest` | differential tests against the pinned solidcore, and a converter between pin records and `Brep`. The only crate that links the pin; never published | everything ported |
 
@@ -169,9 +180,14 @@ These are not core. The feature families among them (07 §10, research 89) depen
 - **Loading and viewing need no query stack.** `scx-record`, `scx-tess` and `scx-mass` depend only
   on `scx-brep`. Loading, faceting and the mass of saved bodies need the body and geometry, not
   classification. A file written by `scx-record` is exact, so its reader has nothing to heal.
-- **Exchange without operations.** `scx-step` depends on `scx-p21`, `scx-stitch` and `scx-check`,
-  not on Booleans, so reading STEP pulls in neither `scx-boolean` nor `scx-make`. This is revised
-  after review-architecture-v2 (S3), where the earlier `scx-heal` pulled both.
+- **Exchange without operations.** `scx-step` depends on `scx-p21`, `scx-bodyq`, `scx-stitch` and
+  `scx-check`, not on Booleans, so reading STEP pulls in neither `scx-boolean` nor `scx-make`. This is revised
+  after review-architecture-v2 (S3), where the earlier `scx-heal` pulled both. Corrected 12-26: it
+  has depended on both since it uses `scx-repair` and `scx-mesh`, and it uses `scx-make` and
+  `scx-planar` itself for the solids a file gives by their construction (issue 562), and
+  `scx-boolean` for those it gives as a tree of operations (`BOOLEAN_RESULT`). No other body of a
+  file is read by a Boolean. The constructors link that code too: a release program that only
+  imports grew from 51.2 to 66.4 MB with them, 4.2 MB of it `scx-boolean`.
 
 ### 1.3 What maps where: the inventory
 
@@ -207,7 +223,7 @@ at the pin, tests included (READ).
 |---|---:|---|
 | `math`, `limits` | | `scx-num` |
 | `geom` | 50,540 | vectors, extents, transforms, intervals, `certified`, `tol`, `expansion`, `pseudo_box`, `axis2_placement` and the zero interval of `nurbs_enclosure` to `scx-num`; solvers, `polynomial`, `global_solver`, `krawczyk`, `hash_table`, `tree`, `point_set` to `scx-algo`; `nurbs_enclosure` to `scx-nurbs-surface`, its Bézier helpers to `scx-nurbs`; `grid`, `plane_height`, `facing_trough`, `axial_section` to `scx-surface`; `paper_gaps` to `scx-planar`; `tools` to `scx-brep`; `attribute` to `carry` and app tables (2.6); `context`, `object`, `a_object`, `check_memo`, `content` not ported (ambient state and object identity, section 11) |
-| `nurbs` | 93,661 | NLib curves to `scx-nurbs`, NLib surfaces to `scx-nurbs-surface`; the kernel B-spline curve to `scx-curve` and B-spline surface to `scx-surface`; `gordon`, `n_sided` to `scx-make` (`scx_make::patch`, with `coons`; corrected 11-30, IN7); `certificate` to `scx-surface` (`scx_surface::certificate`, shared by the loft in `scx-make`, SU7's recognition and RP7; 75 §13.18); `iges` split by entity, 126 to `scx-nurbs` and 128 to `scx-nurbs-surface` |
+| `nurbs` | 93,661 | NLib curves to `scx-nurbs`, NLib surfaces to `scx-nurbs-surface`; the kernel B-spline curve to `scx-curve` and B-spline surface to `scx-surface`; `gordon`, `n_sided` to `scx-make` (`scx_make::patch`, with `coons`; corrected 11-30, IN7); `certificate` to `scx-surface` (`scx_surface::certificate`, its curve half `scx_curve::certificate`, shared by the loft in `scx-make`, SU7's recognition and RP7; 75 §13.18); `iges` split by entity, 126 to `scx-nurbs` and 128 to `scx-nurbs-surface` |
 | `eval` | 22,111 | no counterpart as one unit, because each plain-data kind evaluates itself (7.1): the curve half to `scx-curve`; the surface half (`spline`, `collapse`, `uv`, `surface`, `sphere`, `pole`, `ruling`, `query`) and the intersection curve to `scx-surface`; the `Nurbs` record of `spline` to `scx-nurbs-surface`; `constraint` to `scx-sketch`; `outline` to `scx-hlr`; `pcurve` to `scx-brep`; `hole_stacks` to `scx-bodyq`; `label` to `scx-record` |
 | `curve` | 77,316 | `scx-curve`; the curves defined on surfaces or in volumes (`crv_on_surf`, `iso_curve`, `tangent_field`, `geodesic_offset`, `projected_curve`, `crv_in_volume`) and `contact` to `scx-surface`; `conic_projection`, `spline_projection`, `fit_projection` to `scx-planar` |
 | `surface` | 177,539 | `scx-surface`, with the volume kinds (`b_spline_volume`, `bend_volume`, `twist_volume`, `unbend_volume`, `srf_in_volume`), `recognise`, `surface_point_solve` and `implicit` (its quadric helpers to `scx-curve`); `face_*`, `mid_sheet`, `mid_joint`, `cylinder_wall`, `side` to `scx-bodyq`; `surface_cache` and `trim_srf_cache` not ported (cells instead) |
@@ -293,7 +309,7 @@ A user picks crates, not features. Each row is the closure of its top crates in 
 | mass properties of saved bodies | loading, plus mass |
 | a viewer (load and facet) | loading, plus tess |
 | pick, measure and classification of a body | the body data model, plus planar, ssi and bodyq |
-| a STEP translator (read, sew, check) | the row above, plus mass, check, stitch, p21 and step. No Boolean |
+| a STEP translator (read, sew, check) | the row above, plus mass, check, stitch, p21 and step, and boolean for the solids a file gives as a tree of operations |
 | drawings (hidden lines) | pick and classification, plus hlr. No Boolean |
 | a modeller | the translator, plus record, boolean, hlr, make, and the layer-9 to layer-11 crates it needs |
 | defeaturing imported parts for analysis | the modeller's base up to make, plus local. No blend |
@@ -351,7 +367,7 @@ wrong: it becomes the place where everything depends on everything.
   - The alternative, moving the point classifier into `scx-brep`, also gives no cycle, but brings
     the ray preparation that trims on read (11.1) into the data model (research 56 C.3).
 - Mass leaves `scx-bodyq` as `scx-mass` on `scx-brep`, so the mass of saved bodies takes no
-  classification. The full check leaves it as `scx-check`, which `scx-stitch` does not need.
+  classification. The full check leaves it as `scx-check`, of which `scx-stitch` takes the faces-crossing test alone.
 - Change if:
   - more than a handful of `scx-bodyq` items need private access to `scx-brep`; or
   - the slice shows `scx-surface`'s projection must be finished before `scx-brep` can be tested.
@@ -384,6 +400,51 @@ and for the crate split of 11-27.
 - Change if: a new coupling appears in a port. The shared piece then moves down a layer. Two
   families are never merged.
 
+### 1.6 Outside crates
+
+Added 12-24 (PF8565, asked for by Brett with decision D140). What the libraries ship uses the
+standard library alone, but for `scx-qif`, which writes XML with `quick-xml`. A crate from outside the workspace comes in only by review, for the
+libraries that need it, and `cargo xtask layers` (part of `cargo xtask lint`) holds every use to
+what was reviewed:
+
+- **`[external]` in `layers.txt`** has one line for each reviewed use: the crate, its version
+  requirement (`1.2` or `=1.2.3`), the dependency kind (normal, dev or build), its features, and the libraries that may
+  use it. Another library, kind, version, feature or source than crates.io is refused, also when it
+  is renamed, inherited from the workspace or for one platform only.
+- **`[external-locked]`** names every outside crate, at its version in `Cargo.lock`, that the
+  libraries' normal and build dependencies pull in, direct or indirect. An update of one is an edit
+  of this list, so it is reviewed too. The check refuses a lock
+  file whose dependency graph it cannot read unambiguously.
+- **A library that names no outside crate reaches none.** It may not depend on a library that
+  brings one. So `scx-step` stays free of what a format crate beside it uses.
+- **Nothing is listed ahead of its first use.** A line that nothing uses is an error. `[base]` crates
+  never use an outside crate, whatever the list says.
+
+The review covers this workspace: the features its libraries ask for, and the versions its own lock
+file resolves to. An application that links the libraries has its own lock file, and can turn on
+more features of the same crates; nothing here binds it.
+
+The benchmark, difftest, tool and lab crates keep their own lists by role. They ship with nothing,
+so what those crates pull in is not listed. The fuzz targets (`scx-fuzz`) have no list: they use the
+libraries alone.
+
+The change that adds a line answers these in its description, for the crate and for each crate it
+pulls in:
+
+1. **Need.** Which library needs it, for what, and what writing it ourselves would take.
+2. **Licence.** MIT, Apache-2.0 or compatible, nothing copyleft (06), and which notices we then owe.
+3. **Unsafe code.** Whether it has any, where, and what checks it (Miri, fuzzing, wide use). Our own
+   crates stay free of it.
+4. **Build script and macros.** Whether it runs code at build time, and what that code does. A C
+   compiler or a system library is a reason to refuse.
+5. **Network and files.** That it opens no connection, and reads no file or environment variable we
+   did not hand it.
+6. **wasm.** That it builds and gives the same results for wasm32.
+7. **Indirect crates.** What it pulls in with the features we choose, and the fewest features that do.
+8. **Advisories.** Open entries in the RustSec database, and the first version without them.
+9. **Maintenance.** Who maintains it, its last release, and what we do if that stops.
+10. **Hostile input.** For a reader: which limits on size, depth and expansion it has, and which we set.
+
 ---
 
 ## 2. Body model
@@ -415,6 +476,9 @@ The pin's Boolean labels regions in one cellular body and then keeps or deletes 
 
 - **A seam edge** appears twice in one face's loop. Its adjacency lists the face twice, told apart by
   sense, and the mate is in the same face.
+- **An operation handles the seam where it lies.** A blend or a Boolean whose cut meets a seam deals
+  with the crossing; it never turns the seam out of the way. The seam is no part of the shape, so the
+  answer may not depend on it.
 - **A wire edge** has no face sides. It belongs to its shell's wire list.
 - **A lone vertex inside a face** (a cone apex, an imprinted point) is a loop of one `EdgeUse` on an
   edge collapsed to that vertex.
@@ -456,15 +520,20 @@ writer that needs one returns `Unsupported`.
     **An edge is closed on all its uses or on none:** once one use has a bound, the integral closes
     every use onto the edge, at the largest bound on it. An exact use's strip is zero to rounding.
     Closing one side only would leak more than closing neither.
-    **Not yet true of every writer** (PF818): `scx-mesh`'s `certified` drops a bound inside
-    the resolution, `scx-brep`'s `between_bound` one inside a thousandth of it, and callers of `EdgeUse::new` that pass no bound may leave a
-    form up to the resolution off (the walls of `scx-make`'s thread do). So a reader must not take
+    A face's area is closed onto its edges the same way (PF7143).
+    **Not yet true of every writer** (PF818): callers of `EdgeUse::new` that pass no bound may leave
+    a form up to the resolution off (`scx-make`'s screw does where a wall runs up the axis, at the same
+    parameter: research 118). So a reader must not take
     `None` as proof that a form is exact: one that needs the gap reads `None` as "within the
-    resolution", as the checkers do. Two readers do take it as exact: the volume integral, for an
-    edge with no bound on any use, so bodies from those writers keep their leak there, and
+    resolution", as the checkers do. Two readers do take it as exact: the volume and area integrals, for an
+    edge with no bound on any use and no accuracy of its own (either has the faces closed onto the
+    edge's curve), so bodies from those writers keep their leak there, and
     `scx-bodyq`'s distance between coaxial profiles (`face_reach`), which can be off by the
     resolution. Both hold once PF818 lands.
   - On an edge or a vertex, `None` means "within the resolution stamped on the body".
+    A record inside the resolution on an edge says no more than that to a reader choosing a route
+    (`Recorded::beyond`), but it is the length the volume integral closes the edge's faces by, so an
+    edit that carries the edge keeps it at any size (PF8011).
   - A record inside the resolution never tightens a check: a reach is the larger of the two.
 - Mate uses are found by scanning the other face's loops. These hold 4 to 20 uses on typical faces
   and about 130 on the largest measured (review K4).
@@ -532,7 +601,7 @@ pub enum FinishCause { Structure(StructureCause), Geometry(GeometryCause) }
 - It is applied where a result leaves the kernel: each feature crate returns `Proved`, and an
   app that calls an operation crate directly calls the contract on what it keeps.
 - Operations do not call it. Internal calls are then not proved twice, and `scx-boolean` and
-  `scx-stitch`, which sit beside or below `scx-check`, need no new edge.
+  `scx-stitch` need no edge for it (`scx-stitch` has one for the crossing test, 1.1).
 - Tests prove every operation result (9.2).
 
 **C5. Whole-table copy-on-write.** This is kept as ruled on 11-26, from research 51.
@@ -1183,11 +1252,13 @@ points (JUDGED):
 - **no_std is not a goal.** Once `fmath` replaces libm, `scx-num` and `scx-algo` could become `no_std
   + alloc` at small cost.
   - Change if: an embedded or GPU-host user appears.
-- **Dependencies.** The core uses std only. `scx-record` has its own format, and a `serde` feature
+- **Dependencies.** The core uses std only; an outside crate comes in only as 1.6 says. `scx-record` has its own format, and a `serde` feature
   may come later as an optional dependency.
 - **Features** are few and additive, and none changes a result.
 - **Semver.**
-  - Every crate is `publish = false` until the app switch.
+  - Every crate is `publish = false` until the app switch, but `scx-cadir-model`: its types are
+    meant to be filled in by hand, so its structs keep public fields and a new field is a new
+    minor version.
   - At publication: fields are private or the type is `#[non_exhaustive]`, enums are
     `#[non_exhaustive]`, and traits are sealed except those meant for users (`SurfaceFn`, `CurveFn`,
     `EvalFunction`, `Carry`, `Executor`, `Trace`).
@@ -1206,7 +1277,7 @@ Across platforms they should too, verified late (owner, 11-26).
 Doc 07's rules apply, with these additions (revised after review-architecture-v2, S7):
 
 - **One fixed hash.** Every hash that reaches a result is SplitMix64 mixing (as the pin's `Rng`
-  uses, doc 07), in `scx-num::hash`. `DefaultHasher` and `RandomState` are not used outside tests.
+  uses, doc 07), in `scx-base::hash`. `DefaultHasher` and `RandomState` are not used outside tests.
 - **Total sort keys.** Every sort key breaks ties by id. Otherwise the stable sort is used. An
   unstable sort with equal keys could reorder items between toolchains, since std's unstable sort
   changed algorithm in Rust 1.81.

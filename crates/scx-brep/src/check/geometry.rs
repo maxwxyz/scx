@@ -113,7 +113,7 @@ fn speeds(surface: &Surface, uv: Point2) -> (f64, f64) {
 /// Whether a loop's joint from `end` to `start` holds within `budget` (3-D) away from any
 /// pole: the two lifted points within `budget`, and the joint's image too: each direction's
 /// gap taken to 3-D by that direction's own speed, summed, or where that sum is over the
-/// budget, the enclosed displacement along the joint ([`displacement`]). The larger speed
+/// budget, the enclosed displacement along the joint ([`Surface::displacement`]). The larger speed
 /// alone, the rule kept within `budget` of a pole, overstates a gap along the slower
 /// direction by the ratio of the speeds: a cone's slant gap of 2.3e-7 against a budget of
 /// 6e-5 was refused because its turn is 300 times faster (`QK3c`). The sum overstates a gap
@@ -139,7 +139,10 @@ fn joint_by(surface: &Surface, end: Point2, start: Point2, budget: f64, enclose:
     }
     let (su, sv) = speeds(surface, end);
     (end.x - start.x).abs() * su + (end.y - start.y).abs() * sv <= budget
-        || enclose && displacement(surface, end, start).is_some_and(|d| d <= budget)
+        || enclose
+            && surface
+                .displacement(end, start)
+                .is_some_and(|d| d <= budget)
 }
 
 /// Whether the joint from `end` to `start` moves along a NURBS net's iso line that is one
@@ -234,7 +237,7 @@ fn nearest_in(dom: &ParamDomain, x: f64) -> f64 {
 /// direction's overshoot by its own speed at `uv`, summed, and the distance between the two
 /// lifted points. The second is the distance itself, so a speed that changes over the
 /// overshoot cannot hide one. Where the sum is over the budget the overshoot may still be
-/// within it (two that cancel): the enclosed displacement decides ([`displacement`]), as it
+/// within it (two that cancel): the enclosed displacement decides ([`Surface::displacement`]), as it
 /// does in the joint's rule.
 ///
 /// At a pole, a NURBS side collapsed within `budget` included, a direction may have no speed
@@ -261,23 +264,19 @@ fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
     if collapsed {
         return by_larger;
     }
-    by_own || joint_by(surface, uv, nearest, budget, true)
-}
-
-/// At least the distance between the surface's points at `from` and `to`: the length of
-/// `S_u du + S_v dv`, the partials enclosed over the box between them (the mean value form).
-/// `None` where they have no enclosure.
-fn displacement(surface: &Surface, from: Point2, to: Point2) -> Option<f64> {
-    let jet = surface.jet1_over(Extent2d::hull([from, to])?)?;
-    let du = Ivl::from(to.x) - Ivl::from(from.x);
-    let dv = Ivl::from(to.y) - Ivl::from(from.y);
-    let along = |a: Ivl, b: Ivl| a * du + b * dv;
-    let d = Vec3::new(
-        along(jet.su.x, jet.sv.x),
-        along(jet.su.y, jet.sv.y),
-        along(jet.su.z, jet.sv.z),
-    );
-    Some(d.norm().hi)
+    if by_own {
+        return true;
+    }
+    // a blend's face is read as the net it is: a procedural surface has no enclosure of its
+    // own, and the sum alone refused an end 8.2e-6 off its corner (row PF9100)
+    let net = surface.exact();
+    let at_line = match (surface, &*net) {
+        (Surface::Procedural(_), Surface::Nurbs(n)) => {
+            n.collapse([nearest.x, nearest.y], budget) != Ok(Collapse::Neither)
+        }
+        _ => false,
+    };
+    !at_line && joint_by(&net, uv, nearest, budget, true)
 }
 
 /// Every check on the selected edges, then the selected faces.
@@ -363,8 +362,21 @@ pub fn edge_too_short(
     interval: Extent1d,
     res: Resolution,
 ) -> Option<Length> {
+    shorter(curve, interval, reach(None, res))
+}
+
+/// The sampled length of `curve` over `interval` where it is no more than `allowed`, or not a number.
+fn shorter(curve: &scx_curve::Curve, interval: Extent1d, allowed: f64) -> Option<Length> {
     let length = polygon_length(&params(interval).map(|s| curve.point(s)));
-    (length.is_nan() || length <= reach(None, res)).then(|| Length::from_mm(length))
+    (length.is_nan() || length <= allowed).then(|| Length::from_mm(length))
+}
+
+/// [`edge_too_short`] for an edge as it stands, its recorded accuracy counted, as [`edge_check`] refuses it.
+pub(crate) fn edge_short(edge: &EdgeGeom, res: Resolution) -> Option<Length> {
+    let EdgeShape::Curve { curve, interval } = &edge.shape else {
+        return None;
+    };
+    shorter(curve, *interval, reach(edge.accuracy.as_ref(), res))
 }
 
 fn edge_check(
@@ -546,11 +558,16 @@ const FOLLOWED_PAIRS: usize = 1 << 22;
 /// piece that lies in it bounds the face there without a width of its own.
 ///
 /// A loop's corners are taken where they are evaluated, as [`closure`] takes them.
+///
+/// One edge that bounds the face on both sides, its two images whole periods apart ([`mated`]: a
+/// helix two walls touch along, the strip of the wall between two of its turns), is read by its
+/// chord on both. Each side moved outward on its own would read the strip as wider than the period
+/// by twice the image's own bow, along rows it slants little across.
 fn held_to_one_place(face: &FaceRecord, k: usize, zone: f64) -> bool {
     let Some(period) = period_of(&face.surface, k) else {
         return false;
     };
-    let Some(mut pieces) = pieces_of(face) else {
+    let Some(mut pieces) = pieces_of(face, k, period) else {
         return false;
     };
     let read = Followed {
@@ -649,36 +666,100 @@ impl<'a> Piece<'a> {
     }
 }
 
-/// The loops of `face` in pieces: each use broken at its pcurve's knots, and the straight steps
-/// over the joints' gaps and the pcurves' breaks, which close each loop as [`overlaps`] does.
-/// `None` once they are more than [`FOLLOWED_PIECES`].
-fn pieces_of(face: &FaceRecord) -> Option<Vec<Piece<'_>>> {
+/// Whether the image `b` is `a` moved by whole periods of the closed direction `k` alone, one count
+/// of them all along, proved: both are one curve on one chart over one interval, and their lifts
+/// are held to one count there ([`scx_curve::OnChart::periods_on`]), none across `k`. The chart's
+/// period has to be `period`, the face's own, for a place and its image to be one place of it.
+///
+/// Run opposite ways by the loops, the two then undo each other in how often a place is covered,
+/// and so do any other two curves a like count apart between the same ends, taken for them.
+fn mated(a: &UseGeom, b: &UseGeom, k: usize, period: f64) -> bool {
+    let (
+        UseGeom::Pcurve {
+            curve: Curve2::OnChart(ca),
+            interval: ia,
+        },
+        UseGeom::Pcurve {
+            curve: Curve2::OnChart(cb),
+            interval: ib,
+        },
+    ) = (a, b)
+    else {
+        return false;
+    };
+    ia == ib
+        && ca.chart().periods().get(k) == Some(&Some(period))
+        && ca
+            .periods_on(cb, ia.min(), ia.max())
+            .is_some_and(|on| on.get(1 - k) == Some(&0.0))
+}
+
+/// The loops of `face` in pieces, for the closed direction `k` of period `period`: each use broken at
+/// its pcurve's knots, and the straight steps over the joints' gaps and the pcurves' breaks, which
+/// close each loop as [`overlaps`] does. `None` once they are more than [`FOLLOWED_PIECES`].
+///
+/// - Uses that undo each other ([`LoopRecord::undone`]: a slit's two) are left out, the steps at
+///   their ends kept: they change the count of no place. Followed as pieces they would be read apart:
+///   where a slit slants little across the rows (a coil's helix on the rod it touches, row PF7888),
+///   moving it by a zone moves it many zones along a row.
+/// - A use and its mate, the edge's only other one ([`mated`]), are a chord each.
+fn pieces_of(face: &FaceRecord, k: usize, period: f64) -> Option<Vec<Piece<'_>>> {
+    let undone: Vec<Vec<usize>> = face.loops.iter().map(LoopRecord::undone).collect();
+    let kept = || {
+        let loops = face.loops.iter().zip(&undone);
+        loops.flat_map(|(l, undone)| {
+            let uses = l.uses.iter().enumerate();
+            uses.filter_map(|(i, u)| undone.binary_search(&i).is_err().then_some(u))
+        })
+    };
+    let has_mate = |u: &EdgeUse| {
+        let mut others = kept().filter(|o| o.edge == u.edge);
+        match (others.next(), others.next(), others.next()) {
+            (Some(a), Some(b), None) => a.sense != b.sense && mated(&a.geom, &b.geom, k, period),
+            _ => false,
+        }
+    };
     let mut pieces: Vec<Piece<'_>> = Vec::new();
-    for l in &face.loops {
-        let first = pieces.len();
-        for u in &l.uses {
+    for (l, undone) in face.loops.iter().zip(&undone) {
+        // Where each piece of the loop starts and ends, those left out with them.
+        let mut ring: Vec<[Point2; 2]> = Vec::with_capacity(l.uses.len());
+        for (i, u) in l.uses.iter().enumerate() {
+            let from = pieces.len();
             match &u.geom {
                 UseGeom::Point(p) => pieces.push(Piece::step(*p, *p)),
                 UseGeom::Pcurve { curve, interval } => {
-                    let from = pieces.len();
-                    broken((curve, u.sense == Sense::Reversed), *interval, &mut pieces)?;
-                    if u.sense == Sense::Reversed {
-                        pieces.get_mut(from..)?.reverse();
+                    let against = u.sense == Sense::Reversed;
+                    let gone = undone.binary_search(&i).is_ok();
+                    if gone || has_mate(u) {
+                        let at = |t: f64, side| curve.jet::<0>(t, side).point;
+                        let p = at(interval.min(), Approach::Above);
+                        let q = at(interval.max(), Approach::Below);
+                        let (p, q) = if against { (q, p) } else { (p, q) };
+                        if gone {
+                            ring.push([p, q]);
+                            continue;
+                        }
+                        pieces.push(Piece::step(p, q));
+                    } else {
+                        broken((curve, against), *interval, &mut pieces)?;
+                        if against {
+                            pieces.get_mut(from..)?.reverse();
+                        }
                     }
                 }
             }
             if pieces.len() > FOLLOWED_PIECES {
                 return None;
             }
+            ring.extend(pieces.get(from..)?.iter().map(|p| p.ends));
         }
-        let ring = pieces.get(first..)?;
-        let steps: Vec<_> = ring
-            .iter()
-            .zip(ring.iter().cycle().skip(1))
-            .filter(|(a, b)| a.ends[1] != b.ends[0])
-            .map(|(a, b)| Piece::step(a.ends[1], b.ends[0]))
-            .collect();
-        pieces.extend(steps);
+        let next = ring.iter().cycle().skip(1);
+        pieces.extend(
+            ring.iter()
+                .zip(next)
+                .filter(|(a, b)| a[1] != b[0])
+                .map(|(a, b)| Piece::step(a[1], b[0])),
+        );
     }
     (pieces.len() <= FOLLOWED_PIECES).then_some(pieces)
 }
@@ -1826,10 +1907,15 @@ fn use_check(
 /// it ends at ([`pole_check`]'s `DogLeg`), with `tol` the use's bound plus its edge's reach:
 /// the same samples and the same rule, for a writer to take another pcurve where the one in
 /// hand would be refused (PF3997: a weld's circle cut beside a pole, whose chart form turns
-/// its `u` there). A pass through a pole is not asked about: only a pole an end of the use
+/// its `u` there). `zone` is the resolution. A pass through a pole is not asked about: only a pole an end of the use
 /// lifts within `tol` of is checked.
 // perf: two lifts per pole; at a pole an end is at, the check's samples and probes.
-pub(crate) fn dog_legs(surface: &Surface, curve: &Curve2, interval: Extent1d, tol: f64) -> bool {
+pub(crate) fn dog_legs(
+    surface: &Surface,
+    curve: &Curve2,
+    interval: Extent1d,
+    (tol, zone): (f64, f64),
+) -> bool {
     let ts = params(interval);
     let uvs = ts.map(|s| curve.point(s));
     let ends = [uvs[0], uvs[SEGMENTS]];
@@ -1844,7 +1930,7 @@ pub(crate) fn dog_legs(surface: &Surface, curve: &Curve2, interval: Extent1d, to
             surface,
             p,
             tol,
-            0.0,
+            zone,
             curve,
             &ts,
             &uvs,
@@ -1863,7 +1949,15 @@ pub(crate) fn dog_legs(surface: &Surface, curve: &Curve2, interval: Extent1d, to
 /// the pole passes the pole inside itself where its lift comes within `zone` of it,
 /// anywhere along it, not only at the regular samples ([`pole_pass`]); one that comes only
 /// within `tol` stays off the pole, its `u` defined all along it (PF2707: census lines
-/// passing a sphere's pole 9 um off, their budget 15 um).
+/// passing a sphere's pole 9 um off, their budget 15 um). So does one at a fixed `v` more than
+/// `zone` from the pole, ends and all: it is a parallel round the pole, no nearer to it at its ends
+/// than between them, and its `u` turns with it (PF7797: the rim an arc's end 1.1e-5 off the axis
+/// turns). And so does a use that goes a whole turn round the pole, its two ends one place, and is
+/// proved to stay more than `zone` from it: its `u` turns by the period, and its ends are where a
+/// seam meets it, not at the pole (PF9224: an ellipse round a cone's apex, 1.0e-5 off at its seam).
+/// A piece of such a curve is not told from one that ends at a vertex on the pole, and is held to
+/// the rule.
+// perf: a whole turn with its ends between `zone` and `tol` of a pole is asked as a pass is.
 #[allow(clippy::too_many_arguments)]
 fn pole_check(
     surface: &Surface,
@@ -1879,7 +1973,16 @@ fn pole_check(
     let at_pole = |uv: Point2| dist(surface.point(uv), p.point) <= tol;
     let ends = [(0, ts[0], uvs[0]), (SEGMENTS, ts[SEGMENTS], uvs[SEGMENTS])];
     let on: [bool; 2] = ends.map(|(_, _, uv)| at_pole(uv));
-    if on == [false, false] {
+    let apart = ends
+        .iter()
+        .all(|&(_, _, uv)| dist(surface.point(uv), p.point) > zone);
+    let parallel = apart && uvs.iter().all(|uv| uv.y == uvs[0].y);
+    // a line's height is one all along where it is at the samples; another curve is asked as a
+    // pass is, everywhere on it
+    if parallel && matches!(curve, Curve2::Line(_) | Curve2::AngleLine(_)) {
+        return Ok(());
+    }
+    if parallel || on == [false, false] {
         return match pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS], whole) {
             Some(s) => {
                 let (face, edge, sense, at) = cause(s);
@@ -1892,6 +1995,18 @@ fn pole_check(
             }
             None => Ok(()),
         };
+    }
+    let whole_turn = || {
+        let [a, b] = [uvs[0], uvs[SEGMENTS]];
+        let turned = surface.domain().u.period();
+        turned.is_some_and(|p| (b.x - a.x).abs() > 0.5 * p)
+            && dist(surface.point(a), surface.point(b)) <= crate::pcurve::POLE_ROUNDING * zone
+    };
+    if apart
+        && whole_turn()
+        && pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS], whole).is_none()
+    {
+        return Ok(());
     }
     let span = ts[SEGMENTS] - ts[0];
     for (side, &(k_end, t_end, uv_end)) in ends.iter().enumerate() {
@@ -2195,6 +2310,61 @@ mod tests {
         }
     }
 
+    /// The pole rules for the ellipse a plane `d` from a cone's apex cuts, the cone of slope 3/4
+    /// leaning by half a radian, taken as a whole turn from the ellipse's parameter `from`.
+    fn about_an_apex(d: f64, from: f64) -> Result<(), GeometryCause> {
+        use scx_curve::{Curve, Ellipse};
+        use scx_num::fmath;
+        let (k, mm) = (0.75, Length::from_mm);
+        let cone = Surface::Cone(
+            scx_surface::Cone::new(Frame::WORLD, mm(0.05), fmath::atan(k), Sense::Forward).unwrap(),
+        );
+        let (sin, cos) = fmath::sin_cos(0.5);
+        let end = |way: f64| {
+            let h = d / (cos + way * k * sin);
+            Point3::new(way * k * h, 0.0, h - 0.05 / k)
+        };
+        let (near, far) = (end(1.0), end(-1.0));
+        let frame = Frame::new(
+            near + (far - near) * 0.5,
+            Vec3::new(sin, 0.0, cos),
+            near - far,
+        )
+        .unwrap();
+        let across = d * k / (cos * cos - k * k * sin * sin).sqrt();
+        let e = Ellipse::new(
+            frame,
+            mm(0.5 * near.distance(far)),
+            mm(across),
+            Sense::Forward,
+        );
+        let over = Extent1d::new(from, from + core::f64::consts::TAU).unwrap();
+        let e = Curve::Ellipse(e.unwrap());
+        let curve = scx_surface::pcurve_of(&e, &cone, over, Resolution::default()).unwrap();
+        let ts = params(over);
+        let uvs = ts.map(|t| curve.point(t));
+        let cause = |at| (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at);
+        for p in poles(&cone).into_iter().flatten() {
+            let whole = OnceCell::new();
+            pole_check(&cone, p, 2e-5, 1e-5, &curve, &ts, &uvs, &whole, cause)?;
+        }
+        Ok(())
+    }
+
+    /// PF9224: an ellipse round a cone's apex, all of it farther from the apex than the
+    /// resolution, turns its `u` by the whole period: its ends 1.04e-5 to 1.6e-5 off the apex,
+    /// within the use's budget of it, are no ends at the pole. One 9.8e-6 off it at its nearest
+    /// is refused still, its ends there or on the far side.
+    #[test]
+    fn an_ellipse_round_an_apex_past_the_resolution_is_no_dog_leg() {
+        for from in [0.0, 0.5, 1.5, -0.7] {
+            assert_eq!(about_an_apex(1.03e-5, from), Ok(()), "{from}");
+        }
+        for from in [0.0, core::f64::consts::PI] {
+            assert!(about_an_apex(0.97e-5, from).is_err(), "{from}");
+        }
+    }
+
     /// The degree one patch on `c`: its corners at (0, 0), (0, 1), (1, 0) and (1, 1).
     fn patch(c: [[f64; 3]; 4]) -> Surface {
         let line = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
@@ -2238,11 +2408,7 @@ mod tests {
         ]);
         let near = |d: f64| near_domain(&s, Point2::new(1.0 + d, 1.0 + d), 1e-5);
         assert!(near(4e-6) && near(6e-6) && !near(8e-6));
-        let d = displacement(
-            &s,
-            Point2::new(1.0, 1.0),
-            Point2::new(1.0 + 3e-6, 1.0 + 4e-6),
-        );
+        let d = s.displacement(Point2::new(1.0, 1.0), Point2::new(1.0 + 3e-6, 1.0 + 4e-6));
         assert!((d.unwrap() - 5e-6).abs() < 1e-14);
     }
 
@@ -2402,6 +2568,22 @@ mod tests {
             Err(GeometryCause::DogLeg { at, .. }) if at == 0.125
         ));
         assert_eq!(oracle(&leg), (true, false));
+    }
+
+    /// `PF7797`: a parallel round a pole just past the resolution from it, within the budget the
+    /// pole rules read an end at the pole by.
+    #[test]
+    fn a_parallel_round_a_pole_past_the_resolution_is_no_dog_leg() {
+        let s = sphere();
+        let pole = s.point(Point2::new(0.0, 1.0));
+        let per = dist(s.point(Point2::new(0.25, 1.0 - 1e-6)), pole) / 1e-6;
+        for (off, passes) in [(1.1e-5, true), (1.9e-5, true), (0.9e-5, false)] {
+            let ring = uv_line((0.0, 1.0 - off / per), (0.5, 0.0));
+            assert_eq!(poles_of(&ring).is_ok(), passes, "{off}");
+        }
+        // a line that leans toward the pole as it turns arrives there
+        let leaning = uv_line((0.0, 1.0 - 1.9e-5 / per), (0.5, 0.8e-5 / per));
+        assert!(poles_of(&leaning).is_err());
     }
 
     #[test]
@@ -3000,6 +3182,93 @@ mod tests {
             let shell = crate::id::ShellId::from_raw(0);
             let face = FaceRecord::new(s.clone(), [shell; 2], vec![LoopRecord::new(uses)]);
             assert_eq!(read_both(&face), [Some(0), wraps], "{bump}");
+        }
+    }
+
+    /// A strip of a rod's wall between two turns of one helix, a hundredth of the radius up a turn
+    /// (row PF7888: a coil that touches its rod for two whole turns): one edge on both its sides, the
+    /// images a period apart, covers each place once. With the one side's curve turned about the axis
+    /// by a thousandth, a hundredth of a millimetre and a thousand zones, it covers that much twice.
+    #[test]
+    fn a_strip_between_two_turns_of_one_helix_is_no_wrap() {
+        use scx_curve::{Chart, ChartKind, Curve, OnChart};
+        use scx_num::fmath::{cos, sin};
+        let radius = Length::from_mm(10.0);
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, radius, Sense::Forward).unwrap(),
+        );
+        let kind = ChartKind::Cylinder { radius };
+        let chart = Chart::new(Frame::WORLD, Sense::Forward, kind).unwrap();
+        let period = s.domain().u.period().unwrap();
+        let (whole, rise) = (Extent1d::new(0.0, 1.0).unwrap(), 0.1);
+        // A turn of the helix as a polygon of 64 sides, its image from `u` on.
+        let helix = |u: f64, turned: f64| {
+            let n = 64;
+            let points = (0..=n).map(|i| {
+                let t = f64::from(i) / f64::from(n);
+                let a = core::f64::consts::TAU * t + turned;
+                [10.0 * cos(a), 10.0 * sin(a), rise * t]
+            });
+            let mut knots = vec![0.0, 0.0];
+            knots.extend((1..n).map(|i| f64::from(i) / f64::from(n)));
+            knots.extend([1.0, 1.0]);
+            let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+            let c = scx_nurbs::NurbsCurve::new(knots, points.collect(), None).unwrap();
+            let ends = [Point2::new(u, 0.0), Point2::new(u + period, rise)];
+            let c = OnChart::new(Curve::Nurbs(Arc::new(c)), chart, whole, ends).unwrap();
+            Curve2::OnChart(Arc::new(c))
+        };
+        for (turned, held) in [(0.0, true), (1e-3, false)] {
+            let (left, right) = (helix(0.0, 0.0), helix(period, turned));
+            let [a, b, c, d] = [&left, &right]
+                .map(|c| [c.point(0.0), c.point(1.0)])
+                .concat()[..]
+            else {
+                panic!("four corners")
+            };
+            let line = |p: Point2, q: Point2| polyline(&[[p.x, p.y], [q.x, q.y]]);
+            let uses = vec![
+                use_of(1, Sense::Forward, line(a, c)),
+                use_of(2, Sense::Forward, right),
+                use_of(3, Sense::Forward, line(d, b)),
+                use_of(2, Sense::Reversed, left),
+            ];
+            let shell = crate::id::ShellId::from_raw(0);
+            let face = FaceRecord::new(s.clone(), [shell; 2], vec![LoopRecord::new(uses)]);
+            let zone = Resolution::default().zone().mm();
+            assert_eq!(held_to_one_place(&face, 0, zone), held, "{turned}");
+        }
+    }
+
+    /// The two runs of a slit are followed as nothing, and the steps to its foot as steps, wherever
+    /// the loop's list starts (row PF7888).
+    #[test]
+    fn a_slits_foot_is_stepped_to_and_its_runs_are_not_followed() {
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        let period = s.domain().u.period().unwrap();
+        let slit = polyline(&[[0.0, 1e-6], [0.5, 1.0]]);
+        let mut uses = vec![
+            use_of(1, Sense::Forward, slit.clone()),
+            use_of(1, Sense::Reversed, slit),
+            use_of(2, Sense::Forward, polyline(&[[1e-6, 0.0], [1.0, 1.0]])),
+            use_of(3, Sense::Forward, polyline(&[[1.0, 1.0], [0.0, 0.0]])),
+        ];
+        for _ in 0..uses.len() {
+            let shell = crate::id::ShellId::from_raw(0);
+            let lp = LoopRecord::new(uses.clone());
+            let face = FaceRecord::new(s.clone(), [shell; 2], vec![lp]);
+            let mut ends: Vec<_> = pieces_of(&face, 0, period)
+                .unwrap()
+                .iter()
+                .map(|p| p.ends.map(|q| [q.x, q.y]))
+                .collect();
+            ends.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let (o, foot, on) = ([0.0, 0.0], [0.0, 1e-6], [1e-6, 0.0]);
+            let far = [1.0, 1.0];
+            assert_eq!(ends, [[o, foot], [foot, on], [on, far], [far, o]]);
+            uses.rotate_left(1);
         }
     }
 

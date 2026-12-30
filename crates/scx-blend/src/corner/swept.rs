@@ -197,12 +197,6 @@ impl fmt::Display for SweptRefusal {
     }
 }
 
-/// The faces of `e`.
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
-    body.edge(e)
-        .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
-}
-
 /// The unit normal of `face` out of the material at the end of `side` on vertex `v`, read
 /// from `side`'s pcurve on the face.
 fn outward_at(body: &Brep, side: EdgeId, face: FaceId, v: scx_brep::VertexId) -> Option<Vec3> {
@@ -399,7 +393,7 @@ fn turn(
         return Err(SweptRefusal::NotThreeEdges.into());
     };
     // the shared face, and each round's other face, the side edge's two
-    let (f1, f2) = (faces_of(body, e1), faces_of(body, e2));
+    let (f1, f2) = (body.edge_faces(e1), body.edge_faces(e2));
     let common = f1.iter().copied().find(|f| f2.contains(f));
     let other = |fs: &[FaceId], c: FaceId| match fs {
         [a, b] if *a == c => Some(*b),
@@ -407,7 +401,7 @@ fn turn(
         _ => None,
     };
     let walls = common.and_then(|c| Some((c, other(&f1, c)?, other(&f2, c)?)));
-    let fs = faces_of(body, side);
+    let fs = body.edge_faces(side);
     let Some((common, w1, w2)) =
         walls.filter(|(_, w1, w2)| w1 != w2 && fs.contains(w1) && fs.contains(w2))
     else {
@@ -632,7 +626,7 @@ fn mitred_with(
     let (Some((o, r)), None) = (others.next(), others.next()) else {
         return Ok(None);
     };
-    let read = faces_of(body, o).contains(&common)
+    let read = body.edge_faces(o).contains(&common)
         && bend_of(plan, o) == bend_of(plan, e)
         && swept_round(body, o, common, n, r.mm(), budget, stop)?
         && !sweeps(body, plan, asks, far, budget, stop)?;
@@ -681,7 +675,7 @@ fn mitred_past(
     // square to the edge, and the rail's distance from the edge
     let rail = |x: EdgeId, at: scx_brep::VertexId| -> Option<(Vec3, f64)> {
         let r = size_of(plan, asks, x)?.mm();
-        let wall = faces_of(body, x).into_iter().find(|f| *f != common)?;
+        let wall = body.edge_faces(x).into_iter().find(|f| *f != common)?;
         let (nc, nw) = (
             outward_at(body, x, common, at)?,
             outward_at(body, x, wall, at)?,
@@ -738,6 +732,10 @@ fn mitred_past(
     // other end (the round running on away from the mitre) none
     let (q, m) = match inversion {
         Inversion::Inside(_) => (foot.point, square(foot.at)? * flip.signum()),
+        // an elliptic edge's other nearest point, on the edge where its ellipse's is not
+        Inversion::Outside(_) if interval.min() < foot.at && foot.at < interval.max() => {
+            (foot.point, square(foot.at)? * flip.signum())
+        }
         Inversion::Outside(_) if foot.at == at_far => (z, mo),
         Inversion::Outside(_) => return (foot.distance <= wo).then_some(length),
     };
@@ -1075,7 +1073,7 @@ fn net_section(
     let mut normals = [Vec3::new(0.0, 0.0, 0.0); 2];
     for (n, rail) in normals.iter_mut().zip(&f.rails) {
         *n = if rail.face == common {
-            outward_at(body, f.sole(), rail.face, v)
+            outward_at(body, f.at_vertex(body, v), rail.face, v)
         } else {
             outward_up(body, side, rail.face, v, r, budget, stop).map_err(|h| match h {
                 Halt::Exhausted(x) => CornerError::Exhausted(x),
@@ -1150,7 +1148,7 @@ pub(crate) fn swept_turn(
     let (common, side) = {
         let mut read = |x: At| -> Result<(EdgeId, [FaceId; 2]), CornerError> {
             let f = face_at(all, x)?;
-            Ok((f.sole(), [f.rails[0].face, f.rails[1].face]))
+            Ok((f.at_vertex(body, v), [f.rails[0].face, f.rails[1].face]))
         };
         let ((ea, fa), (eb, fb)) = (read(a)?, read(b)?);
         let common = fa
@@ -1175,7 +1173,7 @@ pub(crate) fn swept_turn(
             // rail at its own foot of its contact
             let (centre, u, radius, contacts) =
                 net_section(body, f, x.2, v, vertex, (side, common), budget, stop)?;
-            let edge = f.sole();
+            let edge = f.lead();
             let mut ended = [Point3::ORIGIN; 2];
             for ((rail, slot), want) in f.rails.iter_mut().zip(&mut ended).zip(contacts) {
                 crate::turn::trim_net_to(body, rail, x.2, want, reach, res, edge, budget, stop)?;
@@ -1188,7 +1186,7 @@ pub(crate) fn swept_turn(
             continue;
         }
         let (centre, u, radius, about) = section(f, x.2, vertex)?;
-        let (surface, edge) = (f.surface.clone(), f.sole());
+        let (surface, edge) = (f.surface.clone(), f.lead());
         let [r0, r1] = &mut f.rails;
         let mut ended = [Point3::ORIGIN; 2];
         for (rail, slot) in [r0, r1].into_iter().zip(&mut ended) {

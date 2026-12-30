@@ -24,7 +24,9 @@
 //! capped into a solid on request.
 //!
 //! Each section is one curve, all open or all closed (ends within the resolution), its parameter mapped onto `[0, 1]`, given with the plane
-//! it lies in or none. The sections are made compatible and skinned open, at their chord
+//! it lies in or none. The sections are brought to one knot vector, breaks that nearly agree
+//! shared by moving their parameter ([`unify_columns`](super::unify_columns); the roundings that
+//! moves a section by are counted in the certificate's `through`), and skinned open, at their chord
 //! lengths, of degree `min(3, sections - 1)`: the plain loft. A section's normal is its
 //! plane's, or for a section in space the plain loft's direction of travel there (the
 //! central difference of its rows' middles); each is faced as [`section_normals`] faces them.
@@ -51,8 +53,10 @@
 //! (the pin's `interpolate_g`). Before the rounds, the seam is moved, the same way on every
 //! section, to where no rail's run between two sections crosses it (a corner of every
 //! section in the widest free stretch, else its middle), since the span bound reads a span's
-//! nodes straight across the skin's `u`. The skin is written as two walls sharing their seams;
-//! with [`SpaceEnds::Capped`], plane caps on the first and last sections' planes close it.
+//! nodes straight across the skin's `u`; a rail that stands on it crosses it nowhere. The skin
+//! is written as one wall from each of the sections' corners to the next, two where they have
+//! none, sharing their seams; with [`SpaceEnds::Capped`], plane caps on the first and last sections' planes close it,
+//! the solid facing out whichever way round the sections are drawn and whichever is given first.
 //!
 //! **Refused**, naming why: fewer than two sections or a rail count outside `1..=16`; open
 //! and closed sections mixed, or a section not finite; rails covering the whole loop of a
@@ -60,11 +64,12 @@
 //! on top of each other; a rail that misses a section, or whose parameters at the sections
 //! turn back; two rails meeting on a section; and the rail loft's refusals for its stations.
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Warning};
 use std::sync::Arc;
 
 use scx_curve::{Curve, CurveError, Foot};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::fit::Param;
@@ -76,14 +81,23 @@ use scx_nurbs_surface::{Net, ParamAxis};
 use scx_brep::FaceId;
 use scx_nurbs_surface::NurbsSurface;
 
-use super::build::LoftCertificate;
+use super::build::{LoftCertificate, LoftEnd, creases, skin_between};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::free::GAUSS_8;
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
-use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
-use super::rails::{
-    Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, heading, in_slab, loft_side, met_on,
-    middle, one_way, owe_kept, section_normals, slab_between,
+use super::guide::{
+    Around, Rounds, Start, WireAt, any_lean, check_tolerance, paid, pay, rail_corners, rounds,
+    smooth_corners, turned_sections, turned_skin, wide_step,
 };
+use super::held::HeldSections;
+use super::rails::{
+    Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, centroid_by, direction_at, in_slab,
+    loft_side, may_straddle, met_on, one_way, owe_choices, section_normals, slab_between,
+};
+use super::rolled::Rolled;
+use super::runs::{Unified, unify_column};
+use super::sheet::ring_area;
+use super::slab::At;
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
 use crate::Made;
@@ -134,7 +148,7 @@ pub fn loft_rails_space(
     let mut budget = cx.budget();
     let doc = *cx.doc;
     let made = held(sections, rails, fit, tolerance, ends, cx, &mut budget).and_then(
-        |(done, shape, kept)| {
+        |(done, shape, choices, warnings)| {
             let mut made = if let Shape::Closed(caps) = shape {
                 tube(done, caps, cx)?
             } else {
@@ -144,11 +158,13 @@ pub fn loft_rails_space(
                     faces: SpaceLoft {
                         skin: SpaceSkin::Sheet(faces.face),
                         certificate: faces.certificate,
+                        warnings: Vec::new(),
                     },
                 }
             };
-            // a station kept on the sampled decision is the finished sheet's or tube's debt
-            owe_kept(kept, &mut made.body, cx);
+            made.faces.warnings = warnings;
+            // the choices its stations were built on are the finished sheet's or tube's debt
+            owe_choices(&choices, &mut made.body, cx);
             Ok(made)
         },
     );
@@ -164,6 +180,9 @@ pub struct SpaceLoft {
     pub skin: SpaceSkin,
     /// How it was made and proved.
     pub certificate: LoftCertificate,
+    /// The sections of a tube along one rail that may stand across a corner of it, run through smooth
+    /// ([`SectionMayStraddleCorner`](scx_brep::op::WarningKind::SectionMayStraddleCorner)).
+    pub warnings: Vec<Warning>,
 }
 
 /// How [`loft_rails_space`] ends at its first and last sections (the pin's
@@ -182,8 +201,9 @@ pub enum SpaceEnds {
 pub enum SpaceSkin {
     /// Through open sections: the skin's one face, rail 0 guiding its `u` as drawn.
     Sheet(FaceId),
-    /// Through closed sections (`PF28b`): the open tube's two walls round the sections,
-    /// sharing their seams, with no caps.
+    /// Through closed sections (`PF28b`): the open tube's walls round the sections, sharing
+    /// their seams, with no caps: one from each corner of the sections to the next, two where
+    /// they have none.
     Tube(Vec<FaceId>),
     /// Through closed sections, [`SpaceEnds::Capped`]: the tube's walls and the plane caps on
     /// its first and last sections, a solid.
@@ -203,8 +223,10 @@ enum Shape {
     Closed(Option<[Cap; 2]>),
 }
 
-/// The walls of `done`'s skin closed round its sections, cut at the middle of its `u`, with
-/// the plane `caps` on its first and last rows if given (a solid, as the closed planar
+/// The walls of `done`'s skin closed round its sections, cut where the skin creases (a corner of
+/// the sections, [`creases`]: a wall runs smooth from one to the next, PF7610), at the middle of
+/// its `u` where it creases nowhere, with the plane `caps` on its first and last rows if given (a solid, its walls facing out whichever
+/// way round the sections are drawn, as the closed planar
 /// loft's [`Plan::body`](super::build::Plan::body)); every span is proved within the
 /// tolerance.
 fn tube(
@@ -212,19 +234,50 @@ fn tube(
     caps: Option<[Cap; 2]>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SpaceLoft>, MakeError> {
-    let skin = &done.skinned.surface;
+    // The walls of a solid face out of it: where the first section goes round clockwise about the
+    // way the loft leaves it (its cap faces against that way), the skin is turned over (row
+    // PF7735), so either order of the sections gives the one solid. The way round is read off
+    // points of the section; the finished body's own check still proves that its faces face out.
+    let turned = match &caps {
+        Some([first, _]) => {
+            let row = done
+                .skinned
+                .surface
+                .iso(ParamAxis::V, done.skinned.surface.domain().y_min())
+                .map_err(LoftError::from)?;
+            let (_, _, area) = ring_area(core::iter::once(&row))?;
+            (area.dot(first.out) > 0.0).then(|| done.skinned.surface.reversed(ParamAxis::U))
+        }
+        None => None,
+    };
+    let over = turned.is_some();
+    let skin = turned.as_ref().unwrap_or(&done.skinned.surface);
     let dom = skin.domain();
-    let us = [dom.x_min(), 0.5 * (dom.x_min() + dom.x_max()), dom.x_max()];
+    let (mut us, owed) = creases(skin, (dom.x_min(), dom.x_max()));
+    if let Some(owed) = owed {
+        cx.scratch.owe(owed, None);
+    }
+    if us.is_empty() {
+        us.push(0.5 * (dom.x_min() + dom.x_max()));
+    }
+    us.insert(0, dom.x_min());
+    us.push(dom.x_max());
     let mut asm = match caps {
         Some(_) => Assembly::new(cx.doc)?,
         None => Assembly::one_sheet(cx.doc)?,
     };
+    let vs: Vec<f64> = core::iter::once(dom.y_min())
+        .chain(done.corners.iter().copied())
+        .chain(core::iter::once(dom.y_max()))
+        .collect();
     let Cells {
-        faces: walls, rows, ..
+        faces: mut walls,
+        rows,
+        ..
     } = Grid {
         skin,
         us: &us,
-        vs: &[dom.y_min(), dom.y_max()],
+        vs: &vs,
         round: true,
         across: false,
         shift: 0,
@@ -237,6 +290,10 @@ fn tube(
         own_length: &[],
     }
     .write(&mut asm, cx)?;
+    if over {
+        // in the order the sections are drawn
+        walls.reverse();
+    }
     let ends = match caps {
         Some([first, last]) => Some([
             cap_face(&mut asm, first, false, &[&rows[0]])?,
@@ -245,6 +302,14 @@ fn tube(
         None => None,
     };
     let body = finish_solid(asm)?;
+    let mut spans = done.spans;
+    if over {
+        // `S'(-u, v) = S(u, v)`, exactly: the same points and distances, so each bound holds at the
+        // nodes named on the skin the walls lie on
+        for node in spans.iter_mut().flat_map(|s| &mut s.nodes) {
+            node.uv.x = -node.uv.x;
+        }
+    }
     let skin = match ends {
         Some(ends) => SpaceSkin::Solid { walls, ends },
         None => SpaceSkin::Tube(walls),
@@ -256,18 +321,19 @@ fn tube(
             certificate: LoftCertificate {
                 through: done.skinned.through,
                 wires: done.wires,
-                spans: done.spans,
+                spans,
                 held: done.held,
                 limited: None,
             },
+            warnings: Vec::new(),
         },
     })
 }
 
 /// The held rounds of [`loft_rails_space`] under the caller's `budget`, and the [`Shape`]:
 /// open or closed sections (the first one's ends within the resolution; every other alike),
-/// and for [`SpaceEnds::Capped`] the caps; and whether a station was built kept on the
-/// sampled decision ([`Railed::kept`]), which the finished result owes (PF5455).
+/// and for [`SpaceEnds::Capped`] the caps; and the sampled choices its stations
+/// were built on ([`Railed::choices`]), which the finished result owes (PF5455).
 #[allow(clippy::too_many_arguments)]
 fn held(
     sections: &[CurveSection],
@@ -277,7 +343,7 @@ fn held(
     ends: SpaceEnds,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<(Rounds, Shape, bool), MakeError> {
+) -> Result<(Rounds, Shape, Vec<Owed>, Vec<Warning>), MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
     let refused = |r| LoftError::Refused(r);
@@ -312,6 +378,14 @@ fn held(
         }
         curves.push(c);
     }
+    // The corners of sections drawn alike but scaled (squares at chord-length knots) come out a
+    // rounding apart, and kept as two knots they would cut a wall that wide between them
+    // (PF7529). Shared as the pin shares them before its rails (`unified`): by a curve's
+    // parameter, its spans apart. How far that moves a section, roundings of it, goes into the
+    // certificate (`through`).
+    // perf: only for sections not already on one knot vector: their lengths, and each knot's
+    // removal tried once.
+    let Unified { curves, moved } = unify_column(&curves)?;
     if ends == SpaceEnds::Capped {
         let last = sections.len() - 1;
         let no_cap = [0, last]
@@ -339,16 +413,22 @@ fn held(
     if rails.len() >= 3 {
         compatible = refine(&compatible, WARP_SPANS.max(rails.len()))?;
     }
-    let net = Net::new(
-        compatible.count(),
-        compatible.knot_vector().point_count(),
-        compatible.points().to_vec(),
-    )
-    .map_err(LoftError::from)?;
-    let v = grid_parameters(&net, Param::ChordLength)
-        .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
-        .0;
-    let skin_of = |wires: &CompatibleCurves<3>, v: &[f64]| -> Result<Skinned<3>, LoftError> {
+    let v = parameters(&compatible)?;
+    let skin_of = |wires: &CompatibleCurves<3>,
+                   v: &[f64],
+                   corners: &[usize]|
+     -> Result<Skinned<3>, LoftError> {
+        if !corners.is_empty() {
+            return skin_between(
+                [None, None],
+                [LoftEnd::Free; 2],
+                [None, None],
+                wires,
+                v,
+                corners,
+                res,
+            );
+        }
         let degree = wires.count().saturating_sub(1).min(3);
         let open = Skin::Open {
             start: Edge::Point,
@@ -356,7 +436,7 @@ fn held(
         };
         Ok(skin(wires, v, degree, &open)?)
     };
-    let plain = skin_of(&compatible, &v)?.surface;
+    let plain = skin_of(&compatible, &v, &[])?.surface;
     let on_curves: Vec<Curve> = curves
         .iter()
         .map(|c| Curve::Nurbs(Arc::new(c.clone())))
@@ -376,13 +456,7 @@ fn held(
         stop,
     )?;
     let planes: Vec<Option<Vec3>> = drawn.iter().map(|p| p.map(|(_, n)| n)).collect();
-    let normals = section_normals(&planes, |k| {
-        let vk = v
-            .get(k)
-            .copied()
-            .ok_or_else(|| refused(LoftRefusal::Guide { wire: k }))?;
-        heading(&plain, &v, vk, k)
-    })?;
+    let normals = section_normals(&planes, |k| direction_at(&plain, &v, k))?;
     let any_space = sections.iter().any(|s| s.plane.is_none());
     let reach = Reach::new(res, tolerance);
     let mut anchors = Vec::with_capacity(rails.len());
@@ -456,12 +530,17 @@ fn held(
                 slab_between(i, a, &met).map_err(|a| a.refusal(rail))?;
             }
             order.push(met);
-            held.extend(reach.meet(rail, section, hit.foot.distance)?);
+            let foot = if closed {
+                on_seam(c, &hit, res)?
+            } else {
+                hit.foot
+            };
+            held.extend(reach.meet(rail, section, foot.distance)?);
             per.push(Anchor {
                 t: hit.t,
-                u: hit.foot.at,
-                on: hit.foot.point,
-                nudge: hit.foot.point - hit.point,
+                u: foot.at,
+                on: foot.point,
+                nudge: foot.point - hit.point,
             });
         }
         // The meetings run one way along the rail (with a section in space strictly, as
@@ -474,13 +553,57 @@ fn held(
     let mut plain = plain;
     if closed && let Some(s) = clear_seam(&anchors, compatible.knot_vector())? {
         compatible = seam_at(&compatible, s, res)?;
-        plain = skin_of(&compatible, &v)?.surface;
+        plain = skin_of(&compatible, &v, &[])?.surface;
         for a in anchors.iter_mut().flatten() {
             a.u = (a.u - s).rem_euclid(1.0);
         }
     }
+    // A tube turns a corner where a rail does, and so do its plain rows ([`guide`](super::guide)).
+    let mut shares = Vec::new();
+    let mut warnings = Vec::new();
+    if closed {
+        let met = |rail: usize, k: usize| anchors.get(rail)?.get(k).map(|a: &Anchor| a.t);
+        let tol = tolerance.length().mm();
+        shares = turned_sections(rails, v.len(), met, tol, budget, stop)?;
+        if let ([rail], [met]) = (rails, anchors.as_slice()) {
+            let met: Vec<f64> = met.iter().map(|a| a.t).collect();
+            if any_lean(&normals) {
+                let middles = middles(&curves, budget, stop)?;
+                let step = wide_step(rail, &met, &normals, &middles, tol, budget, stop)?;
+                if let Some(refusal) = step {
+                    return Err(LoftError::Refused(refusal).into());
+                }
+                let turned: Vec<usize> = shares.iter().map(|&(k, _)| k).collect();
+                let smooth =
+                    smooth_corners(rail, &met, &normals, &middles, &turned, tol, budget, stop)?;
+                warnings.extend(smooth.into_iter().map(may_straddle));
+            }
+        }
+        if !shares.is_empty() {
+            plain = turned_skin(&compatible, &v, &shares, budget, stop)?.surface;
+        }
+    }
+    // Equal neighbours keep their shape between them ([`held`](super::held)).
+    let keeps = HeldSections::of(&compatible, &v, &shares, budget, stop)?;
+    if let Some(keeps) = &keeps {
+        plain = keeps.plain(&compatible, &v, budget, stop)?.surface;
+    }
+    let corners = match (rails, anchors.as_slice()) {
+        ([rail], [met]) if closed => {
+            let met: Vec<f64> = met.iter().map(|a| a.t).collect();
+            rail_corners(rail, &met, tolerance.length().mm(), budget, stop)?
+        }
+        _ => Vec::new(),
+    };
+    let lay = |curves: &CompatibleCurves<3>, _: &Rolled| -> Result<At, LoftError> {
+        let v = parameters(curves)?;
+        let skin = skin_of(curves, &v, &[])?;
+        Ok((v, skin, None))
+    };
     let guides = Railed::of(
         Parts {
+            drawn: planes.iter().map(Option::is_some).collect(),
+            corners,
             rails,
             crossed,
             plain,
@@ -494,8 +617,12 @@ fn held(
             res,
             within: reach.within,
             held,
+            free: true,
         },
         &compatible,
+        &lay,
+        budget,
+        stop,
     )?;
     let count = v.len();
     let mut start = Vec::with_capacity(count);
@@ -514,13 +641,36 @@ fn held(
             v: vk,
         });
     }
-    let done = rounds(start, 1.0, &guides, tolerance, &skin_of, budget, stop)?;
+    let around = if closed {
+        Around::Closed { creases: true }
+    } else {
+        Around::Open
+    };
+    let skin = |wires: &CompatibleCurves<3>,
+                v: &[f64],
+                corners: &[usize],
+                places: &[(usize, f64)],
+                budget: &mut Budget,
+                stop: &Stop| {
+        if let Some(keeps) = &keeps
+            && let Some(skin) = keeps.skin(wires, v, corners, places, res, budget, stop)?
+        {
+            return Ok(skin);
+        }
+        skin_of(wires, v, corners)
+    };
+    let mut done = rounds(start, 1.0, &guides, tolerance, &skin, around, budget, stop)?;
+    if moved > 0.0 {
+        done.skinned.through = (done.skinned.through + moved).next_up();
+    }
     let shape = match (closed, ends) {
         (false, _) => Shape::Open,
         (true, SpaceEnds::Open) => Shape::Closed(None),
-        (true, SpaceEnds::Capped) => Shape::Closed(Some(caps(sections, &done.skinned.surface)?)),
+        (true, SpaceEnds::Capped) => {
+            Shape::Closed(Some(caps(sections, &done.skinned.surface, &done.sections)?))
+        }
     };
-    Ok((done, shape, guides.kept()))
+    Ok((done, shape, guides.choices(), warnings))
 }
 
 /// The pin's floor on the length of a unit facing turned square to a straight section's line
@@ -814,17 +964,22 @@ impl Beside<'_> {
 
 /// The caps of a closed loft on the planes of its first and last `sections`, each normal
 /// turned out of the solid: against the skin's direction of travel at the first row, along
-/// it at the last (the plain loft's [`middle`] there, read off `skin`).
-fn caps(sections: &[CurveSection], skin: &NurbsSurface<3>) -> Result<[Cap; 2], LoftError> {
+/// it at the last (the loft's way there, [`direction_at`], read off `skin`, whose sections
+/// are at `vs`).
+fn caps(
+    sections: &[CurveSection],
+    skin: &NurbsSurface<3>,
+    vs: &[f64],
+) -> Result<[Cap; 2], LoftError> {
     let dom = skin.domain();
-    let vs = [dom.y_min(), dom.y_max()];
     let last = sections.len().saturating_sub(1);
     let cap = |k: usize, v: f64, at_end: bool| -> Result<Cap, LoftError> {
         let Some((origin, normal)) = sections.get(k).and_then(|s| s.plane) else {
             return Err(LoftError::Refused(LoftRefusal::NoCap { section: k }));
         };
         let row = skin.iso(ParamAxis::V, v)?;
-        let (centre, travel) = middle(skin, &vs, &row, v, k.min(last.saturating_sub(1)))?;
+        let centre = centroid(&row, k.min(last.saturating_sub(1)))?;
+        let travel = direction_at(skin, vs, k)?;
         let n = normal.as_vec();
         let ahead = if n.dot(travel) < 0.0 { -n } else { n };
         Ok(Cap {
@@ -836,8 +991,31 @@ fn caps(sections: &[CurveSection], skin: &NurbsSurface<3>) -> Result<[Cap; 2], L
     Ok([cap(0, dom.y_min(), false)?, cap(last, dom.y_max(), true)?])
 }
 
-/// Where a tube's seam goes so that no rail crosses it: `None` where `u = 0` is already
-/// clear of every rail's run, else a `u` inside the widest stretch of the loop no run
+/// How far from `0` or `1` a closed section's foot on its seam comes out, by rounding alone.
+const ROUNDED: f64 = 16.0 * f64::EPSILON;
+
+/// Where a rail stands on the closed section `c`, given the `hit` nearest it: the section's start,
+/// for a foot at either end of its parameter that is that point within `res`, and the distance
+/// there from the rail's own point, measured anew. A parameter alone has no size: a side may be
+/// drawn in a few roundings of it, so a foot farther off stays where it was met.
+fn on_seam(c: &NurbsCurve<3>, hit: &Hit, res: f64) -> Result<Foot, LoftError> {
+    let foot = hit.foot;
+    if foot.at >= ROUNDED && 1.0 - foot.at >= ROUNDED {
+        return Ok(foot);
+    }
+    let start = point_at(c, 0.0)?;
+    if start.distance(foot.point) > res {
+        return Ok(foot);
+    }
+    Ok(Foot {
+        at: 0.0,
+        point: start,
+        distance: start.distance(hit.point),
+    })
+}
+
+/// Where a tube's seam goes so that no rail crosses it: `None` where no rail's run meets
+/// `u = 0`, or only runs that stand on it, else a `u` inside the widest stretch of the loop no run
 /// covers, the breakpoint of `knots` of full multiplicity (a corner of every section)
 /// nearest that stretch's middle if one lies in it, else the middle.
 ///
@@ -869,7 +1047,10 @@ fn clear_seam(anchors: &[Vec<Anchor>], knots: &KnotVector) -> Result<Option<f64>
             }
         }
     }
-    if !runs.iter().any(|&(lo, hi)| lo <= 0.0 || hi >= 1.0) {
+    // A run that stands on the seam ([`on_seam`]) does not cross it: the rail is held along the
+    // seam's edge, as a rail on any other corner is along its wall's (PF7610).
+    let crosses = |&(lo, hi): &(f64, f64)| (lo <= 0.0 || hi >= 1.0) && (lo, hi) != (0.0, 0.0);
+    if !runs.iter().any(crosses) {
         return Ok(None);
     }
     runs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1117,6 +1298,18 @@ pub struct SegmentsNearest {
     pub distance: f64,
 }
 
+/// The parameters the skin through `curves` has them at: their chord lengths.
+fn parameters(curves: &CompatibleCurves<3>) -> Result<Vec<f64>, LoftError> {
+    let net = Net::new(
+        curves.count(),
+        curves.knot_vector().point_count(),
+        curves.points().to_vec(),
+    )?;
+    Ok(grid_parameters(&net, Param::ChordLength)
+        .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
+        .0)
+}
+
 /// The nearest points of the segments `p0 p1` and `q0 q1`: the share along the first, and
 /// their distance (Ericson, Real-Time Collision Detection §5.1.9). Where the segments are
 /// parallel the share is the one from the first's start (any share on the overlap is
@@ -1162,6 +1355,28 @@ pub fn segment_nearest(p0: Point3, p1: Point3, q0: Point3, q1: Point3) -> Segmen
     }
 }
 
+/// The middle of each of the section `curves`, by length; of one that is a point, that point.
+// perf: each curve's control points, and eight points of it a knot span, charged as they are read.
+fn middles(
+    curves: &[NurbsCurve<3>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, LoftError> {
+    let mut out = Vec::with_capacity(curves.len());
+    for (k, c) in curves.iter().enumerate() {
+        let points = c.points();
+        let point = paid(points.len(), budget, stop, || {
+            let first = points.first()?;
+            points.iter().all(|p| p == first).then_some(*first)
+        })?;
+        out.push(match point {
+            Some(p) => Point3::from_array(p),
+            None => centroid_by(c, k, || pay(GAUSS_8.len(), budget, stop))?,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -1184,9 +1399,94 @@ mod tests {
         KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap()
     }
 
+    /// The middles of sections are work: a square of 4000 chords and a point are charged by control point
+    /// and by span read, a grant one short says so, and a stop between two spans ends the walk there.
+    #[test]
+    fn the_middles_of_sections_are_charged_and_polled() {
+        let n = 1000_i32;
+        let side = |i: i32| 2.0 * f64::from(i) / f64::from(n) - 1.0;
+        let mut points = Vec::new();
+        for turn in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+            points.extend((0..n).map(|i| {
+                let [c, s] = turn;
+                [3.0 + c * side(i) + s, 5.0 + s * side(i) - c, 7.0]
+            }));
+        }
+        points.extend(points.first().copied());
+        let chords = points.len() - 1;
+        let mut knots = vec![0.0];
+        knots.extend((0..=chords).map(|i| i as f64));
+        knots.push(chords as f64);
+        let knots = KnotVector::new(1, knots).expect("knots");
+        let dense = NurbsCurve::new(knots, points, None).expect("a section");
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).expect("knots");
+        let point = NurbsCurve::new(knots, vec![[1.0, 2.0, 9.0]; 2], None).expect("a point");
+        let curves = [dense, point];
+        let mut budget = Budget::new(1 << 20);
+        let got = middles(&curves, &mut budget, &Stop::new()).expect("read");
+        assert!(
+            got[0].distance(Point3::new(3.0, 5.0, 7.0)) < 1e-9,
+            "{got:?}"
+        );
+        assert_eq!(got[1], Point3::new(1.0, 2.0, 9.0));
+        assert_eq!(budget.used(), 4001 + 8 * 4000 + 2);
+        for grant in [4000, 4001 + 8 * 2000, budget.used() - 1] {
+            let short = middles(&curves, &mut Budget::new(grant), &Stop::new());
+            assert!(matches!(short, Err(LoftError::Exhausted(_))), "{short:?}");
+        }
+        let (stop, budget) = (Stop::new(), &mut Budget::new(1 << 20));
+        let mut spans = 0;
+        let stopped = centroid_by(&curves[0], 0, || {
+            spans += 1;
+            if spans == 5 {
+                stop.set();
+            }
+            pay(8, budget, &stop)
+        });
+        assert!(matches!(stopped, Err(LoftError::Stopped(_))), "{stopped:?}");
+        assert_eq!(spans, 5);
+    }
+
+    /// A foot within roundings of `u = 0` or `1` is the seam's only where it is that point: on a
+    /// square whose first side is four roundings of the parameter long, a foot half along it
+    /// stays, and one at either end is the corner, its distance from the rail's point kept.
+    #[test]
+    fn a_foot_goes_to_the_seam_only_where_it_is_that_point() {
+        let side = 4.0 * f64::EPSILON;
+        let k = vec![0.0, 0.0, side, 0.5, 0.75, 1.0, 1.0];
+        let pts = [
+            [0.0; 3],
+            [20.0, 0.0, 0.0],
+            [20.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
+            [0.0; 3],
+        ];
+        let c = NurbsCurve::new(KnotVector::new(1, k).unwrap(), pts.to_vec(), None).unwrap();
+        for (at, seam) in [(0.0, true), (0.5 * side, false), (1.0, true)] {
+            let point = point_at(&c, at).unwrap();
+            let rail = Point3::new(point.x, point.y - 0.5, 0.0);
+            let foot = Foot {
+                at,
+                point,
+                distance: 0.5,
+            };
+            let hit = Hit {
+                t: 0.0,
+                point: rail,
+                foot,
+            };
+            let got = on_seam(&c, &hit, 1e-6).unwrap();
+            assert_eq!(got.at, if seam { 0.0 } else { at });
+            assert_eq!((got.point, got.distance), (point, 0.5), "at {at}");
+        }
+    }
+
     #[test]
     fn a_seam_no_rail_crosses_stays() {
         assert_eq!(clear_seam(&[rail(&[0.3, 0.4])], &square()).unwrap(), None);
+        // A rail that stands on it crosses it nowhere.
+        let on = [rail(&[0.0, 0.0]), rail(&[0.5, 0.5])];
+        assert_eq!(clear_seam(&on, &square()).unwrap(), None);
     }
 
     #[test]
@@ -1197,11 +1497,8 @@ mod tests {
             clear_seam(&[rail(&[0.95, 0.05])], &square()).unwrap(),
             Some(0.5)
         );
-        // A rail on the seam itself (its end read as u = 1): the gap is (0, 1) less nothing.
-        assert_eq!(
-            clear_seam(&[rail(&[1.0, 0.0])], &square()).unwrap(),
-            Some(0.5)
-        );
+        // A rail on the seam itself, its end read as u = 1, crosses it nowhere.
+        assert_eq!(clear_seam(&[rail(&[1.0, 0.0])], &square()).unwrap(), None);
         // With no corner in the widest gap, its middle: of the gaps (0.1, 0.2) and (0.5, 0.9)
         // of a single cubic span, 0.7.
         let smooth =

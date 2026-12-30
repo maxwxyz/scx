@@ -17,12 +17,12 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
+use scx_base::hash::Rng;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::hash::Rng;
 use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -1182,6 +1182,16 @@ fn normal_curvature_is_the_closed_forms() {
             &[(z, -sign / 3.0), (x + y, -sign / 3.0)],
             1.0 / 3.0,
         );
+        // at its poles too, where the fundamental forms have no inverse (row PF1992: a held
+        // chamfer's wedge read where its edge ends at a pole)
+        for pole in [Point2::new(0.4, 0.0), Point2::new(0.4, 1.0)] {
+            check(
+                s.into(),
+                pole,
+                &[(x, -sign / 3.0), (x + y, -sign / 3.0)],
+                1.0 / 3.0,
+            );
+        }
         let t = Torus::new(Frame::WORLD, mm(5.0), mm(1.5), sense).unwrap();
         let eq = Point2::new(0.0, 0.0);
         check(

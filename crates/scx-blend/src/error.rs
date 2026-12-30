@@ -11,6 +11,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::ProceduralError;
 use scx_surface::blend::{BlendError, RailError, StationError};
 
+use crate::bend_corner::BendLimit;
 use crate::size::SizeError;
 
 /// Why [`crate::Chain::new`], [`crate::sides`] or [`crate::trace`] gives no answer.
@@ -32,6 +33,12 @@ pub enum TraceError {
     /// Two consecutive edges of the chain share no vertex.
     Gap {
         /// The edge after the gap.
+        edge: EdgeId,
+    },
+    /// The link runs over two edges a seam parted, and the step that read it knows links of
+    /// one edge only (row `PF7118`).
+    SeveralEdges {
+        /// The first of them.
         edge: EdgeId,
     },
     /// Two consecutive edges turn at their shared vertex: a chain is tangent-continuous.
@@ -124,6 +131,9 @@ pub enum TraceError {
         /// what is owed ([`Owed::BallNotEnclosed`]); `None` where the face's radius is its
         /// definition's (a sphere, cylinder or torus).
         sampled: Option<Owed>,
+        /// Where the edge is a rim whose bend, tighter than the round, takes a corner of its own up to
+        /// `below` ([`Owed::BendRolled`], row `PF11513`): what is in the way of a larger one.
+        bend: Option<BendLimit>,
     },
     /// The rolling ball of constant radius `radius` folds over itself along the edge: at a
     /// station of the pin's scan (`ball_is_regular`, row `PF1292`) a point of its section is
@@ -132,7 +142,9 @@ pub enum TraceError {
     /// (`None`: no smaller ball is regular there either, or the blend was built at it and
     /// refused, `insert::blend_with`, the pin's #27797, row `PF3343`). Sampling, a round that
     /// folds inside itself alone is cut along its crease instead ([`Owed::BallsCover`], row
-    /// `PF7108`), so a size over `fits` may build; this is the refusal of one that is not.
+    /// `PF7108`), so a size over `fits` may build; this is the refusal of one that is not. A piece
+    /// of the round rolled on past a seam is judged likewise on the faces it rolls on (row
+    /// `PF10674`), and there `fits` is a radius regular along that piece.
     BallFolds {
         /// The edge.
         edge: EdgeId,
@@ -231,6 +243,9 @@ pub enum TraceError {
         face: Option<FaceId>,
         /// The spine parameter.
         t: f64,
+        /// The widest first distance, millimetres, whose chord is clear at every station of
+        /// this link read, the second in proportion; `None` where none is found.
+        fits: Option<f64>,
     },
     /// A leg of the march reached its most spans (65,536) at `t`: the rails' system turns
     /// ill-conditioned there faster than the march can follow (a step rule that shrinks
@@ -254,6 +269,16 @@ pub enum TraceError {
         edge: EdgeId,
         /// The end's spine parameter.
         t: f64,
+    },
+    /// Two rounds meet at `vertex`, and whether they close on it or run on into each other is
+    /// not decided by the normals of the faces of `edge` there: one is not bounded (a pole of
+    /// higher order, a surface with no normal at the point), or the angle the faces open by is
+    /// within the normals' error of the least that counts (row PF7170). In both modes.
+    ClosingUndecided {
+        /// The edge.
+        edge: EdgeId,
+        /// The vertex the rounds share.
+        vertex: VertexId,
     },
     /// The edge is closed and its rail on NURBS face `face` must cross the face's own seam:
     /// the loop holding the edge holds another edge twice, so the edge runs in `uv` from
@@ -297,6 +322,26 @@ pub enum TraceError {
         /// too wide to settle the sign ([`ErrorKind::Unsupported`]).
         turns: bool,
     },
+    /// Past an end of its edge, the curve a held chamfer's sections are measured from
+    /// ([`Size::Chords`](scx_surface::blend::Size::Chords)) stands off one of the two walls at `t`
+    /// by more than the tolerance (row `PF1992`): the walls stop meeting there, or the trace runs
+    /// on past where their curve was followed. A distance held from it is not the chamfer's.
+    SpineOffWall {
+        /// The edge.
+        edge: EdgeId,
+        /// The spine parameter of the station.
+        t: f64,
+        /// How far the curve stands off the wall, in mm; infinite where the wall has no foot of it.
+        off: f64,
+    },
+    /// The curve the faces of an edge a chamfer is held from meet in is not solved, or is
+    /// further from the edge than the edge's accuracy (row `PF5548`).
+    Rim {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: scx_surface::blend::RimError,
+    },
     /// The widest wedge along an edge of a chamfer of unequal sizes cannot be bounded
     /// (research 80 row `BL54b`): an edge without two pcurve uses, or whose faces' normals are
     /// not enclosed clear of zero length in the pieces allowed. Without the bound the
@@ -317,6 +362,16 @@ pub enum TraceError {
         edge: EdgeId,
         /// The cause.
         cause: StationError,
+    },
+    /// Which of the balls in the plane at an end of the edge is the round's is not decided: the
+    /// edge could not be grown to the size there, or the march along the balls' centres did not
+    /// arrive at that ball (row PF7410). It names no size: a search that fails does not show
+    /// the size too large.
+    EndBall {
+        /// The edge.
+        edge: EdgeId,
+        /// Its parameter at that end.
+        t: f64,
     },
     /// A span of the rails along the edge is not certified (the step is not halved).
     Rail {
@@ -463,32 +518,63 @@ pub enum TraceError {
 }
 
 impl TraceError {
-    /// The same refusal with the edge it names (where it names one and nothing else) as `to`
-    /// gives it: a later pass's edge as the asked edge it is a piece of.
-    pub(crate) fn on(mut self, to: impl Fn(EdgeId) -> EdgeId) -> Self {
-        if let Self::NoEdge { edge }
-        | Self::Repeated { edge }
-        | Self::Gap { edge }
-        | Self::Collapsed { edge }
-        | Self::NotTwoFaces { edge }
-        | Self::Smooth { edge }
-        | Self::Osculating { edge }
-        | Self::KnifeEdge { edge }
+    /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        let mut refused = match self {
+            Self::Size { edge, cause } => {
+                return Self::Size {
+                    edge: to(edge),
+                    cause: cause.on(to),
+                };
+            }
+            refused => refused,
+        };
+        if let Self::NoEdge { edge, .. }
+        | Self::Repeated { edge, .. }
+        | Self::Gap { edge, .. }
+        | Self::SeveralEdges { edge, .. }
+        | Self::Collapsed { edge, .. }
+        | Self::NotTwoFaces { edge, .. }
+        | Self::Smooth { edge, .. }
+        | Self::Osculating { edge, .. }
+        | Self::RoundFades { edge, .. }
+        | Self::KnifeEdge { edge, .. }
+        | Self::NoFoot { edge, .. }
+        | Self::StartsOutside { edge, .. }
+        | Self::TooTight { edge, .. }
         | Self::BallFolds { edge, .. }
+        | Self::OffsetCollapses { edge, .. }
+        | Self::StandsStill { edge, .. }
+        | Self::RollsPastEnd { edge, .. }
         | Self::RailBelowResolution { edge, .. }
         | Self::RailPastAxis { edge, .. }
+        | Self::ChordCrosses { edge, .. }
         | Self::Stalled { edge, .. }
         | Self::TangentEnd { edge, .. }
+        | Self::ClosingUndecided { edge, .. }
+        | Self::AtSeam { edge, .. }
         | Self::Folds { edge, .. }
         | Self::LeavesWedge { edge, .. }
-        | Self::WedgeUnbounded { edge }
+        | Self::SpineOffWall { edge, .. }
+        | Self::Rim { edge, .. }
+        | Self::WedgeUnbounded { edge, .. }
         | Self::Station { edge, .. }
+        | Self::EndBall { edge, .. }
         | Self::Rail { edge, .. }
-        | Self::Support { edge, .. } = &mut self
+        | Self::JoinUncrossed { edge, .. }
+        | Self::NoCrossing { edge, .. }
+        | Self::Grazing { edge, .. }
+        | Self::Undecided { edge, .. }
+        | Self::RollOn { edge, .. }
+        | Self::CreaseOnClosed { edge, .. }
+        | Self::ContinuesTangentially { edge, .. }
+        | Self::Support { edge, .. } = &mut refused
         {
             *edge = to(*edge);
         }
-        self
+        refused
     }
 
     /// The cause's kind (research 62 §10): [`ErrorKind::Refused`] where the input cannot be
@@ -503,6 +589,7 @@ impl TraceError {
             | Self::NoEdge { .. }
             | Self::Repeated { .. }
             | Self::Gap { .. }
+            | Self::SeveralEdges { .. }
             | Self::NotSmooth { .. }
             | Self::Collapsed { .. }
             | Self::NotTwoFaces { .. }
@@ -535,15 +622,19 @@ impl TraceError {
             | Self::NoFoot { .. }
             | Self::RegionUnproved { .. }
             | Self::Station { .. }
+            | Self::EndBall { .. }
             | Self::Rail { .. }
             | Self::Procedural { .. }
             | Self::NoCrossing { .. }
             | Self::Grazing { .. }
             | Self::Stalled { .. }
             | Self::TangentEnd { .. }
+            | Self::ClosingUndecided { .. }
             | Self::AtSeam { .. }
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
+            | Self::SpineOffWall { .. }
+            | Self::Rim { .. }
             | Self::WedgeUnbounded { .. }
             | Self::Undecided { .. }
             | Self::JoinUncrossed { .. }
@@ -598,6 +689,7 @@ impl TraceError {
             Self::NoEdge { .. } => "trace_no_edge",
             Self::Repeated { .. } => "trace_repeated",
             Self::Gap { .. } => "trace_gap",
+            Self::SeveralEdges { .. } => "trace_several_edges",
             Self::NotSmooth { .. } => "trace_not_smooth",
             Self::Collapsed { .. } => "trace_collapsed",
             Self::NotTwoFaces { .. } => "trace_not_two_faces",
@@ -617,12 +709,16 @@ impl TraceError {
             Self::ChordCrosses { .. } => "trace_chord_crosses",
             Self::Stalled { .. } => "trace_stalled",
             Self::TangentEnd { .. } => "trace_tangent_end",
+            Self::ClosingUndecided { .. } => "trace_closing_undecided",
             Self::AtSeam { .. } => "trace_at_seam",
             Self::Folds { .. } => "trace_folds",
             Self::LeavesWedge { .. } => "trace_leaves_wedge",
+            Self::SpineOffWall { .. } => "trace_spine_off_wall",
+            Self::Rim { .. } => "trace_rim",
             Self::WedgeUnbounded { .. } => "trace_wedge_unbounded",
             Self::RegionUnproved { .. } => "trace_region_unproved",
             Self::Station { .. } => "trace_station",
+            Self::EndBall { .. } => "trace_end_ball",
             Self::Rail { .. } => "trace_rail",
             Self::Blend { .. } => "trace_blend",
             Self::Size { .. } => "trace_size",
@@ -651,6 +747,12 @@ impl fmt::Display for TraceError {
             Self::NoEdge { .. } => write!(f, "the edge is not in the body"),
             Self::Repeated { .. } => write!(f, "the edge appears twice in the chain"),
             Self::Gap { .. } => write!(f, "the edge does not meet the edge before it"),
+            Self::SeveralEdges { .. } => {
+                write!(
+                    f,
+                    "a seam parts the edge, and the blend needs it in one piece here"
+                )
+            }
             Self::NotSmooth { .. } => write!(f, "the chain turns at the vertex"),
             Self::Collapsed { .. } => write!(f, "the edge has no curve"),
             Self::NotTwoFaces { .. } => write!(f, "the edge is not between two faces"),
@@ -675,6 +777,44 @@ impl fmt::Display for TraceError {
             }
             Self::StartsOutside { .. } => {
                 write!(f, "the first foot on the face at the edge is outside it")
+            }
+            Self::TooTight {
+                offset,
+                fits,
+                below,
+                bend: Some(limit),
+                ..
+            } => {
+                let below = below.unwrap_or(*offset);
+                match limit {
+                    BendLimit::Room => write!(
+                        f,
+                        "the edge bends tighter than the radius {offset}, and from {below} mm on the \
+                         round's corner at the bend runs past the end of the edge, past a jump in its \
+                         curvature or into the round across from it, which is not built yet"
+                    )?,
+                    BendLimit::RoundedCorner => write!(
+                        f,
+                        "the edge bends tighter than the radius {offset}, and from {below} mm on the \
+                         round's corner at the bend runs into the round of the picked edge that \
+                         meets this one"
+                    )?,
+                    BendLimit::BendRadius => write!(
+                        f,
+                        "the radius {offset} is near a local bend radius of the edge, where the \
+                         round's edge would turn too sharply; a little larger may fit"
+                    )?,
+                    BendLimit::Unsettled => write!(
+                        f,
+                        "the edge bends tighter than the radius {offset}, and cut for the round's \
+                         corner at the bend it does not hold the corner's ends where it was cut"
+                    )?,
+                }
+                if *fits > 0.0 {
+                    write!(f, ": a radius of {fits} fits")
+                } else {
+                    write!(f, "; no size shown to build is named")
+                }
             }
             Self::TooTight { offset, fits, .. } if *fits > 0.0 => write!(
                 f,
@@ -771,12 +911,18 @@ impl fmt::Display for TraceError {
                 "a rail of the blend would lie on the far side of its arc's axis, its section \
                  through the axis; no size shown to build is named"
             ),
-            Self::ChordCrosses { t, .. } => write!(
-                f,
-                "at t = {t} along the edge the chamfer's flat is not clear of one of its own \
-                 faces before it reaches its far side: read at samples, it crosses that face, \
-                 touches it, or runs too near it to be told apart"
-            ),
+            Self::ChordCrosses { t, fits, .. } => {
+                write!(
+                    f,
+                    "at t = {t} along the edge the chamfer's flat is not clear of one of its own \
+                     faces before it reaches its far side: read at samples, it crosses that face, \
+                     touches it, or runs too near it to be told apart"
+                )?;
+                match fits {
+                    Some(fits) => write!(f, "; along this edge {fits} mm fits"),
+                    None => Ok(()),
+                }
+            }
             Self::Stalled { t, step, .. } => write!(
                 f,
                 "along the edge the march stalls at t = {t}: its step has shrunk to {step} \
@@ -787,6 +933,11 @@ impl fmt::Display for TraceError {
                 "the edge's faces meet tangentially at its end t = {t}: the march cannot \
                  reach it"
             ),
+            Self::ClosingUndecided { .. } => write!(
+                f,
+                "whether the rounds that meet at the edge's end close on it or run on into each \
+                 other is not decided: its faces' normals there do not tell"
+            ),
             Self::AtSeam { .. } => write!(
                 f,
                 "the closed edge's rail must cross the face's own seam, which a rail \
@@ -795,7 +946,7 @@ impl fmt::Display for TraceError {
             Self::Folds { t, .. } => write!(
                 f,
                 "along the edge the stations' planes fold at t = {t}: the ball's centre \
-                 runs back along its path"
+                 runs back along its path; a smaller size there may build"
             ),
             Self::LeavesWedge { t, .. } => write!(
                 f,
@@ -803,6 +954,24 @@ impl fmt::Display for TraceError {
                  over t = {}..{}",
                 t[0], t[1]
             ),
+            Self::SpineOffWall { t, off, .. } => write!(
+                f,
+                "past the edge's end the curve the chamfer's distances are measured from stands \
+                 {off:e} mm off a wall at t = {t}"
+            ),
+            Self::Rim { cause, .. } => match cause {
+                scx_surface::blend::RimError::Unsolved { t } => write!(
+                    f,
+                    "the edge's two faces have no point in common found beside it at t = {t}"
+                ),
+                scx_surface::blend::RimError::Strays { by } => write!(
+                    f,
+                    "the curve the edge's two faces meet in runs {by} mm from the edge, further \
+                     than the edge's accuracy"
+                ),
+                scx_surface::blend::RimError::Exhausted(e) => e.fmt(f),
+                scx_surface::blend::RimError::Stopped => f.write_str("stopped"),
+            },
             Self::WedgeUnbounded { .. } => write!(
                 f,
                 "the widest wedge along the edge cannot be bounded, so unequal chamfer \
@@ -810,6 +979,11 @@ impl fmt::Display for TraceError {
             ),
             Self::RegionUnproved { .. } => write!(f, "the face's region is not proved"),
             Self::Station { cause, .. } => write!(f, "along the edge: {cause}"),
+            Self::EndBall { t, .. } => write!(
+                f,
+                "at the edge's end (t = {t}) more than one ball touches both faces, or none was \
+                 found: which one the round ends on is not decided"
+            ),
             Self::Rail { cause, .. } => write!(f, "along the edge: {cause}"),
             Self::Blend { cause } => write!(f, "{cause}"),
             Self::Size { cause, .. } => write!(f, "at the edge: {cause}"),
@@ -825,14 +999,13 @@ impl fmt::Display for TraceError {
             ),
             Self::NoCrossing { .. } => write!(
                 f,
-                "no boundary edge of the face is certified where the rail along the edge \
-                 leaves it"
+                "the rail along the edge leaves the face, and which of the face's edges it crosses \
+                 there is not found"
             ),
             Self::Grazing { .. } => write!(f, "the rail along the edge grazes the boundary edge"),
             Self::Undecided { .. } => write!(
                 f,
-                "the rail along the edge crosses the NURBS face across the boundary edge, \
-                 but the crossing is not certified"
+                "could not determine where the blend rail continues across the boundary or seam"
             ),
             Self::RollOn { .. } => write!(
                 f,
@@ -907,6 +1080,13 @@ pub enum PlanError {
         /// The ask's index.
         ask: usize,
     },
+    /// The rounds of the blend end by different choices
+    /// ([`BlendOptions::edge_extensions`](crate::BlendOptions::edge_extensions), row `PF9455`), and an
+    /// earlier pass made this edge without telling which is its own.
+    EndChoice {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// An edge is asked twice.
     Twice {
         /// The edge.
@@ -921,6 +1101,15 @@ pub enum PlanError {
     /// other: the edge has no convexity (a face bounds material on neither or both sides).
     NoBend {
         /// The edge.
+        edge: EdgeId,
+    },
+    /// Whether the surface of the end face `face`, continued, holds `edge`, the other end face's
+    /// side edge, is not decided ([`SurfaceError::Undecided`](scx_surface::SurfaceError::Undecided)),
+    /// so neither is which face ends the blend (row `PF9162`).
+    HoldUndecided {
+        /// The end face.
+        face: FaceId,
+        /// The side edge.
         edge: EdgeId,
     },
     /// An edge (asked, or at a corner) is not read: its sides or its run into another edge.
@@ -948,7 +1137,7 @@ pub enum PlanError {
         edge: EdgeId,
         /// The corner the contact line reaches.
         vertex: VertexId,
-        /// The largest size that fits, in mm.
+        /// A size that fits, in mm; not shown to be the largest.
         fits: f64,
     },
     /// The budget ran out.
@@ -979,7 +1168,9 @@ impl PlanError {
             | Self::Twice { .. }
             | Self::NoVertex { .. }
             | Self::NoBend { .. }
+            | Self::HoldUndecided { .. }
             | Self::IntoThePart { .. } => ErrorKind::Refused,
+            Self::EndChoice { .. } => ErrorKind::Unsupported,
             Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -994,9 +1185,11 @@ impl PlanError {
         match self {
             Self::NoEdges { .. } => "plan_no_edges",
             Self::SweptNotRound { .. } => "plan_swept_not_round",
+            Self::EndChoice { .. } => "plan_end_choice",
             Self::Twice { .. } => "plan_twice",
             Self::NoVertex { .. } => "plan_no_vertex",
             Self::NoBend { .. } => "plan_no_bend",
+            Self::HoldUndecided { .. } => "plan_hold_undecided",
             Self::IntoThePart { .. } => "plan_into_the_part",
             Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.name(),
             Self::Exhausted(_) => "plan_exhausted",
@@ -1016,6 +1209,37 @@ impl PlanError {
     }
 }
 
+impl PlanError {
+    /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        let mut refused = match self {
+            Self::Trace { ask, cause } => {
+                return Self::Trace {
+                    ask,
+                    cause: cause.on(to),
+                };
+            }
+            Self::Read { edge, cause } => {
+                return Self::Read {
+                    edge: to(edge),
+                    cause: cause.on(to),
+                };
+            }
+            refused => refused,
+        };
+        if let Self::Twice { edge, .. }
+        | Self::NoBend { edge, .. }
+        | Self::EndChoice { edge, .. }
+        | Self::IntoThePart { edge, .. } = &mut refused
+        {
+            *edge = to(*edge);
+        }
+        refused
+    }
+}
+
 impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1025,14 +1249,24 @@ impl fmt::Display for PlanError {
                 "a swept turn is asked, but ask {ask} is not a ball's circular round"
             ),
             Self::Twice { .. } => write!(f, "the edge is asked twice"),
+            Self::EndChoice { .. } => write!(
+                f,
+                "its rounds end by different choices, and which one this edge's round takes is not known; blend it on its own"
+            ),
             Self::NoVertex { .. } => write!(f, "the vertex is not in the body"),
+            Self::HoldUndecided { .. } => write!(
+                f,
+                "whether an end face's surface holds the other end face's side edge is not \
+                 decided (row PF9162)"
+            ),
             Self::NoBend { .. } => write!(
                 f,
                 "the edge is neither convex nor concave: a face bounds no material"
             ),
             Self::IntoThePart { fits, .. } if *fits > 0.0 => write!(
                 f,
-                "the blend of the edge runs on into the part at the vertex; the largest size that fits is {fits}"
+                "the blend of the edge runs on into the part at the vertex; {fits} mm \
+                 fits, and a larger size may too"
             ),
             Self::IntoThePart { .. } => f.write_str(
                 "the blend of the edge runs on into the part at the vertex; no size shown to \
@@ -1052,7 +1286,8 @@ impl std::error::Error for PlanError {}
 impl scx_brep::Located for PlanError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::Twice { edge } | Self::NoBend { edge } => edge.loci(),
+            Self::Twice { edge } | Self::NoBend { edge } | Self::EndChoice { edge } => edge.loci(),
+            Self::HoldUndecided { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::NoVertex { vertex } => vertex.loci(),
             Self::Read { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::Trace { cause, .. } => cause.loci(),
@@ -1072,6 +1307,7 @@ impl scx_brep::Located for TraceError {
             Self::NoEdge { edge }
             | Self::Repeated { edge }
             | Self::Gap { edge }
+            | Self::SeveralEdges { edge }
             | Self::Collapsed { edge }
             | Self::NotTwoFaces { edge }
             | Self::Smooth { edge }
@@ -1084,8 +1320,11 @@ impl scx_brep::Located for TraceError {
             | Self::TangentEnd { edge, .. }
             | Self::Folds { edge, .. }
             | Self::LeavesWedge { edge, .. }
+            | Self::SpineOffWall { edge, .. }
+            | Self::Rim { edge, .. }
             | Self::WedgeUnbounded { edge }
             | Self::Station { edge, .. }
+            | Self::EndBall { edge, .. }
             | Self::Rail { edge, .. }
             | Self::Support { edge, .. } => edge.loci(),
             Self::NotSmooth { vertex } => vertex.loci(),
@@ -1107,7 +1346,9 @@ impl scx_brep::Located for TraceError {
             | Self::Extended { face, .. }
             | Self::Continued { face, .. } => face.loci(),
             Self::Size { edge, cause } => [edge.loci(), cause.loci()].concat(),
-            Self::JoinUncrossed { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
+            Self::JoinUncrossed { edge, vertex } | Self::ClosingUndecided { edge, vertex } => {
+                [edge.loci(), vertex.loci()].concat()
+            }
             Self::Grazing { edge, boundary } | Self::Undecided { edge, boundary } => {
                 [edge.loci(), boundary.loci()].concat()
             }

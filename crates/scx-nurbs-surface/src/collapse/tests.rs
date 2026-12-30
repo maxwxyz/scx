@@ -715,3 +715,94 @@ fn one_point_exactly_reads_the_row_the_surface_is_drawn_from() {
     assert!(read(&[near, point, far], vec![0.0, 0.0, 0.5, 1.0, 1.0]));
     assert!(!read(&[near, long, far], vec![0.0, 0.0, 0.5, 1.0, 1.0]));
 }
+
+/// Row `PF7505`: a row whose stored products are one point's, rounded, is found from the stored numbers
+/// however the net was made; what comes off is each product's exact error, on that row alone. A row no
+/// one point makes is not: two controls of weight 1 that differ by one unit leave none.
+#[test]
+fn rows_rounding_is_read_off_the_stored_products() {
+    let made = |p: [f64; 3]| {
+        let far = |x: f64| [x, 1.0, 0.1];
+        let rows = [[p, far(0.0)], [p, far(1.0)], [p, far(2.0)]];
+        let rows: Vec<Vec<([f64; 3], f64)>> = rows
+            .iter()
+            .zip([1.0, MID, 1.0])
+            .map(|(r, w)| r.iter().map(|&p| (p, w)).collect())
+            .collect();
+        spline([2, 1], &rows)
+    };
+    let s = made([0.1, 0.3, 0.7]);
+    assert!(!s.one_point_exactly(ParamAxis::U, 0.0));
+    let (w, h) = (s.weights().unwrap(), s.weighted_points().unwrap());
+    let again = |h: Net<[f64; 3]>| {
+        let knots = |axis| s.knot_vector(axis).clone();
+        let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+        NurbsSurface::from_homogeneous(u, v, h, w.clone()).unwrap()
+    };
+    for s in [s.clone(), again(h.clone())] {
+        let r = s.rows_rounding(ParamAxis::U, &[0.0]).unwrap();
+        assert_eq!(r.points, [[0.1, 0.3, 0.7]]);
+        let off = r.net.weighted_points().unwrap();
+        let e = [0.1, 0.3, 0.7].map(|x| -two_prod(x, MID).1);
+        assert!(e.iter().any(|&e| e != 0.0));
+        for i in 0..3 {
+            assert_eq!(off.get(i, 0), Some(&if i == 1 { e } else { [0.0; 3] }));
+            assert_eq!(off.get(i, 1), Some(&[0.0; 3]));
+        }
+        let far = e.iter().map(|e| (e / MID) * (e / MID)).sum::<f64>().sqrt();
+        assert!(r.by >= far * (1.0 - 1e-15) && r.by <= far * (1.0 + 1e-14));
+    }
+    // the other row is no point, and between the rows there is no row
+    assert!(s.rows_rounding(ParamAxis::U, &[0.0, 1.0]).is_none());
+    assert!(s.rows_rounding(ParamAxis::U, &[0.5]).is_none());
+    // both ends' controls have weight 1: each allows its own number alone
+    let mut one_off = h.points().to_vec();
+    one_off[0][0] = one_off[0][0].next_up();
+    let one_off = again(Net::new(3, 2, one_off).unwrap());
+    assert!(one_off.rows_rounding(ParamAxis::U, &[0.0]).is_none());
+}
+
+/// What is lost under the normal range widens the bound and proves no point: four weights of
+/// `2^-1060` on a flat strip whose lines across are `2^-12` wide (t2, 1328T). The same strip closed to
+/// a line is still closed, and its ends at any weight.
+#[test]
+fn a_gap_within_what_a_light_weight_loses_is_no_point() {
+    let light = f64::from_bits(1 << 14);
+    let knots = || [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]];
+    let strip = |widths: [f64; 2], w: f64| {
+        let row = |i: usize| {
+            let x = if i == 0 { [0.0; 2] } else { widths };
+            vec![([x[0], 0.0, 0.0], w), ([x[1], 1.0, 0.0], w)]
+        };
+        net([1, 1], knots(), &[row(0), row(1)])
+    };
+    let wide = 1.0 / 4096.0;
+    let ask = |s: &NurbsSurface<3>, at: f64, reach: f64| {
+        let along_v = s.swapped().collapsed(ParamAxis::V, [at, 0.0], reach, None);
+        let along_u = s.collapsed(ParamAxis::U, [0.0, at], reach, None);
+        assert_eq!(along_u, along_v, "at {at}, reach {reach}");
+        along_u.unwrap()
+    };
+    let open = strip([wide; 2], light);
+    let from = open.point([0.0, 0.5], [Approach::Above; 2]).unwrap();
+    let to = open.point([1.0, 0.5], [Approach::Above; 2]).unwrap();
+    assert_eq!(to[0] - from[0], wide);
+    for at in [0.0, 0.3, 0.5, 0.9, 1.0] {
+        for reach in [0.0, 1e-9, 1e-5, 2e-4] {
+            assert!(!ask(&open, at, reach), "at {at}, reach {reach}");
+        }
+        // Within a reach over the gap and all that is lost it is.
+        assert!(ask(&open, at, 2e-3), "at {at}");
+        for w in [light, 1e-310, 1e-290, 1.0] {
+            assert!(ask(&strip([0.0; 2], w), at, 0.0), "at {at}, weight {w}");
+        }
+    }
+    // Closed at one end alone.
+    let wedge = strip([0.0, wide], light);
+    assert_eq!(
+        [0.0, 0.5, 1.0].map(|at| ask(&wedge, at, 0.0)),
+        [true, false, false]
+    );
+    // Of an ordinary weight so small a gap is rounding, as before.
+    assert!(ask(&strip([1e-300; 2], 1.0), 0.5, 0.0));
+}

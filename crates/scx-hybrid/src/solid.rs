@@ -1,6 +1,7 @@
 // Written for solidcorex.
 //! Persistent mathematical definitions over revisioned native bodies.
 mod clearance;
+mod creases;
 use crate::{Registry, native::BrepSolid};
 use scx_field::{Aabb, Error, Graph, Id, NODE_LIMIT, Node, Provider, Vec3};
 use scx_field_eval::Evaluator;
@@ -43,7 +44,7 @@ fn inputs(node: &mut Node, mut visit: impl FnMut(&mut Id)) {
 }
 
 impl Registry {
-    fn raw(&self, id: u64, revision: u64) -> Result<(), Error> {
+    pub(crate) fn raw(&self, id: u64, revision: u64) -> Result<(), Error> {
         let source = self
             .sources
             .get(&id)

@@ -30,6 +30,7 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin, VertexId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -37,7 +38,9 @@ use scx_nurbs::Approach;
 use scx_surface::blend::Section;
 
 use crate::corner::{Cap, solve3_rows};
+use crate::flat::Halt;
 use crate::insert::{InsertError, MadeFace};
+use crate::made_corner::{CornerShape, MadeCorner};
 use crate::{CornerKind, Plan};
 
 /// The corner's piece at a saddle vertex: its corners and its triangles, each owned by the
@@ -238,9 +241,19 @@ pub(crate) fn piece(body: &Brep, plan: &Plan, v: VertexId, caps: &[Cap]) -> Opti
 
 /// The caps of the chords or chamfers ended apart at `v` ([`crate::free_cap::apart_caps`])
 /// and their mitre's piece, where they mitre ([`piece`]).
-pub(crate) fn mitred(body: &Brep, plan: &Plan, v: VertexId) -> Option<Piece> {
-    let caps = crate::free_cap::apart_caps(body, plan, v)?;
-    piece(body, plan, v, &caps)
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn mitred(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Piece>, Halt> {
+    let caps = crate::free_cap::apart_caps(body, plan, v, budget, stop)?;
+    Ok(caps.and_then(|caps| piece(body, plan, v, &caps)))
 }
 
 /// The triangle `t` ordered counter-clockwise seen from outside its tetrahedron, whose fourth
@@ -269,10 +282,10 @@ fn outward(t: [usize; 3], inner: usize, corners: &[Point3]) -> Option<[usize; 3]
 /// budget.
 pub(crate) fn join(
     pieces: &[Piece],
-    made: (Brep, Changes, Vec<MadeFace>, Vec<crate::insert::MadeFill>),
+    made: (Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>),
     cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<crate::insert::MadeFill>), InsertError> {
-    let (mut body, mut changes, mut faces, fills) = made;
+) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
+    let (mut body, mut changes, mut faces, mut corners) = made;
     for piece in pieces {
         cx.stop.check()?;
         let rings: Vec<[usize; 3]> = piece.rings.iter().map(|(r, _)| *r).collect();
@@ -315,10 +328,17 @@ pub(crate) fn join(
                 next.push(MadeFace { face: *f, ..like });
             }
         }
+        // the chamfers run on over the ends they stopped at
+        for c in &mut corners {
+            c.carried(&done.changes, &done.body);
+            if c.vertex == piece.vertex {
+                c.shape = CornerShape::ChamferApex;
+            }
+        }
         changes = changes.then(done.changes, &done.body, |o| o);
         body = done.body;
         faces = next;
     }
     let changes = crate::carry_on::own(changes, &faces);
-    Ok((body, changes, faces, fills))
+    Ok((body, changes, faces, corners))
 }

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_lab::case::{Case, Node};
+use scx_lab::extruded::Drawn;
 use scx_lab::taper::Profile;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Definition, Surface};
@@ -298,6 +299,7 @@ fn profile_about(p: &Profile) -> String {
             corners.len(),
             through.iter().filter(|t| !t.is_empty()).count()
         ),
+        Profile::ClosedSpline { through } => format!("closed spline of {} points", through.len()),
         Profile::Arcs {
             corners,
             split,
@@ -363,6 +365,10 @@ pub fn node_label(case: &Case, i: usize) -> String {
                     if law.cubic() { ", smooth" } else { "" },
                     if law.along {
                         ", once along the edges"
+                    } else if law.each && law.laws.is_empty() {
+                        ", on each chain"
+                    } else if law.each {
+                        ", a law of its own on each pick's chains"
                     } else {
                         ""
                     }
@@ -372,16 +378,24 @@ pub fn node_label(case: &Case, i: usize) -> String {
         }
         Some(Node::Tapered(t)) => {
             format!(
-                "tapered {}, h {}, draft {}",
+                "tapered {}, h {}, draft {}{}",
                 profile_about(&t.profile),
                 num(t.height),
-                num(t.draft)
+                num(t.draft),
+                match t.corner {
+                    scx_lab::taper::CornerRule::Extend => "",
+                    scx_lab::taper::CornerRule::Tangent => ", tangent corners",
+                }
             )
         }
         Some(Node::Extruded(x)) => {
             format!(
                 "extruded {}, h {}",
-                profile_about(&x.profile),
+                match &x.profile {
+                    Drawn::Profile(p) => profile_about(p),
+                    Drawn::BezierLoop(b) =>
+                        format!("closed Bezier of {} points", b.control().len()),
+                },
                 num(x.height)
             )
         }
@@ -408,8 +422,31 @@ pub fn node_label(case: &Case, i: usize) -> String {
                 profile_about(b)
             )
         }
+        Some(Node::Railed(l)) => format!(
+            "loft through {} sections on {} rails{}{}",
+            l.sections.len(),
+            l.rails.len(),
+            if l.stretch { ", stretched" } else { "" },
+            if l.nurbs { ", NURBS sections" } else { "" }
+        ),
         Some(Node::Revolved(r)) => format!("revolved {}", profile_about(&r.profile)),
         Some(Node::Turned(t)) => format!("node {} turned {} deg", t.body, num(t.angle)),
+        Some(Node::Moved(m)) => {
+            use scx_lab::moved::How;
+            let how = match m.how {
+                How::Mirrored { .. } => "mirrored".to_string(),
+                How::Shifted { by } => {
+                    format!("moved by {}, {}, {}", num(by[0]), num(by[1]), num(by[2]))
+                }
+                How::Scaled { factor, .. } => format!("scaled by {}", num(factor)),
+            };
+            format!("node {} {how}", m.body)
+        }
+        Some(Node::Threaded(t)) => {
+            format!("thread, pitch {}, {} turns", num(t.pitch), num(t.turns))
+        }
+        Some(Node::Bodies(all)) => format!("{} bodies side by side", all.len()),
+        Some(Node::Pushed(p)) => format!("{} {}", p.way.name(), num(p.by)),
         Some(Node::Sheet(s)) => {
             use scx_lab::swept::Path;
             let path = match &s.path {
@@ -422,8 +459,12 @@ pub fn node_label(case: &Case, i: usize) -> String {
             };
             format!("sheet {path}, w {}", num(s.width))
         }
+        Some(Node::Stitched(all)) => format!("{} sheets stitched", all.len()),
+        Some(Node::Thickened(t)) => format!("thicken {} and {}", num(t.out), num(t.inside)),
         Some(Node::Trim { .. }) => "trim".to_string(),
         Some(Node::Split { .. }) => "split".to_string(),
+        Some(Node::Shell(s)) => format!("shell {}, {} open", num(s.wall), s.open.len()),
+        Some(Node::Draft(d)) => format!("draft {} deg", num(d.angle)),
         Some(Node::Swept(s)) => {
             use scx_lab::swept::Path;
             let path = match &s.path {

@@ -78,6 +78,14 @@ deterministic; see 01 §9.1).
   run; a defect that matches no input fails (`tests/diff/pin_defects.rs`; 04, 11-27). Otherwise the
   fault is ours and is fixed. A pin defect may be fixed in scx as soon as it is found; scx does not
   reproduce a known wrong answer to keep agreement.
+- **A wide truth only bounds a result** (12-28). Where the volumes a case accepts span more than 1e-4
+  of the volume (twice a symmetric tolerance; 1e-3 is taken where a case names none), a body that
+  meets them lands `built bounded`: it passed a coarse volume condition and is not counted as right.
+  A tighter independent reference (`TRUTHS`, `RESULT_TRUTHS`) lifts that; the pin's volume is none.
+  The limit is a reason to look, and a narrower truth is no proof by itself. `tests/diff/wide_truths.txt`
+  names every wide case and a test holds it to the cases both ways; those that were wide before the
+  rule keep `truth` until each is looked at (PF11372). A tolerance spelt so that no suite reads it
+  fails the run.
 - **Bodies are compared by outcome**, through the pin-record converter, from the vertical slice
   (01 §10.2 steps 2 to 4) on:
   - topology up to isomorphism;
@@ -94,7 +102,8 @@ deterministic; see 01 §9.1).
 
 | Layer | What is tested | Oracle |
 |---|---|---|
-| `scx-num` | arithmetic, transforms, interval operations, `fmath`, hash and `Rng` | exact identities; `fmath` against a high-precision reference, and a table of its values per target; for random inputs an interval result contains the true value; the pin as a smoke check |
+| `scx-base` | the fixed hash and `Rng`, disjoint sets of indices | known answers, and the properties each function states |
+| `scx-num` | arithmetic, transforms, interval operations, `fmath` | exact identities; `fmath` against a high-precision reference, and a table of its values per target; for random inputs an interval result contains the true value; the pin as a smoke check |
 | `scx-algo` | solvers, quadrature, bisection, box tree | functions with known roots and integrals; exact references where cheap; the pin as a smoke check |
 | `scx-nurbs` | evaluation, derivatives, knot insertion, fitting | a slow reference evaluator; derivatives against finite differences; insertion leaves the curve unchanged; the pin as a smoke check |
 | `scx-curve`, `scx-surface` | each kind's evaluation, closed forms, projection, intersection, certified bounds | analytic formulas; evaluate then project returns the parameter; a sampled distance never exceeds a bound; the ratio of bound to sampled distance is tracked so looseness is visible; the pin as a smoke check |
@@ -106,6 +115,77 @@ deterministic; see 01 §9.1).
 
 Batched evaluation is out of the first design (01 §9.4), so there is no "batched equals single" test
 yet. If `eval_many` is added later, it gets one.
+
+### 4.1 Where a test goes: normal test or case lab
+
+A **normal test** is a Rust test: a unit test beside the function, or a test of a whole operation in a
+crate's `tests/`. The **case lab** (`crates/scx-lab`) holds shapes with sliders that a person looks at and
+that both kernels are measured on. A lab case costs far more: its points are built again and again, compared with the
+pin's recorded answers, kept through every repin, and shown to people. So a normal test is the
+default, and a lab case has to earn its place.
+
+**1. Every fix gets a normal test.** It is the smallest shape that fails without the fix, built from plain
+values, and it checks the geometry (builds, clean check, a volume or area known without a kernel, the faces
+a user would see). This holds also when the shape goes into the lab.
+
+- Fault inside one function, reachable with plain arguments: a unit test of that function.
+- Fault only seen through an operation: a test of the operation, in the crate that owns it.
+
+**2. A shape goes into the case lab only if all three are true.**
+
+1. *Someone could draw it.* It is a part, or a detail of one, that a user could plausibly model.
+2. *Its sizes matter.* Moving a slider changes what the right answer looks like (a face disappears, a round
+   runs past an edge, two features meet), and there are at least two such changes worth watching.
+3. *No case covers it.* No existing case has the same base solids joined in the same way with the same
+   operation. If one has, add an option or a point to that case instead.
+
+**An option or a case of its own.** An option changes one thing of the same part: a size, a place, a round or
+a chamfer, which edges are picked, one more hole. With every value of it drawn, the pictures show one part. A part that
+looks different is a case of its own, even where the operation is the same or the same fault shows in both; two
+parts are never put under one name to keep the number of cases down. The lab takes 256 published cases
+(`CASES_MOST`). An acid test stays one case, whatever its bodies.
+
+**3. These stay normal tests, however interesting:**
+
+- a contact that is only exact at one value, or a miss of about the resolution (1e-6 mm);
+- a wrong answer of an inner function (a section, a trace, a containment test);
+- one size of one shape, where the neighbouring sizes teach nothing;
+- the wording or kind of a refusal, the order or number of things returned, speed or work counts;
+- far from the origin, turned, or stored as NURBS, unless that is an option on a case that is there anyway;
+- damaged or odd files.
+
+**4. These go into the lab without meeting rule 2,** but still under rule 2.3 (an option if a case has the
+shape): a shape a maintainer asks for or reports in the case browser, and a published acid test. It goes in
+also while it fails; the failing step then names its row.
+
+Each acid test has one point named `final`: the whole test, every stage at its published values, all its
+bodies. Its note begins "The full acid test" and gives the volume derived without a kernel. A stage that only
+an application can do (a joint, a driven motion) is named in the note as left out. While a stage fails, the
+point stays and names that stage's row; it is never shortened to pass. An earlier stage keeps its own point
+where the whole would hide a fault in it: volume and area are compared as a share of the whole, so a thin ring
+beside a large ball is held closely only by itself.
+
+**5. Points.** Each point shows something no other point of the lab shows. For each change of rule 2.2 take
+one point on either side of it, and the exact value only where a user would type it (a radius of
+half the wall). Add one NURBS twin per route, not per point. No sweeps of sizes as points, and no
+points kept because they once failed: rule 1's test does that.
+
+**6. Asking.** A new case is proposed before it is written, in two lines: the shape and the changes its sliders
+show, and why neither a normal test nor an option on an existing case will do. An option or a point needs
+no asking, but its commit says what it shows that no other does.
+
+**7. Leaving.** A case that fails rule 2 and isn't covered by rule 4 is turned into normal tests: first the
+tests with the known answers of its points, then the case goes. Points that repeat each other are dropped
+the same way. Nothing leaves the lab while it is the only thing that shows an open fault.
+
+| Example | Where | Why |
+| --- | --- | --- |
+| A block's side touches a ring within 1e-6 mm; the section comes back short | normal test | rule 3: one exact contact, an inner function |
+| A tube standing on a tube, its edges rounded up to half the wall | case | the rounds stay apart, meet, then overlap |
+| The same tube with other edges picked | option on that case | rule 2.3 |
+| A disc with a pocket through its rim; a disc with a flat, its corners set back | two cases | they look different, though both round a cut disc's top rim |
+| A teardrop and a lobe, each from one closed spline with a sharp corner | one case, two outlines | the same detail twice |
+| A chamfer refused with the wrong size in its message | normal test | rule 3: a refusal |
 
 ## 5. Operations: properties, not dumps
 
@@ -191,6 +271,8 @@ count of cells filled, as reported by the test harness's own `FaceCell` wrappers
     corpora, the work gate of section 7.
   - **Nightly:** property tests with thousands of cases from the same generators, random operation
     sequences, fuzzing, full audit of every certificate, coverage.
+    Fuzzing of the file readers is `crates/scx-fuzz` (its README.md), run by
+    `.github/workflows/fuzz.yml` on a schedule only.
 - **Fixtures built in code** by `scx-testkit`, not read from large files, and shared: a finished body is
   immutable, so one can be built once and used by many tests. Corpus data is permissive-licence only.
 
@@ -451,7 +533,7 @@ its unit test hold this.
 
 ### 8.10 The build directory kept between CI runs (TB5, 12-04)
 
-The `tests` and `difftest` jobs mount `target/` from a Blacksmith sticky disk (an ext4 volume cloned
+The `tests-build` and `difftest` jobs mount `target/` from a Blacksmith sticky disk (an ext4 volume cloned
 from the last committed snapshot) instead of building every scx crate from nothing. Only a push to
 main commits the disk; a branch or pull request mounts a clone and never writes back, so nothing a
 branch builds can reach main's disk. A fork that sets `CI_RUNNER` has no disk and builds clean, as
@@ -558,13 +640,16 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 | Job | What |
 |---|---|
 | `lint` | `cargo xtask lint` (conflicts, fmt, clippy `-D warnings`, layers, the own workspaces' lints, headers), then `clippy --workspace --all-targets -D warnings`, which adds `scx-difftest`. The formatting check runs in up to four parts and the checks that only read files up to four at a time; `XTASK_JOBS=1` or `2` lowers that. Every check that fails is named |
-| `tests` | `cargo xtask tests` on one 32 vCPU Blacksmith runner: every library and test kit, xtask's tests and the doctests, exactly what `cargo xtask fast` tests |
-| `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and `scx-num`'s unit tests on `wasm32-wasip1` under wasmtime and on aarch64 (a native arm64 Blacksmith runner). Both legs are hard checks |
+| `tests-build` | on one 32 vCPU Blacksmith runner: builds every test program of `cargo xtask tests` (every library and test kit and xtask, exactly what `cargo xtask fast` tests), packs them for the four machines below and runs the doctests |
+| `tests (1/4)` to `tests (4/4)` | a 16 vCPU Blacksmith runner each: every fourth test of the whole list |
+| `tests` | the required check: `tests-build` and the four passed, and every test ran exactly once ("Four machines" below) |
+| `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and the unit tests of `scx-base`, `scx-num` and `scx-algo` on `wasm32-wasip1` under wasmtime and on aarch64 (a native arm64 Blacksmith runner). Both legs are hard checks |
 | `difftest` | on one 32 vCPU Blacksmith runner, `cargo nextest run -p scx-difftest`, the full pin comparison, then the ignored nurbs and SSI-truth sweeps (`--run-ignored only`) |
 | `fast` | on main, on every merge gate (`ci/gate-*`) and on branches with `fast-mode` in the name, on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: the Sample run (rows PF2484 and PF6399). The corpus progress tests (`test(/_progress$/)`, rig's included) with their operations under `Proofs::Sample`, SolidCraft's default call (`SCX_DIFFTEST_PROOFS=sample`, `tests/diff/proofs.rs`), against the count files with the lines of `<suite>_sample.txt` over them: only the calls that land another way under Sample. A call Prove builds and Sample loses is never a line there: it is named with its row and its exact landing in `proofs::SAMPLE_KNOWN`. So the job goes red when a Sample landing changes, when another call is lost, and when a named one is mended. About 6 minutes, inside `tests`' time. "The Sample expectations" below says how they are approved and when to ask for a `fast-mode` run |
 | `form-twin` | only on branches with `form-twin` in the name (opt-in), ten 32 vCPU Blacksmith runners with `difftest`'s build disk mounted read-only: every built fillet and Boolean corpus call rerun on the NURBS twins of its inputs (`tests/diff/form_twin.rs`, rows PF4726 and PF6851), fillets in six shards and Booleans in four, against `form_twin_*_count.txt`. Red when a call lands lower than its line, when a new call is not held, when a twin measures at a wrong size that no `# differs PFnnnn:` line names, and when a recorded call gives no line and `form_twin_retired.txt` does not name it. 4 to 8 minutes |
 | `sample-census` | only on branches with `sample-census` in the name (opt-in: a CI request named so), on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: the tests of `fast` with every suite's bless variable set, so the `<suite>_sample.txt` files are written from the run (rows PF4740 and PF6399), and then the `<suite>_sample_approved.txt` files from them. It prints the blessed calls' volumes on both sides, where the suite has them, and then the files' difference from the committed ones (`-` committed, `+` this run): judge each line, then commit it. It never blocks the run (`continue-on-error`) and fails when a file changed |
 | `bench-compile` | on main only, on one 32 vCPU Blacksmith runner: with the pin checked out, clippy `-D warnings` on every target of `scx-bench` and `scx-pin-record` (their own workspaces, by `--manifest-path`) and the bench crate's lib tests (section 8.1), then that the copied test inputs still match the pin |
+| `pack` | on main, on every merge gate and on pushed branches with `pack-check` in the name, on one 4 vCPU Blacksmith runner: packs the crates that go to crates.io, checks the manifests in the packages and builds a program that uses every crate from its package (`.github/scripts/pack_release.py`). Red on a gate also when a crate changed and its version is on crates.io already; on main that is no release, and nothing is kept, nor is it when every version is there already. It uploads nothing to crates.io; the packages and their checksums are the run's artifact `packages`, kept for 7 days ([16](16-releases.md)) |
 
 
 **The Sample expectations.** Three files a suite, in `crates/scx-difftest/tests/diff`:
@@ -604,7 +689,8 @@ which, and it holds only while scx's volume is the recorded one (PF7099). CI's l
 known refusal that now builds, or a known invalid body now valid, as `match` or `ahead`. It never rewrites a truth's V or T, nor a
 known point that records a valid body: a changed one (outcome, volume, area, a measure lost) is judged by a person. A known point
 where the pin's body passes its check but is wrong says so with `pin_wrong SLUG truth V` or `pin_wrong SLUG refuse` (its docs/12 entry; V the true volume; PF7108): it is not a body only the
-pin builds, and a body of scx's there is judged by a person too, never adopted for agreeing with the pin. Whoever finds the pin's
+pin builds, and a body of scx's there is judged by a person too, never adopted for agreeing with the pin. `truth V` may also stand where the
+pin refuses what can be built (PF6877), so that a wrong body of scx's there is not adopted as ahead of the pin. Whoever finds the pin's
 body wrong at a point marks it so in the same branch, its docs/12 entry holding the pin's figure, the truth and how the truth was derived
 outside both kernels (PF7275); with no such derivation the point stays unmarked. A NURBS twin gets its own judgment, never
 its base's. After a repin `scx-lab-pin points refresh` stops where a marked body changed: the new one is judged first. Where the pin's
@@ -633,9 +719,45 @@ rules unit-tested in `lint` (`test_ci_lane.py`, and the step itself in `test_lan
 
 Any doubt (no base, an API error, 300 files or more) is the full lane.
 
-**Lint first.** `tests`, `difftest`, `rig`, `xplat`, `fast` and the case lab's jobs start only once `lint` has passed or was
+**Test points of full runs only (PF8070).** The case lab's points test builds every point of every
+published case. About 50 of them hold most of its cost and are marked `runs full` in their
+`.points` file. A branch's or pull request's run skips those, except in a case whose `.rhai` or
+`.points` file it changed, which runs whole; main, the merge gates, a `*-full` request, a run by
+hand and any doubt build every point. `ci_lane.py` works it out (its `points=` line) and the `lab`
+job passes it on as `SCX_LAB_POINTS`. The job is named `lab` where it builds every point and
+`lab (regular)` where it does not, so a run's record tells the two apart, and a pass of the second is
+none of the first. A `*-full` request always runs `lab`, whatever it changes; the suffix counts for a
+pushed request only, not in a pull request's branch name. A skipped run says so in the test's output, with the number
+of points and of twin gates not checked. No point is removed by a mark, every case keeps a NURBS
+point in the regular set (`every_case_keeps_a_nurbs_point_in_the_regular_set`), and a marked point
+that an unmarked twin is gated against still runs. `scx-lab points check` builds every point unless
+`--regular` or `--marked` is given, and the release notes always build every one.
+
+**Lint first.** `tests-build` (and so `tests`), `difftest`, `rig`, `xplat`, `fast` and the case lab's jobs start only once `lint` has passed or was
 not needed (skipped in a light lane, and on main when the same tree already passed). When it fails they are skipped, and the
 run ends as a failure that names lint. A good run, a merge gate too, takes longer by the time lint takes (about 6 minutes on 12-22).
+
+**Four machines.** `tests-build` builds the tests once (the three builds of 8.9), and `cargo xtask tests --list` writes the merged list
+of the programs. It packs those programs, the programs they start and the list, nothing else of `target/`, into an
+artifact of the run that is kept a day. Each of the four machines checks out the commit, unpacks the artifact at the same path
+and runs `cargo nextest run --profile shard --binaries-metadata LIST --partition slice:K/4`: the default profile with
+its start order, and every fourth test of the whole list, so a new test needs no entry anywhere. `tests-build` also writes the name of
+every test that is to run, and each machine the names of those it ran (nextest's JUnit file). `tests` compares them
+(`.github/scripts/ci_tests.py check`): a test that did not run, was skipped, ran twice or is not in the list, a machine that failed, was
+cancelled or left no file, or a failed build or doctest is red, with the names. `tests` is skipped only where
+`tests-build` is. On main, when the same tree passed, only `tests-build` works: it builds, for the disk. In a fork that sets `CI_RUNNER`
+it runs all the tests itself. After a lost machine, "Re-run failed jobs" repeats that quarter alone, within the day; once an artifact
+is gone the check is red, and all jobs are to be run again.
+
+**Run once** (off unless the repository variable `RUN_ONCE` is set: `on` for every branch, a branch's name for that one alone; `on`, in any case, is taken, so no trial branch may be called that). A push to a branch of this repository that has an open pull request starts two runs for one commit, the
+push's and the pull request's. After lint the push's run asks GitHub (`once`, `.github/scripts/ci_once.py`): if a pull request run
+of exactly this commit against main waits or goes on and was made at most 30 s before the push's own (a later one counts too), `tests`, `difftest`, `rig`, `xplat` and the case lab's jobs are
+skipped here, and the run's summary links that run. No pull request, a finished run (a passed one may be of an earlier push or an older main), a pull request against another
+branch, or any answer that does not read: both run in full. Main, the queue's requests (`ci/*`, the gates and probes among
+them), names ending in `-full` or holding `form-twin`, `fast-mode` or `sample-census`, and a fork's own runs are never skipped.
+The pull request's run tests the commit merged with main and the push's run the branch as it stands, so for such a commit the
+branch alone is no longer tested: a failure main has mended meanwhile does not show, and one that main brings does. Two runs are
+not kept in step afterwards: if the pull request's run is cancelled by hand, run it again, or the push's with all its jobs.
 
 **Experiments.** A branch that only prints a value or tries one idea does not take a full run: `ci-probe.sh NAME -- test -p CRATE ...`
 runs one test or one scx-lab command on it ("Probes" below). `ci-run.sh` refuses names that say look, print, probe, debug,
@@ -653,6 +775,7 @@ In the full lane the same step decides the case lab's three jobs (`lab`, `lab-vi
 | the change touches what all three are built with: `.github/**` (the workflow, `ci_lane.py`, the pin's checkout), the root `.cargo/**`, `rust-toolchain.toml`, `clippy.toml` | all three |
 | the change touches `xtask/src/warm_target.rs`, which marks the build disks | `lab` and `lab-view` |
 | any doubt, as above, or a new `crates/scx-lab*` name | all three |
+| a request named `*-full`, whatever it changes | `lab`, with every test point; the other two by the rows above |
 | anything else | none |
 
 In the full lane a branch name that holds `lab`, in any case, asks for all three as well; no name
@@ -687,8 +810,8 @@ starts after ordinary requests and is best effort: it can still hold a runner a 
 and never writes it.
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-c72e97cac7` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`fce92d00ac`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-6589c047a1` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`9b4d1c1b21`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file

@@ -180,6 +180,201 @@ fn a_hole_turned_across_a_drum_s_seam() {
     moved(&b, &faces, turn(3.0), want);
 }
 
+/// The ball of radius 50 cut flat 30 above and below its centre, its seam at +x.
+fn cut_ball() -> Brep {
+    let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ball = with_cx(|cx| scx_make::sphere(&up, mm(50.0), cx)).unwrap();
+    let corner = Frame::new(Point3::new(-60.0, -60.0, -30.0), Vec3::Z, Vec3::X).unwrap();
+    let slab =
+        with_cx(|cx| scx_make::block(&corner, [mm(120.0), mm(120.0), mm(60.0)], cx)).unwrap();
+    with_cx(|cx| boolean(&ball.body, &slab.body, BooleanOp::Intersect, cx))
+        .unwrap()
+        .body
+}
+
+/// `b` with those of `faces` that are flat as nets over their corners' box and `pad` round it,
+/// but for a drill's round floor.
+fn as_nets(b: &Brep, faces: &[FaceId], pad: f64) -> Brep {
+    let flat = |f: &&FaceId| {
+        let face = b.face(**f).unwrap();
+        matches!(face.surface(), Surface::Plane(_)) && face.uses().count() > 3
+    };
+    faces
+        .iter()
+        .filter(flat)
+        .fold(b.clone(), |b, &f| common::with_nurbs_image_over(&b, f, pad))
+}
+
+/// `b` with one corner of each net of `faces` lifted by a quarter of the zone.
+fn bent(b: &Brep, faces: &[FaceId]) -> Brep {
+    let mut draft = b.edit();
+    for &f in faces {
+        let Surface::Nurbs(net) = b.face(f).unwrap().surface() else {
+            continue;
+        };
+        let ends = [
+            scx_nurbs_surface::ParamAxis::U,
+            scx_nurbs_surface::ParamAxis::V,
+        ]
+        .map(|axis| net.knot_vector(axis).ends().0);
+        let at = scx_num::vector2d::Point2::new(ends[0], ends[1]);
+        let old = b.face(f).unwrap().surface();
+        let up = old.normal(at, [scx_nurbs::Approach::Above; 2]).unwrap();
+        let up = up.as_vec() * 2.5e-7;
+        let mut points = net.points().clone();
+        let p = &mut points.row_mut(0).unwrap()[0];
+        *p = [p[0] + up.x, p[1] + up.y, p[2] + up.z];
+        let net = net.with_points(points).unwrap();
+        draft.face_mut(f).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    }
+    draft.finish(&doc()).unwrap().0
+}
+
+/// A bar through the side of a cone or a ball cut flat above and below, and a square bar standing
+/// out of the same ball, each turned about the axis over the seam from either side: a rigid turn
+/// of a body round its axis moves no volume. A hole's wall has all of the rims outside it, and
+/// each side plane of the square has a part of both behind it before and after: neither is what
+/// the turn cuts away, and taken for it they left the seam no room. The same with the flat faces
+/// as nets that end at their rims, and with a corner of each net lifted off its plane by a
+/// quarter of the zone, so that no reading of it as a plane could pass; the faces stay nets.
+#[test]
+fn a_hole_and_a_boss_turned_across_a_seam() {
+    let up = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let cone = with_cx(|cx| scx_make::cone(&up(-30.0), [mm(55.0), mm(45.0)], mm(60.0), cx));
+    let ball = cut_ball();
+    for at in [0.09_f64, -0.09] {
+        let (s, c) = fmath::sin_cos(at);
+        let way = Vec3::new(c, s, 0.0);
+        let start = |across: f64| {
+            let across = (Vec3::Z.cross(way) + Vec3::Z) * across;
+            Frame::new(
+                Point3::ORIGIN + way * 42.0 - across,
+                way,
+                Vec3::Z.cross(way),
+            )
+            .unwrap()
+        };
+        let drill = with_cx(|cx| scx_make::cylinder(&start(0.0), mm(3.0), mm(16.0), cx)).unwrap();
+        let bar =
+            with_cx(|cx| scx_make::block(&start(3.0), [mm(6.0), mm(6.0), mm(16.0)], cx)).unwrap();
+        for (base, tool, op) in [
+            (
+                &cone.as_ref().unwrap().body,
+                &drill.body,
+                BooleanOp::Subtract,
+            ),
+            (&ball, &drill.body, BooleanOp::Subtract),
+            (&ball, &bar.body, BooleanOp::Union),
+        ] {
+            let b = with_cx(|cx| boolean(base, tool, op, cx)).unwrap().body;
+            let feature: Vec<FaceId> = b
+                .faces()
+                .filter(|f| match f.surface() {
+                    Surface::Plane(p) => (p.frame().origin().z.abs() - 30.0).abs() > 1e-9,
+                    Surface::Cylinder(_) => true,
+                    _ => false,
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            let nets = as_nets(&b, &feature, 0.0);
+            let bent = bent(&nets, &feature);
+            for by in [-4.1 * at.signum(), -10.0 * at.signum()] {
+                moved(&b, &feature, turn(by), vol(&b));
+                if by.abs() > 5.0 {
+                    continue;
+                }
+                for b in [&nets, &bent] {
+                    let out = moved(b, &feature, turn(by), vol(b));
+                    let count = |b: &Brep| {
+                        let net = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+                        b.faces().filter(net).count()
+                    };
+                    assert_eq!(count(&out), count(b));
+                }
+            }
+        }
+    }
+}
+
+/// A square window in the ball, over its seam, spun half a radian about its own axis through the
+/// ball's centre: no volume moves. The far part of a rim passes beyond the end of a side that is a
+/// net, before and after, and never meets it: read by its middle alone, half of a rim counted as
+/// cut away and the seam had no room.
+#[test]
+fn a_window_spun_over_a_seam() {
+    let ball = cut_ball();
+    let (s, c) = fmath::sin_cos(0.024);
+    let way = Vec3::new(c, s, 0.0);
+    let across = Vec3::Z.cross(way);
+    let start = Point3::ORIGIN + way * 42.0 - (across + Vec3::Z) * 3.0;
+    let start = Frame::new(start, way, across).unwrap();
+    let bar = with_cx(|cx| scx_make::block(&start, [mm(6.0), mm(6.0), mm(16.0)], cx)).unwrap();
+    let b = with_cx(|cx| boolean(&ball, &bar.body, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let window: Vec<FaceId> = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => (p.frame().origin().z.abs() - 30.0).abs() > 1e-9,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(window.len(), 5);
+    // A side's rim on the ball bulges past its corners.
+    let nets = as_nets(&b, &window, 1.0);
+    let bent = bent(&nets, &window);
+    for angle in [0.5, -0.5] {
+        let spin = Motion::Rotate {
+            point: Point3::ORIGIN,
+            axis: UnitVec3::checked(way).unwrap(),
+            angle,
+        };
+        for b in [&b, &nets, &bent] {
+            moved(b, &window, spin, vol(b));
+        }
+    }
+}
+
+/// A knob, half a ball, on a ring cut flat above and below, over the ring's seam, its ball a net:
+/// turned about the ring's axis by 1 and 2.5 times its own half width. No volume moves.
+#[test]
+fn a_knob_s_net_turned_on_a_ring() {
+    let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ring = with_cx(|cx| scx_make::torus(&up, mm(40.0), mm(12.0), cx)).unwrap();
+    let corner = Frame::new(Point3::new(-60.0, -60.0, -9.0), Vec3::Z, Vec3::X).unwrap();
+    let slab =
+        with_cx(|cx| scx_make::block(&corner, [mm(120.0), mm(120.0), mm(18.0)], cx)).unwrap();
+    let ring = with_cx(|cx| boolean(&ring.body, &slab.body, BooleanOp::Intersect, cx)).unwrap();
+    let (s, c) = fmath::sin_cos(0.0308);
+    let way = Vec3::new(c, s, 0.0);
+    let on = Frame::new(Point3::ORIGIN + way * 52.0, way, Vec3::Z).unwrap();
+    let ball = with_cx(|cx| scx_make::sphere(&on, mm(4.0), cx)).unwrap();
+    let b = with_cx(|cx| boolean(&ring.body, &ball.body, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let knob = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    let surface = b.face(knob).unwrap().surface().clone();
+    let any = scx_num::domain::Clamp::Sample;
+    let net = surface
+        .to_nurbs(&surface.domain().working(any, any))
+        .unwrap();
+    let mut draft = b.edit();
+    draft.face_mut(knob).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    draft
+        .write_pcurves_fitting(knob, &doc(), scx_brep::op::Proofs::Prove, budget, stop)
+        .unwrap();
+    let nets = draft.finish(&doc()).unwrap().0;
+    for by in [0.077, 0.192] {
+        moved(&nets, &[knob], turn(f64::to_degrees(by)), vol(&nets));
+    }
+}
+
 /// Gauss-Legendre nodes and weights on `[-1, 1]` by Newton's method on `P_n`.
 fn gauss(n: usize) -> Vec<(f64, f64)> {
     (1..=n)
@@ -268,4 +463,86 @@ fn a_drill_moved_across_a_torus_s_tube_seam() {
         .find(|f| matches!(f.surface(), Surface::Torus(_)))
         .unwrap();
     assert_eq!(tube.surface(), b.face(tube.id()).unwrap().surface());
+}
+
+/// A ball of 10 less the cap past a flat 8 off its centre, stretched askew: the ball's face is a
+/// closed spline, and the flat's rim, an ellipse on its own axes, keeps its uv at a moved parameter.
+fn stretched_ball() -> Brep {
+    let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_testkit::bodies::made::sphere(&up, mm(10.0), &doc())
+        .unwrap()
+        .body;
+    let n = Vec3::new(0.5, 0.8, 0.35);
+    let n = n * (1.0 / n.length());
+    let a = n.cross(Vec3::Z);
+    let a = a * (1.0 / a.length());
+    let at = Point3::ORIGIN + n * 8.0 - a * 20.0 - n.cross(a) * 20.0;
+    let block =
+        scx_testkit::bodies::made::block(&Frame::new(at, n, a).unwrap(), [mm(40.0); 3], &doc())
+            .unwrap()
+            .body;
+    let cut = with_cx(|cx| boolean(&ball, &block, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let mut d = cut.edit();
+    let skew = scx_num::math::Affine::from_axes(
+        Vec3::new(2.0, 0.5, 0.0),
+        Vec3::new(0.3, 1.0, 0.2),
+        Vec3::new(0.0, 0.1, 1.0),
+        Point3::ORIGIN,
+    );
+    d.transform(&skew, &doc()).unwrap();
+    d.finish(&doc()).unwrap().0
+}
+
+/// The seam of a stretched ball turned past its flat: the flat's rim is moved a whole turn in uv and
+/// keeps the parameter it is at, so the body finishes with every pcurve on its edge. The rim lost its
+/// parameter there, and ended 3.6 mm from its vertex.
+#[test]
+fn a_stretched_balls_seam_turns_past_its_flat() {
+    use scx_brep::seam::{Gap, SeamRoom, turn_seam};
+    use scx_brep::{EdgeShape, UseGeom};
+    use scx_curve::{Curve2, ParamShift};
+
+    let ball = stretched_ball();
+    let net = ball
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap()
+        .id();
+    // the ball less its cap of height 2, by the stretch's determinant
+    let want = 1.81 * PI * (4000.0 - 4.0 * 28.0) / 3.0;
+    for by in [0.4, 0.6, 0.9] {
+        let mut d = ball.edit();
+        let gap = Gap::WHOLE;
+        turn_seam(&mut d, net, &SeamRoom::Turn { by, gap }, &doc()).unwrap();
+        let (turned, _) = d
+            .finish(&doc())
+            .unwrap_or_else(|e| panic!("{by}: {}", e.cause));
+        let mut moved = 0;
+        for u in turned.face(net).unwrap().uses() {
+            let (
+                EdgeShape::Curve { curve, .. },
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                },
+            ) = (u.edge().shape(), u.geom())
+            else {
+                continue;
+            };
+            if matches!(pc, Curve2::OnChart(o) if o.shift() != ParamShift::NONE) {
+                moved += 1;
+            }
+            for k in 0..=200 {
+                let t = interval.min() + interval.length() * f64::from(k) / 200.0;
+                let on = turned.face(net).unwrap().surface().point(pc.point(t));
+                let miss = (on - curve.point(t)).length();
+                assert!(miss <= 1e-9, "{by} at {t}: {miss:e}");
+            }
+        }
+        assert_eq!(moved, 1, "{by}: the rim is at its own moved parameter");
+        close(vol(&turned), want);
+        assert_eq!(class(&turned), Class::Solid, "{by}");
+    }
 }

@@ -23,6 +23,7 @@ use scx_brep::record::UseGeom;
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -127,6 +128,15 @@ pub(crate) fn unfold(
     let Size::Chamfer(chamfer) = asked else {
         return Ok(Retried::clean(measured));
     };
+    // row PF1992 (D70 = B): a chamfer of distances on the chord profile is held at every
+    // station on every link ([`Size::held_law`]): no wedge of the chain's (its run's middle,
+    // planar anchor, closed chain's narrowest station or unfolding) decides its section
+    if asked.held_law(section) {
+        for m in &mut measured {
+            m.holds = true;
+        }
+        return Ok(Retried::clean(measured));
+    }
     let mut retried = None;
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, asked);
@@ -184,7 +194,7 @@ pub(crate) fn unfold(
                         return None;
                     };
                     let at = asked
-                        .at_wedge(link.sole(), reading.faces, w, section)
+                        .at_wedge(link.lead(), reading.faces, w, section)
                         .ok()?;
                     Some(first_offset(asked, reading.faces, at.offsets))
                 })
@@ -201,7 +211,8 @@ pub(crate) fn unfold(
     }
     let tolerance = links
         .iter()
-        .filter_map(|l| body.edge(l.sole()))
+        .flat_map(|l| l.pieces().iter())
+        .filter_map(|e| body.edge(e))
         .map(|e| accuracy(body, e))
         .fold(zone, f64::max);
     let margin = FOLD_MARGIN * tolerance;
@@ -220,7 +231,7 @@ pub(crate) fn unfold(
         let Some(asked) = sizes.get(k) else {
             continue;
         };
-        let Ok(at) = asked.at_wedge(link.sole(), reading.faces, wedge, section) else {
+        let Ok(at) = asked.at_wedge(link.lead(), reading.faces, wedge, section) else {
             continue;
         };
         let moved = if at.setbacks[0] == at.setbacks[1] {
@@ -243,7 +254,9 @@ pub(crate) fn unfold(
                 let mut w = wedge;
                 for (j, l) in links.iter().enumerate() {
                     if measured.get(j).is_some_and(|o| o.wedge.is_some()) {
-                        w = w.max(widest_wedge(body, l.sole(), gap, &clear, budget)?);
+                        for e in l.pieces().iter() {
+                            w = w.max(widest_wedge(body, e, gap, &clear, budget)?);
+                        }
                     }
                 }
                 opens = Some(w);
@@ -284,7 +297,7 @@ fn planar_anchor(
             continue;
         };
         let at = asked
-            .at_wedge(link.sole(), reading.faces, w, section)
+            .at_wedge(link.lead(), reading.faces, w, section)
             .ok()?;
         planes.push((w, at.offsets));
     }
@@ -361,12 +374,13 @@ fn narrowest(
         };
         let [b0, b1] = reading.into;
         let middle = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
-        let own = match body
-            .edge(link.sole())
-            .map(|e| accuracy(body, e) / (2.0 * reach))
-        {
+        let own = match link.along(body)?.accuracy(body).map(|a| a / (2.0 * reach)) {
             Some(gap) if gap.is_finite() && gap > 0.0 => {
-                match narrowest_station(body, link.sole(), gap, budget) {
+                // the narrower of a pair's two; where one's search refuses, so does the link's
+                let least = link.pieces().iter().try_fold(f64::INFINITY, |w: f64, e| {
+                    Ok(w.min(narrowest_station(body, e, gap, budget)?))
+                });
+                match least {
                     // the search's gap or the rounding of an angle from two unit vectors:
                     // an edge whose wedge is constant to within either keeps its middle's
                     Ok(w) if w < middle - gap.max(64.0 * f64::EPSILON) / fmath::sin(middle) => w,
@@ -434,7 +448,7 @@ fn positive_at(
                 return true;
             };
             asked
-                .at_wedge(link.sole(), reading.faces, w, section)
+                .at_wedge(link.lead(), reading.faces, w, section)
                 .is_ok_and(|at| at.offsets.iter().all(|r| *r > 0.0))
         })
 }
@@ -679,6 +693,8 @@ fn least_key(
 /// face's surface, its use's pcurve and sense, and the edge's parameter interval in order.
 pub(crate) struct Sides<'a> {
     faces: [(&'a Surface, &'a Curve2); 2],
+    /// Which way each use runs along the edge, the face to its left.
+    runs: [Sense; 2],
     /// `1` where the uses run the same way, `-1` where they run against each other.
     sign: f64,
     t: [f64; 2],
@@ -752,10 +768,68 @@ impl<'a> Sides<'a> {
         };
         Ok(Self {
             faces: [(*s0, *p0), (*s1, *p1)],
+            runs: [*e0, *e1],
             sign: if e0 == e1 { 1.0 } else { -1.0 },
             t: [t0.min(t1), t0.max(t1)],
             spread: spread(s0, s1).filter(|w| *w <= CONSTANT_SPREAD),
         })
+    }
+
+    /// `of` the two faces, each with the edge's pcurve on it.
+    pub(crate) fn meeting<T>(&self, of: impl FnOnce([(&Surface, &Curve2); 2]) -> T) -> T {
+        of(self.faces)
+    }
+
+    /// How far, in radians, a chamfer of depth `d` (mm) has its feet run off to one side at `t`
+    /// for `bend` (the edge's curvature vector as its curve gives it, whose unit direction is
+    /// `along`) not being the one the two faces meet with there; the larger of the two feet's.
+    /// `None` where a face has no normal or curvature at the point, or the faces are tangent.
+    ///
+    /// A foot held at `d` along a face runs along the edge at the rate `1 - d k`, `k` the edge's
+    /// curvature towards the face, and leaves the face's tangent plane at the edge at the rate
+    /// `d m`, `m` the face's own twist along the edge (its second form on `along` and the way into
+    /// it): to first order in `d`, its path is turned from the edge's by `atan(d m / (1 - d k))`.
+    /// The twist is the face's and does not know the edge's curve. `k` is read from the curve and
+    /// from the faces, whose crossing bends by what makes its curvature along each normal that
+    /// face's own (`k_n = II(T, T)`), and the two angles are compared.
+    pub(crate) fn runs_off(
+        &self,
+        (t, side): (f64, Approach),
+        (along, bend): (Vec3, Vec3),
+        d: f64,
+    ) -> Option<f64> {
+        let read = |i: usize| {
+            let (s, p) = *self.faces.get(i)?;
+            let jet = p.jet::<1>(t, side);
+            let (uv, way) = (jet.point, jet.d[0]);
+            // the side of the face's own knot lines the edge runs on
+            let on = |w: f64| match (side, w < 0.0) {
+                (Approach::Above, false) | (Approach::Below, true) => Approach::Above,
+                _ => Approach::Below,
+            };
+            let sides = [on(way.x), on(way.y)];
+            let n = s.normal(uv, sides)?.as_vec();
+            let run = if *self.runs.get(i)? == Sense::Forward {
+                1.0
+            } else {
+                -1.0
+            };
+            let into = (n.cross(along) * run).normalized()?.as_vec();
+            let bends = |w: Vec3| Some(s.normal_curvature(uv, sides, w)?.along);
+            // by polarization: `II(T, w) = (k(T + w) - k(T - w)) / 2` for unit `T` square to `w`
+            let twist = 0.5 * (bends(along + into)? - bends(along - into)?);
+            Some((n, into, bends(along)?, twist))
+        };
+        let (n0, w0, a0, m0) = read(0)?;
+        let (n1, w1, a1, m1) = read(1)?;
+        let c = n0.dot(n1);
+        let off = |w: Vec3, across: f64, [near, far]: [f64; 2], m: f64| {
+            let own = (far - c * near) / across;
+            let turn = |k: f64| fmath::atan2(d * m, 1.0 - d * k);
+            (turn(bend.dot(w)) - turn(own)).abs()
+        };
+        let most = off(w0, n1.dot(w0), [a0, a1], m0).max(off(w1, n0.dot(w1), [a1, a0], m1));
+        most.is_finite().then_some(most)
     }
 
     /// The wedge's cosine enclosed over the edge's parameters `[a, z]` (at `a` alone where
@@ -863,7 +937,8 @@ const LEAST_PIECE: f64 = 1.0 / 67_108_864.0;
 /// Halved where a piece does not settle the sign, until [`MAX_PIECES`] are read or a piece is
 /// [`LEAST_PIECE`] of the edge. At an end where the crease closes the product falls to zero, and
 /// no enclosure settles its sign there: such a piece is settled by its slope
-/// ([`Sides::closing`]), never by how short it is.
+/// ([`Sides::closing`]), never by how short it is. Whether an end was: where none is, the faces
+/// are proved to cross at every point of the edge.
 ///
 /// # Errors
 ///
@@ -875,7 +950,7 @@ pub(crate) fn keeps_side(
     e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), TraceError> {
+) -> Result<bool, TraceError> {
     let sides = Sides::of(body, e)?;
     let (curve, _) = curve_of(body, e)?;
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
@@ -885,7 +960,95 @@ pub(crate) fn keeps_side(
     sides.keep_side(e, curve, (ends, zone), budget, stop)
 }
 
+/// Whether the two faces of the edges `[a, b]`, which a seam parts at the vertex `a` ends and `b`
+/// starts at, are proved to cross at both ends of each, by more than the angle of a smooth joint
+/// ([`PARALLEL_ANGLE_RAD`]), and with one side on both edges beside that vertex (row `PF7118`). A
+/// round or a chamfer over the two as one edge is then no blend that closes to a point at an end
+/// or at the seam, and the proofs of side [`keeps_side`] makes on each edge by itself are of one
+/// side: it lets the sign change only within the body's zone of a vertex, and the side read here
+/// holds from the vertex to a point farther off than that. `false` where any of it is not proved.
+///
+/// The two edges run along one curve and list the same faces in the same order, each used the
+/// same way ([`crate::link_edge::LinkEdge::of`]), so the two signs are of one product.
+///
+/// # Errors
+///
+/// As [`Sides::of`], but for an edge without two pcurve uses; the budget's (one unit per
+/// enclosure) and a stop.
+pub(crate) fn crosses_through(
+    body: &Brep,
+    [a, b]: [EdgeId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let zone = body.resolution().zone().mm();
+    let mut side = [None; 2];
+    for ((e, at_end), side) in [(a, true), (b, false)].into_iter().zip(&mut side) {
+        let sides = match Sides::of(body, e) {
+            Err(TraceError::WedgeUnbounded { .. }) => return Ok(false),
+            sides => sides?,
+        };
+        budget.charge(2)?;
+        if !sides.t.iter().all(|t| sides.crosses_at(*t)) {
+            return Ok(false);
+        }
+        let (curve, _) = curve_of(body, e)?;
+        let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+        let joint = if at_end { edge.end() } else { edge.start() };
+        *side = sides.side_beside(curve, at_end, (joint.point(), zone), budget, stop)?;
+    }
+    let [a, b] = side;
+    Ok(a.is_some() && a == b)
+}
+
 impl Sides<'_> {
+    /// Whether the faces are proved to cross at the edge's parameter `t` by more than
+    /// [`PARALLEL_ANGLE_RAD`]. Neither tangent faces nor a cusp's do.
+    fn crosses_at(&self, t: f64) -> bool {
+        self.normals_over(t, t).is_some_and(|[n0, n1]| {
+            let least = round_up(PARALLEL_ANGLE_RAD * (length(n0) * length(n1)).hi);
+            length(n0.cross(n1)).lo > least
+        })
+    }
+
+    /// The side the wedge is proved to have from the edge's last parameter (`at_end`), else its
+    /// first, to a point of it farther than `zone` (mm) from `vertex`, the vertex there: the
+    /// longest of the edge's halves toward that end whose one enclosure settles it. `None` where
+    /// none so long does.
+    fn side_beside(
+        &self,
+        curve: &Curve,
+        at_end: bool,
+        (vertex, zone): (Point3, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, TraceError> {
+        let [mut a, mut z] = self.t;
+        loop {
+            stop.check()?;
+            budget.charge(1)?;
+            let inner = if at_end { a } else { z };
+            let p = curve
+                .jet_over::<Ivl, 0>(Ivl::from(inner), Approach::Above)
+                .point;
+            let clear = length(p - lift_point(vertex)).lo > zone;
+            let tangent = curve.enclose_jet_over(a, z).d[0];
+            let side = (self.normals_over(a, z)).and_then(|[n0, n1]| wedge_sign(n0, n1, tangent));
+            if side.is_some() || !clear {
+                return Ok(side.filter(|_| clear));
+            }
+            let m = 0.5 * (a + z);
+            if !(a < m && m < z) {
+                return Ok(None);
+            }
+            if at_end {
+                a = m;
+            } else {
+                z = m;
+            }
+        }
+    }
+
     /// [`keeps_side`] of the edge `e` on `curve`, from the first of its vertices to the second, in
     /// a body whose points closer than `zone` (mm) are one.
     fn keep_side(
@@ -895,8 +1058,9 @@ impl Sides<'_> {
         ([v0, v1], zone): ([Point3; 2], f64),
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(), TraceError> {
+    ) -> Result<bool, TraceError> {
         let [t0, t1] = self.t;
+        let mut closes = false;
         let least = LEAST_PIECE * (t1 - t0);
         let leaves = |t, turns| TraceError::LeavesWedge { edge: e, t, turns };
         let mut side: Option<bool> = None;
@@ -916,6 +1080,7 @@ impl Sides<'_> {
                 budget.charge(3)?;
                 let (ends, vertex) = if a == t0 { ([a, z], v0) } else { ([z, a], v1) };
                 sign = self.closing(curve, ends, vertex, zone);
+                closes |= sign.is_some();
             }
             match (sign, side) {
                 (Some(s), Some(first)) if s != first => return Err(leaves([a, z], true)),
@@ -932,7 +1097,7 @@ impl Sides<'_> {
             }
         }
         // read last: a turn proved elsewhere on the edge refuses the input
-        unsettled.map_or(Ok(()), |t| Err(leaves(t, false)))
+        unsettled.map_or(Ok(closes), |t| Err(leaves(t, false)))
     }
 
     /// The side the wedge keeps over the piece from the edge's end `end` to `inner`, where the
@@ -1120,7 +1285,7 @@ struct Begins {
 
 impl PastEnd {
     /// The wedge at the edge's end at `joint`, to be followed over the spine beyond it (`after`
-    /// its greater end), along a run whose feet are `feet`. `starts` are in the edge's uses'
+    /// its greater end; the edge's own parameter there is the second of `e`), along a run whose feet are `feet`. `starts` are in the edge's uses'
     /// order, or swapped where `swapped`.
     ///
     /// # Errors
@@ -1130,7 +1295,7 @@ impl PastEnd {
     /// budget's.
     pub(crate) fn new(
         body: &Brep,
-        e: EdgeId,
+        (e, own_t): (EdgeId, f64),
         spine: &Spine,
         (joint, after): (f64, bool),
         (starts, swapped): ([Start; 2], bool),
@@ -1147,7 +1312,7 @@ impl PastEnd {
         let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
         let near = accuracy(body, edge);
         budget.charge(3)?;
-        let own = sides.normals_over(joint, joint).ok_or_else(at)?;
+        let own = sides.normals_over(own_t, own_t).ok_or_else(at)?;
         // the edge's own tangent there, from its own side: the spine may only be tangent to it
         let (from, on) = if after {
             (Approach::Below, Approach::Above)
@@ -1167,7 +1332,7 @@ impl PastEnd {
             };
             let uv = match start.led {
                 Some(uv) => Point2::new(Ivl::from(uv.x), Ivl::from(uv.y)),
-                None => pcurve.point_over(Ivl::from(joint)),
+                None => pcurve.point_over(Ivl::from(own_t)),
             };
             let begins = start
                 .begins(here.point, here.d[0], k, [joint; 2], feet)
@@ -1745,7 +1910,7 @@ fn on_poles(p: &Curve2, uv: Point2<Ivl>) -> Point2<Ivl> {
 
 /// The length of `n`, enclosed: each component's square never below zero (`x * x` takes its
 /// factors as independent, so where `x` holds zero its lower end would be negative).
-fn length(n: Vec3<Ivl>) -> Ivl {
+pub(crate) fn length(n: Vec3<Ivl>) -> Ivl {
     let sq = |x: Ivl| {
         let (least, most) = (x.mig(), x.mag());
         Ivl::checked(least * least, most * most)
@@ -1936,6 +2101,7 @@ mod tests {
         let middle = Curve2::Line(middle);
         let sides = Sides {
             faces: [(&flat, &middle), (&ruled, &middle)],
+            runs: [Sense::Forward; 2],
             sign: 1.0,
             t: [0.0, 1.0],
             spread: None,
@@ -1954,7 +2120,9 @@ mod tests {
         let e = EdgeId::from_raw(0);
         let budget = &mut Budget::unlimited();
         tilted(length, root, |sides, curve| {
-            sides.keep_side(e, curve, (ends, zone), budget, &Stop::new())
+            sides
+                .keep_side(e, curve, (ends, zone), budget, &Stop::new())
+                .map(drop)
         })
     }
 
@@ -2284,7 +2452,7 @@ mod tests {
                 Some(Vec3::new(c.x, c.y, c.z) + lift(off))
             };
             let starts = (starts, swapped);
-            let mut past = PastEnd::new(&b, e.id(), &spine, at, starts, &feet, budget)?;
+            let mut past = PastEnd::new(&b, (e.id(), at.0), &spine, at, starts, &feet, budget)?;
             let mut near = joint;
             lengths.iter().try_for_each(|l| {
                 let to = joint + out * l / speed;
@@ -2603,17 +2771,18 @@ mod tests {
         assert!((f - truth).abs() < 1e-12, "{f} {truth}");
     }
 
-    /// The two-distance gate (the pin's `equal_chamfer`, #34313, row PF5512), read before
-    /// any corner is solved, on the closed tangent rim of `closed_tangent_rim::holed(1.0,
-    /// 1.66)`: five links tangent at each joint, along the bore, whose own wedges take a
-    /// chamfer's offsets apart. Distances 0.2 / 0.16 and 0.2 / 0.19 hold (both offsets
-    /// positive at every link's wedge): every link varies and keeps its own wedge. 0.2 / 0.02
-    /// puts an offset at or below zero at the sharpest link (`acos(0.02 / 0.2)` is 84.3
-    /// degrees), so the chain does not hold and all five keep one common unfolded wedge. A
-    /// distance and angle never holds (its second setback follows the wedge), nor do
-    /// explicit offsets: they keep the common wedge too (review 1218zz51).
+    /// Distances on the chord profile are held at every station on every link (row PF1992,
+    /// D70 = B), read before any corner is solved, on the closed tangent rim of
+    /// `closed_tangent_rim::holed(1.0, 1.66)`: five links tangent at each joint, along the
+    /// bore, whose own wedges take a chamfer's offsets apart. Distances 0.2 / 0.16, 0.2 / 0.19
+    /// and 0.2 / 0.02 all hold, no wedge deciding their sections: there is no two-distance gate (the
+    /// pin's `equal_chamfer`, #34313, row PF5512, holds 0.2 / 0.02 to one common wedge, where
+    /// an offset at the sharpest link's 84.3 degrees falls to zero; a held foot is measured
+    /// along its face's section, so both distances stay positive). A distance and angle never
+    /// holds (its second setback follows the wedge), nor do explicit offsets: they keep one
+    /// common wedge (review 1218zz51).
     #[test]
-    fn the_two_distance_gate_holds_a_tangent_rim_where_both_offsets_stay_positive() {
+    fn distances_hold_every_link_of_a_tangent_rim_and_other_sizes_keep_one_wedge() {
         use scx_boolean::{BooleanOp, boolean};
         use scx_brep::op::PlainCx;
         use scx_brep::{Document, EdgeId, FaceId};
@@ -2776,16 +2945,22 @@ mod tests {
             let hi = w.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             hi - lo
         };
-        for second in [0.16, 0.19] {
+        for second in [0.16, 0.19, 0.02] {
             let m = read(distances(0.2, second));
             assert_eq!(m.len(), 5);
-            assert!(
-                m.iter().all(|m| m.holds && m.varies),
-                "0.2 / {second}: every link held"
-            );
-            // each link keeps its own wedge: the links' wedges differ
-            assert!(spread(&m) > 1e-3, "0.2 / {second}: {}", spread(&m));
+            assert!(m.iter().all(|m| m.holds), "0.2 / {second}: every link held");
+            // no wedge of the chain's decides a held section
         }
+        // a distance and an angle alike (row PF9077)
+        let m = read(Size::Chamfer(Chamfer::DistanceAngle {
+            distance: mm(0.2),
+            angle: 0.65,
+            along: bore,
+        }));
+        assert!(
+            m.iter().all(|m| m.holds),
+            "0.2 at 0.65 rad: every link held"
+        );
         let common = |m: &[super::Measured], what: &str| {
             assert_eq!(m.len(), 5);
             assert!(
@@ -2794,15 +2969,6 @@ mod tests {
             );
             assert_eq!(spread(m), 0.0, "{what}: one common wedge");
         };
-        common(&read(distances(0.2, 0.02)), "0.2 / 0.02");
-        common(
-            &read(Size::Chamfer(Chamfer::DistanceAngle {
-                distance: mm(0.2),
-                angle: 0.65,
-                along: bore,
-            })),
-            "0.2 at 0.65 rad",
-        );
         common(
             &read(Size::Chamfer(Chamfer::Offsets {
                 first: mm(0.2),

@@ -14,10 +14,11 @@
 //! `heal_cusps_found` takes a caller's `Scope::Full` findings).
 
 use scx_brep::op::{Cx, OwedMark};
-use scx_brep::{EntityChanges, Tracked};
+use scx_brep::{Brep, Changes, EntityChanges, Tracked};
 use scx_check::Scope;
 use scx_repair::{CuspsHealed, CuspsKept, OnItemFailure, heal, heal_cusps_kept};
 
+use crate::RepairStage;
 use crate::import::{Built, Note};
 
 /// `b`, healed where its import check found faults and the heal leaves fewer.
@@ -47,9 +48,7 @@ fn tolerance_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
     if after >= before || findings.undecided.len() > b.findings.undecided.len() {
         return dropped(b, cx, mark);
     }
-    b.faces = follow(&done.changes.faces, b.faces);
-    b.edges = follow(&done.changes.edges, b.edges);
-    b.vertices = follow(&done.changes.vertices, b.vertices);
+    remap(&mut b, &done.body, &done.changes, RepairStage::Heal);
     b.body = done.body;
     b.findings = findings;
     b.notes.push(Note::Healed { before, after });
@@ -89,9 +88,7 @@ fn cusps_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
     {
         return dropped(b, cx, mark);
     }
-    b.faces = follow(&done.changes.faces, b.faces);
-    b.edges = follow(&done.changes.edges, b.edges);
-    b.vertices = follow(&done.changes.vertices, b.vertices);
+    remap(&mut b, &done.body, &done.changes, RepairStage::HealCusps);
     b.body = done.body;
     b.findings = findings;
     b.notes.push(Note::CuspsHealed {
@@ -101,21 +98,39 @@ fn cusps_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
     b
 }
 
+/// Commit the same lineage to the repair report and the file-to-body maps. The healed body is no
+/// longer known to be of the sizes the file gave it by.
+fn remap(b: &mut Built, after: &Brep, changes: &Changes, stage: RepairStage) {
+    b.source_solid = None;
+    b.faces = follow(&changes.faces, &b.faces, |_, _, _| {});
+    b.edges = follow(
+        &changes.edges,
+        &b.edges,
+        crate::repair::record(&b.body, after, stage, None, &mut b.edge_repairs),
+    );
+    b.vertices = follow(&changes.vertices, &b.vertices, |_, _, _| {});
+}
+
 /// Each file entity's body entities after `changes`: a removed one goes, an absorbed one is
 /// its survivor, a split one each of its pieces.
-fn follow<I: Tracked>(changes: &EntityChanges<I>, list: Vec<(u64, I)>) -> Vec<(u64, I)> {
+fn follow<I: Tracked>(
+    changes: &EntityChanges<I>,
+    list: &[(u64, I)],
+    mut record: impl FnMut(u64, I, &[I]),
+) -> Vec<(u64, I)> {
     let mut out = Vec::with_capacity(list.len());
-    for (entity, id) in list {
-        if changes.removed.binary_search(&id).is_ok() {
-            continue;
-        }
-        if let Some(m) = changes.merged.iter().find(|m| m.absorbed.contains(&id)) {
-            out.push((entity, m.survivor));
+    for &(entity, id) in list {
+        let targets = if changes.removed.binary_search(&id).is_ok() {
+            &[][..]
+        } else if let Some(m) = changes.merged.iter().find(|m| m.absorbed.contains(&id)) {
+            std::slice::from_ref(&m.survivor)
         } else if let Some(s) = changes.split_of(id) {
-            out.extend(s.pieces.iter().map(|&p| (entity, p)));
+            s.pieces.as_slice()
         } else {
-            out.push((entity, id));
-        }
+            std::slice::from_ref(&id)
+        };
+        record(entity, id, targets);
+        out.extend(targets.iter().map(|&p| (entity, p)));
     }
     out.dedup();
     out
@@ -129,7 +144,7 @@ mod tests {
 
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{
-        Brep, Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
+        Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
         ShellRecord, UseGeom, VertexId, VertexRecord,
     };
     use scx_curve::{Curve, Line};
@@ -289,6 +304,18 @@ mod tests {
         read.built.into_iter().next().unwrap()
     }
 
+    /// `b` as if its file gave it by a ball: no solid by construction is known to need a heal.
+    fn with_source(mut b: Built) -> Built {
+        b.source_solid = Some(Box::new(crate::SourceSolid {
+            entity: b.entity,
+            solid: scx_p21::part42::geom::Solid::Sphere {
+                radius: 1.0,
+                centre: [0.0; 3],
+            },
+        }));
+        b
+    }
+
     /// PF2127: the compressed sheet written and read back imports clean, and its shape tests
     /// pass too, as in the pin (`heal_curve_cusps_keeps_smooth_compressed_domain_curve_and_trim`:
     /// 0 failures): its edge passes test 14 (row PF4510) and its trim the sharp test (row
@@ -308,7 +335,9 @@ mod tests {
         let shapes = scx_check::shapes(&b.body, &[], &mut cx).unwrap();
         assert!(shapes.is_clean(), "{shapes:?}");
         let edges = b.edges.len();
+        let b = with_source(b);
         let h = cusps_healed(b, &mut cx);
+        assert!(h.source_solid.is_some());
         assert!(
             h.notes
                 .iter()
@@ -342,7 +371,8 @@ mod tests {
                 EdgeShape::Collapsed => None,
             })
             .collect();
-        let h = cusps_healed(b, &mut cx);
+        let h = cusps_healed(with_source(b), &mut cx);
+        assert!(h.source_solid.is_none());
         let note = h
             .notes
             .iter()
@@ -365,5 +395,11 @@ mod tests {
             })
             .count();
         assert_eq!(changed, 1);
+        // No endpoint-only estimate for the changed interior of the spline.
+        assert!(h.edge_repairs.iter().any(|r| {
+            r.stage == RepairStage::HealCusps
+                && r.reference == crate::EdgeReference::Kept
+                && r.deviation.is_none()
+        }));
     }
 }

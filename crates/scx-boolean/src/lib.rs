@@ -3,8 +3,9 @@
 //! §5, as ruled in §12.4 rows 3 and 4).
 //!
 //! [`boolean`] reads two `&Brep` of one document and returns a [`Done`](scx_brep::op::Done)
-//! whose body is built in `a.edit()`: `a` is operand 0, `b` operand 1. There is no
-//! tolerance rewriting: where the operands meet is judged within
+//! whose body is built in `a.edit()`: `a` is operand 0, `b` operand 1. A record of
+//! either that reaches over a proved gap between them is first drawn in to what its geometry
+//! needs (`clearance`); no other accuracy is rewritten. Where the operands meet is judged within
 //! [`coincident`](scx_num::units::coincident) of the document's resolution and the two
 //! entities' recorded accuracies.
 //!
@@ -52,15 +53,21 @@ mod boolean;
 mod build;
 mod cells;
 mod classify;
+mod clear;
+mod clearance;
 mod contact;
 mod coplanar_circles;
+mod corner_crossing;
+mod covered;
 mod crescent;
 pub mod curve_sweep;
+mod enclosed;
 mod error;
 mod faceface;
 mod filled;
 mod film;
 mod foot_along;
+mod footprint;
 mod geom;
 mod given;
 mod grazing;
@@ -72,10 +79,16 @@ mod interference;
 mod intersect;
 mod iso_tool;
 mod junction;
+mod loss;
 mod lump;
 mod merge;
 mod mouth;
 mod nary;
+mod near_touch;
+mod one_crossing;
+mod one_sphere;
+mod one_touch;
+mod over_seam;
 mod own_crossing;
 mod pairs;
 mod pinch;
@@ -87,18 +100,26 @@ mod points;
 mod pole_join;
 mod proof;
 mod quadric;
+mod read_touch;
 mod reading;
 mod rejoin;
 mod removed;
+mod returning;
+mod rim_crossings;
+mod rim_touch;
 mod sampled;
 mod seam_strip;
 mod section;
 mod split;
 mod split_faces;
+mod standing;
 pub mod stop;
 mod strip_crossing;
 mod tangent_along;
 mod tangent_ball;
+mod tangent_wall;
+mod three_spindles;
+mod together;
 mod trim;
 mod trim_dropped;
 mod twin_faces;
@@ -106,14 +127,17 @@ mod weld;
 mod wires;
 mod witness;
 
-pub use analytics::{analytic_reading, with_analytics};
+pub use analytics::{
+    ReadRepaired, Repair, analytic_reading, poles_stay, repaired, with_analytics,
+    with_analytics_repaired,
+};
 pub use boolean::{
     BooleanOp, Failed, NoItems, boolean, boolean_marked, boolean_proved, boolean_with, combine,
-    combine_with, manifold,
+    combine_with, manifold, uncontacted,
 };
 pub use cells::{Faces, Membership, Rule};
 pub use error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported, NurbsSite};
-pub use given::{Fact, Incidences, Standing, boolean_given};
+pub use given::{Fact, Incidences, Standing, boolean_given, boolean_given_with};
 pub use imprint_curves::{Cut, CutRefusal, CutRegion, CutUnsupported, Imprinted, imprint_curves};
 pub use imprint_op::{Imprint, imprint};
 pub use interference::{
