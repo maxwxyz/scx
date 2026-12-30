@@ -1283,9 +1283,13 @@ impl Inside {
         } else {
             Vec::new()
         };
-        let Some(open) = imprint.taken_off(&openings, &kept, cx) else {
+        let Some(mut open) = imprint.taken_off(&openings, &kept, cx) else {
             return Ok(None);
         };
+        if sheet.run_on {
+            let ends: Vec<FaceId> = sheet.flat_ends().collect();
+            open = cut_seam::to_corners(self, open, &ends, cx)?;
+        }
         let mut closers = Vec::new();
         for (e, lies) in &self.on {
             if let Lies::Section(v) = lies {
