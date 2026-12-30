@@ -1463,7 +1463,7 @@ mod tests {
                 }
                 _ => false,
             };
-            let mut parts: Vec<FaceId> = body.faces().filter(on).map(|f| f.id()).collect();
+            let mut parts: Vec<FaceId> = body.faces().filter(on).map(scx_brep::Face::id).collect();
             parts.sort_unstable_by_key(|&f| uses(body, f));
             let [low, high] = parts[..] else {
                 unreachable!("{parts:?}")
