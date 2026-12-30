@@ -30088,7 +30088,22 @@ impl Insert<'_> {
             .map(|lp| in_one_window(lp, &rec.surface).map(LoopRecord::new))
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| bad.clone())?;
-        let parts = chained::parted(loops, &rec, budget, self.stop)?.ok_or_else(|| bad.clone())?;
+        for _ in loops.iter().flat_map(|l| &l.uses) {
+            spend(budget, self.stop)?;
+        }
+        let parts = match chained::parted(loops.clone(), &rec, budget, self.stop)? {
+            Some(parts) => parts,
+            // a seam the rails cross runs on through the round in the loops on its two sides: one
+            // of them may turn as no region does, and the two are one without it
+            None => {
+                let loops = chained::unseamed(loops, &seams, budget, self.stop)?
+                    .into_iter()
+                    .map(|lp| in_one_window(lp, &rec.surface).map(LoopRecord::new))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| bad.clone())?;
+                chained::parted(loops, &rec, budget, self.stop)?.ok_or_else(|| bad.clone())?
+            }
+        };
         let mut parts = parts.into_iter();
         let kept = parts.next().ok_or_else(|| bad.clone())?;
         self.draft
@@ -30104,13 +30119,17 @@ impl Insert<'_> {
         for seam in seams {
             spend(budget, self.stop)?;
             // gone with one before it, or still on both sides of one face
-            let Some(ends) = self.draft.edge(seam).and_then(|e| {
+            let Some((ends, left)) = self.draft.edge(seam).and_then(|e| {
                 let mut on = e.fins().map(|f| f.face);
-                (on.next() != on.next()).then(|| e.ends())
+                let on = (on.next(), on.next());
+                (on.0 != on.1 || on.0.is_none()).then(|| (e.ends(), on.0.is_none()))
             }) else {
                 continue;
             };
-            if self
+            if left {
+                // no loop has it any more ([`chained::unseamed`])
+                self.draft.remove_edge(seam);
+            } else if self
                 .draft
                 .merge_faces_across(seam, &BTreeSet::new(), &doc)
                 .is_err()

@@ -19,9 +19,10 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{EdgeUse, FaceRecord, LoopRecord, PaidRegion, UvSide, VertexId};
+use scx_brep::{EdgeId, EdgeUse, FaceRecord, LoopRecord, PaidRegion, UvSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Sense;
 
 use super::clear::{Outline, pay};
 use super::{FacePiece, InsertError, spend, turned_uses};
@@ -194,6 +195,58 @@ pub(super) fn chained(
     loops.sort_by_key(|lp| lp.first().map(|u| u.0));
     let bare = |lp: Vec<(usize, EdgeUse)>| lp.into_iter().map(|u| u.1).collect();
     Ok(Some(loops.into_iter().map(bare).collect()))
+}
+
+/// `loops` without each of the `seams` whose two uses are in two of them, one each way: the two are
+/// one there, end to end, as what is on the two sides of such a seam is one region. A seam in several
+/// pieces goes piece by piece: once the first is out, the two uses of the next follow one another. A
+/// unit for each use read.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub(super) fn unseamed(
+    loops: Vec<LoopRecord>,
+    seams: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Vec<EdgeUse>>, InsertError> {
+    let mut loops: Vec<Vec<EdgeUse>> = loops.into_iter().map(|l| l.uses).collect();
+    for &seam in seams {
+        let mut at: Vec<(usize, usize, Sense)> = Vec::new();
+        for (i, lp) in loops.iter().enumerate() {
+            pay(budget, stop, u64::try_from(lp.len()).unwrap_or(u64::MAX))?;
+            let uses = lp.iter().enumerate().filter(|(_, u)| u.edge == seam);
+            at.extend(uses.map(|(k, u)| (i, k, u.sense)));
+        }
+        let [(i, k, a), (j, m, b)] = at[..] else {
+            continue;
+        };
+        if a == b {
+            continue;
+        }
+        // the later one first: the other's place stays
+        let mut open = |i: usize, k: usize| {
+            let lp = loops.get_mut(i)?;
+            lp.rotate_left(k);
+            Some(lp.drain(1..).collect::<Vec<EdgeUse>>())
+        };
+        if i != j {
+            let (Some(two), Some(one)) = (open(j, m), open(i, k)) else {
+                continue;
+            };
+            loops.remove(j);
+            if let Some(lp) = loops.get_mut(i) {
+                *lp = one.into_iter().chain(two).collect();
+            }
+        } else if let Some(lp) = loops.get_mut(i)
+            && lp.len() > 2
+            && (m == k + 1 || (k == 0 && m + 1 == lp.len()))
+        {
+            lp.retain(|u| u.edge != seam);
+        }
+    }
+    Ok(loops)
 }
 
 /// The faces the `loops` bound on `rec`'s surface: each outer loop, in the order given, with the
