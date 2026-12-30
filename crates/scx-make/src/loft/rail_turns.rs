@@ -37,7 +37,10 @@
 //! square to the straight stretch. The section before is carried there along the rail, turned as it
 //! turns, and on along it to the plane; the one after is carried back the same way; and the section is
 //! between the two by its share of the rail's way ([`Along::laid`]). Two equal sections give the same bar
-//! from both sides.
+//! from both sides. If the rail goes round the sections on its way, the two run through it at different places
+//! of theirs, and the one between them passes beside it: that one is moved on to it ([`Along::laid_at`]).
+//! If it goes round them or along them, as up the side of a bar, they go another way than the rail, and the mitre
+//! is between theirs ([`Along::own_ways`]).
 //!
 //! **Where the rail climbs** and the sections stand upright, they go round with the way it has in the plan
 //! ([`Along::upright`]).
@@ -57,6 +60,9 @@
 //! once behind a mitre, the section at its beginning would cross the mitre by a hair: it is put a little on
 //! along the bend, as long as the loft hardly shows it ([`Along::put_on`]).
 
+use std::sync::Arc;
+
+use scx_curve::{Curve, Foot};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -72,6 +78,7 @@ use super::guide::{
 use super::held::LAID;
 use super::rails::centroid_by;
 use super::rolled::{Corner, NONE, Turn, about, then, turned};
+use super::space::nearest;
 
 /// The even parts of a curved stretch its headings are read at: none turns by half a turn in one.
 const PARTS: u32 = 8;
@@ -108,6 +115,15 @@ const ASIDE: f64 = 0.01;
 /// one curve to run on through both.
 const NEAR: f64 = 0.5;
 
+/// Past which turn about the rail, from the section carried on to that carried back, or part of the way round
+/// them, the rail does not say which way round it goes: an eighth of a turn from half of one, where both ways
+/// are as long.
+const HALF_ROUND: f64 = 0.75 * core::f64::consts::PI;
+
+/// How often the sections of a span are laid in by their own ways at most. Each time what these are off by is
+/// less by five times or more.
+const OWN: usize = 5;
+
 /// The least cosine between the rail and the normal of a plane that a section is carried along it to.
 const ALONG: f64 = 1e-3;
 
@@ -136,6 +152,10 @@ pub(super) struct Laid {
     pub(super) at: Point3,
     pub(super) normal: Vec3,
     curve: NurbsCurve<3>,
+    /// Where the rail is on it.
+    on: f64,
+    /// How far the first section is turned about the rail to come to the last (radians).
+    by: f64,
 }
 
 /// The loft's rows, those given and those laid in.
@@ -478,6 +498,25 @@ struct Stand {
 struct Sides {
     into: Vec3,
     on: Vec3,
+}
+
+impl Sides {
+    /// These, with a section's `own` ways on the stretches before and after it that have one; where it is on
+    /// no `corner`, one way for both sides.
+    fn with(self, own: [Option<Vec3>; 2], corner: bool) -> Self {
+        let [into, on] = own;
+        if corner {
+            return Self {
+                into: into.unwrap_or(self.into),
+                on: on.unwrap_or(self.on),
+            };
+        }
+        let way = match (into, on) {
+            (Some(into), Some(on)) => (into + on).normalized().map(UnitVec3::as_vec),
+            (one, other) => one.or(other),
+        };
+        way.map_or(self, |way| Self { into: way, on: way })
+    }
 }
 
 /// One span between two sections given.
@@ -853,17 +892,18 @@ impl Span<'_> {
         }
     }
 
-    /// Where the section to be laid in at `stand` is: the rail's parameter, the point its two legs come to
-    /// and the plane's normal; `None` for a rail that turns straight back.
+    /// Where the section to be laid in at `stand` is: the rail's parameter, the point its two legs come to by
+    /// `sides`, the rail's ways, and the plane's normal, halfway between the section's `own`; `None` for a
+    /// rail that turns straight back.
     fn place(
         &self,
         stand: Stand,
-        sides: &Sides,
+        [sides, own]: [&Sides; 2],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(f64, Point3, Vec3)>, LoftError> {
         let bad = LoftError::Defect(LoftDefect::Matching);
-        let Some(normal) = (sides.into + sides.on).normalized().map(UnitVec3::as_vec) else {
+        let Some(normal) = (own.into + own.on).normalized().map(UnitVec3::as_vec) else {
             return Ok(None);
         };
         let [a, b] = [stand.first, stand.last].map(|j| self.point(j));
@@ -1194,6 +1234,9 @@ fn crowded(found: &[Option<Found<'_>>], given: &[Option<Given>], along: &[Option
 ///
 /// Both are asked. A section cut aslant leans without the loft going round, and level sections that grow
 /// or shrink along the rail do neither. A way no longer than `tol` says nothing: the rail is at the middle.
+/// And where the rail turns about the planes' own axis as far as they do, but for a part of it ([`NEAR`]), the
+/// ways need not: they say little along that axis, as from a rail on top of a pipe that bends to the side, and a
+/// rail that goes round the pipe turns them by itself.
 fn follows([a, b]: [Vec3; 2], out: [Vec3; 2], by: &Turn, tol: f64) -> bool {
     let whole = turned(by, a);
     if by
@@ -1204,9 +1247,21 @@ fn follows([a, b]: [Vec3; 2], out: [Vec3; 2], by: &Turn, tol: f64) -> bool {
         return false;
     }
     let angle = |a: Vec3, b: Vec3| fmath::atan2(a.cross(b).length(), a.dot(b));
-    lean(whole, b) <= lean(a, b) + CORNER
-        && (out.iter().any(|v| v.length() <= tol)
-            || angle(turned(by, out[0]), out[1]) <= angle(out[0], out[1]) + CORNER)
+    let round = angle(a, b);
+    let about = a.cross(b).normalized().map(|axis| share_about(by, axis));
+    let with = about.is_some_and(|turn| (turn - round).abs() <= NEAR * round);
+    with && round > CORNER
+        || lean(whole, b) <= lean(a, b) + CORNER
+            && (out.iter().any(|v| v.length() <= tol)
+                || angle(turned(by, out[0]), out[1]) <= angle(out[0], out[1]) + CORNER)
+}
+
+/// How far the turn `by` goes about `axis`: the part of it that is left when that of tilting the axis is taken off.
+fn share_about(by: &Turn, axis: UnitVec3) -> f64 {
+    let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| turned(by, v));
+    // (a turn by `a` about `n` has these as `2 sin a n` and `1 + 2 cos a`)
+    let twice = Vec3::new(y.z - z.y, z.x - x.z, x.y - y.x);
+    2.0 * fmath::atan2(twice.dot(axis.as_vec()), 1.0 + x.x + y.y + z.z)
 }
 
 /// A section given, on the rail.
@@ -1271,6 +1326,114 @@ struct Found<'a> {
     size: f64,
 }
 
+/// Two curves on the same knots, and what part of its length each has up to each of them.
+struct Both<'c> {
+    curves: [&'c NurbsCurve<3>; 2],
+    knots: Vec<f64>,
+    parts: [Vec<f64>; 2],
+    /// How long each is.
+    whole: [f64; 2],
+}
+
+impl<'c> Both<'c> {
+    /// `each` is asked before the points of every knot span are read, here and below.
+    fn new(
+        curves: [&'c NurbsCurve<3>; 2],
+        each: &mut impl FnMut() -> Result<(), LoftError>,
+    ) -> Result<Self, LoftError> {
+        let mut knots = curves[0].knots().to_vec();
+        knots.dedup();
+        let mut out = Self {
+            curves,
+            knots,
+            parts: [vec![0.0], vec![0.0]],
+            whole: [0.0; 2],
+        };
+        for ((curve, parts), whole) in curves.iter().zip(&mut out.parts).zip(&mut out.whole) {
+            for w in out.knots.windows(2) {
+                if let &[a, b] = w {
+                    *whole += way_by(curve, a, b, &mut *each)?;
+                    parts.push(*whole);
+                }
+            }
+            for part in parts {
+                *part /= *whole;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The length of the longer one.
+    fn long(&self) -> f64 {
+        self.whole[0].max(self.whole[1])
+    }
+
+    /// What part of the length there is up to `t`: the first curve's, and `share` of the way from that to the
+    /// second's.
+    fn up_to(
+        &self,
+        t: f64,
+        share: f64,
+        each: &mut impl FnMut() -> Result<(), LoftError>,
+    ) -> Result<f64, LoftError> {
+        let bad = LoftError::Defect(LoftDefect::Matching);
+        let before = self.knots.partition_point(|&k| k <= t).saturating_sub(1);
+        let from = self.knots.get(before).copied().ok_or(bad)?;
+        let mut parts = [0.0; 2];
+        for (i, part) in parts.iter_mut().enumerate() {
+            let known = self.parts.get(i).and_then(|p| p.get(before));
+            let (Some(&known), Some(curve), Some(whole)) =
+                (known, self.curves.get(i), self.whole.get(i))
+            else {
+                return Err(bad);
+            };
+            *part = known + way_by(curve, from, t, &mut *each)? / whole;
+        }
+        let [a, b] = parts;
+        Ok(a + share * (b - a))
+    }
+
+    /// The parameter that there is `part` of the length up to ([`Both::up_to`]).
+    fn at(
+        &self,
+        part: f64,
+        share: f64,
+        each: &mut impl FnMut() -> Result<(), LoftError>,
+    ) -> Result<f64, LoftError> {
+        let [a, b] = &self.parts;
+        let up_to = a.iter().zip(b).map(|(a, b)| a + share * (b - a));
+        // (the first knot past it, the last but the first where none is)
+        let last = self.knots.len().saturating_sub(1);
+        let next = up_to
+            .skip(1)
+            .position(|p| p >= part)
+            .map_or(last, |k| k + 1);
+        let ends = [next.checked_sub(1), Some(next)].map(|k| self.knots.get(k?).copied());
+        let [Some(mut lo), Some(mut hi)] = ends else {
+            return Err(LoftError::Defect(LoftDefect::Matching));
+        };
+        for _ in 0..f64::MANTISSA_DIGITS {
+            let mid = lo + 0.5 * (hi - lo);
+            if self.up_to(mid, share, each)? < part {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Ok(lo + 0.5 * (hi - lo))
+    }
+}
+
+/// The rail at the two sections given at the ends of a span, and their middles.
+struct OnEnds {
+    rail: [Point3; 2],
+    /// The place of each section nearest to the rail there, and its parameter.
+    feet: [Foot; 2],
+    middles: [Point3; 2],
+    /// Its parameter on each section laid in between them.
+    on: Vec<f64>,
+}
+
 /// The sections laid in on a span, each with its share of the way.
 enum Run {
     Rows(Vec<(f64, Laid)>),
@@ -1279,6 +1442,16 @@ enum Run {
 }
 
 impl Found<'_> {
+    /// How far along the rail its stand `i` is, as a share of the way.
+    fn share(&self, i: usize) -> Option<f64> {
+        let far = |j: usize| -> Option<f64> {
+            Some(self.span.stretches.get(..j)?.iter().map(|s| s.long).sum())
+        };
+        let stand = self.stands.get(i)?;
+        let whole = far(self.span.stretches.len())?;
+        Some(0.5 * (far(stand.first)? + far(stand.last)?) / whole)
+    }
+
     /// The one straight stretch the rail is there, if it is one.
     fn one(&self) -> Option<&Stretch> {
         match self.span.stretches.as_slice() {
@@ -2044,9 +2217,189 @@ impl Along<'_> {
         }))
     }
 
+    /// The section at `post`, `share` of the way from the first of `curves` to the second, of which `rows` are
+    /// the points carried there, each with the place on it nearest to the rail, the rail and its middle after
+    /// them ([`OnEnds`]). The rail is at `u` on it. With it how far the first is turned about the rail to come
+    /// to the second.
+    ///
+    /// Both run through the rail there, but where the rail goes round them at different sides of theirs, and
+    /// what is just halfway between is not: of two circles turned with the rail by `a` it is smaller by
+    /// `cos(a / 2)`, and where they are not turned with it, it passes beside the rail by `r (1 - cos(a / 2))`.
+    /// So if the sections are turned about the rail as their middles are, both are first turned to where the
+    /// one between is; and then that is moved so that its place between the two the rail is at is where
+    /// those two are.
+    fn laid_at(
+        &self,
+        span: usize,
+        post: &Post,
+        curves: [&NurbsCurve<3>; 2],
+        rows: [&[Point3]; 2],
+        u: f64,
+        share: f64,
+    ) -> Result<(NurbsCurve<3>, f64), LoftError> {
+        let bad = LoftError::Defect(LoftDefect::Matching);
+        let (Some((_, [foot_a, rail_a, middle_a])), Some((_, [foot_b, rail_b, middle_b]))) = (
+            rows[0].split_last_chunk::<3>(),
+            rows[1].split_last_chunk::<3>(),
+        ) else {
+            return Err(bad);
+        };
+        // Seen along the way there: in a mitre the section is longer across it.
+        let across = post.sides.into - post.normal * post.sides.into.dot(post.normal);
+        let seen = post.sides.into.dot(post.normal).abs();
+        let sized = |v: Vec3, by: f64| match across.normalized().map(UnitVec3::as_vec) {
+            Some(w) => v + w * (v.dot(w) * (by - 1.0)),
+            None => v,
+        };
+        // A fold has turned one of them over: nothing is between the two.
+        let round = |row: &[Point3], m: Point3| {
+            let (mut area, mut long) = (0.0, 0.0);
+            for w in row.windows(2) {
+                if let [p, q] = w {
+                    area += (*p - m).cross(*q - m).dot(post.normal);
+                    long += p.distance(*q);
+                }
+            }
+            (area, self.tol * long)
+        };
+        let width = curves[0].points().len();
+        let (Some(on), Some(from)) = (rows[0].get(..width), rows[1].get(..width)) else {
+            return Err(bad);
+        };
+        let ((a, least_a), (b, least_b)) = (round(on, *middle_a), round(from, *middle_b));
+        if a.abs() > least_a && b.abs() > least_b && (a > 0.0) != (b > 0.0) {
+            return Err(LoftError::Refused(LoftRefusal::TurnsWithin { span }));
+        }
+        let [out_a, out_b] = [middle_a, middle_b].map(|m| sized(*m - post.at, seen));
+        let mut by = 0.0;
+        if out_a.length().min(out_b.length()) > self.tol {
+            let turn = fmath::atan2(out_a.cross(out_b).dot(post.normal), out_a.dot(out_b));
+            let whole = about(post.normal, turn);
+            let (mut turned_off, mut off) = (0.0, 0.0);
+            for (p, q) in on.iter().zip(from) {
+                let (p, q) = (sized(*p - *middle_a, seen), sized(*q - *middle_b, seen));
+                turned_off += (turned(&whole, p) - q).length_squared();
+                off += (p - q).length_squared();
+            }
+            if turn.abs() > CORNER && turned_off < off {
+                if turn.abs() > HALF_ROUND {
+                    return Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }));
+                }
+                by = turn;
+            }
+        }
+        let put = |p: &Point3, by: f64| {
+            if by == 0.0 {
+                return *p;
+            }
+            let v = turned(&about(post.normal, by), sized(*p - post.at, seen));
+            post.at + sized(v, 1.0 / seen)
+        };
+        let back = (share - 1.0) * by;
+        let (a, b): (Vec<Point3>, Vec<Point3>) = (
+            on.iter().map(|p| put(p, share * by)).collect(),
+            from.iter().map(|p| put(p, back)).collect(),
+        );
+        let curve = blended([(curves[0], &a), (curves[1], &b)], share)?;
+        // (as far beside the rail as it is on the two)
+        let off = |foot: &Point3, rail: &Point3, by: f64| put(foot, by) - put(rail, by);
+        let (off_a, off_b) = (off(foot_a, rail_a, share * by), off(foot_b, rail_b, back));
+        let aim = post.at + off_a + (off_b - off_a) * share;
+        let aside = aim - Point3::from_array(curve.point(u, Approach::Above)?);
+        if aside.length() <= self.res {
+            return Ok((curve, by));
+        }
+        let moved = |p: &[f64; 3]| (Point3::from_array(*p) + aside).to_array();
+        let curve = NurbsCurve::new(
+            curve.knot_vector().clone(),
+            curve.points().iter().map(moved).collect(),
+            curve.weights().map(<[f64]>::to_vec),
+        )?;
+        Ok((curve, by))
+    }
+
+    /// Where the rail, at `at`, is on the sections `span` and the next, and on those laid in between them at
+    /// `shares` of the way.
+    fn on_ends(
+        &self,
+        span: usize,
+        at: [Point3; 2],
+        shares: &[f64],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<OnEnds, LoftError> {
+        let mut one = |k: usize, at: Point3| {
+            let curve = self
+                .curves
+                .curve(k)
+                .ok_or(LoftError::Defect(LoftDefect::Matching))?;
+            let middle = centroid_by(&curve, k, || pay(GAUSS_8.len(), budget, stop))?;
+            let foot = nearest(&Curve::Nurbs(Arc::new(curve)), at, budget, stop)?;
+            Ok::<_, LoftError>((foot, middle))
+        };
+        let [(a, m), (b, n)] = [one(span, at[0])?, one(span + 1, at[1])?];
+        Ok(OnEnds {
+            rail: at,
+            on: self.on_way(span, shares, [a.at, b.at], budget, stop)?,
+            feet: [a, b],
+            middles: [m, n],
+        })
+    }
+
+    /// The parameter of the rail on a section laid in at each of `shares` of the way from section `span` to the
+    /// next, if it is at `at` on those: as far from the one place to the other as along the way, by length, so
+    /// that it lies nowhere else for another seam. Round closed sections it goes the shorter way.
+    fn on_way(
+        &self,
+        span: usize,
+        shares: &[f64],
+        [from, to]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<f64>, LoftError> {
+        let bad = LoftError::Defect(LoftDefect::Matching);
+        let (Some(first), Some(last)) = (self.curves.curve(span), self.curves.curve(span + 1))
+        else {
+            return Err(bad);
+        };
+        let mut each = || pay(GAUSS_8.len(), budget, stop);
+        let both = Both::new([&first, &last], &mut each)?;
+        let round = [&first, &last].iter().all(|c| {
+            let ends = c.points().first().zip(c.points().last());
+            ends.is_some_and(|(p, q)| {
+                Point3::from_array(*p).distance(Point3::from_array(*q)) <= self.res
+            })
+        });
+        let mut out = Vec::with_capacity(shares.len());
+        for &share in shares {
+            let start = both.up_to(from, share, &mut each)?;
+            let mut on = both.up_to(to, share, &mut each)? - start;
+            if round {
+                if on.abs() > 0.5 {
+                    on -= 1.0_f64.copysign(on);
+                }
+                if on.abs() > HALF_ROUND / core::f64::consts::TAU {
+                    return Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }));
+                }
+            }
+            out.push(if on.abs() * both.long() <= self.res {
+                from
+            } else {
+                let there = start + share * on;
+                let there = if round { there.rem_euclid(1.0) } else { there };
+                both.at(there, share, &mut each)?
+            });
+        }
+        Ok(out)
+    }
+
     /// The sections laid in on `found`, the span from section `span` to the next, `given`, each with its
     /// share of the way, if each is [`clear`] of the next by `least`. `corners` says at which of its rows the
     /// rail turns one.
+    ///
+    /// Where the rail goes along the sections or round them as well, they do not go its way: they are laid in by
+    /// the rail's first, that tells their own ([`Along::own_ways`]), and those lay them in again, until the ways
+    /// stay.
     #[allow(clippy::too_many_arguments)] // the span, what stands on it and the run's
     fn laid(
         &self,
@@ -2054,6 +2407,125 @@ impl Along<'_> {
         found: &Found<'_>,
         given: [Given; 2],
         corners: &[bool],
+        least: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Run, LoftError> {
+        let here = &found.span;
+        let at = [0, here.stretches.len()].map(|j| here.point(j));
+        let [Some(from), Some(to)] = at else {
+            return Err(LoftError::Defect(LoftDefect::Matching));
+        };
+        let shares = 1..found.stands.len().saturating_sub(1);
+        let shares: Option<Vec<f64>> = shares.map(|i| found.share(i)).collect();
+        let shares = shares.ok_or(LoftError::Defect(LoftDefect::Matching))?;
+        let ends = self.on_ends(span, [from, to], &shares, budget, stop)?;
+        let to = (given, corners, &ends);
+        let mut run = self.laid_by(span, found, to, &[], least, budget, stop)?;
+        let long: f64 = here.stretches.iter().map(|s| s.long).sum();
+        let mut before = vec![None; found.stands.len().saturating_sub(1)];
+        for _ in 0..OWN {
+            let Run::Rows(rows) = &run else {
+                break;
+            };
+            let ways = self.own_ways(span, found, rows, &ends, budget, stop)?;
+            let still = ways.iter().zip(&before).all(|pair| match pair {
+                (Some(a), Some(b)) => (*a - *b).length() * long <= self.tol,
+                (a, b) => a.is_none() && b.is_none(),
+            });
+            if still {
+                break;
+            }
+            run = self.laid_by(span, found, to, &ways, least, budget, stop)?;
+            before = ways;
+        }
+        Ok(run)
+    }
+
+    /// The way the sections `rows` laid in on `found` go themselves on each of its straight stretches, where the
+    /// rail goes another: from the one end to the other it is at another place of theirs, or they are turned
+    /// about it, and what it goes along them or round them on the way is not theirs. `None` where the two ways
+    /// are one within the tolerance, and on a bend.
+    ///
+    /// A mitre in the plane between the rail's ways would be aslant of a bar that a rail climbs the side of or
+    /// of a pipe it goes round, and the section there too long by a part in `cos` of the climb and out of round.
+    fn own_ways(
+        &self,
+        span: usize,
+        found: &Found<'_>,
+        rows: &[(f64, Laid)],
+        ends: &OnEnds,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Option<Vec3>>, LoftError> {
+        let bad = LoftError::Defect(LoftDefect::Matching);
+        let (Some(first), Some(last)) = (self.curves.curve(span), self.curves.curve(span + 1))
+        else {
+            return Err(bad);
+        };
+        // Each section's curve, where the rail is on it, the way from there to its middle and how far the first
+        // is turned to it.
+        let place = |c: &NurbsCurve<3>, u: f64| -> Result<Point3, LoftError> {
+            Ok(Point3::from_array(c.point(u, Approach::Above)?))
+        };
+        let [a, b] = &ends.feet;
+        let whole = rows.last().map_or(0.0, |(_, l)| l.by);
+        let [out_a, out_b] = [0, 1].map(|k| {
+            let (m, f) = (ends.middles.get(k), ends.feet.get(k));
+            m.zip(f).map_or(Vec3::ZERO, |(m, f)| *m - f.point)
+        });
+        let mut all = vec![(&first, a.at, out_a, 0.0)];
+        for (share, l) in rows {
+            let middle = centroid_by(&l.curve, span, || pay(GAUSS_8.len(), budget, stop))?;
+            let out = middle - place(&l.curve, l.on)?;
+            all.push((&l.curve, l.on, out, share * l.by));
+        }
+        all.push((&last, b.at, out_b, whole));
+        let mut out = Vec::with_capacity(all.len());
+        for (w, on) in found.stands.windows(2).zip(all.windows(2)) {
+            let (&[s, e], &[(ca, ua, a, from), (cb, ub, b, to)]) = (w, on) else {
+                continue;
+            };
+            let straight = matches!(found.span.between(s, e), [one] if one.plain());
+            let leg = [s.last, e.first].map(|j| found.span.point(j));
+            let [Some(start), Some(end)] = leg else {
+                return Err(bad);
+            };
+            let Some(way) = (end - start).normalized().map(UnitVec3::as_vec) else {
+                out.push(None);
+                continue;
+            };
+            if !straight {
+                out.push(None);
+                continue;
+            }
+            pay(4, budget, stop)?;
+            let along = place(ca, ub)? - place(ca, ua)? + (place(cb, ub)? - place(cb, ua)?);
+            // How far the middle is turned about the rail, seen along its way: that is first the rail's.
+            let round = |way: Vec3| {
+                let seen = |v: Vec3| v - way * v.dot(way);
+                let (a, b, by) = (seen(a), seen(b), to - from);
+                let there = turned(&about(way, by), a) - a;
+                there + (b - turned(&about(way, -by), b))
+            };
+            let first = (round(way) - along) * 0.5;
+            let own = (end - start + first).normalized().map(UnitVec3::as_vec);
+            let aside = (round(own.unwrap_or(way)) - along) * 0.5;
+            let own = (end - start + aside).normalized().map(UnitVec3::as_vec);
+            out.push(own.filter(|_| aside.length() > self.tol));
+        }
+        Ok(out)
+    }
+
+    /// [`Along::laid`] where the sections go `ways` of their own on the stretches that have one, and the
+    /// rail's on the others.
+    #[allow(clippy::too_many_arguments)] // the span, what stands on it and the run's
+    fn laid_by(
+        &self,
+        span: usize,
+        found: &Found<'_>,
+        (given, corners, ends): ([Given; 2], &[bool], &OnEnds),
+        ways: &[Option<Vec3>],
         least: f64,
         budget: &mut Budget,
         stop: &Stop,
@@ -2067,22 +2539,30 @@ impl Along<'_> {
         else {
             return Err(bad);
         };
+        // The section's own ways into stand `i` and on from it.
+        let own = |i: usize| {
+            let beside = [i.checked_sub(1), Some(i)];
+            beside.map(|k| k.and_then(|k| ways.get(k).copied().flatten()))
+        };
         let mut posts = Vec::with_capacity(stands.len());
         let mut params = Vec::with_capacity(stands.len());
         for (i, (stand, &corner)) in stands.iter().zip(corners).enumerate() {
             let end = [0, stands.len() - 1].iter().position(|&e| e == i);
             let (t, post) = if let Some((e, g)) = end.and_then(|e| Some((e, given.get(e)?))) {
+                let sides = g.way(1 - e);
                 (
                     self.met.get(span + e).copied().ok_or(bad)?,
                     Post {
                         at: here.point(if e == 0 { 0 } else { stand.last }).ok_or(bad)?,
                         normal: g.normal,
-                        sides: g.way(1 - e),
+                        sides: sides.with(own(i), true),
                     },
                 )
             } else {
-                let sides = here.stood(stands, i, corner).ok_or(bad)?;
-                let (t, at, normal) = here.place(*stand, &sides, budget, stop)?.ok_or(folds)?;
+                let rail = here.stood(stands, i, corner).ok_or(bad)?;
+                let sides = rail.with(own(i), corner);
+                let placed = here.place(*stand, [&rail, &sides], budget, stop)?;
+                let (t, at, normal) = placed.ok_or(folds)?;
                 (t, Post { at, normal, sides })
             };
             params.push(t);
@@ -2101,8 +2581,14 @@ impl Along<'_> {
             ));
         }
         // The first section carried on to each, and the last carried back.
-        let points = |c: &NurbsCurve<3>| -> Vec<Point3> {
-            c.points().iter().map(|&p| Point3::from_array(p)).collect()
+        let points = |c: &NurbsCurve<3>, k: usize| -> Vec<Point3> {
+            let own = c.points().iter().map(|&p| Point3::from_array(p));
+            let more = [
+                ends.feet.get(k).map(|f| f.point),
+                ends.rail.get(k).copied(),
+                ends.middles.get(k).copied(),
+            ];
+            own.chain(more.into_iter().flatten()).collect()
         };
         let width = first.points().len();
         pay(
@@ -2110,14 +2596,14 @@ impl Along<'_> {
             budget,
             stop,
         )?;
-        let mut on = vec![points(&first)];
+        let mut on = vec![points(&first, 0)];
         for (p, by) in posts.windows(2).zip(&turns) {
             let ([a, b], Some(row)) = (p, on.last()) else {
                 return Err(bad);
             };
             on.push(carried(row, a, b, by, b.sides.into).ok_or(folds)?);
         }
-        let mut back = vec![points(&last)];
+        let mut back = vec![points(&last, 1)];
         for (p, by) in posts.windows(2).zip(&turns).rev() {
             let ([a, b], Some(row)) = (p, back.last()) else {
                 return Err(bad);
@@ -2125,32 +2611,29 @@ impl Along<'_> {
             back.push(carried(row, b, a, &undone(by), a.sides.on).ok_or(folds)?);
         }
         back.reverse();
-        // How far along the rail each joint is.
-        let mut far = vec![0.0];
-        for s in &here.stretches {
-            far.push(far.last().copied().unwrap_or(0.0) + s.long);
-        }
-        let whole = far.last().copied().unwrap_or(0.0);
         let mut out: Vec<(f64, Laid)> = Vec::with_capacity(posts.len());
         for i in 1..posts.len().saturating_sub(1) {
-            let (Some(a), Some(b), Some(stand), Some(&t), Some(post)) = (
+            let (Some(a), Some(b), Some(&t), Some(post), Some(&on), Some(share)) = (
                 on.get(i),
                 back.get(i),
-                stands.get(i),
                 params.get(i),
                 posts.get(i),
+                ends.on.get(i - 1),
+                found.share(i),
             ) else {
                 return Err(bad);
             };
-            let [from, to] = [stand.first, stand.last].map(|j| far.get(j).copied());
-            let share = 0.5 * (from.ok_or(bad)? + to.ok_or(bad)?) / whole;
+            let (curve, by) = self.laid_at(span, post, [&first, &last], [a, b], on, share)?;
+            let (at, normal) = (post.at, post.normal);
             out.push((
                 share,
                 Laid {
                     t,
-                    at: post.at,
-                    normal: post.normal,
-                    curve: blended([(&first, a), (&last, b)], share)?,
+                    at,
+                    normal,
+                    curve,
+                    on,
+                    by,
                 },
             ));
         }
@@ -2229,6 +2712,57 @@ mod tests {
         ];
         let points = ring.map(|[u, z]| [x + u * c, y + u * s, z]);
         (line(&points), Vec3::new(-s, c, 0.0))
+    }
+
+    /// Two circles on the same knots, of which only the first is gone round evenly at each quarter: half their
+    /// lengths up to a parameter is the angle there, wherever they begin, and the parameter there is the one asked
+    /// for. A parameter past the last knot is the last.
+    #[test]
+    fn a_part_of_the_length_is_a_part_of_the_angle() {
+        let w = 0.5_f64.sqrt();
+        let knots = [0.0, 0.0, 0.0, 0.1, 0.1, 0.5, 0.5, 0.6, 0.6, 1.0, 1.0, 1.0];
+        let circle = |r: f64, seam: f64| {
+            let points = (0..9).map(|i| {
+                let a = seam + f64::from(i) * PI / 4.0;
+                let r = if i % 2 == 1 { r / w } else { r };
+                [r * fmath::cos(a), r * fmath::sin(a), 0.0]
+            });
+            let weights = (0..9).map(|i| if i % 2 == 1 { w } else { 1.0 });
+            NurbsCurve::new(
+                KnotVector::new(2, knots.to_vec()).unwrap(),
+                points.collect(),
+                Some(weights.collect()),
+            )
+            .unwrap()
+        };
+        let mut read = 0;
+        let mut each = || {
+            read += 1;
+            Ok(())
+        };
+        for seam in [0.0, 1.0, 4.0] {
+            let (one, other) = (circle(5.0, seam), circle(2.0, 0.0));
+            let both = Both::new([&one, &other], &mut each).unwrap();
+            assert!((both.long() - 10.0 * PI).abs() < 1e-6, "{}", both.long());
+            for share in [0.0, 0.3, 1.0] {
+                for i in 0..=40 {
+                    let part = f64::from(i) / 40.0;
+                    let u = both.at(part, share, &mut each).unwrap();
+                    let [x, y, _] = other.point(u, Approach::Below).unwrap();
+                    let angle = fmath::atan2(y, x).rem_euclid(2.0 * PI) / (2.0 * PI);
+                    let off = (angle - part + 0.5).rem_euclid(1.0) - 0.5;
+                    assert!(off.abs() < 1e-7, "{seam} {share} {part}: {angle}");
+                    let back = both.up_to(u, share, &mut each).unwrap();
+                    assert!((back - part).abs() < 1e-12, "{part}: {back}");
+                }
+            }
+            assert!((both.at(1.1, 0.5, &mut each).unwrap() - 1.0).abs() < 1e-12);
+            assert!((both.up_to(1.0, 0.5, &mut each).unwrap() - 1.0).abs() < 1e-12);
+        }
+        assert!(read > 0);
+        let stopped = || Err(LoftError::Defect(LoftDefect::Matching));
+        let one = circle(5.0, 0.0);
+        assert!(Both::new([&one, &one], &mut { stopped }).is_err());
     }
 
     /// A rail up the middle of the bar's top and the bar at the points `on` of it, each with its way.
