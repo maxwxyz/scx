@@ -25,6 +25,7 @@
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Document, Face, FaceSide};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::tol::{least_apart_along, rounding_of_copies};
 use scx_num::units::{Length, Resolution};
@@ -52,10 +53,25 @@ pub(crate) struct Finer {
 impl Finer {
     /// `None` where no two flats of `ops` overlap by the resolution as drawn, or rounding does not
     /// let it be told.
+    ///
+    /// # Errors
+    ///
+    /// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`].
     // perf: one test of two normals for each two planar faces near the common box, asked only of an
     // operation refused or a contact not told; the bodies are finished again where two flats are found.
-    pub(crate) fn of(ops: Operands<'_>) -> Option<Self> {
-        let least = least_overlap(ops)?;
+    pub(crate) fn of(
+        ops: Operands<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, BooleanError> {
+        let Some(least) = least_overlap(ops, budget, stop)? else {
+            return Ok(None);
+        };
+        Ok(Self::at(ops, least))
+    }
+
+    /// The operands of flats that may stand `least` apart and be two places.
+    fn at(ops: Operands<'_>, least: f64) -> Option<Self> {
         let finer = least - 2.0 * rounding_of_copies(ops.size()).mm();
         let zone = ops.a.resolution().zone().mm();
         if zone - finer > zone / 8.0 {
@@ -84,13 +100,18 @@ impl Finer {
 /// `run` on `a` and `b` again, where it was `refused` for what two flats that overlap by the
 /// resolution share, with that overlap read as one; its body is finished under `cx`'s document.
 ///
+/// Both runs and the search for the flats are one operation on one budget. `since` is what the scratch
+/// had of work in no report ([`Scratch::unreported`](scx_brep::op::Scratch::unreported)) before the
+/// refused run: that run's work is what it has more now, and the report made here counts it.
+///
 /// # Errors
 ///
-/// `refused` where that was not why, or it is refused so too. [`BooleanError::Cancelled`].
+/// `refused` where that was not why, or it is refused so too. [`BooleanError::Exhausted`] where the
+/// budget runs out before that is known; [`BooleanError::Cancelled`].
 pub(crate) fn again(
     a: &Brep,
     b: &Brep,
-    refused: BooleanError,
+    (refused, since): (BooleanError, u64),
     cx: &mut Cx<'_>,
     run: impl FnOnce(&Brep, &Brep, &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>,
 ) -> Result<Done<NoItems>, BooleanError> {
@@ -100,30 +121,45 @@ pub(crate) fn again(
     ) {
         return Err(refused);
     }
-    let Some(finer) = Finer::of(Operands { a, b }) else {
-        return Err(refused);
-    };
-    let mark = cx.scratch.owed_mark();
-    let made = run(
-        &finer.a,
-        &finer.b,
-        &mut Cx::new(&finer.doc, cx.settings, cx.scratch, cx.stop, cx.trace),
-    );
-    match made {
-        Ok(mut done) => {
-            let own = done.body.edit();
-            if let Ok((body, _)) = own.finish_sides_carried(cx.doc, &[&done.body]) {
-                done.body = body;
-                return Ok(done);
+    let first = cx.scratch.take_unreported(since);
+    cx.own_budget(|budget, cx| {
+        budget.record(first);
+        let Some(finer) = Finer::of(Operands { a, b }, budget, cx.stop)? else {
+            return Err(refused);
+        };
+        let mark = cx.scratch.owed_mark();
+        let since = cx.scratch.unreported();
+        let settings = cx.settings.with_budget(budget.remaining());
+        let made = run(
+            &finer.a,
+            &finer.b,
+            &mut Cx::new(&finer.doc, &settings, cx.scratch, cx.stop, cx.trace),
+        );
+        budget.record(match &made {
+            Ok(done) => done.report.work,
+            Err(_) => cx.scratch.take_unreported(since),
+        });
+        let refused = match made {
+            Ok(mut done) => {
+                let own = done.body.edit();
+                if let Ok((body, _)) = own.finish_sides_carried(cx.doc, &[&done.body]) {
+                    done.body = body;
+                    done.report.work = budget.used();
+                    return Ok(done);
+                }
+                refused
             }
-            cx.scratch.note_unreported(done.report.work);
-        }
-        Err(BooleanError::Cancelled) => return Err(BooleanError::Cancelled),
-        Err(_) => {}
-    }
-    // what it noted goes with it
-    let _ = cx.scratch.take_owed(mark);
-    Err(refused)
+            Err(BooleanError::Cancelled) => BooleanError::Cancelled,
+            // Whatever a step of it said for lack of work: not known to be refused so too.
+            Err(_) => budget
+                .charge(0)
+                .err()
+                .map_or(refused, BooleanError::of_budget),
+        };
+        // what it noted goes with it
+        let _ = cx.scratch.take_owed(mark);
+        Err(refused)
+    })
 }
 
 /// A planar face with material on one side: its plane, the unit normal into that material, and its
@@ -173,13 +209,24 @@ impl<'a> Flat<'a> {
 }
 
 /// The least a pair of facing flats of `ops` that overlap by the resolution may stand apart and be
-/// two places ([`least_apart_along`]); `None` where there is no such pair.
-fn least_overlap(ops: Operands<'_>) -> Option<f64> {
-    let (ba, bb) = (ops.a.bounding_box()?, ops.b.bounding_box()?);
+/// two places ([`least_apart_along`]); `None` where there is no such pair. A unit is charged for each
+/// two flats compared.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`].
+fn least_overlap(
+    ops: Operands<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BooleanError> {
+    let (Some(ba), Some(bb)) = (ops.a.bounding_box(), ops.b.bounding_box()) else {
+        return Ok(None);
+    };
     let res = ops.a.resolution();
     let most = ops.coincidence(None, None);
     if ba.are_disjoint(&bb, most) {
-        return None;
+        return Ok(None);
     }
     let both = ba.union(bb);
     let far = |lo: f64, hi: f64| lo.abs().max(hi.abs());
@@ -188,15 +235,19 @@ fn least_overlap(ops: Operands<'_>) -> Option<f64> {
         far(both.min().y, both.max().y),
         far(both.min().z, both.max().z),
     ];
-    let near = ba.intersect(bb)?;
+    let Some(near) = ba.intersect(bb) else {
+        return Ok(None);
+    };
     let flats = |body| -> Vec<Flat<'_>> { flats_near(body, near) };
     let theirs = flats(ops.b);
     if theirs.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut out = f64::INFINITY;
     for mine in flats(ops.a) {
         for other in &theirs {
+            stop.check()?;
+            budget.charge(1)?;
             if mine.into.dot(other.into) > LEAN - 1.0 || mine.over.are_disjoint(&other.over, most) {
                 continue;
             }
@@ -210,9 +261,49 @@ fn least_overlap(ops: Operands<'_>) -> Option<f64> {
             }
         }
     }
-    out.is_finite().then_some(out)
+    Ok(out.is_finite().then_some(out))
 }
 
 fn flats_near(body: &Brep, near: Extent3d) -> Vec<Flat<'_>> {
     body.faces_meeting(near).filter_map(Flat::of).collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Point3;
+    use scx_testkit::bodies::made::block;
+
+    use super::*;
+
+    /// Each two flats near the common box are paid for, and a stop is polled between them.
+    #[test]
+    fn the_flats_compared_are_paid_for_and_can_be_stopped() {
+        let doc = Document::default();
+        let made = |at: Point3| {
+            let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            block(&f, [Length::from_mm(10.0); 3], &doc).unwrap().body
+        };
+        let a = made(Point3::ORIGIN);
+        let over = 10.0 - doc.resolution().zone().mm();
+        let b = made(Point3::new(over, 1.0, 1.0));
+        let ops = Operands { a: &a, b: &b };
+        let ask = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let found = Finer::of(ops, &mut budget, stop).map(|f| f.is_some());
+            (found, budget.used())
+        };
+        let (found, work) = ask(u64::MAX, &Stop::new());
+        assert!(found.unwrap());
+        // three walls of each block are at the common box
+        assert_eq!(work, 3 * 3);
+        for limit in 0..work {
+            let short = ask(limit, &Stop::new()).0;
+            assert_eq!(short, Err(BooleanError::Exhausted { limit }));
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ask(u64::MAX, &stop), (Err(BooleanError::Cancelled), 0));
+    }
 }

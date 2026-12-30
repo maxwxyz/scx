@@ -1504,15 +1504,20 @@ fn overlapped(
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
     if done.body.faces().next().is_some() {
-        let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
-        assert!(found.list.is_empty(), "{tag}: {:?}", found.list);
-        assert!(
-            !decided || found.undecided.is_empty(),
-            "{tag}: {:?}",
-            found.undecided
-        );
+        nothing_found(&done.body, decided, &mut cx, tag);
     }
     done
+}
+
+/// The full check of `body` finds nothing, and with `decided` leaves nothing open.
+fn nothing_found(body: &Brep, decided: bool, cx: &mut Cx<'_>, tag: &str) {
+    let found = scx_check::check(body, cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{tag}: {:?}", found.list);
+    assert!(
+        !decided || found.undecided.is_empty(),
+        "{tag}: {:?}",
+        found.undecided
+    );
 }
 
 /// A block 10 wide that ends at `x`, and a plate from `t` before it; and how far they overlap as
@@ -1637,6 +1642,7 @@ fn a_leaning_overlap_of_the_resolution_is_read_as_one_either_side_of_it() {
                         // the volume of a disc so thin is known to the rounding of its place
                         assert!((got - want).abs() < 1e-9, "{tag}, {how}: {got}, {want}");
                         assert_eq!(both.body.resolution(), doc.resolution(), "{tag}, {how}");
+                        nothing_found(&both.body, true, &mut cx, &format!("{tag}, {how}"));
                     } else {
                         crate::x::gone(&both, want * (1.0 - 1e-6), &tag);
                     }
@@ -1649,6 +1655,76 @@ fn a_leaning_overlap_of_the_resolution_is_read_as_one_either_side_of_it() {
     }
     assert_eq!(read, [true; 2], "read under and over the resolution");
     assert!(built[0] > 0 && built == [built[0]; 4], "{built:?}");
+}
+
+/// An operation asked again for an overlap of the resolution is one operation: what the refused attempt,
+/// the search for the flats and the second attempt took is in the report, or in the scratch where it is
+/// refused, once. With any less it says that its work ran out, however far it came, and never that the
+/// overlap is thinner than the resolution.
+#[test]
+fn an_overlap_asked_again_is_paid_for_on_one_budget() {
+    let doc = Document::default();
+    let v = |c: [f64; 3]| Vec3::new(c[0], c[1], c[2]);
+    let mm = Length::from_mm;
+    let op = BooleanOp::Intersect;
+    let mut seen = [0; 2];
+    for (n, d) in [
+        ([1.0, 2.0, 3.0], [2.0, -1.0, 0.0]),
+        ([0.1, -0.9, 0.4], [1.0, 0.0, 0.0]),
+        ([0.577, 0.578, -0.576], [0.0, 1.0, 1.0]),
+    ] {
+        for far in [40.0, 900.0] {
+            let place = |o: Point3| Frame::new(o, v(n), v(d)).unwrap();
+            let o = Point3::ORIGIN + v([0.6, -0.48, 0.64]) * far;
+            let f = place(o);
+            let foot = o + f.z().as_vec() * (5.0 - ZONE) + (f.x().as_vec() + f.y().as_vec()) * 15.0;
+            let plate = block(&f, [40.0, 40.0, 5.0].map(mm), &doc).unwrap().body;
+            let pin = cylinder(&place(foot), mm(5.0), mm(20.0), &doc)
+                .unwrap()
+                .body;
+            for how in 0..4 {
+                let ask = |limit: u64| {
+                    let settings = Settings::new().with_budget(limit);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let none = scx_boolean::Incidences::NONE;
+                    let got = match how {
+                        0 => boolean(&plate, &pin, op, &mut cx),
+                        1 => boolean_proved(&plate, &pin, op, &mut cx).map(|(done, _)| done),
+                        2 => boolean_given(&plate, &pin, op, &none, &mut cx),
+                        _ => combine(&plate, &pin, &Rule::of(op), &mut cx),
+                    };
+                    (got, scratch.unreported())
+                };
+                let tag = format!("{n:?} at {far}, {how}");
+                let (got, lost) = ask(u64::MAX);
+                let work = match &got {
+                    Ok(done) => {
+                        assert_eq!(lost, 0, "{tag}");
+                        done.report.work
+                    }
+                    Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
+                        ..
+                    })) => lost,
+                    Err(e) => panic!("{tag}: {e:?}"),
+                };
+                seen[usize::from(got.is_ok())] += 1;
+                assert_eq!(ask(work).0.is_ok(), got.is_ok(), "{tag}");
+                for limit in (0..work).step_by(1 + work as usize / 400).chain([work - 1]) {
+                    let (got, lost) = ask(limit);
+                    // a fit that ends within a few units of its share refuses the face it is of
+                    let short = match got {
+                        Err(BooleanError::Exhausted { limit: l }) => l == limit,
+                        Err(BooleanError::Unsupported(_)) => limit < work - 1,
+                        _ => false,
+                    };
+                    assert!(short, "{tag}, {limit} of {work}: {got:?}");
+                    assert!(lost > limit, "{tag}, {limit} of {work}: {lost}");
+                }
+            }
+        }
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
 }
 
 /// The area two circles share whose rims overlap by `t` on the line of their centres: a segment of

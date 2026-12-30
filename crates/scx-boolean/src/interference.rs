@@ -295,7 +295,7 @@ fn shared(
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
     // An overlap of the resolution is one ([`crate::at_zone`]).
-    if let Some(finer) = crate::at_zone::Finer::of(ops) {
+    if let Some(finer) = crate::at_zone::Finer::of(ops, budget, stop)? {
         match intersection_has_material(finer.ops(), finer.doc, promotes, budget, stop) {
             Ok(true) => return Ok(true),
             Err(e @ (BooleanError::Exhausted { .. } | BooleanError::Cancelled)) => return Err(e),
