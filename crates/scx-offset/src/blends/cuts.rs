@@ -126,6 +126,7 @@ fn tangent(
 ///
 /// # Errors
 ///
+/// - [`BlendWhy::NotTangent`]: a rail a hair off tangent, as beside a piece of a support that leans.
 /// - [`BlendWhy::Cut`]: a round between two supports that a cut runs along.
 /// - [`BlendWhy::Supports`]: any other, as one with the faces beside a slot through its side.
 ///
@@ -137,7 +138,8 @@ pub(super) fn picked(
     (along, asked): (&BTreeSet<FaceId>, &BTreeMap<FaceId, Length>),
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    let (on, _) = tangent(body, f, radius, cx)?;
+    let (mut on, unsure) = tangent(body, f, radius, cx)?;
+    on.extend(unsure.iter().map(|&(g, _)| g));
     let d = parted::by(asked, f);
     if on.len() < 2 || on.iter().all(|&g| parted::by(asked, g) == d) {
         return Ok(());
@@ -155,6 +157,9 @@ pub(super) fn picked(
         .is_some_and(|(&m, rest)| rest.iter().any(|&n| at_an_angle([m, n])));
     if !rounds {
         return Ok(());
+    }
+    if let Some(&(_, edge)) = unsure.last() {
+        return Err(unsupported(f, BlendWhy::NotTangent { edge }));
     }
     let mut walls = along.difference(&on).copied();
     let why = match parted::supports(body, &on, asked, cx)? {
