@@ -1106,7 +1106,7 @@ mod tests {
 
     use scx_blend::{BlendAsk, Chamfer, Size, blend};
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+    use scx_brep::op::{Cx, Done, NoTrace, Proofs, Report, Scratch, Settings};
     use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
     use scx_local::blend::stored_supports;
     use scx_make::{Span, Turn};
@@ -1148,6 +1148,55 @@ mod tests {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap()
+    }
+
+    /// The cavity of a boss with a rounded foot on a plate says all the work of putting the foot back:
+    /// the rounding, and the check of the body after it.
+    #[test]
+    fn a_foot_put_back_is_paid_for_with_its_check() {
+        with_cx(|cx| {
+            let block = |[x, y]: [f64; 2], z: [f64; 2], cx: &mut Cx<'_>| {
+                let p = [[-x, -y], [x, -y], [x, y], [-x, y]].map(|p| Point2::new(p[0], p[1]));
+                let sides = (0..4).map(|k| Segment::line(p[k], p[(k + 1) % 4]));
+                let region = Region::new(sides.collect(), vec![], cx.doc.resolution()).unwrap();
+                let [lo, hi] = z.map(Length::from_mm);
+                scx_make::extrude(&region, &at([0.0; 3]), Span::new(lo, hi), cx)
+                    .unwrap()
+                    .body
+            };
+            let plate = block([30.0, 23.0], [0.0, 14.0], cx);
+            let boss = block([15.0, 10.0], [13.0, 32.0], cx);
+            let whole = boolean(&plate, &boss, BooleanOp::Union, cx).unwrap().body;
+            let rim = whole.edges().filter(|e| {
+                let ends = [e.start(), e.end()].map(scx_brep::Vertex::point);
+                ends.iter()
+                    .all(|p| (p.z - 14.0).abs() < 1e-9 && p.x.abs() < 16.0)
+            });
+            let ask = BlendAsk {
+                edges: rim.map(scx_brep::Edge::id).collect(),
+                size: Size::Radius(Length::from_mm(2.0)),
+                section: Section::Circle,
+            };
+            let body = blend(&whole, &[ask], cx).unwrap().done.body;
+
+            let (none, by) = (BTreeSet::new(), Length::from_mm(-1.0));
+            let asks: Vec<_> = body.faces().map(|f| (f.id(), by)).collect();
+            let dropped = super::dropped(&body, &asks, cx).unwrap();
+            let dropped = dropped.with_feet(&body, &none);
+            assert_eq!(dropped.feet.len(), 1);
+            let (_, bare) = super::source_offset(&body, &none, &dropped, by, cx).unwrap();
+            // the report of putting the foot back alone
+            let bare = Done::new(bare.body, bare.changes, Report::empty(0));
+            let before = cx.scratch.charged();
+            let made = crate::boss_foot::put_back(bare, &dropped.feet, 1.0, cx).unwrap();
+            let Report { work, .. } = made.report;
+            let charged = cx.scratch.charged() - before;
+            // a few units the rounding reads before its first step are in the scratch alone
+            assert!(
+                work <= charged && 100 * (charged - work) < charged,
+                "{work} of {charged}"
+            );
+        });
     }
 
     /// The openings that went into a dome are left out, for a unit a record and a face.
