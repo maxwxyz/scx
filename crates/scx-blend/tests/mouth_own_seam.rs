@@ -138,9 +138,9 @@ impl Outline {
                 let mid = 0.5 * (lo + hi);
                 let (p, n) = seen(mid);
                 if p[1] - ROUND * n[1] < y {
-                    lo = mid
+                    lo = mid;
                 } else {
-                    hi = mid
+                    hi = mid;
                 }
             }
             let (p, n) = seen(0.5 * (lo + hi));
@@ -216,7 +216,7 @@ fn holed(post: &Brep, hole: Hole) -> (Brep, Vec<EdgeId>) {
                 p.x.abs() > 1.0 && (hypot(p.y - hole.y, p.z - LEVEL) - hole.r).abs() < 1e-5
             })
     };
-    let edges = body.edges().filter(mouth).map(|e| e.id()).collect();
+    let edges = body.edges().filter(mouth).map(scx_brep::Edge::id).collect();
     (body, edges)
 }
 
