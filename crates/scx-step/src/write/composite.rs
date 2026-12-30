@@ -13,9 +13,9 @@
 //! does not write refuses it in either case, as a part's does. How much work one read does is the
 //! reader's own limit ([`MAX_LINKS`](crate::composite::MAX_LINKS)), which is not looked at here.
 
-mod no_splice;
+mod instruction;
 
-pub use no_splice::{NoSpliceArea, PlyShapeId};
+pub use instruction::{Document, Instruction, PlyShapeId};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,8 +67,9 @@ pub struct Composite<'a> {
     pub plies: Vec<Ply<'a>>,
     /// The tables.
     pub tables: Vec<Table<'a>>,
-    /// No-splice areas keyed to their ply shapes independently of table and ply order.
-    pub no_splice_areas: Vec<NoSpliceArea<'a>>,
+    /// Instructions for a region of a ply, such as a no-splice area or a guide curve. They are keyed
+    /// to their ply shapes independently of table and ply order.
+    pub instructions: Vec<Instruction<'a>>,
 }
 
 /// A stock material.
@@ -154,7 +155,7 @@ pub struct Angle<'a> {
 /// One shape of a ply, in the part's coordinates.
 #[derive(Clone, Debug)]
 pub struct PlyShape<'a> {
-    /// A caller's stable key for this shape, required only when an area targets it.
+    /// A caller's stable key for this shape, required only when an instruction targets it.
     pub key: Option<PlyShapeId>,
     /// What it shows. [`ShapeKind::Other`], [`ShapeKind::BaseSurface`] and
     /// [`ShapeKind::ResultingSurface`] are no ply's.
@@ -208,7 +209,7 @@ impl Composite<'_> {
             && self.rosettes.is_empty()
             && self.plies.is_empty()
             && self.tables.is_empty()
-            && self.no_splice_areas.is_empty()
+            && self.instructions.is_empty()
     }
 
     /// Each entry of `table`, layer by layer.
@@ -224,7 +225,7 @@ impl Composite<'_> {
         })
     }
 
-    /// A ply shared across parts has no unique formation for an area. Several
+    /// A ply shared across parts has no unique formation for an instruction. Several
     /// tables of the same part still give the same formation.
     fn owners(&self, keep: impl Fn(usize) -> bool) -> BTreeMap<usize, Option<usize>> {
         let mut owners = BTreeMap::new();
@@ -268,8 +269,8 @@ pub enum Record {
     Material(usize),
     /// A rosette.
     Rosette(usize),
-    /// A no-splice area.
-    NoSpliceArea(usize),
+    /// An instruction for a region of a ply.
+    Instruction(usize),
 }
 
 /// Which records of a [`Composite`] are written, decided for every one before the first is. A
@@ -277,8 +278,8 @@ pub enum Record {
 pub(super) struct Held {
     /// Which tables are written.
     tables: Vec<bool>,
-    /// For each no-splice area, the part it will be written with, if any.
-    areas: Vec<Option<usize>>,
+    /// For each instruction, the part it will be written with, if any.
+    instructions: Vec<Option<usize>>,
     /// What is not, and why, in the order found, each with the part it is of.
     left: Vec<(Option<usize>, Record, CompositeCause)>,
 }
@@ -290,7 +291,7 @@ impl Held {
     pub fn check(c: &Composite<'_>, parts: usize) -> Self {
         let mut held = Self {
             tables: vec![false; c.tables.len()],
-            areas: Vec::new(),
+            instructions: Vec::new(),
             left: Vec::new(),
         };
         let mut sift = Sift::new(c, parts);
@@ -358,9 +359,9 @@ impl Held {
         for (table, _) in self.tables.iter().enumerate().filter(|(_, k)| **k) {
             needs.add(Element::Table { table }, FIRST);
         }
-        for (area, part) in self.areas.iter().enumerate() {
+        for (instruction, part) in self.instructions.iter().enumerate() {
             if part.is_some() {
-                needs.add(Element::NoSpliceArea { area }, FIRST);
+                needs.add(Element::Instruction { instruction }, FIRST);
             }
         }
     }
@@ -378,10 +379,10 @@ impl Held {
                 self.left.push((None, Record::Table(table), cause));
             }
         }
-        for (i, part) in self.areas.iter_mut().enumerate() {
+        for (i, part) in self.instructions.iter_mut().enumerate() {
             if let Some(part) = part.take() {
                 let cause = CompositeCause::Edition { first: FIRST };
-                self.left.push((Some(part), Record::NoSpliceArea(i), cause));
+                self.left.push((Some(part), Record::Instruction(i), cause));
             }
         }
         true
@@ -483,10 +484,10 @@ impl Held {
             rosettes: pick(&c.rosettes, &rosettes),
             plies: pick(&c.plies, &plies),
             tables: tables().map(|(_, t)| t.clone()).collect(),
-            no_splice_areas: c
-                .no_splice_areas
+            instructions: c
+                .instructions
                 .iter()
-                .zip(&self.areas)
+                .zip(&self.instructions)
                 .filter_map(|(a, part)| part.map(|_| a.clone()))
                 .collect(),
         };
@@ -1099,7 +1100,7 @@ pub(super) fn write(
         let part = owner.get(&i).copied().flatten();
         plies.push(x.ply(i, p, part, &materials, &rosettes, out, cx)?);
     }
-    x.no_splice_areas(&owner)?;
+    x.instructions(&owner)?;
     for (p, &d) in c.plies.iter().zip(&plies) {
         let mut before = d;
         for next in p.pieces.iter().filter_map(|&q| plies.get(q)) {
@@ -1150,14 +1151,23 @@ impl Writing<'_, '_> {
 
     /// A product of `category` with its formation and definition: the definition.
     fn product(&mut self, id: &str, name: &str, category: &str) -> Exchanged<u64> {
+        let product = self.of_category(id, name, category)?;
+        let of = self.version("", product)?;
+        self.definition("PRODUCT_DEFINITION", "design", "", of)
+    }
+
+    fn of_category(&mut self, id: &str, name: &str, category: &str) -> Exchanged<u64> {
         let pctx = self.at.pctx;
         let product = self.simple("PRODUCT", vec![s(id), s(name), s(""), refs(&[pctx])])?;
         self.categorised(product, category);
-        let of = self.simple(
+        Ok(product)
+    }
+
+    fn version(&mut self, id: &str, product: u64) -> Exchanged<u64> {
+        self.simple(
             "PRODUCT_DEFINITION_FORMATION",
-            vec![s(""), s(""), r(product)],
-        )?;
-        self.definition("PRODUCT_DEFINITION", "design", "", of)
+            vec![s(id), s(""), r(product)],
+        )
     }
 
     fn definition(&mut self, kind: &str, id: &str, about: &str, of: u64) -> Exchanged<u64> {
