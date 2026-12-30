@@ -148,3 +148,19 @@ fn the_rule_of_before_gives_the_lofts_of_before() {
     let made = loft_capped_with_rule(&given, 3, SectionRule::Drawn, &mut cx.cx(&doc)).unwrap();
     near(volume_of(&made.body), 12_555.794_013);
 }
+
+/// Curve by curve, a circle's quarters end at exact quarters of it wherever it starts: off by a
+/// rounding in one section and not in the next, they left a sliver wall, and the loft was refused
+/// at 186 of the 360 whole degrees.
+#[test]
+fn circles_given_curve_by_curve_may_start_anywhere() {
+    let doc = Document::default();
+    for start in [24.0, 33.0, 80.0, 102.0, 135.0, 217.0, 359.0] {
+        let whole = curve_by_curve(&[start, start + 360.0]);
+        let halves = curve_by_curve(&[start, start + 180.0, start + 360.0]);
+        for given in [whole, halves] {
+            let made = loft_capped(&given, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+            near(volume_of(&made.body), PI * BY_HEIGHT);
+        }
+    }
+}

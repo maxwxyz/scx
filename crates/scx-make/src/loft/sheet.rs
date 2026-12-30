@@ -876,7 +876,13 @@ impl Chain {
         let refused = |r| LoftError::Refused(r);
         let mut pieces = Vec::with_capacity(sides.len());
         for (curve, side) in sides.iter().enumerate() {
-            let form = skin_form(&side.curve, side.interval).map_err(|f| match f {
+            // An arc's spans meet at exact fractions of `[0, 1]`: carried onto its interval and back
+            // they miss the other sections' by a rounding, and a sliver wall lies between the two.
+            let form = match &side.curve {
+                Curve::Circle(c) => circle_form(c, side.interval),
+                other => skin_form(other, side.interval),
+            };
+            let form = form.map_err(|f| match f {
                 FormFault::Nurbs(e) => LoftError::from(e),
                 FormFault::Interval => refused(LoftRefusal::Form { section, curve }),
             })?;
