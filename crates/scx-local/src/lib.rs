@@ -71,7 +71,6 @@ mod left_standing;
 mod loops;
 mod motion;
 mod net_check;
-mod nets_back;
 mod part;
 pub mod passes;
 mod plug;
@@ -135,10 +134,9 @@ pub use left_standing::{Goes, say_left_standing};
 pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
     Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
-    move_faces_alone, move_faces_through, move_faces_unread, replace_faces_unread,
+    move_faces_alone, move_faces_through, move_faces_unread, nets_read, replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
-pub use nets_back::NetsRead;
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
     project_and_trim,
