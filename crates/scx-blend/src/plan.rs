@@ -2969,7 +2969,9 @@ type Pieces = Vec<(Crossing, EdgeId, Run)>;
 /// crossing without them and each smooth one is a roll-on off the run's face and back onto it
 /// before the join: the run's other rail runs on to the join at that end, no link at the join
 /// lies on the face rolled onto ([`roll_on_next`]), and the chained roll-on past the crossing
-/// ([`roll_on_chained`]) comes back onto the run's own two faces and reaches the join there.
+/// ([`roll_on_chained`]) comes back onto the run's own two faces and reaches the join there. The
+/// link at the join may lie on those two faces as well, where the chain's edges are one edge that
+/// a seam parts: the piece back on them joins that link as the run itself would.
 /// Each such leave with its pieces ([`Backed::On`]); [`Backed::Refused`] where a smooth
 /// crossing leaves the run's face mid-link, its other rail running on to the join and no link
 /// there on the face rolled onto, but the roll-on past it does not come back (the run would
@@ -3048,7 +3050,7 @@ fn back_on(
             stop,
         )? {
             Some((pieces, n))
-                if n == k
+                if t.runs().get(n).is_some_and(|r| r.faces() == run.faces())
                     && pieces.len() > 1
                     && pieces.last().is_some_and(|p| p.2.faces() == run.faces()) =>
             {
