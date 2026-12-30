@@ -37,11 +37,20 @@ struct Run {
     ends: [VertexId; 2],
 }
 
+/// The rails' pieces that go into a face's loops.
+pub(super) enum Rails {
+    /// Each runs the way its face's loop does.
+    Told(Vec<FacePiece>),
+    /// Which way the loop runs along each is told by the vertices alone.
+    Untold(Vec<FacePiece>),
+}
+
 /// The loops that what is left of the `stored` ones makes with the rails' `pieces`, in the order
 /// of the first use each has of the stored loops, and starting there. `None` where an end has
 /// nothing, or more than one thing, to go on to, or a piece is left over. At each vertex of
 /// `carried` (sorted) the one stored run that starts and ends there goes between the two pieces that end
-/// there.
+/// there; so do the two runs of a seam whose far end is cut off, in from one piece and out to the other,
+/// where the pieces' ways are told ([`Rails::Told`]).
 ///
 /// The work is one unit for each stored use, each piece and each join.
 ///
@@ -50,7 +59,7 @@ struct Run {
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub(super) fn chained(
     stored: Vec<Vec<Held>>,
-    pieces: Vec<FacePiece>,
+    pieces: Rails,
     carried: &[VertexId],
     budget: &mut Budget,
     stop: &Stop,
@@ -101,6 +110,10 @@ pub(super) fn chained(
         }
     }
     let stored = runs.len();
+    let (pieces, told) = match pieces {
+        Rails::Told(pieces) => (pieces, true),
+        Rails::Untold(pieces) => (pieces, false),
+    };
     for (uses, ends) in pieces {
         spend(budget, stop)?;
         runs.push(Run {
@@ -108,11 +121,12 @@ pub(super) fn chained(
             ends,
         });
     }
-    // what may be gone on to from each vertex: a run from its start, a rail from either end
+    // what may be gone on to from each vertex: a run from its start, a rail from either end but
+    // where its way is told
     let mut at: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
     for (i, run) in runs.iter().enumerate() {
         at.entry(run.ends[0]).or_default().push(i);
-        if i >= stored {
+        if i >= stored && !told {
             at.entry(run.ends[1]).or_default().push(i);
         }
     }
@@ -133,8 +147,10 @@ pub(super) fn chained(
             let on = if carried.binary_search(&end).is_ok() {
                 let from_rail = last >= stored;
                 let list = at.get(&end).map_or(&[][..], Vec::as_slice);
+                // the loop's own first run is taken by then, and is where it closes
                 let goes = |i: &&usize| {
-                    (**i < stored) == from_rail && runs.get(**i).is_some_and(Option::is_some)
+                    let left = runs.get(**i).is_some_and(Option::is_some);
+                    (**i < stored) == from_rail && (left || **i == first)
                 };
                 list.iter().filter(goes).copied().collect()
             } else {

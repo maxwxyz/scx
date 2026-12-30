@@ -348,6 +348,18 @@ impl Insert<'_> {
         Some((one.sense == Sense::Reversed) != against)
     }
 
+    /// Whether the loop of `face`, one of `f`'s own edge's, runs along the rail of `f` against its
+    /// parameter, as the edge's one use in the body says. The draft may have another rail of the edge
+    /// in that use's place by then. `None` where the edge has no one use on the face.
+    pub(super) fn edge_runs_back(&self, f: &BlendFace, face: FaceId) -> Option<bool> {
+        let loops = &self.body.face(face)?.record().loops;
+        let mut uses = (loops.iter().flat_map(|l| &l.uses)).filter(|u| u.edge == f.lead());
+        let (one, None) = (uses.next()?, uses.next()) else {
+            return None;
+        };
+        Some((one.sense == Sense::Reversed) != f.against)
+    }
+
     /// The face of `f`'s own edge that the rail on `face` rolled off, where the closed round `f`
     /// is of rolled onto it round its edge ([`Insert::creased_closed`]). `None` elsewhere, and
     /// where its two rails each did.
