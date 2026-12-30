@@ -2782,9 +2782,9 @@ fn off_its_plane(
     Ok(None)
 }
 
-/// Before the asks are parted, whether two rounds must go to the crease trim together
-/// (#649), possibly beside a third. Only the ask whose first foot is off the flat
-/// would go first. Read the same sections as [`cut_rounds`] without building the blends.
+/// Before the asks are parted, whether the rounds of whole rims that cross must go to the crease
+/// trim together (#649), with those of the other end. Only the asks whose first foot is off the
+/// flat would go first. Read the same sections as [`cut_rounds`] without building the blends.
 ///
 /// # Errors
 ///
@@ -2797,7 +2797,8 @@ pub(crate) fn rims_meet(
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
     let count = plan.chains().len();
-    if !(2..=3).contains(&count)
+    // (at most three rims on either of two flats)
+    if !(2..=6).contains(&count)
         || !(2..=count).contains(&asks.len())
         || !asks
             .iter()
@@ -2826,45 +2827,53 @@ pub(crate) fn rims_meet(
     let Some(rims) = plan.chains().iter().map(single).collect::<Option<Vec<_>>>() else {
         return Ok(false);
     };
-    let Some(first) = rims.first() else {
+    // each rim's flat: its other face is a cylinder
+    let flat = |pair: &[FaceId; 2]| {
+        let mut sides = pair
+            .iter()
+            .map(|&f| (f, body.face(f).map(scx_brep::Face::surface)));
+        match (sides.next()?, sides.next()?) {
+            ((flat, Some(Surface::Plane(_))), (_, Some(Surface::Cylinder(_))))
+            | ((_, Some(Surface::Cylinder(_))), (flat, Some(Surface::Plane(_)))) => Some(flat),
+            _ => None,
+        }
+    };
+    let Some(flats_of) = rims.iter().map(|r| flat(&r.2)).collect::<Option<Vec<_>>>() else {
         return Ok(false);
     };
-    let surface = |f| body.face(f).map(scx_brep::Face::surface);
-    let flat = first.2.into_iter().find(|f| {
-        rims.iter().all(|r| r.2.contains(f)) && matches!(surface(*f), Some(Surface::Plane(_)))
-    });
-    let Some(face) = flat else { return Ok(false) };
-    let on_walls = rims.iter().all(|(_, _, pair)| {
-        let mut walls = pair.iter().filter(|&&f| f != face);
-        matches!(
-            (walls.next().and_then(|&w| surface(w)), walls.next()),
-            (Some(Surface::Cylinder(_)), None)
-        )
-    });
-    if !on_walls {
-        return Ok(false);
-    }
-    // With both feet off, the two already go first together. A run may name many leaves.
-    let mut off = None;
+    // the rims whose rounds are off their flat, as the plan names them
+    let mut off = vec![false; count];
     for o in plan.overflows() {
         cx.stop.check()?;
         budget.charge(1)?;
         match *o {
-            Overflow::Off {
-                chain,
-                edge,
-                face: f,
-            } if off.is_none() && f == face && rims.get(chain).is_some_and(|r| r.1 == edge) => {
-                off = Some(chain);
+            Overflow::Off { chain, edge, face }
+                if rims.get(chain).is_some_and(|r| r.1 == edge)
+                    && flats_of.get(chain) == Some(&face)
+                    && off.get(chain) == Some(&false) =>
+            {
+                if let Some(slot) = off.get_mut(chain) {
+                    *slot = true;
+                }
             }
             Overflow::Leaves { .. } => {}
             _ => return Ok(false),
         }
     }
-    let Some(off) = off else { return Ok(false) };
+    let mut named: BTreeMap<FaceId, usize> = BTreeMap::new();
+    for (&face, _) in flats_of.iter().zip(&off).filter(|(_, off)| **off) {
+        *named.entry(face).or_default() += 1;
+    }
+    // With both feet off, the two already go first together. A run may name many leaves.
+    let waits =
+        |(face, off): (&FaceId, &usize)| flats_of.iter().filter(|f| *f == face).count() > *off;
+    if !named.iter().any(waits) {
+        return Ok(false);
+    }
     let mut rounds = Vec::with_capacity(count);
     let mut flats = Flats::default();
-    for (i, (a, edge, _)) in rims.into_iter().enumerate() {
+    for (i, (((a, edge, _), &face), &off)) in rims.into_iter().zip(&flats_of).zip(&off).enumerate()
+    {
         let Some(ask) = asks.get(a) else {
             return Ok(false);
         };
@@ -2893,116 +2902,228 @@ pub(crate) fn rims_meet(
             Err(e) => return Err(e),
         };
         // the plan names the flat itself, and a whole circle has no join to run on across
-        let named = r.faces.map(|f| i == off && f == face);
+        let named = r.faces.map(|f| off && f == face);
         r.off = other_side_off(body, &r, named, ask, budget, cx)?;
         rounds.push(r);
     }
     let zone = cx.doc.resolution().zone().mm();
-    Ok(returning_rims(body, &rounds, face, zone)
-        && walls_past(body, &rounds, face, zone, budget, cx.stop)?)
+    for &face in named.keys() {
+        if !returning_rims(body, &rounds, face, zone)
+            || !walls_past(body, &rounds, face, zone, budget, cx.stop)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-/// Whether two rims return to the flat, with at most one more hole whose round stays
-/// clear of both. The picks can name the separate hole anywhere in the list (#649).
-fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> bool {
-    let pair = |a, b, other| returning_pair(body, [a, b], other, face, zone);
-    match rounds {
-        [a, b] => pair(a, b, None),
-        [a, b, c] => pair(a, b, Some(c)) || pair(a, c, Some(b)) || pair(b, c, Some(a)),
-        _ => false,
-    }
+/// A whole rim round a plane face, its wall a cylinder square to the plane, as [`returning_rims`] reads
+/// it.
+struct FlatRim {
+    centre: Point3,
+    radius: f64,
+    /// How far its cut comes in over the plane.
+    size: f64,
+    /// The plane face is within the rim: a disc's, not a hole's.
+    outer: bool,
+    /// Its rail starts off the plane face.
+    off: bool,
 }
 
-/// Whether the pair are the two whole rims of a disc and of a hole off its centre in the plane
-/// `face`, crossing at the thin end and leaving flat between them at the wide end
-/// (#649, row `PF9841`). A closed rail that starts off the flat there comes back to it, and the two
-/// regions are the ones taken away where the first stations lie on the flat and the trace records
-/// two leaves: neither has end cuts to be parted at in [`all_apart`].
-///
-/// On the line of centres the widths are `R - H - d` and `R - H + d`: at the thin end up to the radius
-/// and the resolution, where a rail that is off the flat only touches the other rim. Both walls are
-/// cylinders square to the face. [`walls_past`] checks the depth of every wall, the third included.
-fn returning_pair(
-    body: &Brep,
-    [first, second]: [&Round; 2],
-    other: Option<&Round>,
-    face: FaceId,
-    zone: f64,
-) -> bool {
-    let Some(flat) = body.face(face) else {
-        return false;
-    };
-    let Surface::Plane(plane) = flat.surface() else {
-        return false;
-    };
-    // On square walls two equal chamfers have the same insets as rounds of
-    // that radius. The sections remain chords: the two cones meet in a ridge.
-    // Keep mixed sections and unequal chamfers out of this test.
-    if first.equal_chamfer != second.equal_chamfer {
-        return false;
-    }
-    let normal = *plane.frame().z();
-    let rim = |r: &Round| {
+impl FlatRim {
+    fn of(body: &Brep, r: &Round, face: FaceId) -> Option<Self> {
+        let Surface::Plane(plane) = body.face(face)?.surface() else {
+            return None;
+        };
         let t = r.turned.filter(|t| t.whole)?;
         let size = r.circle.map(|(_, radius)| radius).or(r.equal_chamfer)?;
         let k = r.faces.iter().position(|&f| f == face)?;
-        let wall = body.face(*r.faces.get(1 - k)?)?;
-        let Surface::Cylinder(c) = wall.surface() else {
+        let Surface::Cylinder(c) = body.face(*r.faces.get(1 - k)?)?.surface() else {
             return None;
         };
-        if *r.off.get(1 - k)? || normal.cross(*c.frame().z()).length() != 0.0 {
+        if *r.off.get(1 - k)? || plane.frame().z().cross(*c.frame().z()).length() != 0.0 {
             return None;
         }
-        let foot = *r.feet.get(k)?;
-        let radial = between(r.start, t.centre).dot(held(foot));
-        Some((t, size, radial))
-    };
-    let (Some((a, r, da)), Some((b, s, db))) = (rim(first), rim(second)) else {
+        let radial = between(r.start, t.centre).dot(held(*r.feet.get(k)?));
+        (radial.hi < 0.0 || radial.lo > 0.0).then_some(Self {
+            centre: t.centre,
+            radius: t.radius,
+            size,
+            outer: radial.hi < 0.0,
+            off: *r.off.get(k)?,
+        })
+    }
+
+    /// How thick the wall between the two rims is where it is thinnest, on the line of centres, and for a
+    /// disc's rim and a hole's in it how wide the flat is at the other end.
+    fn walls(&self, other: &Self) -> (Ivl, Option<Ivl>) {
+        let distance = between(self.centre, other.centre).norm_squared().sqrt();
+        let (r, s) = (Ivl::from(self.radius), Ivl::from(other.radius));
+        match (self.outer, other.outer) {
+            (true, _) => (r - s - distance, Some(r - s + distance)),
+            (false, true) => (s - r - distance, Some(s - r + distance)),
+            (false, false) => (distance - r - s, None),
+        }
+    }
+
+    /// Whether the cuts of the two cross, `Some(false)` where they are clear of one another. `None` where
+    /// they touch, where the walls do, and where the two together leave no flat at the wide end.
+    fn crosses(&self, other: &Self, zone: f64) -> Option<bool> {
+        let (thin, wide) = self.walls(other);
+        let (r, s) = (Ivl::from(self.size), Ivl::from(other.size));
+        let (both, margin) = (r + s, Ivl::from(zone));
+        if thin.lo > (both + margin).hi {
+            return Some(false);
+        }
+        let flat = wide.is_none_or(|wide| {
+            let (disc, hole) = if self.outer {
+                (self, other)
+            } else {
+                (other, self)
+            };
+            let rail = Ivl::from(disc.radius) - Ivl::from(disc.size);
+            // For unequal sizes also check that the outer rail has not shrunk clear of the bore on its
+            // near side.
+            let distance = between(disc.centre, hole.centre).norm_squared().sqrt();
+            wide.lo > (both + margin).hi
+                && rail.lo > zone
+                && (r == s || (rail + Ivl::from(hole.radius) - distance).lo > zone)
+        });
+        (thin.lo > zone && thin.hi < (both - margin).lo && flat).then_some(true)
+    }
+}
+
+/// Whether two or three whole rims of the plane face `face` come back to it though their cuts cross
+/// (#649, row `PF9841`): a disc's and a hole's off its centre, which cross at the thin end and leave flat
+/// between them at the wide end, two holes' side by side, or either beside a third. A closed rail that
+/// starts off the flat there comes back to it, and the regions are the ones taken away where the first
+/// stations lie on the flat and the trace records two leaves: none has end cuts to be parted at in
+/// [`all_apart`]. A rail off the flat at its start has to reach another rim, or touch it: it is off for
+/// no other reason. The walls are cylinders square to the face, and [`walls_past`] checks their depth.
+/// The rounds of other flats are clear of them ([`beyond_flat`]).
+fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> bool {
+    let (on, away): (Vec<&Round>, Vec<&Round>) =
+        rounds.iter().partition(|r| r.faces.contains(&face));
+    let Some(first) = on.first().filter(|_| (2..=3).contains(&on.len())) else {
         return false;
     };
-    let (outer, hole, outer_size, hole_size) = if da.hi < 0. && db.lo > 0. {
-        (a, b, r, s)
-    } else if db.hi < 0. && da.lo > 0. {
-        (b, a, s, r)
-    } else {
+    // On square walls equal chamfers have the same insets as rounds of that radius. The sections
+    // remain chords: two cones meet in a ridge. Keep mixed sections and unequal chamfers out.
+    if on.iter().any(|r| r.equal_chamfer != first.equal_chamfer) {
+        return false;
+    }
+    let Some(rims) = (on.iter().map(|r| FlatRim::of(body, r, face))).collect::<Option<Vec<_>>>()
+    else {
         return false;
     };
-    let width = Ivl::from(outer.radius) - Ivl::from(hole.radius);
-    let distance = between(outer.centre, hole.centre).norm_squared().sqrt();
-    let thin = width - distance;
-    let wide = width + distance;
-    let margin = Ivl::from(zone);
-    let rail = Ivl::from(outer.radius) - Ivl::from(outer_size);
-    // Each foot that starts off the flat must reach past the opposite rim.
-    // The other may stay on the flat throughout. Where neither starts off it
-    // the two rails must cross on it. At the wide end the two
-    // insets together must leave some flat. For unequal sizes also check
-    // that the outer rail has not shrunk clear of the bore on its near side.
-    let most = match (first.off.contains(&true), second.off.contains(&true)) {
-        (true, true) => Ivl::from(r.min(s)) + margin,
-        (true, false) => Ivl::from(r) + margin,
-        (false, true) => Ivl::from(s) + margin,
-        (false, false) => Ivl::from(r) + Ivl::from(s) - margin,
-    };
-    thin.lo > zone
-        && thin.hi < most.lo
-        && wide.lo > (Ivl::from(r) + Ivl::from(s) + margin).hi
-        && rail.lo > zone
-        && (r == s || (rail + Ivl::from(hole.radius) - distance).lo > zone)
-        && other.is_none_or(|third| {
-            // The widest section of each hole and the narrowest of the disc are
-            // at the flat. A gap there separates their cuts at every depth.
-            let Some((c, size, radial)) = rim(third) else {
+    let discs = rims.iter().filter(|r| r.outer).count();
+    if discs > 1 || (discs == 0 && first.equal_chamfer.is_some()) {
+        return false;
+    }
+    let mut crossing = false;
+    for (i, a) in rims.iter().enumerate() {
+        for b in rims.iter().skip(i + 1) {
+            let Some(crosses) = a.crosses(b, zone) else {
                 return false;
             };
-            let reach = Ivl::from(c.radius) + Ivl::from(size);
-            let from_disc = between(c.centre, outer.centre).norm_squared().sqrt();
-            let from_hole = between(c.centre, hole.centre).norm_squared().sqrt();
-            radial.lo > 0.
-                && !third.off.contains(&true)
-                && (rail - from_disc - reach).lo > zone
-                && (from_hole - Ivl::from(hole.radius) - Ivl::from(hole_size) - reach).lo > zone
-        })
+            crossing |= crosses;
+        }
+        let margin = Ivl::from(zone);
+        let reaches =
+            |(j, b): (usize, &FlatRim)| i != j && a.walls(b).0.hi < (Ivl::from(a.size) + margin).lo;
+        if a.off && !rims.iter().enumerate().any(reaches) {
+            return false;
+        }
+    }
+    crossing && away.iter().all(|r| beyond_flat(body, &on, r, face, zone))
+}
+
+/// Whether the round `r` of another flat, about an axis square to the plane `face`, stays on the side of
+/// that plane the rounds `on` it are on, and takes nothing as near it as they reach: a disc's lower rim
+/// under its upper ones (#649). Rounds of one size may come as near on a low disc: each is then what it is
+/// alone, and the wall between them is a ridge. A round of a convex rim is between the heights of its edge
+/// and of its feet.
+fn beyond_flat(body: &Brep, on: &[&Round], r: &Round, face: FaceId, zone: f64) -> bool {
+    let plane = |f: FaceId| match body.face(f)?.surface() {
+        Surface::Plane(p) => Some(p.frame()),
+        _ => None,
+    };
+    let Some(top) = plane(face) else {
+        return false;
+    };
+    // its own flat, square to the same axis
+    let level = |&f: &FaceId| {
+        let own = plane(f).filter(|own| own.z().cross(*top.z()).length() == 0.0);
+        own.and_then(|_| FlatRim::of(body, r, f))
+    };
+    let Some(rim) = r.faces.iter().find_map(level) else {
+        return false;
+    };
+    let up = held(top.z().into());
+    let edge = between(rim.centre, top.origin()).dot(up);
+    let own = r.feet.map(|foot| edge + held(foot).dot(up));
+    let (low, high) = own.iter().fold((edge.lo, edge.hi), |(low, high), h| {
+        (low.min(h.lo), high.max(h.hi))
+    });
+    // how far the rounds of the plane reach from it, on their side
+    let feet = on
+        .iter()
+        .flat_map(|o| o.feet)
+        .map(|foot| held(foot).dot(up));
+    let (down, over) = feet.fold((0.0_f64, 0.0_f64), |(down, over), h| {
+        (down.min(h.lo), over.max(h.hi))
+    });
+    let size = |r: &Round| r.circle.map(|(_, radius)| radius).or(r.equal_chamfer);
+    let one = on.iter().all(|o| size(o) == size(r));
+    if -down > over {
+        high < if one { -zone } else { down - zone }
+    } else {
+        low > if one { zone } else { over + zone }
+    }
+}
+
+/// The tools of whole rims' rounds that cross on one flat ([`FlatRim::crosses`]) in the order of their
+/// depth, the shallower first (#649): it leaves the other cylinder intact at the deeper round's wall
+/// contact. The deeper cut first can split the opposite wall below the shallow round and leave a short
+/// span beside its seam for the second Boolean to follow. Only the tools change places: each still names
+/// its own round in the plan.
+fn shallower_first(body: &Brep, rounds: &[Round], tools: &mut [Tool], zone: f64) {
+    let mut flats: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
+    for (i, r) in rounds.iter().enumerate() {
+        if r.circle.is_some() && r.turned.is_some_and(|t| t.whole) {
+            for face in r.faces {
+                flats.entry(face).or_default().push(i);
+            }
+        }
+    }
+    for (face, on) in flats
+        .into_iter()
+        .filter(|(_, on)| (2..=3).contains(&on.len()))
+    {
+        let rims: Option<Vec<(usize, FlatRim)>> = on
+            .iter()
+            .map(|&i| Some((i, FlatRim::of(body, rounds.get(i)?, face)?)))
+            .collect();
+        let Some(mut rims) = rims else { continue };
+        let uneven = rims.iter().enumerate().any(|(k, (_, a))| {
+            let mut rest = rims.iter().skip(k + 1);
+            rest.any(|(_, b)| a.size != b.size && a.crosses(b, zone) == Some(true))
+        });
+        let of = |i: usize| tools.iter().position(|t| t.members == [i]);
+        let Some(mut slots) = (rims.iter().map(|r| of(r.0))).collect::<Option<Vec<_>>>() else {
+            continue;
+        };
+        if !uneven {
+            continue;
+        }
+        slots.sort_unstable();
+        rims.sort_by(|(_, a), (_, b)| a.size.total_cmp(&b.size));
+        for ((i, _), slot) in rims.iter().zip(slots) {
+            if let Some(now) = tools.iter().position(|t| t.members == [*i]) {
+                tools.swap(now, slot);
+            }
+        }
+    }
 }
 
 /// Whether the wall of each of `rounds` at the plane `face` reaches down past the round's foot all
@@ -3026,8 +3147,9 @@ fn walls_past(
     };
     let top = plane.frame();
     for r in rounds {
+        // (one of another flat, [`beyond_flat`])
         let Some(k) = r.faces.iter().position(|&f| f == face) else {
-            return Ok(false);
+            continue;
         };
         let (Some(wall), Some(foot)) = (
             r.faces.get(1 - k).and_then(|f| body.face(*f)),
@@ -3074,10 +3196,11 @@ fn walls_past(
     Ok(true)
 }
 
-/// Before the band check refuses two chamfers, whether the same two sections
-/// that the crease trim would cut can return to the flat at any seam (#649).
-/// Only two whole convex rims qualify. Two bores have the same radial sign.
-/// Answers the two and their one distance, the pair that alone may go on ([`crate::plan::RimPair`]).
+/// Before the band check refuses chamfers, whether the same sections that the
+/// crease trim would cut can return to the flat at any seam (#649). Only whole
+/// convex rims qualify, at one distance: on each of `flats`, where two bands
+/// overlap, a pair that returns ([`returning_rims`]). Two bores have the same
+/// radial sign. Answers the rims and their distance ([`crate::plan::RimChamfers`]).
 ///
 /// # Errors
 ///
@@ -3085,13 +3208,13 @@ fn walls_past(
 pub(crate) fn chamfer_rims_meet(
     body: &Brep,
     asks: &[BlendAsk],
-    face: FaceId,
+    flats: &BTreeSet<FaceId>,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<([EdgeId; 2], Length)>, InsertError> {
-    let mut rounds = Vec::with_capacity(2);
-    let mut picked = Vec::with_capacity(2);
-    let mut flats = Flats::default();
+) -> Result<Option<(Vec<EdgeId>, Length)>, InsertError> {
+    let mut rounds = Vec::new();
+    let mut picked = Vec::new();
+    let mut planes = Flats::default();
     for (i, ask) in asks.iter().enumerate() {
         let (Size::Chamfer(crate::Chamfer::Equal(d)), Section::Chord) = (&ask.size, ask.section)
         else {
@@ -3129,7 +3252,7 @@ pub(crate) fn chamfer_rims_meet(
                 edge,
                 false,
                 &Nets::default(),
-                &mut flats,
+                &mut planes,
                 budget,
                 cx,
             )?
@@ -3143,13 +3266,20 @@ pub(crate) fn chamfer_rims_meet(
         }
     }
     let zone = cx.doc.resolution().zone().mm();
-    let &[(a, d), (b, e)] = picked.as_slice() else {
+    let Some(&(_, d)) = picked.first() else {
         return Ok(None);
     };
-    let meet = d == e
-        && returning_rims(body, &rounds, face, zone)
-        && walls_past(body, &rounds, face, zone, budget, cx.stop)?;
-    Ok(meet.then_some(([a, b], d)))
+    if picked.iter().any(|(_, e)| *e != d) {
+        return Ok(None);
+    }
+    for &face in flats {
+        if !returning_rims(body, &rounds, face, zone)
+            || !walls_past(body, &rounds, face, zone, budget, cx.stop)?
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some((picked.into_iter().map(|(e, _)| e).collect(), d)))
 }
 
 /// Every check of the crease trim's rounds and end cuts, entered by `overflow`: no region yet.
@@ -3414,19 +3544,19 @@ fn cut_rounds(
     // so the regions are proved apart below
     let mut near = None;
     let mut links = Links::of(body, plan, &named, &mut paced, budget, cx.stop)?;
-    // the flat last asked whether its crossing rims return to it, and the answer
-    let mut returning: Option<(FaceId, bool)> = None;
+    // the flats asked whether their crossing rims return to them, and the answers
+    let mut returning: BTreeMap<FaceId, bool> = BTreeMap::new();
     for o in plan.overflows() {
         let Overflow::Off { chain, edge, face } = o else {
             continue;
         };
-        let taken = match returning {
+        let taken = match returning.get(face) {
             _ if fill => false,
-            Some((asked, taken)) if asked == *face => taken,
-            _ => {
+            Some(&taken) => taken,
+            None => {
                 let taken = returning_rims(body, &rounds, *face, zone)
                     && walls_past(body, &rounds, *face, zone, budget, cx.stop)?;
-                returning = Some((*face, taken));
+                returning.insert(*face, taken);
                 taken
             }
         };
@@ -3838,20 +3968,8 @@ fn prepare(
         }
     }
     let mut tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
-    // Two crossing whole rims on one flat (#649). Take the shallower cut first:
-    // it leaves the other cylinder intact at the deeper round's wall contact.
-    // The deeper cut first can split the opposite wall below the shallow round
-    // and leave a short span beside its seam for the second Boolean to follow.
-    // Only the tools change order. Each still names its own round in the plan.
-    if !fill
-        && let [a, b] = rounds.as_slice()
-        && let (Some((_, r)), Some((_, s))) = (a.circle, b.circle)
-        && r > s
-        && a.faces
-            .iter()
-            .any(|&face| b.faces.contains(&face) && returning_pair(body, [a, b], None, face, gap))
-    {
-        tools.reverse();
+    if !fill {
+        shallower_first(body, &rounds, &mut tools, gap);
     }
     let walls = ends_cuts.iter().flatten().flatten();
     let tips = walls
@@ -15617,8 +15735,9 @@ mod tests {
         assert!(!returns([round, chamfer(inner, 0.5)]));
         for (size, clears) in [(0.5, true), (3.0, false)] {
             let asks = rims.map(|edge| chamfer(edge, size));
-            let meets = |budget: &mut Budget| chamfer_rims_meet(&body, &asks, top, budget, &cx);
-            let both = clears.then_some((rims, mm(size)));
+            let flats = BTreeSet::from([top]);
+            let meets = |budget: &mut Budget| chamfer_rims_meet(&body, &asks, &flats, budget, &cx);
+            let both = clears.then_some((rims.to_vec(), mm(size)));
             assert_eq!(meets(&mut Budget::unlimited()), Ok(both));
             assert!(matches!(
                 meets(&mut Budget::new(0)),
