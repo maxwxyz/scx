@@ -45,9 +45,9 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::BodyqError;
-use scx_brep::op::{Cx, Done, OwedMark};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId};
-use scx_local::{DraftRefusal, Drafted, LocalDefect, LocalError, LocalRefusal, NetsRead};
+use scx_local::{AtPlate, Drafted, LocalDefect, LocalError};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -85,6 +85,24 @@ pub fn draft_faces(
     angle: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
+    draft_faces_with(body, faces, neutral, (pull, angle), AtPlate::Stop, cx)
+}
+
+/// [`draft_faces`] by `angle` along `pull`, the flat top of a block that is drafted below the face of
+/// the plate it stands on going on from there as `at` says ([`AtPlate`]).
+///
+/// # Errors
+///
+/// As [`draft_faces`], and [`scx_local::MoveUnsupported::StopAtPlate`] where stopping at the plate is
+/// not made.
+pub fn draft_faces_with(
+    body: &Brep,
+    faces: &[FaceId],
+    neutral: &Plane,
+    (pull, angle): (UnitVec3, f64),
+    at: AtPlate,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     // One balance for the whole draft: every stage under it is metered, and the spend is
     // checked after each, on success too ([`within`]).
@@ -99,7 +117,7 @@ pub fn draft_faces(
     });
     let picks = within(&budget, picks)?;
     let made = cx.metered(&mut budget, |cx| {
-        pocketed(body, &picks.kept, neutral, pull, angle, cx)
+        pocketed(body, &picks.kept, neutral, (pull, angle, at), cx)
     });
     within(&budget, made).map(|mut done| {
         done.settle(cx.scratch, mark);
@@ -117,12 +135,12 @@ fn drafted(
     body: &Brep,
     faces: &[FaceId],
     neutral: &Plane,
-    pull: UnitVec3,
-    angle: f64,
+    (pull, angle, at): (UnitVec3, f64, AtPlate),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
     let draft = |b: &Brep, cx: &mut Cx<'_>| {
-        scx_local::draft_faces(b, faces, neutral, pull, angle, cx).map_err(OffsetError::Local)
+        scx_local::draft_faces_with(b, faces, neutral, (pull, angle), at, cx)
+            .map_err(OffsetError::Local)
     };
     // Refuse bad input before any blend comes off.
     if faces.is_empty() || faces.iter().any(|&f| body.face(f).is_none()) {
@@ -131,7 +149,7 @@ fn drafted(
     // One balance through the passed features' scans, their removal and redraft, and the
     // ordinary draft after them.
     let mut budget = cx.budget();
-    if let Some(done) = past(body, faces, neutral, pull, angle, &mut budget, cx)? {
+    if let Some(done) = past(body, faces, neutral, (pull, angle, at), &mut budget, cx)? {
         return Ok(done);
     }
     let follow = |b: &Brep, cx: &mut Cx<'_>| match turned_with_blends(b, faces, cx, draft)? {
@@ -164,8 +182,7 @@ fn pocketed(
     body: &Brep,
     faces: &[FaceId],
     neutral: &Plane,
-    pull: UnitVec3,
-    angle: f64,
+    (pull, angle, at): (UnitVec3, f64, AtPlate),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
     // A reset moves only the tilted planes among the validated picks.
@@ -181,7 +198,7 @@ fn pocketed(
             })
             .collect::<Vec<_>>();
         if tilted.is_empty() {
-            return scx_local::draft_faces(body, faces, neutral, pull, angle, cx)
+            return scx_local::draft_faces_with(body, faces, neutral, (pull, angle), at, cx)
                 .map_err(OffsetError::Local);
         }
         tilted.as_slice()
@@ -202,28 +219,15 @@ fn pocketed(
     // spend.
     let mut budget = cx.budget();
     let made = cx.metered(&mut budget, |cx| {
-        drafted(body, faces, neutral, pull, angle, cx)
+        drafted(body, faces, neutral, (pull, angle, at), cx)
     });
     let first = match within(&budget, made) {
         Err(e) if !pockets.is_empty() && !ends(&e) => e,
-        Err(e) if through(&e) => {
-            let again = cx.metered(&mut budget, |cx| {
-                between_nets(body, faces, (neutral, pull, angle), mark, cx)
-            });
-            return match within(&budget, again) {
-                Ok(Some(done)) => Ok(done),
-                Err(again) if ends(&again) => Err(again),
-                Ok(None) | Err(_) => {
-                    drop(cx.scratch.take_owed(mark));
-                    Err(e)
-                }
-            };
-        }
         made => return made,
     };
     // The first try's notes go with it.
     drop(cx.scratch.take_owed(mark));
-    let draft = |b: &Brep, cx: &mut Cx<'_>| drafted(b, faces, neutral, pull, angle, cx);
+    let draft = |b: &Brep, cx: &mut Cx<'_>| drafted(b, faces, neutral, (pull, angle, at), cx);
     let again = cx.metered(&mut budget, |cx| {
         draft_without_pockets(body, faces, &pockets, cx, draft)
     });
@@ -239,45 +243,6 @@ fn pocketed(
             Err(first)
         }
     }
-}
-
-/// Whether `e` names a hole that a drafted face breaks through.
-const fn through(e: &OffsetError) -> bool {
-    matches!(
-        e,
-        OffsetError::Local(LocalError::Refused(LocalRefusal::Draft(
-            DraftRefusal::BreaksThrough { .. }
-        )))
-    )
-}
-
-/// [`pocketed`] of `body` with its nets read as the surfaces they are, where the draft of the nets breaks
-/// through a hole in the face beside it: the pocket's walls are known only as planes and cylinders. The nets
-/// that are to stay nets go back on the body made ([`NetsRead`]). `None` where none is read, and where one
-/// does not go back. The first try's notes, from `mark` on, go with it.
-///
-/// # Errors
-///
-/// Those of the reading and of the draft.
-fn between_nets(
-    body: &Brep,
-    faces: &[FaceId],
-    (neutral, pull, angle): (&Plane, UnitVec3, f64),
-    mark: OwedMark,
-    cx: &mut Cx<'_>,
-) -> Result<Option<Done<Drafted>>, OffsetError> {
-    let mut budget = cx.budget();
-    let nets = NetsRead::of(body, &mut budget, cx);
-    let read = budget.used();
-    cx.scratch.note_charged(read);
-    let Some(nets) = nets.map_err(OffsetError::Local)? else {
-        return Ok(None);
-    };
-    drop(cx.scratch.take_owed(mark));
-    let made = cx.metered(&mut budget, |cx| {
-        pocketed(&nets.body, faces, neutral, pull, angle, cx)
-    })?;
-    crate::direct::pull::put_back(&nets, made, (&mut budget, read), cx).map_err(OffsetError::Local)
 }
 
 /// Whether `e` ends the draft whatever route is tried next: a stop or a spent budget at any
@@ -419,8 +384,7 @@ fn past(
     body: &Brep,
     faces: &[FaceId],
     neutral: &Plane,
-    pull: UnitVec3,
-    angle: f64,
+    (pull, angle, at): (UnitVec3, f64, AtPlate),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Drafted>>, OffsetError> {
@@ -470,7 +434,7 @@ fn past(
                 && faces.iter().all(|&f| removed.body.face(f).is_some()) =>
         {
             let made = cx.metered(budget, |cx| {
-                drafted(&removed.body, faces, neutral, pull, angle, cx)
+                drafted(&removed.body, faces, neutral, (pull, angle, at), cx)
             });
             within(budget, made).map(|made| Some(removed.kind().then(made)))
         }

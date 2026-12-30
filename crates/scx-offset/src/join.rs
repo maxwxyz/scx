@@ -68,10 +68,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::{LoopId, PlanarError, Region, Segment, SegmentRef, touching_pairs};
 use scx_ssi::SsiError;
 use scx_surface::{Procedural, SideMargins, Surface};
@@ -725,13 +727,6 @@ fn joined(
     {
         return Ok(Gated::unpassed(done));
     }
-    // The flat of a bar alone, moved to where its round wall ends, is taken off.
-    if join == Join::Extend
-        && matches!(offsetting, Offsetting::Faces)
-        && let Some(done) = crate::direct::pull::to_tangency(body, asks, cx)?
-    {
-        return Ok(Gated::unpassed(done));
-    }
     // What the two looks below read is on one balance with the routes they leave the move to.
     let mut budget = cx.budget();
     let made = looked(body, own, asks, offsetting, join, &mut budget, cx);
@@ -1298,34 +1293,22 @@ fn swept(
         return Ok(None);
     }
     // Flat nets are read as the planes they are, as the local move reads them (row PF11257).
-    // Those that are to stay nets go back on what is made.
-    // perf: that reading, only where an asked face is a net.
+    // perf: that reading, only where an asked face is a net and geometry promotion is on.
     let net = |f| matches!(body.face(f).map(Face::surface), Some(Surface::Nurbs(_)));
-    let mut budget = cx.budget();
-    let nets = if asks.iter().any(|a| net(a.0)) {
-        let nets = scx_local::NetsRead::of(body, &mut budget, cx);
+    let read = if cx.promotes() && asks.iter().any(|a| net(a.0)) {
+        let mut budget = cx.budget();
+        let read = scx_local::nets_read(body, &mut budget, cx);
         cx.scratch.note_unreported(budget.used());
-        nets.map_err(OffsetError::of_move)?
+        read.map_err(OffsetError::of_move)?
     } else {
         None
     };
-    let body = nets.as_ref().map_or(body, |n| &n.body);
+    let body = read.as_ref().unwrap_or(body);
     let Some(with) = moved_planes(body, asks) else {
         return Ok(None);
     };
     match scx_local::moved_through(body, &with, cx) {
-        Ok(done) => {
-            let Some(nets) = &nets else {
-                return Ok(done);
-            };
-            let Some(done) = done else {
-                return Ok(None);
-            };
-            let before = budget.used();
-            let back = nets.back(done, &mut budget, cx);
-            cx.scratch.note_unreported(budget.used() - before);
-            back.map_err(OffsetError::of_move)
-        }
+        Ok(done) => Ok(done),
         Err(LocalError::Stopped) => Err(OffsetError::Stopped),
         Err(LocalError::Boolean(BooleanError::Exhausted { .. })) => Err(OffsetError::Exhausted),
         // A body parted or left touching itself, or a face of the result whose loops touch: the
@@ -2638,7 +2621,9 @@ pub(crate) fn gate_new(
     copied: impl FnOnce(&Brep) -> BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    loops_hold(body, |f| Ok(plane_loops_hold(body, f.id())))?;
+    charged(cx, |budget, stop| {
+        loops_hold(body, |f| flat_loops_hold(body, f, budget, stop))
+    })?;
     let copied = copied(body);
     pairs_asked(body, Asked::New(kept, &copied), cx)
 }
@@ -2671,7 +2656,9 @@ enum Asked<'a> {
 
 /// [`gate`], asking the pairs `asked` names.
 fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    loops_hold(body, |f| Ok(plane_loops_hold(body, f.id())))?;
+    charged(cx, |budget, stop| {
+        loops_hold(body, |f| flat_loops_hold(body, f, budget, stop))
+    })?;
     pairs_asked(body, asked, cx)
 }
 
@@ -2710,7 +2697,7 @@ pub(crate) fn gate_in(
     cx.metered(budget, |cx| check_pairs(body, Asked::All, met, None, cx))
 }
 
-/// The gates' first half: every face's loops hold, as `read` reads them ([`plane_loops_hold`]
+/// The gates' first half: every face's loops hold, as `read` reads them ([`flat_loops_hold`]
 /// or [`face_loops_hold`]).
 fn loops_hold(
     body: &Brep,
@@ -3392,9 +3379,80 @@ fn face_loops_hold(
     }
     match scx_check::loops_crossed(body, face, budget, stop) {
         Ok(Some(_)) => Ok(Loops::Cross),
-        Ok(None) => Ok(Loops::Hold),
+        Ok(None) => flat_net_loops_hold(body, face, budget, stop),
         Err(scx_check::CheckError::Cancelled) => Err(OffsetError::Stopped),
         Err(_) => Err(OffsetError::Exhausted),
+    }
+}
+
+/// [`plane_loops_hold`] for a face on a net that lies in a plane, which the reading in the plane's
+/// coordinates does not take: whether two of its edges touch or run along one another. The walls they
+/// come from meet there as those of a stored plane do (row `PF11450`: a bore as far from a side as twice
+/// the wall, on nets). Any other face holds.
+// perf: a net's control points, the corners first, and pairs of edges where their boxes meet.
+fn flat_net_loops_hold(
+    body: &Brep,
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Loops, OffsetError> {
+    let Surface::Nurbs(net) = face.surface() else {
+        return Ok(Loops::Hold);
+    };
+    let zone = body.resolution().zone().mm();
+    let over = net.domain();
+    let (low, high) = (over.min(), over.max());
+    let s = face.surface();
+    let mid = over.mid();
+    crate::between::read(budget, 5, stop)?;
+    let at = s.point(mid);
+    let Some(n) = s.normal(mid, [Approach::Above; 2]) else {
+        return Ok(Loops::Hold);
+    };
+    let n = n.as_vec();
+    let corners = [
+        low,
+        high,
+        Point2::new(low.x, high.y),
+        Point2::new(high.x, low.y),
+    ];
+    if corners
+        .map(|uv| (s.point(uv) - at).dot(n).abs())
+        .into_iter()
+        .any(|d| d > zone)
+    {
+        return Ok(Loops::Hold);
+    }
+    let whole = [Ivl::new(low.x, high.x), Ivl::new(low.y, high.y)];
+    // (a block of control points, 1024 at most, at a time)
+    let flat = scx_surface::net_on_plane_by(s, whole, (at, n), zone, |n| {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(n).map_err(|_| OffsetError::Exhausted)
+    })?;
+    if !flat {
+        return Ok(Loops::Hold);
+    }
+    match scx_check::loops_touching(body, face, budget, stop) {
+        Ok(None) => Ok(Loops::Hold),
+        // as crossing loops on a stored plane
+        Ok(Some((_, scx_check::LoopTouch::Crossing))) => Ok(Loops::Fail),
+        Ok(Some((_, scx_check::LoopTouch::AtPoint))) => Ok(Loops::Touch(WallContact::Touch)),
+        Ok(Some((_, scx_check::LoopTouch::Along))) => Ok(Loops::Touch(WallContact::RunAlong)),
+        Err(scx_check::CheckError::Cancelled) => Err(OffsetError::Stopped),
+        Err(_) => Err(OffsetError::Exhausted),
+    }
+}
+
+/// [`plane_loops_hold`] of a face on a plane, [`flat_net_loops_hold`] of one on a net.
+fn flat_loops_hold(
+    body: &Brep,
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Loops, OffsetError> {
+    match face.surface() {
+        Surface::Nurbs(_) => flat_net_loops_hold(body, face, budget, stop),
+        _ => Ok(plane_loops_hold(body, face.id())),
     }
 }
 

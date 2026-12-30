@@ -91,6 +91,7 @@ mod one_touch;
 mod over_seam;
 mod own_crossing;
 mod pairs;
+mod past_rim;
 mod pinch;
 mod planar;
 mod plane_lens;
@@ -129,7 +130,7 @@ mod witness;
 
 pub use analytics::{
     ReadRepaired, Repair, analytic_reading, poles_stay, repaired, with_analytics,
-    with_analytics_repaired, with_flat_nets, with_nets,
+    with_analytics_repaired,
 };
 pub use boolean::{
     BooleanOp, Failed, NoItems, boolean, boolean_marked, boolean_proved, boolean_with, combine,
