@@ -3,10 +3,11 @@
 //! a lost denominator. Compare parameters first, then test the resulting solid.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use super::*;
 use crate::{
-    ReadOptions, import,
+    BuildError, Note, ReadOptions, import,
     write::{Body, WriteOptions, write_bodies},
 };
 use scx_bodyq::{PointClass, classify_point};
@@ -21,6 +22,7 @@ use scx_num::{
 };
 use scx_nurbs::Approach;
 use scx_nurbs_surface::NurbsSurface;
+use scx_p21::part42::geom::Surface;
 use scx_p21::{parse, protocol::Ap242Edition, units::Units};
 
 const HATS: &str = "
@@ -69,6 +71,18 @@ ENDSEC;END-ISO-10303-21;"
     ))
     .unwrap()
     .exchange
+}
+
+/// The surface `surface` of the face `face` and what is lost of it.
+fn on_face(
+    ex: &Exchange,
+    reader: &mut Reader<'_>,
+    face: u64,
+    surface: u64,
+    rec: &mut Recognize<'_>,
+) -> std::result::Result<(Arc<Surface>, Option<Note>), BuildError> {
+    let (read, given) = Locals::default().on_face(ex, reader, face, surface, rec)?;
+    Ok((read, given.note))
 }
 
 fn read(ex: &Exchange, tol: f64) -> std::result::Result<NurbsSurface<3>, BuildError> {
@@ -260,18 +274,13 @@ fn size_work_and_stop_are_checked_before_expansion() {
 }
 
 #[test]
-fn free_and_wrapped_local_surfaces_are_not_silently_consumed() {
+fn a_free_local_surface_is_not_silently_consumed() {
     let patch = patch(1.0, 0.0);
     let ex = file(&patch, 3);
     let warnings = crate::unused::warnings(&ex, &crate::unused::Taken::default());
     assert!(matches!(&warnings[..], [crate::ImportWarning::Unused {
             what, count: 1, first: 920
         }] if what == "surfaces"));
-    let wrapped = patch.replace("#920=", "#921=");
-    let ex = file(&format!("{wrapped}#920=OFFSET_SURFACE('',#921,1.,.F.);"), 3);
-    assert!(matches!(read(&ex, 1e-7), Err(BuildError::LocalSpline {
-        face: 42, surface: 921, entity_name: RATIONAL, form, cause: Fault::Unsupported
-    }) if form == "LR_B_SPLINE"));
 }
 
 /// The same four control points in both orders of the component records.
@@ -441,7 +450,16 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let opts = WriteOptions::default().in_edition(Ap242Edition::Second);
-    for scale in [0.0, 1.0, 3.0] {
+    // The patch itself, the same trimmed to the strip, and 1 mm above it.
+    let around = [
+        "",
+        "RECTANGULAR_TRIMMED_SURFACE('',#9990,0.3333333333333333,0.5,0.,1.,.T.,.T.)",
+        "OFFSET_SURFACE('',#9990,1.,.F.)",
+    ];
+    for (scale, around) in [0.0, 1.0, 3.0]
+        .into_iter()
+        .flat_map(|scale| around.map(|a| (scale, a)))
+    {
         let weighted = scale != 0.0;
         let n = read(&file(&patch(scale, 0.0), 3), 1e-7).unwrap();
         let a = at(&n, 1.0 / 3.0, 0.0)[0];
@@ -474,7 +492,18 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
             .lines()
             .find(|l| l.trim_start().starts_with(&format!("#{top}=")))
             .unwrap();
-        let local = patch(scale, 3.0).replace("#920=", &format!("#{top}="));
+        let (patched, local) = if around.is_empty() {
+            let local = patch(scale, 3.0).replace("#920=", &format!("#{top}="));
+            (top, local)
+        } else {
+            let z = if around.starts_with("OFFSET") {
+                2.0
+            } else {
+                3.0
+            };
+            let local = patch(scale, z).replace("#920=", "#9990=");
+            (9990, format!("{local}\n#{top}={around};"))
+        };
         let input = text.replace(line, &local);
         let exchange = parse(&input).unwrap().exchange;
         let got = import(&exchange, &ReadOptions::default(), &mut cx).unwrap();
@@ -484,7 +513,10 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
             first
                 .report
                 .warnings
-                .contains(&crate::ImportWarning::LocalSplineInFirstEdition { face, surface: top })
+                .contains(&crate::ImportWarning::LocalSplineInFirstEdition {
+                    face,
+                    surface: patched
+                })
         );
         assert!(!got.read.report.warnings.iter().any(|w| matches!(
             w,
@@ -500,7 +532,7 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
                 s.notes.iter().any(|note| {
                     matches!(note, Note::LocalRefinementLost {
                         face: f, surface, grid: [3, 3], ..
-                    } if *f == face && *surface == top)
+                    } if *f == face && *surface == patched)
                 })
             })
             .unwrap();
@@ -532,7 +564,7 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
         assert!(
             matches!(why, BuildError::LocalSpline {
                 face: f, surface, form, cause: Fault::Unsupported, ..
-            } if *f == face && *surface == top && form == "TORN_B_SPLINE"),
+            } if *f == face && *surface == patched && form == "TORN_B_SPLINE"),
             "{why}"
         );
         let msg = why.to_string();
@@ -889,5 +921,7 @@ fn a_creased_local_patch_is_treated_as_the_ordinary_net() {
 
 mod closed;
 mod cubic;
+mod curves;
 mod degrees;
+mod nested;
 mod quadratic;

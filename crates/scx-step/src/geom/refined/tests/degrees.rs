@@ -6,7 +6,7 @@ use super::*;
 
 /// The function with the knots `k`, each as often as it has it, and its slope, by the recurrence of
 /// the definition. At a knot it is the piece above it, and at the last one that below.
-fn function_at(k: &[f64], x: f64) -> [f64; 2] {
+pub(super) fn function_at(k: &[f64], x: f64) -> [f64; 2] {
     let over = |a: f64, b: f64| if b == 0.0 { 0.0 } else { a / b };
     let n = k.len();
     // The functions of one degree after the other on the knots, up to the one below the last.

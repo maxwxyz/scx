@@ -53,20 +53,24 @@
 //!   torus within the body's allowance is built as that quadric, and the proved deviation is
 //!   recorded ([`Recognition`], [`Note::Recognized`]); one that is not stays pending.
 //!
-//! - **Local spline surfaces** on faces (AP242 editions 2–4) are read for every degree of an ordinary
-//!   spline, which may be another one in u than in v.
+//! - **Local splines**, surfaces and curves (AP242 editions 2–4), are read for every degree of an
+//!   ordinary spline, which may be another one in u than in v: under a face or an edge, as a free curve
+//!   and round a swept area, by themselves or trimmed, offset, copied or swept.
 //!   The build expands the terms by exact knot insertion on the same parameters, with positive
 //!   weights and exact unity of the scaled basis. All five kinds that the schema names (locally
 //!   refined, hierarchical, and the three of T-splines) have the same terms and are read by this
-//!   rule. The domain may be inside the knots. A patch that is marked closed is read as it is written:
-//!   the schema has no functions that run over the seam. It reports
-//!   [loss of the local basis](Note::LocalRefinementLost) before recognition, with a bound on what
-//!   rounding the points and weights moves.
-//!   The grid is limited to 4096 nodes and 65,536 node-term pairs per face.
-//!   Conversion requires an instance used directly by a face, simple or complex; in a complex one
-//!   every component is checked. A free one counts in the unused surface report.
-//!   [Refusals](BuildError::LocalSpline) name the form
-//!   and face. Locally refined curves and volumes remain unread.
+//!   rule; what else a kind promises is not checked. The domain may be inside the knots. One that is
+//!   marked closed is read as it is written: the schema has no functions that run over the seam. It
+//!   reports loss of the local basis ([surfaces](Note::LocalRefinementLost),
+//!   [curves](Note::CurveRefinementLost)) before recognition, with a bound on what rounding the
+//!   points and weights moves the patch or curve itself.
+//!   The grid is limited to 4096 nodes, with 65,536 node-term pairs for a surface and 1,048,576 for a
+//!   curve. An instance may be simple or complex; in a complex one every component is checked. A free
+//!   surface counts in the unused surface report.
+//!   Refusals ([surfaces](BuildError::LocalSpline), [curves](BuildError::LocalCurve)) name the form
+//!   and what is on it. Functions of more than one degree along an axis are refused. Curves in the
+//!   parameters of a surface or in a drawing's plane, those a disc is swept along, and volumes remain
+//!   unread.
 //!
 //! - **The finishing step** ([`assemble`]) is the build's second half with nothing of the file
 //!   in it: shared topology over made geometry, gaps, pcurves, orientation. The build feeds it
