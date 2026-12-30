@@ -1,44 +1,52 @@
-Title: A round beside a larger, earlier round does not roll onto it where the top cuts it off there
+Title: A blend beside an earlier round has the wrong shape where the top cuts it off on that round
 
-Sizes in mm, volumes in mm³.
+Sizes in mm, volumes in mm³. All values are from `main` 0.6.0 (`623d5272`), Sample.
 
 ## What happens
 
-A block 20 deep and 10 high, 20 wide at its foot, its side at `x = 20` leaning in by 45 degrees. The upright edge across from that side is rounded `R`, then the leaning edge beside the same wall is rounded or chamfered `r`.
+A block 20 deep and 10 high, `w` wide at its foot, its side at `x = w` leaning in by 45 degrees. The upright edge at `x = 0`, `y = 20` is rounded `R`. Then the leaning edge at `y = 20` is rounded or chamfered `r`.
 
-A ball smaller than the first round rolls on over it ([docs/12](https://github.com/tangency-labs/scx/blob/main/docs/12-solidcore-bugs.md), `round-over-the-last-of-a-top-edge-refused`: "A second ball smaller than the first round rolls over it"). In the corner under the top it does not do so. The blend runs straight on, as if the wall were flat there, and the check is clean.
+The contact line of the second blend runs up the wall `y = 20` and passes onto the first round a little below the top. If the first round is larger, a ball rolls on over it ([docs/12](https://github.com/tangency-labs/scx/blob/main/docs/12-solidcore-bugs.md), `round-over-the-last-of-a-top-edge-refused`). scx runs the blend straight on instead, as if the wall were flat there.
 
-| R | r | Built | Rolled over R | Too large by |
+## Round
+
+| w | R | r | Built | Too large by |
 |---|---|---|---|---|
-| 5 | 4.5 | 2884.897511 | 2884.5137 | 0.384 |
-| 5 | 4.8 | 2876.439801 | 2874.929 | 1.510 |
-| 6 | 5 | 2846.988488 | 2842.323 | 4.666 |
-| 6.4 | 5 | 2836.413837 | 2830.743 | 5.671 |
-| 6.5, 7, 8 | 5 | refused | | |
+| 22.5 | 8 | 5 | 3286.832505 | 0.609 |
+| 21 | 6 | 4.5 | 3061.290903 | 0.096 |
+| 22.2 | 6 | 5 | 3286.870894 | 0.024 |
+| 24 | 8 | 5 | 3586.783146 | 0.017 |
+| 25 | 8 | 5 | 3786.781618 | 0 |
 
-"Rolled over R" is integrated without a kernel: the material that no ball of `r` between the walls reaches is taken away, on a grid of 400 x 400. Its last digit given is uncertain by a few units.
+The check is clean for all five. The last column is integrated without a kernel: the material by the wall that no ball of `r` reaches, less what the straight round takes, on a grid of 1200 x 1200. What is built is the straight round in each row.
 
-The limit is at `R` 6.46. Below it, the section at which the foot passes from the wall onto the first round is cut by the top. Above it, that section lies inside the body, and the blend is refused.
+At `w` 25 the ball stays on the wall up to the top, and the body is right.
 
-## The same with a chamfer
+At `w` 20 the ball would not come off the first round below the top at all, so there is no such value there. scx builds the straight round for `R` 5 with `r` 4.5 (2884.897511) and for `R` 6 with `r` 5 (2846.988488), and refuses `R` 6.5, 7 and 8 with `r` 5.
 
-A chamfer of 5 changes its shape at the same place:
+## Chamfer
 
-| R | Built | Against a chamfer held to the flat wall |
+With `w` 20 and a chamfer of 5, the shape jumps between two sizes of the first round:
+
+| R | Before the chamfer | Chamfered |
 |---|---|---|
-| 5 | 2769.690218 | 0 |
-| 6 | 2746.417724 | 0 |
-| 6.4 | 2736.002944 | 0 |
-| 6.5 | 2732.069053 | -1.233 |
-| 7 | 2717.404788 | -1.821 |
-| 8 | 2684.869288 | -3.392 |
+| 6.45 | 2910.720271 | 2734.657467 |
+| 6.46 | 2910.443220 | 2734.387215 |
+| 6.47 | 2910.165740 | 2732.914323 |
+| 6.5 | 2909.330724 | 2732.069053 |
 
-From 6.5 on, the 5 are measured along the round, which takes 1.233 more at 6.5, 1.824 at 7 and 3.345 at 8 by hand. At 6.4 the same measure would take 1.132 more, but nothing more is taken.
+From 6.45 to 6.46 the volume falls by 0.270, from 6.46 to 6.47 by 1.473. The first round itself changes by 0.277 each time.
+
+At 6.4645 the section where the foot passes onto the first round comes to the top. Below that size the top cuts this section, and the chamfer is held to the flat wall. Above it the section lies inside the body, and the 5 are measured on the round.
 
 ## Question
 
-For the chamfer the flat value is held by a test: `leaning_round_past_upright::a_leaning_round_beside_an_upright_one_does_not_hang_on_the_order` expects 2769.690217946784 at `R` 5. Measured along the round it would be 0.218 less. Which one is meant? If the chamfer is held to the flat wall, the bodies from 6.5 on are too small. If it is measured along the round, that expected value and the bodies up to 6.4 are too large.
+Which measure is meant for the chamfer? `leaning_round_past_upright::a_leaning_round_beside_an_upright_one_does_not_hang_on_the_order` holds the flat one, 2769.690217946784 at `R` 5. If it stands, the bodies above 6.4645 are too small. If the chamfer is measured on the round, that value and the bodies below 6.4645 are too large.
 
-## Where
+## Relation to #2724
 
-Seen on the branch of #3156. Its new check for a changed support finds nothing at that end for the round, and leaves the chamfer of a straight edge between two planes as it is, so these bodies come from the code that `main` has. The value at `R` 5 with a chamfer of 5 is the one that test holds on `main`. The others were not run on `main` itself.
+It is the same cause as in #2724, a support that changes in a section cut by the end face, on a straight edge instead of a hole's rim. With #3156:
+
+- The rounds at `w` 22.5 and 24 beside `R` 8 are refused by name (`RollWhy::PartedEnd`) instead of built too large.
+- The rounds at `w` 21 and 22.2 are still built too large. The check of #3156 finds no change at the top end there.
+- The chamfer keeps the shapes above.
