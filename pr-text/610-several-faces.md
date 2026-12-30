@@ -56,10 +56,10 @@ The two agree to 1e-8 of the volume.
 
 ## Checks
 
-On commit `COMMIT`:
+On commit `10aecc9ec91984b0fc0f8f8bc8fb08b064c46a7d`:
 
 - `cargo xtask lint`
-- TESTS
+- the 98 tests of `scx-blend` in `between_chains` (10, new), `between_flat`, `between_flat_walls`, `between_flat_tapered`, `between_faces` and `between_faces_beside`: all pass
 
 The rest of the workspace is left to CI.
 

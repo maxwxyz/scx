@@ -72,10 +72,10 @@ The two agree to 1e-7 of the volume or better. That is as far as the adding up g
 
 ## Checks
 
-On commit `COMMIT`:
+On commit `7bddaf65954071263b70ce3fd1a80a11136eeb98`:
 
 - `cargo xtask lint`
-- TESTS
+- the 121 tests of `scx-blend` in `between_flat_tapered` (15, new), `between_flat`, `between_flat_walls`, `between_faces`, `between_faces_beside` and `between_tapered`: all pass
 
 The rest of the workspace is left to CI.
 

@@ -61,10 +61,10 @@ The area between the walls and the two contacts is closed form. The section's ow
 
 ## Checks
 
-On commit `COMMIT`:
+On commit `797670fd121ce3d57cb307669a34669fe0b2822d`:
 
 - `cargo xtask lint`
-- TESTS
+- all 224 tests of `blend_between` in `scx-blend`, the modules `between_*`, 13 of them new in `between_sections`: all pass
 
 The rest of the workspace is left to CI.
 
