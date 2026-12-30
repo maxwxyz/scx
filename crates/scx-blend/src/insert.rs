@@ -21484,7 +21484,14 @@ fn once_routed(
         let (got, blends) = match closed {
             Some((face, blend)) => (vec![face.clone()], vec![blend.clone()]),
             None => chain_faces(
-                body, plan, chain, tolerance, opts.fit, nets, budget, cx.stop,
+                body,
+                plan,
+                chain,
+                opts.net_goal.within(tolerance),
+                opts.fit,
+                nets,
+                budget,
+                cx.stop,
             )
             .map_err(|cause| faces_refused(plan, chain, cause))?,
         };
