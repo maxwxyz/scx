@@ -6,14 +6,15 @@ use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
+use scx_num::frame::Frame;
 use scx_p21::part42::geom::{Curve, Placement};
 use scx_p21::protocol::Ap242Edition;
 use scx_step::ReadOptions;
-use scx_step::composite::{Outline, Segment, UnreadKind, read};
+use scx_step::composite::{Composites, Outline, Ply, Segment, UnreadKind, read};
 use scx_step::write::composite::{Composite, NoSpliceArea, PlyShapeId, Record};
 use scx_step::write::{
-    CompositeCause, Element, Omitted, WriteError, WriteOptions, Written, plan_composite,
-    write_composite,
+    Child, CompositeCause, Element, Omitted, Part, WriteError, WriteOptions, Written,
+    plan_composite, write_composite,
 };
 
 use super::write::{UP, four, parts, sheet, strict};
@@ -30,6 +31,27 @@ const RECTANGLE: [[f64; 3]; 5] = [
     [2., 4., 0.],
     [2., 1., 0.],
 ];
+const SECOND_FRAME: Placement = Placement {
+    origin: [0., 10., 0.],
+    ..UP
+};
+const SECOND_RECTANGLE: [[f64; 3]; 5] = [
+    [8., 1., 0.],
+    [9., 1., 0.],
+    [9., 3., 0.],
+    [8., 3., 0.],
+    [8., 1., 0.],
+];
+
+fn outline(points: [[f64; 3]; 5]) -> Outline {
+    Outline {
+        entity: 0,
+        segments: vec![Segment {
+            curve: Arc::new(Curve::Polyline(points.to_vec())),
+            same_sense: true,
+        }],
+    }
+}
 
 fn plate(b: &[Brep]) -> Composite<'_> {
     let mut c = four(b);
@@ -43,13 +65,7 @@ fn plate(b: &[Brep]) -> Composite<'_> {
     c.no_splice_areas.push(NoSpliceArea {
         id: "keep whole",
         target: Some(Q),
-        outline: Some(Outline {
-            entity: 0,
-            segments: vec![Segment {
-                curve: Arc::new(Curve::Polyline(RECTANGLE.to_vec())),
-                same_sense: true,
-            }],
-        }),
+        outline: Some(outline(RECTANGLE)),
         frame: Some(FRAME),
     });
     c
@@ -57,10 +73,17 @@ fn plate(b: &[Brep]) -> Composite<'_> {
 
 /// Planning sees the same causes, including the first one in strict mode.
 fn checked(b: &Brep, c: &Composite<'_>, opts: &WriteOptions) -> Result<Written, WriteError> {
+    checked_parts(&parts(b), c, opts)
+}
+
+fn checked_parts(
+    parts: &[Part<'_>],
+    c: &Composite<'_>,
+    opts: &WriteOptions,
+) -> Result<Written, WriteError> {
     let doc = Document::default();
-    let parts = parts(b);
-    let plan = plan_composite(&parts, 0, c, opts, &mut PlainCx::new().cx(&doc));
-    let out = write_composite(&parts, 0, c, opts, &mut PlainCx::new().cx(&doc));
+    let plan = plan_composite(parts, 0, c, opts, &mut PlainCx::new().cx(&doc));
+    let out = write_composite(parts, 0, c, opts, &mut PlainCx::new().cx(&doc));
     match (plan, &out) {
         (Ok(plan), Ok(w)) => {
             assert_eq!(plan.edition, w.edition);
@@ -83,29 +106,44 @@ fn assert_q(text: &str, names: [&str; 2], areas: usize) {
     let q = plies.iter().find(|p| p.name == "Q").unwrap();
     let p = plies.iter().find(|p| p.name == "P").unwrap();
     assert_ne!(p.shapes[0].representation, q.shapes[0].representation);
+    assert_areas(&ex, &back, q, areas);
+}
+
+fn assert_areas(ex: &scx_p21::Exchange, back: &Composites, q: &Ply, areas: usize) {
+    let table = &back.tables[0];
+    let t = ex
+        .get(table.entity)
+        .unwrap()
+        .record("PLY_LAMINATE_TABLE")
+        .unwrap();
     assert_eq!(back.no_splice_areas.len(), areas);
+    let mut ids = Vec::new();
     for a in &back.no_splice_areas {
         let d = ex.get(a.entity).unwrap().record("NO_SPLICE_AREA").unwrap();
         assert_eq!(d.len(), 4);
-        let t = ex
-            .get(table.entity)
-            .unwrap()
-            .record("PLY_LAMINATE_TABLE")
-            .unwrap();
+        let id = d[0].as_str().unwrap();
+        ids.push(id);
+        let (rectangle, frame) = match id {
+            "keep whole" => (RECTANGLE, FRAME),
+            "second" => (SECOND_RECTANGLE, SECOND_FRAME),
+            _ => panic!("unexpected area {id}"),
+        };
         assert_eq!(&d[2..], &t[2..]);
         assert_eq!(a.targets, [q.shapes[0].representation]);
         assert_eq!(a.definitions, [q.definition]);
         assert_eq!(back.plies[a.ply.unwrap()].definition, q.definition);
-        assert_eq!(a.frame.unwrap().1, FRAME);
+        assert_eq!(a.frame.unwrap().1, frame);
         let outline = a.outline.as_ref().unwrap();
         assert_eq!(outline.segments.len(), 1);
         assert_eq!(
             *outline.segments[0].curve,
-            Curve::Polyline(RECTANGLE.to_vec())
+            Curve::Polyline(rectangle.to_vec())
         );
         assert!(outline.segments[0].same_sense);
         assert!(!back.unread.iter().any(|u| u.entity == a.entity));
     }
+    ids.sort_unstable();
+    assert_eq!(ids, &["keep whole", "second"][..areas]);
 }
 
 #[test]
@@ -130,13 +168,87 @@ fn the_same_rectangle_stays_on_q_in_both_orders() {
     assert_q(&w.into_parts().0.text, ["Q", "P"], 1);
 }
 
+fn pieced(b: &[Brep]) -> Composite<'_> {
+    let mut c = plate(b);
+    c.tables[0].sequences.truncate(1);
+    let mut sibling = c.plies[0].clone();
+    sibling.name = "R";
+    c.plies.push(sibling);
+    c.plies[0].pieces = vec![2, 1];
+    c
+}
+
+#[test]
+fn an_area_stays_on_the_keyed_piece_of_a_ply() {
+    let b = [sheet(0.), sheet(0.125)];
+    let c = pieced(&b);
+    for opts in [WriteOptions::default(), strict()] {
+        let w = checked(&b[0], &c, &opts).unwrap();
+        assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+        assert_eq!(w.edition, Ap242Edition::Fourth);
+        let ex = scx_p21::parse(&w.into_parts().0.text).unwrap().exchange;
+        let back = read(&ex, &ReadOptions::default());
+        let table = &back.tables[0];
+        let parent = back.entries(table).next().unwrap();
+        assert_eq!(parent.name, "P");
+        assert_eq!(parent.pieces.len(), 2);
+        let piece = parent.pieces[1];
+        let q = &back.plies[piece];
+        assert_eq!(q.name, "Q");
+        assert_areas(&ex, &back, q, 1);
+        assert_eq!(back.no_splice_areas[0].ply, Some(piece));
+    }
+}
+
+#[test]
+fn a_duplicate_or_deleted_piece_target_never_selects_its_sibling() {
+    let b = [sheet(0.), sheet(0.125)];
+    let mut c = pieced(&b);
+    c.plies[2].shapes[0].key = Some(Q);
+    check_missing(&b[0], &c, &[UnreadKind::NoSplicePly]);
+    c.plies[2].shapes[0].key = None;
+    c.plies.remove(1);
+    c.plies[0].pieces = vec![1];
+    check_missing(&b[0], &c, &[UnreadKind::NoSplicePly]);
+}
+
+#[test]
+fn a_piece_shared_by_two_parts_has_no_unique_area_formation() {
+    let b = [sheet(0.), sheet(0.125)];
+    let mut c = pieced(&b);
+    c.tables.push(c.tables[0].clone());
+    c.tables[1].part = 1;
+    let mut assembly = parts(&b[0]);
+    assembly.extend(parts(&b[1]));
+    assembly[0].children.push(Child::new(1, Frame::WORLD));
+    let write = |opts: &WriteOptions| checked_parts(&assembly, &c, opts);
+    let cause = CompositeCause::NoSplicePly { area: 0 };
+    let w = write(&WriteOptions::default()).unwrap();
+    assert_eq!(
+        w.omitted,
+        [(
+            0,
+            Omitted::Composite {
+                record: Record::NoSpliceArea(0),
+                cause: cause.clone(),
+            }
+        )]
+    );
+    assert_eq!(
+        write(&strict()).unwrap_err(),
+        WriteError::Composite { cause }
+    );
+}
+
 fn two_areas() -> String {
     let b = [sheet(0.), sheet(0.125)];
     let mut c = plate(&b);
     c.tables[0].sequences.reverse();
     c.no_splice_areas.push(NoSpliceArea {
         id: "second",
-        ..c.no_splice_areas[0].clone()
+        target: Some(Q),
+        outline: Some(outline(SECOND_RECTANGLE)),
+        frame: Some(SECOND_FRAME),
     });
     checked(&b[0], &c, &strict()).unwrap().into_parts().0.text
 }

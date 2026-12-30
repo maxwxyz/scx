@@ -37,17 +37,14 @@ impl Held {
         if c.no_splice_areas.is_empty() {
             return;
         }
-        let mut parts = BTreeMap::new();
-        for (i, t) in c.tables.iter().enumerate() {
-            if self.holds(i) {
-                for p in Composite::entries(t) {
-                    parts.insert(p, t.part);
-                }
-            }
-        }
+        let parts = c.owners(|i| self.holds(i));
         let mut targets = BTreeMap::new();
         for (i, p) in c.plies.iter().enumerate() {
-            let part = parts.get(&i).copied().filter(|_| p.kind == PlyKind::Ply);
+            let part = parts
+                .get(&i)
+                .copied()
+                .flatten()
+                .filter(|_| p.kind == PlyKind::Ply);
             for key in p.shapes.iter().filter_map(|shape| shape.key) {
                 targets.entry(key).and_modify(|v| *v = None).or_insert(part);
             }
@@ -82,7 +79,7 @@ impl Writing<'_, '_> {
     /// The location belongs to an aspect of the area's shape, not the ply's.
     pub(super) fn no_splice_areas(
         &mut self,
-        owner: &BTreeMap<usize, usize>,
+        owner: &BTreeMap<usize, Option<usize>>,
     ) -> Result<(), WriteError> {
         for (area, a) in self.c.no_splice_areas.iter().enumerate() {
             let &(ply, target) = a
@@ -91,7 +88,9 @@ impl Writing<'_, '_> {
                 .ok_or(CompositeCause::NoSplicePly { area })?;
             let formation = owner
                 .get(&ply)
-                .and_then(|&p| self.at.formations.get(p))
+                .copied()
+                .flatten()
+                .and_then(|p| self.at.formations.get(p))
                 .ok_or(CompositeCause::NoSplicePly { area })?;
             let outline = a
                 .outline

@@ -216,6 +216,32 @@ impl Composite<'_> {
         table.sequences.iter().flat_map(|q| &q.entries).copied()
     }
 
+    /// The plies retained with a table. Pieces cannot themselves have pieces.
+    fn table_plies(&self, table: &Table<'_>) -> impl Iterator<Item = usize> {
+        Self::entries(table).flat_map(|i| {
+            let pieces = self.plies.get(i).into_iter().flat_map(|p| &p.pieces);
+            core::iter::once(i).chain(pieces.copied())
+        })
+    }
+
+    /// A ply shared across parts has no unique formation for an area. Several
+    /// tables of the same part still give the same formation.
+    fn owners(&self, keep: impl Fn(usize) -> bool) -> BTreeMap<usize, Option<usize>> {
+        let mut owners = BTreeMap::new();
+        for (i, t) in self.tables.iter().enumerate() {
+            if !keep(i) {
+                continue;
+            }
+            for ply in self.table_plies(t) {
+                let part = owners.entry(ply).or_insert(Some(t.part));
+                if *part != Some(t.part) {
+                    *part = None;
+                }
+            }
+        }
+        owners
+    }
+
     fn tally<'t>(&self, plies: impl Iterator<Item = usize> + 't) -> Tally {
         tally(plies.filter_map(|p| {
             let of = self.plies.get(p)?;
@@ -432,10 +458,7 @@ impl Held {
         let tables = || c.tables.iter().enumerate().filter(|t| self.holds(t.0));
         for (_, t) in tables() {
             rosettes.extend(t.rosettes.iter().copied());
-            for p in Composite::entries(t) {
-                plies.insert(p);
-                plies.extend(c.plies.get(p).into_iter().flat_map(|p| &p.pieces));
-            }
+            plies.extend(c.table_plies(t));
         }
         let used = |f: fn(&Ply<'_>) -> Option<usize>| {
             let plies = plies.iter().filter_map(|&p| c.plies.get(p));
@@ -1070,15 +1093,10 @@ pub(super) fn write(
     for r in &c.rosettes {
         rosettes.push(x.rosette(r)?);
     }
-    let mut owner: BTreeMap<usize, usize> = BTreeMap::new();
-    for t in &c.tables {
-        for p in Composite::entries(t) {
-            owner.entry(p).or_insert(t.part);
-        }
-    }
+    let owner = c.owners(|_| true);
     let mut plies = Vec::with_capacity(c.plies.len());
     for (i, p) in c.plies.iter().enumerate() {
-        let part = owner.get(&i).copied();
+        let part = owner.get(&i).copied().flatten();
         plies.push(x.ply(i, p, part, &materials, &rosettes, out, cx)?);
     }
     x.no_splice_areas(&owner)?;
