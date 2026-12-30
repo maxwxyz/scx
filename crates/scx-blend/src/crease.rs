@@ -3184,16 +3184,19 @@ fn beyond_flat(body: &Brep, on: &[&Round], r: &Round, face: FaceId, zone: f64) -
     }
 }
 
-/// The tools of whole rims' rounds that cross on one flat ([`FlatRim::crosses`]) in the order of their
-/// depth, the shallower first (#649): it leaves the other cylinder intact at the deeper round's wall
-/// contact. The deeper cut first can split the opposite wall below the shallow round and leave a short
-/// span beside its seam for the second Boolean to follow. Only the tools change places: each still names
-/// its own round in the plan.
+/// The rounds of whole rims that cross on one flat at unequal sizes ([`FlatRim::crosses`]), flat by flat
+/// and the shallower first (#649): so they are to be cut, where in plan order the shallower may come
+/// second. It leaves the other cylinder intact at the deeper round's wall contact. The deeper cut first can
+/// split the opposite wall below the shallow round and leave a short span beside its seam for the second
+/// Boolean to follow.
 ///
-/// Asked under Sample only. Where proofs run the cuts stay in plan order: what stops them there is two
-/// tori that nearly touch, not proved apart or crossing, and either order builds some sizes the other
+/// Under Sample only, none otherwise. Where proofs run the cuts stay in plan order: what stops them there is
+/// two tori that nearly touch, not proved apart or crossing, and either order builds some sizes the other
 /// refuses.
-fn shallower_first(body: &Brep, rounds: &[Round], tools: &mut [Tool], zone: f64) {
+fn shallower_second(body: &Brep, rounds: &[Round], zone: f64, cx: &Cx<'_>) -> Vec<Vec<usize>> {
+    if !cx.samples() {
+        return Vec::new();
+    }
     let mut flats: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
     for (i, r) in rounds.iter().enumerate() {
         if r.circle.is_some() && r.turned.is_some_and(|t| t.whole) {
@@ -3202,32 +3205,35 @@ fn shallower_first(body: &Brep, rounds: &[Round], tools: &mut [Tool], zone: f64)
             }
         }
     }
-    for (face, on) in flats
-        .into_iter()
-        .filter(|(_, on)| (2..=3).contains(&on.len()))
-    {
-        let rims: Option<Vec<(usize, FlatRim)>> = on
-            .iter()
-            .map(|&i| Some((i, FlatRim::of(body, rounds.get(i)?, face)?)))
-            .collect();
-        let Some(mut rims) = rims else { continue };
+    let by_depth = |(face, on): (FaceId, Vec<usize>)| {
+        if !(2..=3).contains(&on.len()) {
+            return None;
+        }
+        let mut rims = on
+            .into_iter()
+            .map(|i| Some((i, FlatRim::of(body, rounds.get(i)?, face)?)))
+            .collect::<Option<Vec<_>>>()?;
         let uneven = rims.iter().enumerate().any(|(k, (_, a))| {
             let mut rest = rims.iter().skip(k + 1);
             rest.any(|(_, b)| a.size != b.size && a.crosses(b, zone) == Some(true))
         });
-        let of = |i: usize| tools.iter().position(|t| t.members == [i]);
-        let Some(mut slots) = (rims.iter().map(|r| of(r.0))).collect::<Option<Vec<_>>>() else {
-            continue;
-        };
-        if !uneven {
-            continue;
-        }
-        slots.sort_unstable();
         rims.sort_by(|(_, a), (_, b)| a.size.total_cmp(&b.size));
-        for ((i, _), slot) in rims.iter().zip(slots) {
-            if let Some(now) = tools.iter().position(|t| t.members == [*i]) {
-                tools.swap(now, slot);
-            }
+        uneven.then(|| rims.into_iter().map(|(i, _)| i).collect())
+    };
+    flats.into_iter().filter_map(by_depth).collect()
+}
+
+/// Puts the tools of `order`'s rounds in that order, in the places they have among `tools`. Only the tools
+/// change places: each still names its own round in the plan. A round cut with others stays where it is, and
+/// so do the rest.
+fn in_order(tools: &mut [Tool], order: &[usize]) {
+    let of = |tools: &[Tool], i: usize| tools.iter().position(|t| t.members == [i]);
+    let slots: Option<Vec<usize>> = order.iter().map(|&i| of(tools, i)).collect();
+    let Some(mut slots) = slots else { return };
+    slots.sort_unstable();
+    for (&i, slot) in order.iter().zip(slots) {
+        if let Some(now) = of(tools, i) {
+            tools.swap(now, slot);
         }
     }
 }
@@ -4094,8 +4100,10 @@ fn prepare(
         }
     }
     let mut tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
-    if !fill && cx.samples() {
-        shallower_first(body, &rounds, &mut tools, gap);
+    if !fill {
+        for order in shallower_second(body, &rounds, gap, cx) {
+            in_order(&mut tools, &order);
+        }
     }
     let walls = ends_cuts.iter().flatten().flatten();
     let tips = walls
