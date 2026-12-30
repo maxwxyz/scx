@@ -243,9 +243,8 @@ const TURNS: [By; 4] = [
 fn a_standing_strip_goes_round_with_its_rail() {
     for degrees in [10.0, 60.0, 90.0, 120.0, 150.0] {
         for by in TURNS {
-            // (30 is too short for the arc of 20 by 120; and by 150 in fine chords it is refused, below)
+            // (30 is too short for the arc of 20 by 120)
             let by = match by {
-                By::Chords(_, 60) if degrees > 120.0 => continue,
                 By::Arc(_) if degrees > 90.0 => By::Arc(5.0),
                 By::Chords(_, n) if degrees > 90.0 => By::Chords(5.0, n),
                 by => by,
@@ -260,17 +259,6 @@ fn a_standing_strip_goes_round_with_its_rail() {
                 stands(&net, TOL * (5.0 + up.abs()) / up.abs(), &what);
             }
         }
-    }
-}
-
-/// Two sections that face more than a right angle apart, and a rail in chords so fine that no section is laid in
-/// at their joints: what the loft cannot tell is refused by name, and is no tipped strip.
-#[test]
-fn a_strip_round_a_wide_turn_in_fine_chords_is_refused() {
-    let way = Way::new(150.0, By::Chords(5.0, 60));
-    match tried(&way.ends(), &[way.rail(5.0)]) {
-        Err(LoftError::Refused(LoftRefusal::Turning { span: 0 })) => {}
-        other => panic!("{:?}", other.map(|_| "built")),
     }
 }
 
@@ -511,5 +499,30 @@ fn keeps_to_the_way(net: &NurbsSurface<3>, way: &Way, what: &str) {
             let off = off.fold(f64::INFINITY, f64::min);
             assert!(off <= 2.0 * TOL, "{what}: {off} off the way at {p:?}");
         }
+    }
+}
+
+/// Lines across the plane a rail bows in, the rail through their middles: it carries them along as it did, however
+/// far it bows, though they face more than two thirds of a turn apart then. The strip is as long as the rail.
+#[test]
+fn a_rail_up_the_middle_carries_the_lines_however_far_it_bows() {
+    let sections = [0.0, 10.0].map(|z| CurveSection {
+        curve: chords(&[[-10.0, 0.0, z], [10.0, 0.0, z]]),
+        plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+    });
+    for bow in [2.0_f64, 7.0, 8.0, 9.0, 10.0, 20.0] {
+        let rail = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0; 3], [0.0, -bow, 5.0], [0.0, 0.0, 10.0]],
+            None,
+        )
+        .unwrap();
+        // A parabola: the way is 10 sqrt(1 + (4 h x / 100)^2) on x, `h` = 2 `bow`.
+        let steep = 0.2 * bow;
+        let root = (1.0 + steep * steep).sqrt();
+        let long = 5.0 * (root + (steep + root).ln() / steep);
+        let what = format!("bows {bow}");
+        let (body, _) = lofted(&sections, &[rail], &what);
+        has_area(&body, 20.0 * long, 3e-4, &what);
     }
 }

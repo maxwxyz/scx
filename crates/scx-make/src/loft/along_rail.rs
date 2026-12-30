@@ -23,77 +23,113 @@ const ACROSS: f64 = 0.05;
 /// Where the one `rail` of a loft meets its `sections`: each as drawn, on `[0, 1]`, and the same as a
 /// [`Curve`].
 pub(super) struct AlongRail<'a> {
-    pub(super) rail: &'a NurbsCurve<3>,
-    pub(super) curves: &'a [NurbsCurve<3>],
-    pub(super) on: &'a [Curve],
+    rail: &'a NurbsCurve<3>,
+    curves: &'a [NurbsCurve<3>],
+    on: &'a [Curve],
     /// How far from a section the rail may meet it ([`Reach::within`](super::rails::Reach)), and how near a
     /// joint of the rail is on the section.
-    pub(super) within: f64,
+    within: f64,
     /// The resolution.
-    pub(super) res: f64,
+    res: f64,
+    /// Where it meets each section, once that is asked ([`AlongRail::meets`]).
+    met: Vec<Option<Option<f64>>>,
 }
 
-impl AlongRail<'_> {
+impl<'a> AlongRail<'a> {
+    pub(super) fn new(
+        rail: &'a NurbsCurve<3>,
+        curves: &'a [NurbsCurve<3>],
+        on: &'a [Curve],
+        within: f64,
+        res: f64,
+    ) -> Self {
+        Self {
+            rail,
+            curves,
+            on,
+            within,
+            res,
+            met: vec![None; curves.len()],
+        }
+    }
+
     /// The normal of the plane through the straight section `i`, whose line runs along the unit `line`, that
-    /// faces along the rail where it meets the section. Where the rail turns a corner there the plane halves
-    /// the corner, and at the loft's first and last section it faces along the leg the loft goes on.
+    /// faces along the rail where it meets the section, on the way the loft goes. Where the rail turns a
+    /// corner there the plane halves the corner, and at the loft's first and last section it faces along the
+    /// leg the loft goes on.
     ///
-    /// `None` where the rail does not meet the section, has no direction there, or runs almost along it
-    /// ([`ACROSS`]).
+    /// `None` where the rail does not meet the section or the one beside it, has no direction there, or runs
+    /// almost along the section ([`ACROSS`]).
     ///
-    /// **Cost.** One search of the rail for its nearest place to the section ([`space_hit`]) and its joints
-    /// near that place; at a corner on the first or last section one search more, for the section beside it.
+    /// **Cost.** A search of the rail for its nearest place to each section ([`space_hit`]), once, and its
+    /// joints near that place.
     ///
     /// # Errors
     ///
     /// The search's.
     pub(super) fn faces(
-        &self,
+        &mut self,
         i: usize,
         line: Vec3,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Vec3>, LoftError> {
-        let Some(t) = self.meets(i, budget, stop)? else {
+        let last = i + 1 == self.curves.len();
+        let Some(j) = (if last { i.checked_sub(1) } else { Some(i + 1) }) else {
             return Ok(None);
         };
+        let (Some(t), Some(x)) = (self.meets(i, budget, stop)?, self.meets(j, budget, stop)?)
+        else {
+            return Ok(None);
+        };
+        // Whether the loft goes up the rail, and the rail's way as the loft goes.
+        let up = (t < x) != last;
+        let on_loft = |d: Vec3| if up { d } else { -d };
         let mut corner: Option<[f64; 2]> = None;
         joints(self.rail, t, self.within, budget, stop, |k, _, _, _| {
             let [a, b] = corner.unwrap_or([k, k]);
             corner = Some([a.min(k), b.max(k)]);
             Ok(false)
         })?;
-        let Some([first, last]) = corner else {
-            return Ok(self.tangent(t, budget, stop)?.and_then(|d| square(d, line)));
+        let Some([a, b]) = corner else {
+            let way = self.tangent(t, budget, stop)?;
+            return Ok(way.and_then(|d| square(on_loft(d), line)));
         };
-        let into = way_out(self.rail, first, false, budget, stop)?.map(|(d, _)| -d);
-        let on = way_out(self.rail, last, true, budget, stop)?.map(|(d, _)| d);
-        let beside = if i == 0 {
-            Some(1)
-        } else if i + 1 == self.curves.len() {
-            Some(i - 1)
+        let below = way_out(self.rail, a, false, budget, stop)?.map(|(d, _)| -d);
+        let above = way_out(self.rail, b, true, budget, stop)?.map(|(d, _)| d);
+        let [into, on] = if up { [below, above] } else { [above, below] };
+        let way = |d: Option<Vec3>| square(on_loft(d?), line)?.normalized();
+        Ok(if i == 0 {
+            way(on)
+        } else if last {
+            way(into)
         } else {
-            None
-        };
-        if let Some(j) = beside {
-            let next = self.meets(j, budget, stop)?;
-            let leg = next.and_then(|x| if x > t { on } else { into });
-            return Ok(leg.and_then(|d| square(d, line)));
+            way(into)
+                .zip(way(on))
+                .and_then(|(a, b)| (a.as_vec() + b.as_vec()).normalized())
         }
-        let unit = |d: Option<Vec3>| square(d?, line)?.normalized();
-        Ok(unit(into)
-            .zip(unit(on))
-            .and_then(|(a, b)| (a.as_vec() + b.as_vec()).normalized())
-            .map(UnitVec3::as_vec))
+        .map(UnitVec3::as_vec))
     }
 
     /// The rail's parameter where it meets section `i`, `None` where it does not.
-    fn meets(&self, i: usize, budget: &mut Budget, stop: &Stop) -> Result<Option<f64>, LoftError> {
+    fn meets(
+        &mut self,
+        i: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, LoftError> {
+        if let Some(Some(met)) = self.met.get(i) {
+            return Ok(*met);
+        }
         let (Some(on), Some(curve)) = (self.on.get(i), self.curves.get(i)) else {
             return Ok(None);
         };
         let hit = space_hit(self.rail, on, curve, self.within, budget, stop)?;
-        Ok((hit.foot.distance <= self.within).then_some(hit.t))
+        let met = (hit.foot.distance <= self.within).then_some(hit.t);
+        if let Some(slot) = self.met.get_mut(i) {
+            *slot = Some(met);
+        }
+        Ok(met)
     }
 
     /// The rail's direction at `t`, where it turns no corner; `None` where it stands still. On a piece no
@@ -183,13 +219,7 @@ mod tests {
             let knots = KnotVector::new(2, knots).unwrap();
             let weights = vec![1.0, 1.0, 1.0, w, 1.0, 1.0, 1.0];
             let rail = NurbsCurve::new(knots, points, Some(weights)).unwrap();
-            let all = AlongRail {
-                rail: &rail,
-                curves: &curves,
-                on: &on,
-                within: 4e-3,
-                res: 1e-5,
-            };
+            let mut all = AlongRail::new(&rail, &curves, &on, 4e-3, 1e-5);
             for (i, right) in [
                 (0, Vec3::new(0.0, 1.0, 0.0)),
                 (1, Vec3::new(-1.0, 0.0, 0.0)),

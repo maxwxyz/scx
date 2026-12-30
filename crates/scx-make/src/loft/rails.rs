@@ -849,6 +849,16 @@ const ALONG: f64 = 1e-3;
 /// no length.
 pub(super) fn section_normals(
     planes: &[Option<Vec3>],
+    direction: impl FnMut(usize) -> Result<Vec3, LoftError>,
+) -> Result<Vec<Vec3>, LoftError> {
+    normals_faced(planes, &[], direction)
+}
+
+/// [`section_normals`] of sections some of which are `faced`: their normals face on along the loft as they
+/// are, and are not turned, however far from the one before.
+pub(super) fn normals_faced(
+    planes: &[Option<Vec3>],
+    faced: &[bool],
     mut direction: impl FnMut(usize) -> Result<Vec3, LoftError>,
 ) -> Result<Vec<Vec3>, LoftError> {
     let unit = |n: Vec3| {
@@ -892,7 +902,9 @@ pub(super) fn section_normals(
             Some(n) => unit(*n)?,
             None => forward(k)?.ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?,
         };
+        let own = faced.get(k) == Some(&true);
         let faced = match normals.last().copied() {
+            _ if own => n,
             None => {
                 if let Some(f) = forward(k)? {
                     f
