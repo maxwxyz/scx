@@ -409,3 +409,35 @@ fn the_names_of_a_document_are_listed_once_and_in_order() {
     let bad = root.resolve(9).unwrap_err();
     assert_eq!((bad.document, bad.problem), ("f", Problem::RepeatedId));
 }
+
+/// A number that a found instance names is looked up from where that instance is, not from the
+/// document the first lookup began in.
+#[test]
+fn a_number_is_followed_from_the_document_it_was_found_in() {
+    let root = exchange(
+        "ANCHOR;<own>=#5;ENDSEC;REFERENCE;#91=<part#p>;ENDSEC;\
+         DATA;#5=VERTEX_POINT('root',#9);#7=VERTEX_POINT('root',#9);ENDSEC;",
+    );
+    let part = exchange(
+        "ANCHOR;<p>=#6;ENDSEC;REFERENCE;#8=<root#own>;ENDSEC;\
+         DATA;#6=VERTEX_POINT('part',#7);#7=CARTESIAN_POINT('part',(1.,2.,3.));ENDSEC;",
+    );
+    let files = BTreeMap::from([("part", &part), ("root", &root)]);
+    let links = Resolver::new(files).into_root("root").unwrap();
+    let (found, site) = links.find(91).unwrap();
+    assert_eq!((found.document, found.id), ("part", 6));
+    assert_eq!(links.resolve(91), Ok(found));
+    let point = links.resolve_at(site, 7).unwrap();
+    assert_eq!(
+        (point.document, Some(point.instance)),
+        ("part", part.get(7))
+    );
+    // On through that file's own reference, back into the root.
+    let own = links.resolve_at(site, 8).unwrap();
+    assert_eq!((own.document, own.id), ("root", 5));
+    let lost = links.resolve_at(site, 5).unwrap_err();
+    assert_eq!((lost.document, lost.source, lost.id), ("part", 5, 5));
+    assert_eq!(lost.problem, Problem::MissingInstance);
+    // The same number from the root is the root's.
+    assert_eq!(links.resolve(5).unwrap().document, "root");
+}

@@ -174,3 +174,128 @@ fn a_long_text_costs_its_length_wherever_it_stands() {
         assert!(!done && reads.bytes < long, "{what}: {reads:?}");
     }
 }
+
+/// A file of `count` references to one placement of another. Its point's name is `long` bytes.
+fn placed(count: u64, long: usize) -> (Exchange, Exchange) {
+    let (root, _) = pair(count, String::new());
+    let direction = |ratios: [f64; 3]| {
+        let ratios = Param::List(ratios.map(Param::Real).to_vec());
+        Instance::simple("DIRECTION", vec![Param::Str(String::new()), ratios])
+    };
+    let refs = [8, 9, 10].map(Param::Ref);
+    let mut params = vec![Param::Str(String::new())];
+    params.extend(refs);
+    let mut part = data(vec![
+        (7, Instance::simple("AXIS2_PLACEMENT_3D", params)),
+        (8, point("n".repeat(long))),
+        (9, direction([0., 0., 1.])),
+        (10, direction([1., 0., 0.])),
+    ]);
+    part.anchor = Some("<p>=#7;".to_owned());
+    (root, part)
+}
+
+/// Binds the placements `root` takes from `part`, with `limit` units, as [`bound`].
+fn bound_placed(root: &Exchange, part: &Exchange, limit: u64) -> (Reads, u64, bool) {
+    let files = BTreeMap::from([("root", root), ("part", part)]);
+    let delivery = Delivery::new("root", files).unwrap();
+    let (mut reads, mut budget) = (Reads::default(), Budget::new(limit));
+    let stop = Stop::new();
+    let got = delivery.bind(Targets::Placements, &mut budget, &stop, |s| reads.add(s));
+    (reads, budget.used(), got.is_ok())
+}
+
+#[test]
+fn each_copy_of_a_placement_pays_for_all_it_brings() {
+    let (root, part) = placed(1000, 0);
+    let (all, used, done) = bound_placed(&root, &part, u64::MAX);
+    assert!(done);
+    // The reference and three numbers looked up, four records copied, each time.
+    assert_eq!((all.sources, all.records), (4000, 4000));
+    assert_eq!(bound_placed(&root, &part, used), (all, used, true));
+    for limit in [0, 1, 7, 777, used - 1] {
+        let (reads, _, done) = bound_placed(&root, &part, limit);
+        assert!(!done);
+        assert!(reads.sources + reads.records <= limit, "{limit}: {reads:?}");
+        assert!(reads.params <= limit * PARTS_PER_UNIT, "{limit}: {reads:?}");
+    }
+    // The point's name of 4,096 bytes is 64 parts, so two units for each copy.
+    let (_, long, done) = bound_placed(&root, &placed(1000, 4096).1, u64::MAX);
+    assert!(done);
+    assert_eq!(long, used + 2000);
+}
+
+#[test]
+fn a_stop_between_two_parts_of_a_placement_is_heard() {
+    let (root, part) = placed(5, 0);
+    let files = BTreeMap::from([("root", &root), ("part", &part)]);
+    let delivery = Delivery::new("root", files).unwrap();
+    for at in 1..20 {
+        let (stop, mut reads) = (Stop::new(), Reads::default());
+        let got = delivery.bind(Targets::Placements, &mut Budget::unlimited(), &stop, |s| {
+            reads.add(s);
+            if reads.records == at {
+                stop.set();
+            }
+        });
+        assert!(matches!(got, Err(Unbound::Stopped(_))), "{at}");
+        assert_eq!(reads.records, at);
+    }
+}
+
+/// All names of a placement count, and one that passes the limit takes nothing from it.
+#[test]
+fn the_names_a_placement_brings_count_toward_the_limit() {
+    let limit = crate::external::MAX_EXTERNAL_TEXT;
+    for (long, copies) in [
+        (limit, 1),
+        (limit / 2, 2),
+        (limit / 2 + 1, 1),
+        (limit + 1, 0),
+    ] {
+        let (mut root, mut part) = placed(2, long);
+        root.reference = Some(root.reference.unwrap() + "#3=<part#q>;");
+        part.anchor = Some("<p>=#7;<q>=#9;".to_owned());
+        let files = BTreeMap::from([("root", &root), ("part", &part)]);
+        let delivery = Delivery::new("root", files).unwrap();
+        let bound = delivery
+            .bind_placements(&mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        let past: Vec<_> = (copies + 1..=2)
+            .map(|source| Finding {
+                source,
+                document: "part",
+                id: 8,
+                problem: Problem::NameLimit,
+            })
+            .collect();
+        assert_eq!(bound.findings, past, "{long}");
+        assert_eq!(bound.exchange.len() as u64, 4 * copies + 1);
+        assert_eq!(bound.exchange.get(3), part.get(9));
+    }
+}
+
+/// The root's highest number leaves room for the three that one placement names, or not.
+#[test]
+fn a_root_without_numbers_left_says_so() {
+    for (highest, copies) in [(u64::MAX - 6, 2), (u64::MAX - 5, 1), (u64::MAX, 0)] {
+        let (mut root, part) = placed(2, 0);
+        root.sections = data(vec![(highest, point(String::new()))]).sections;
+        let files = BTreeMap::from([("root", &root), ("part", &part)]);
+        let delivery = Delivery::new("root", files).unwrap();
+        let bound = delivery
+            .bind_placements(&mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        let without: Vec<_> = (copies + 1..=2)
+            .map(|source| Finding {
+                source,
+                document: "part",
+                id: 7,
+                problem: Problem::NumberLimit,
+            })
+            .collect();
+        assert_eq!(bound.findings, without, "{highest}");
+        assert_eq!(bound.exchange.len() as u64, 1 + 4 * copies);
+        assert_eq!(bound.exchange.get(highest), root.get(highest));
+    }
+}
