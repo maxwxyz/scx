@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! The path of a disc along curves that it is not swept along exactly: a part of an ellipse, or a
-//! spline of degree 2 or 3.
+//! The path of a disc along curves that it is not all swept along exactly: parts of an ellipse or a
+//! parabola and splines of degree 2 or 3, with weights or without, and the lines and arcs between them.
 //!
 //! It is one or more runs, one after another, and each is smooth to its second derivative in the
 //! parameter of its own curve. It is evaluated in plain numbers to make a wall, and as a range or a
@@ -9,13 +9,14 @@
 
 use std::f64::consts::TAU;
 
-use scx_curve::{Curve, Ellipse, Parabola};
+use scx_curve::{Circle, Curve, Ellipse, Parabola};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::taylor_model::Tm;
 use scx_num::trig::Trig;
-use scx_num::vector3d::{UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::NurbsCurve;
 
 use crate::geom::bounded::CurvePiece;
@@ -76,6 +77,7 @@ impl Scalar for Tm {
 }
 
 /// `centre + x cos t + y sin t`.
+#[derive(Clone)]
 struct Turn {
     centre: Vec3<Ivl>,
     x: Vec3<Ivl>,
@@ -84,26 +86,33 @@ struct Turn {
     axes: [f64; 2],
 }
 
-/// A polynomial of the parameter from `from` on, times `rate`: its factors for each power.
+/// `about` and a polynomial of the parameter from `from` on, times `rate`: its factors for each power.
+/// Where there are `weights`, the polynomial is over that of these.
+#[derive(Clone)]
 struct Powers {
     from: Ivl,
     rate: Ivl,
+    about: Vec3<Ivl>,
     factors: Vec<Vec3<Ivl>>,
+    weights: Vec<Ivl>,
 }
 
 /// What a piece of a path is a part of.
+#[derive(Clone)]
 enum Of {
     Turn(Turn),
     Powers(Powers),
 }
 
 /// A piece of a run, between two parameters of its curve.
+#[derive(Clone)]
 pub(crate) struct Piece {
     of: Of,
     pub(crate) span: [f64; 2],
 }
 
 /// Pieces of one curve that follow one another in its parameter, smooth to the second derivative.
+#[derive(Clone)]
 pub(crate) struct Run {
     /// The curve (entity id).
     pub(crate) entity: u64,
@@ -123,8 +132,8 @@ const TINY: f64 = 1e-8;
 
 impl Way {
     /// The path along `parts`, each a piece of a curve and that curve's entity id, one after another:
-    /// of an ellipse, a parabola, or a spline of degree 2 or 3 without weights that matter. Else the
-    /// first that is of another kind.
+    /// of a line, a circle, an ellipse, a parabola, or a spline of degree 1, 2 or 3; one of degree 1 is
+    /// the line between its ends. Else the first that is of another kind.
     ///
     /// What takes the disc of `radius` no farther than [`TINY`] is left out, and those beside it go on
     /// over it. How far (mm) the disc is off for that at most is the second result.
@@ -158,10 +167,50 @@ impl Way {
         all.filter_map(|(at, before)| Joint::between(before, self.runs.get(at)?, at))
     }
 
+    /// It with each run moved to where the one before ends, and turned to go on that way: by what rounded
+    /// numbers leave between two of them. How far (mm) that moves the disc of `radius` at most is the
+    /// second result. `None` where that is more than `most`; and where the end of a path that comes back
+    /// to its start is moved from there by more than two runs were apart.
+    pub(crate) fn aligned(&self, radius: f64, most: f64) -> Option<(Self, f64)> {
+        let mut runs: Vec<Run> = Vec::with_capacity(self.runs.len());
+        let (mut by, mut apart) = (0.0_f64, TINY);
+        for run in &self.runs {
+            let moved = match runs.last() {
+                None => run.clone(),
+                Some(before) => {
+                    let joint = Joint::between(before, run, runs.len())?;
+                    let (moved, far) = run.onto(before, &joint, radius)?;
+                    by = by.max(far);
+                    moved
+                }
+            };
+            runs.push(moved);
+        }
+        for joint in self.joints() {
+            apart = apart.max(joint.gap);
+        }
+        let closed = self.closed;
+        let out = Self { runs, closed };
+        let ends = !closed || out.ends().is_some_and(|joint| joint.gap <= apart);
+        (by <= most && ends).then_some((out, by))
+    }
+
     /// The joint of its end with its start.
     pub(crate) fn ends(&self) -> Option<Joint> {
         Joint::between(self.runs.last()?, self.runs.first()?, 0)
     }
+}
+
+/// What a run is that has an exact wall.
+pub(crate) enum Exact {
+    Line,
+    /// About `axis` by `turn`, in radians: its own parameter runs as that does.
+    Arc {
+        centre: Vec3,
+        axis: Vec3,
+        radius: f64,
+        turn: f64,
+    },
 }
 
 /// Where a run meets the one before.
@@ -190,6 +239,32 @@ impl Joint {
 fn whole(part: &CurvePiece) -> bool {
     matches!(part.curve, Curve::Ellipse(_))
         && (part.range.length() - TAU).abs() <= 4.0 * f64::EPSILON * TAU
+}
+
+/// Whether the spline `n` is smooth to its second derivative at `t`, a knot of it.
+fn is_smooth(n: &NurbsCurve<3>, t: f64) -> bool {
+    n.knot_vector().multiplicity(t) + 2 <= n.degree()
+}
+
+/// `part` cut wherever it is a spline that is not smooth to its second derivative: in between it may be a
+/// line or an arc.
+pub(crate) fn smooth_parts(part: &CurvePiece) -> Vec<CurvePiece> {
+    let CurvePiece { curve, range } = part;
+    let Curve::Nurbs(n) = curve else {
+        return vec![part.clone()];
+    };
+    let inside = |t: &f64| range.min() < *t && *t < range.max() && !is_smooth(n, *t);
+    let cuts = n.knot_vector().breakpoints().map(|(t, _)| t).filter(inside);
+    let ends: Vec<f64> = std::iter::once(range.min())
+        .chain(cuts)
+        .chain([range.max()])
+        .collect();
+    let piece = |ends: &[f64]| {
+        let &[lo, hi] = ends else { return None };
+        let curve = curve.clone();
+        Extent1d::new(lo, hi).map(|range| CurvePiece { curve, range })
+    };
+    ends.windows(2).filter_map(piece).collect()
 }
 
 /// How far (mm) any point of the disc of `radius` that faces along the spline `n` goes at most from
@@ -250,12 +325,15 @@ impl Run {
         let CurvePiece { curve, range } = part;
         let span = [range.min(), range.max()];
         let of = match curve {
+            Curve::Line(_) => Of::Powers(Powers::between(part.ends(), span)),
+            Curve::Nurbs(n) if n.degree() == 1 => Of::Powers(Powers::between(part.ends(), span)),
+            Curve::Circle(c) => Of::Turn(Turn::of_circle(c)),
             Curve::Ellipse(e) => Of::Turn(Turn::of(e)),
             Curve::Parabola(p) => Of::Powers(Powers::of_parabola(p)),
             Curve::Nurbs(n) => {
                 let mut runs: Vec<Self> = Vec::new();
                 for piece in spans(n, span)? {
-                    let smooth = n.knot_vector().multiplicity(piece.span[0]) + 2 <= n.degree();
+                    let smooth = is_smooth(n, piece.span[0]);
                     match runs.last_mut().filter(|_| smooth) {
                         Some(run) => run.pieces.push(piece),
                         None => runs.push(Self {
@@ -299,6 +377,96 @@ impl Run {
         lost
     }
 
+    /// It moved by a turn and a step to start where `before` ends and as that goes, as they are apart now
+    /// by `joint`; and how far (mm) that moves the disc of `radius` at most. It stays where it is where that
+    /// is no farther than [`TINY`].
+    fn onto(&self, before: &Self, joint: &Joint, radius: f64) -> Option<(Self, f64)> {
+        let [way, along] = joint.ways.map(UnitVec3::as_vec);
+        let across = along.cross(way);
+        let (sin, cos) = (across.length(), along.dot(way));
+        let at = self.jet(self.span()[0])?[0];
+        let to = before.jet(before.span()[1])?[0];
+        let mut wide = 0.0_f64;
+        for piece in &self.pieces {
+            wide = wide.max(piece.farthest(at));
+        }
+        let far = (joint.gap + fmath::atan2(sin, cos) * (wide + radius)).next_up();
+        if far <= TINY || sin == 0.0 {
+            let step = to - at;
+            let stays = far <= TINY;
+            let moved = if stays {
+                self.clone()
+            } else {
+                self.moved(|v| v, step.map(Ivl::from))
+            };
+            return Some((moved, if stays { 0.0 } else { far }));
+        }
+        let axis = (across / sin).map(Ivl::from);
+        let (s, c) = (Ivl::from(sin), Ivl::from(cos));
+        let turned = |v: Vec3<Ivl>| {
+            let on = axis * (axis.dot(v) * (Ivl::from(1.0) - c));
+            v * c + axis.cross(v) * s + on
+        };
+        let step = to.map(Ivl::from) - turned(at.map(Ivl::from));
+        Some((self.moved(turned, step), far))
+    }
+
+    /// It turned by `turned`, and then moved by `step`.
+    fn moved(&self, turned: impl Fn(Vec3<Ivl>) -> Vec3<Ivl>, step: Vec3<Ivl>) -> Self {
+        let place = |v: Vec3<Ivl>| turned(v) + step;
+        let of = |piece: &Piece| Piece {
+            of: match &piece.of {
+                Of::Turn(turn) => Of::Turn(Turn {
+                    centre: place(turn.centre),
+                    x: turned(turn.x),
+                    y: turned(turn.y),
+                    axes: turn.axes,
+                }),
+                Of::Powers(powers) => Of::Powers(Powers {
+                    about: place(powers.about),
+                    factors: powers.factors.iter().map(|v| turned(*v)).collect(),
+                    weights: powers.weights.clone(),
+                    ..*powers
+                }),
+            },
+            span: piece.span,
+        };
+        Self {
+            entity: self.entity,
+            pieces: self.pieces.iter().map(of).collect(),
+        }
+    }
+
+    /// The line or the arc that it is, and how far (mm) the disc of `radius` is off along that at most:
+    /// no farther than [`TINY`]. `None` where it is neither.
+    pub(crate) fn exact(&self, radius: f64) -> Option<(Exact, f64)> {
+        let [lo, hi] = self.span();
+        if let [
+            Piece {
+                of: Of::Turn(turn), ..
+            },
+        ] = self.pieces.as_slice()
+        {
+            let [centre, x, y] = [turn.centre, turn.x, turn.y].map(|v| v.map(Ivl::mid));
+            let [a, b] = turn.axes;
+            let axis = x.cross(y).normalized()?.as_vec();
+            let arc = Exact::Arc {
+                centre,
+                axis,
+                radius: a,
+                turn: hi - lo,
+            };
+            return (a.total_cmp(&b).is_eq()).then_some((arc, 0.0));
+        }
+        let [from, to] = [self.jet(lo)?[0], self.jet(hi)?[0]];
+        let along = (to - from).normalized()?.as_vec();
+        let mut off = 0.0_f64;
+        for piece in &self.pieces {
+            off = off.max(piece.off_line(from, along, radius)?);
+        }
+        (off <= TINY).then_some((Exact::Line, off))
+    }
+
     /// Whether two of its pieces meet at `t`, or it starts there.
     pub(crate) fn meets(&self, t: f64) -> bool {
         let at = self.pieces.binary_search_by(|p| p.span[0].total_cmp(&t));
@@ -334,6 +502,11 @@ impl Run {
 }
 
 impl Piece {
+    /// Whether it runs in the parameter of a spline, a line or a parabola, not in an angle.
+    pub(crate) fn is_polynomial(&self) -> bool {
+        matches!(self.of, Of::Powers(_))
+    }
+
     /// The point at `t` and the first two derivatives there.
     pub(crate) fn jet<T: Scalar>(&self, t: T) -> [Vec3<T>; 3] {
         match &self.of {
@@ -372,6 +545,42 @@ impl Piece {
         (0..Self::PARTS).map(speed).fold(f64::INFINITY, f64::min)
     }
 
+    /// How far (mm) it goes from the point `from` at most.
+    fn farthest(&self, from: Vec3) -> f64 {
+        const PARTS: u8 = 16;
+        let [lo, hi] = self.span.map(Ivl::from);
+        let at = |k: u8| lo + (hi - lo) * (Ivl::from(f64::from(k)) / Ivl::from(f64::from(PARTS)));
+        let from = from.map(Ivl::from);
+        let far = |k: u8| (self.jet(at(k).hull(at(k + 1)))[0] - from).norm().hi;
+        (0..PARTS).map(far).fold(0.0, f64::max)
+    }
+
+    /// How far (mm) the disc of `radius` along it is at most from that along the line from the point `from`
+    /// in the direction `along`: by its centre, and as it leans. `None` where that is not known.
+    fn off_line(&self, from: Vec3, along: Vec3, radius: f64) -> Option<f64> {
+        let Of::Powers(powers) = &self.of else {
+            return None;
+        };
+        if !powers.weights.is_empty() {
+            return None;
+        }
+        let along = along.map(Ivl::from);
+        let mut centre = (powers.about - from.map(Ivl::from)).cross(along).norm();
+        // How fast it goes aside.
+        let mut aside = Ivl::from(0.0);
+        let mut power = Ivl::from(0.0);
+        for factor in &powers.factors {
+            let off = factor.cross(along).norm();
+            centre = centre + off;
+            aside = aside + off * power;
+            power = power + Ivl::from(1.0);
+        }
+        let lean = aside * powers.rate / Ivl::from(self.slowest());
+        // The sine is of a small angle: no more than a part in a million short of it.
+        let off = centre + lean * Ivl::from(radius * 1.000_001);
+        off.hi.is_finite().then_some(off.hi)
+    }
+
     /// The least radius of curvature on it, where that is known in closed form.
     ///
     /// Between the ends of its two axes that of an ellipse goes one way: it is least at an end of
@@ -398,6 +607,18 @@ impl Piece {
 }
 
 impl Powers {
+    /// The line between two points, over the parameters `span`.
+    fn between(ends: [Point3; 2], [lo, hi]: [f64; 2]) -> Self {
+        let [a, b] = ends.map(|p| p.to_vec().map(Ivl::from));
+        Self {
+            from: Ivl::from(lo),
+            rate: Ivl::from(1.0) / (Ivl::from(hi) - Ivl::from(lo)),
+            about: a,
+            factors: vec![Vec3::ZERO.map(Ivl::from), b - a],
+            weights: Vec::new(),
+        }
+    }
+
     /// A parabola, which runs evenly along its tangent at the vertex.
     fn of_parabola(p: &Parabola) -> Self {
         let frame = p.frame();
@@ -407,38 +628,33 @@ impl Powers {
         Self {
             from: Ivl::from(0.0),
             rate: Ivl::from(1.0),
+            about: frame.origin().to_vec().map(Ivl::from),
+            weights: Vec::new(),
             factors: vec![
-                frame.origin().to_vec().map(Ivl::from),
+                Vec3::ZERO.map(Ivl::from),
                 along(frame.y().as_vec(), across),
                 along(frame.x().as_vec(), focal),
             ],
         }
     }
 
-    /// The span of `n` that the knot `at` starts. `None` where it has weights that are not all the same.
+    /// The span of `n` that the knot `at` starts.
     ///
     /// The points of the span alone are the values of its polar form at so many of its first knot and so
-    /// many of its last, and the factors are their differences.
+    /// many of its last, and the factors are their differences. With weights that is so of each point times
+    /// its weight, and of these: the points count from one of their own, so that how far they are from the
+    /// origin does not matter.
     fn of_span(n: &NurbsCurve<3>, at: usize) -> Option<Self> {
-        let uneven = |w: &[f64]| {
-            w.windows(2)
-                .any(|w| matches!(w, [a, b] if a.total_cmp(b).is_ne()))
-        };
-        if n.weights().is_some_and(uneven) {
-            return None;
-        }
         let degree = n.degree();
         let knots = n.knots();
         let knot = |k: usize| knots.get(k).map(|k| Ivl::from(*k));
         let [lo, hi] = [knot(at)?, knot(at + 1)?];
         let first = at.checked_sub(degree)?;
-        let near = n.points().get(first..=at)?;
-        let near: Vec<Vec3<Ivl>> = near
-            .iter()
-            .map(|p| Vec3::from_array(p.map(Ivl::from)))
-            .collect();
-        let polar = |last: usize| {
-            let mut d = near.clone();
+        let points = n.points().get(first..=at)?.iter();
+        let points: Vec<Vec3<Ivl>> = points.map(|p| Vec3::from_array(p.map(Ivl::from))).collect();
+        let about = *points.first()?;
+        let polar = |near: &[Vec3<Ivl>], last: usize| {
+            let mut d = near.to_vec();
             for round in 1..=degree {
                 let t = if round > degree - last { hi } else { lo };
                 let mut next = Vec::with_capacity(d.len());
@@ -453,25 +669,36 @@ impl Powers {
             }
             d.first().copied()
         };
-        let mut row: Vec<Vec3<Ivl>> = (0..=degree).map(polar).collect::<Option<_>>()?;
-        // The differences of the points, times how many ways there are to take so many of the degree.
-        let (mut factors, mut ways) = (Vec::with_capacity(row.len()), 1.0);
-        let mut left = f64::from(u32::try_from(degree).ok()?);
-        let mut taken = 1.0;
-        while let Some(&first) = row.first() {
-            factors.push(first * Ivl::from(ways));
-            row = row
-                .windows(2)
-                .filter_map(|w| Some(*w.get(1)? - *w.first()?))
-                .collect();
-            ways = ways * left / taken;
-            left -= 1.0;
-            taken += 1.0;
-        }
+        let factors = |near: &[Vec3<Ivl>]| {
+            let all = (0..=degree).map(|last| polar(near, last));
+            differences(all.collect::<Option<_>>()?)
+        };
+        let uneven = |w: &&[f64]| {
+            w.windows(2)
+                .any(|w| matches!(w, [a, b] if a.total_cmp(b).is_ne()))
+        };
+        // Those of this span alone matter.
+        let weights = n.weights().and_then(|w| w.get(first..=at)).filter(uneven);
+        let none = Ivl::from(0.0);
+        let from = points.iter().map(|p| *p - about);
+        let (points, weights) = match weights {
+            None => (from.collect(), Vec::new()),
+            Some(w) => {
+                let times = from.zip(w).map(|(p, w)| p * Ivl::from(*w));
+                let alone: Vec<_> = w
+                    .iter()
+                    .map(|w| Vec3::new(Ivl::from(*w), none, none))
+                    .collect();
+                let weights = factors(&alone)?.iter().map(|w| w.x).collect();
+                (times.collect::<Vec<_>>(), weights)
+            }
+        };
         Some(Self {
             from: lo,
             rate: Ivl::from(1.0) / (hi - lo),
-            factors,
+            about,
+            factors: factors(&points)?,
+            weights,
         })
     }
 
@@ -486,8 +713,41 @@ impl Powers {
             v = v * u + p;
             p = p * u + factor.map(T::of);
         }
-        [p, v * rate, a * (rate * rate * T::lift(2.0))]
+        if !self.weights.is_empty() {
+            let (mut w, mut dw, mut ddw) = (none.x, none.x, none.x);
+            for factor in self.weights.iter().rev() {
+                ddw = ddw * u + dw;
+                dw = dw * u + w;
+                w = w * u + T::of(*factor);
+            }
+            // The derivatives of what times `w` is the other.
+            let over = T::lift(1.0) / w;
+            p = p * over;
+            v = (v - p * dw) * over;
+            a = (a - v * dw - p * ddw) * over;
+        }
+        let about = self.about.map(T::of);
+        [about + p, v * rate, a * (rate * rate * T::lift(2.0))]
     }
+}
+
+/// The factors for each power of the polynomial with the controls `row` over a span from 0 to 1: the
+/// differences of these, times how many ways there are to take so many of the degree.
+fn differences(mut row: Vec<Vec3<Ivl>>) -> Option<Vec<Vec3<Ivl>>> {
+    let (mut factors, mut ways) = (Vec::with_capacity(row.len()), 1.0);
+    let mut left = f64::from(u32::try_from(row.len().checked_sub(1)?).ok()?);
+    let mut taken = 1.0;
+    while let Some(&first) = row.first() {
+        factors.push(first * Ivl::from(ways));
+        row = row
+            .windows(2)
+            .filter_map(|w| Some(*w.get(1)? - *w.first()?))
+            .collect();
+        ways = ways * left / taken;
+        left -= 1.0;
+        taken += 1.0;
+    }
+    Some(factors)
 }
 
 impl Turn {
@@ -497,6 +757,18 @@ impl Turn {
         let (s, c) = t.sin_cos();
         let out = x * c + y * s;
         [centre + out, y * c - x * s, out * T::lift(-1.0)]
+    }
+
+    fn of_circle(c: &Circle) -> Self {
+        let frame = c.frame();
+        let along = |axis: Vec3, by: f64| axis.map(|a| Ivl::from(a) * Ivl::from(by));
+        let radius = c.radius().mm();
+        Self {
+            centre: frame.origin().to_vec().map(Ivl::from),
+            x: along(frame.x().as_vec(), radius),
+            y: along(frame.y().as_vec(), radius * c.sense().sign()),
+            axes: [radius; 2],
+        }
     }
 
     fn of(e: &Ellipse) -> Self {
@@ -562,13 +834,19 @@ mod tests {
             [9.0, 4.0, 4.0],
             [12.0, 0.0, 1.0],
         ];
-        for (degree, knots) in [
-            (2, vec![1.0, 1.0, 1.0, 1.5, 3.0, 3.5, 5.0, 5.0, 5.0]),
-            (3, vec![1.0, 1.0, 1.0, 1.0, 1.5, 3.0, 5.0, 5.0, 5.0, 5.0]),
-            (3, vec![1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 5.0, 5.0, 5.0, 5.0]),
+        let square = vec![1.0, 1.0, 1.0, 1.5, 3.0, 3.5, 5.0, 5.0, 5.0];
+        let cubic = vec![1.0, 1.0, 1.0, 1.0, 1.5, 3.0, 5.0, 5.0, 5.0, 5.0];
+        let twice = vec![1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 5.0, 5.0, 5.0, 5.0];
+        let uneven = vec![1.0, 0.7, 2.0, 1.5, 0.9, 1.0];
+        for (degree, knots, weights) in [
+            (2, &square, None),
+            (3, &cubic, None),
+            (3, &twice, None),
+            (2, &square, Some(&uneven)),
+            (3, &cubic, Some(&uneven)),
         ] {
-            let knots = KnotVector::new(degree, knots).unwrap();
-            let n = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+            let knots = KnotVector::new(degree, knots.clone()).unwrap();
+            let n = NurbsCurve::new(knots, points.to_vec(), weights.cloned()).unwrap();
             let curve = Curve::Nurbs(std::sync::Arc::new(n.clone()));
             for at in n.knot_vector().span_indices() {
                 let powers = Powers::of_span(&n, at).unwrap();
@@ -577,7 +855,8 @@ mod tests {
                     let t = lo + (hi - lo) * f64::from(k) / 8.0;
                     let [p, v, _] = powers.jet(t);
                     assert!(p.to_point().distance(curve.point(t)) < 1e-13, "{t}");
-                    let h = 1e-5;
+                    // What such a step leaves out is a fourth of that of one twice as long.
+                    let h = 5e-6;
                     let [[from, v0, _], [to, v1, _]] = [t - h, t + h].map(|t| powers.jet(t));
                     let [_, _, a] = powers.jet(t);
                     assert!(((to - from) / (2.0 * h) - v).length() < 1e-7, "{t}");

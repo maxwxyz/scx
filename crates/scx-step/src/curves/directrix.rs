@@ -475,7 +475,8 @@ impl Directrix<'_> {
             let Some(rate) = rate else { return whole };
             whole.within(rounded(r)).over(rate)
         };
-        // A rational spline runs at a pace of its own, but for one whose weights are all the same.
+        // One that is made a line or a polyline runs at another pace than that, but for one whose weights
+        // are all the same.
         let weighted = |w: &[f64]| {
             w.windows(2)
                 .any(|w| matches!(w, [a, b] if a.total_cmp(b).is_ne()))
@@ -526,12 +527,14 @@ impl Directrix<'_> {
                     curve: piece.curve.clone(),
                     range,
                 };
+                // One that is still a spline of its own runs as that does.
+                let own = matches!(&piece.curve, Curve::Nurbs(n) if n.degree() != 1);
                 let mut s = Stretch {
                     entity: id,
                     piece,
                     rounded: written.rounded,
                     over: [from, end],
-                    even,
+                    even: even || own,
                     strays: [0.0; 2],
                     stated: false,
                 };

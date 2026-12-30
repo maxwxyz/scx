@@ -686,7 +686,8 @@ impl std::error::Error for AreaFault {}
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DirectrixFault {
-    /// The path is not a chain of lines and circular arcs or a supported single curve for a solid disc.
+    /// The path is not all of curves that a disc is swept along: lines, circular arcs, parts of an ellipse
+    /// or of a parabola, and splines of degree 2 or 3.
     Kind,
     /// It has a corner where this curve of it starts: its direction turns there by this angle, in
     /// radians.
@@ -734,7 +735,7 @@ impl fmt::Display for DirectrixFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Kind => f.write_str(
-                "expected lines and circular arcs, a part of an ellipse or of a parabola, or a spline of degree 2 or 3 without weights",
+                "expected a path of lines, circular arcs, parts of an ellipse or of a parabola, and splines of degree 2 or 3",
             ),
             Self::Corner(angle) => write!(
                 f,

@@ -1,9 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The disc of a `SWEPT_DISK_SOLID` and what it is swept along: a region, and the path of lines and
-//! circular arcs that `scx-make` sweeps it on, a full ellipse ([`ellipse`]), an open
-//! quadratic ([`quadratic`]) or an open cubic of one span ([`cubic`]). A ring along one of those
-//! three, and a disc or a ring along a part of an ellipse or a spline of degree 2 or 3 in more than one
-//! span, is swept by [`free`].
+//! circular arcs that `scx-make` sweeps it on; a full ellipse ([`ellipse`]), an open quadratic
+//! ([`quadratic`]) or an open cubic of one span that turns by less than half a turn ([`cubic`]). A ring
+//! along one of those three, and a disc or a ring along any other path that is not all of lines and arcs,
+//! is swept by [`free`]: parts of an ellipse or a parabola and splines of degree 2 or 3, alone or one
+//! after another, and the lines and arcs between them.
 //!
 //! The curve may be of any kind that is made of such ([`directrix`]). It has no corner: what rounded
 //! numbers leave of one is taken out of it, where no point of the solid is moved for that by more than
@@ -178,7 +179,18 @@ impl Disc {
             if ends.is_nan() || ends > near {
                 return Err(fault(s.entity, DirectrixFault::Unsure));
             }
-            return cubic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
+            let made = cubic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
+            // That is for one that turns by less than half a turn.
+            let other = matches!(
+                &made,
+                Err(BuildError::Directrix {
+                    cause: DirectrixFault::Wall,
+                    ..
+                })
+            );
+            if !other {
+                return made;
+            }
         }
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
         // many as take the disc no farther than the zone, one after another.
@@ -290,13 +302,37 @@ impl Disc {
         for s in stretches {
             charge(curves::between_knots(&s.piece).count(), cx.stop, work)?;
         }
-        let parts = stretches.iter().map(|s| (&s.piece, s.entity));
-        let made = Way::along(parts, radius);
-        let (way, lost) = made.map_err(|entity| fault(entity, DirectrixFault::Kind))?;
-        let mut ends = ends + lost;
+        let zone = cx.doc.resolution().zone().mm();
+        let mut spend = |n| charge(n, cx.stop, work);
+        let mut parts = Vec::with_capacity(stretches.len());
         let mut off = 0.0_f64;
         for s in stretches {
-            let mut spend = |n| charge(n, cx.stop, work);
+            for piece in way::smooth_parts(&s.piece) {
+                let arc = match &piece.curve {
+                    // One that is an arc is that, where next to nothing is lost.
+                    Curve::Nurbs(n) if n.degree() != 1 => {
+                        piece.curve.as_arc(piece.range, 0.01 * zone)
+                    }
+                    _ => None,
+                };
+                let lean = match &arc {
+                    Some((circle, _)) => leaning(&piece, circle, &mut spend)?,
+                    None => None,
+                };
+                let Some(((circle, range), lean)) = arc.zip(lean) else {
+                    parts.push((piece, s.entity));
+                    continue;
+                };
+                let tilt = tilt(&piece, s.rounded, &mut spend)?;
+                off = off.max(0.01 * zone + (lean + tilt) * radius + s.rounded.by.length());
+                let curve = Curve::Circle(circle);
+                parts.push((CurvePiece { curve, range }, s.entity));
+            }
+        }
+        let made = Way::along(parts.iter().map(|(p, id)| (p, *id)), radius);
+        let (way, lost) = made.map_err(|entity| fault(entity, DirectrixFault::Kind))?;
+        let mut ends = ends + lost;
+        for s in stretches {
             let tilt = match &s.piece.curve {
                 Curve::Nurbs(n) if n.degree() != 1 => leans(s, n, &way, &mut spend)?,
                 _ => tilt(&s.piece, s.rounded, &mut spend)?,
@@ -563,7 +599,7 @@ fn leans(
         return Ok(most);
     }
     for run in way.runs.iter().filter(|run| run.entity == s.entity) {
-        for piece in &run.pieces {
+        for piece in run.pieces.iter().filter(|piece| piece.is_polynomial()) {
             spend(way::Piece::PARTS.into())?;
             most = most.max(sway(n, piece.span[0], piece.slowest(), s.rounded));
         }

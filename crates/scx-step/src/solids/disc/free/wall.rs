@@ -37,7 +37,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, Regularity};
 use scx_surface::nurbs_health;
 
 use super::clear::Cell;
-use crate::curves::directrix::way::{Piece, Run, Way, is_positive, over, unit};
+use crate::curves::directrix::way::{Exact, Piece, Run, Way, is_positive, over, unit};
 
 /// The most stations of a wall, and the most for each that it begins with where that is more: a long path
 /// has as many more. What they cost in all is up to the budget.
@@ -69,11 +69,21 @@ pub(super) struct Section {
     pub(super) seam: Vec3,
 }
 
-/// The wall of one run, its seam and its sections at both ends.
+/// What the wall of a run is.
+pub(super) enum Shape {
+    /// Fitted, over a span of the run's own parameter, with its seam.
+    Net {
+        surface: Arc<NurbsSurface<3>>,
+        seam: Arc<NurbsCurve<3>>,
+        span: [f64; 2],
+    },
+    /// A cylinder or a torus.
+    Exact(Exact),
+}
+
+/// The wall of one run and its sections at both ends.
 pub(super) struct Wall {
-    pub(super) surface: Arc<NurbsSurface<3>>,
-    pub(super) seam: Arc<NurbsCurve<3>>,
-    pub(super) span: [f64; 2],
+    pub(super) shape: Shape,
     pub(super) ends: [Section; 2],
     pub(super) radius: f64,
     /// How far (mm) it is from the tube at most, and the tube from it.
@@ -96,11 +106,20 @@ pub(super) fn fit<E>(
     spend: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Result<Vec<Wall>, usize>, E> {
     let aim = aim.min(most);
-    let begin = |(run, cells): (&Run, &[Cell<'_>])| {
+    let is_free: Vec<bool> = way
+        .runs
+        .iter()
+        .map(|run| run.exact(radius).is_none())
+        .collect();
+    let begin = |((run, cells), is_free): ((&Run, &[Cell<'_>]), &bool)| {
+        if !is_free {
+            return run.span().to_vec();
+        }
         let cells: Vec<_> = cells.iter().map(|c| (c.span, c.turn)).collect();
         with_tightest(first(run, &cells), run, &cells, radius)
     };
     let of_runs = way.runs.iter().zip(cells.chunk_by(|a, b| a.run == b.run));
+    let of_runs = of_runs.zip(&is_free);
     let mut stations: Vec<Vec<f64>> = of_runs.map(begin).collect();
     let begins = stations.iter().map(Vec::len).sum::<usize>();
     let most_stations = MOST[0].max(MOST[1] * begins);
@@ -108,7 +127,7 @@ pub(super) fn fit<E>(
     for _ in 0..ROUNDS {
         let count = ROUND.len() * stations.iter().map(Vec::len).sum::<usize>();
         spend(count)?;
-        let Some(sections) = sections(way, &stations) else {
+        let Some(sections) = sections(way, &stations, &is_free) else {
             break;
         };
         spend(4 * count)?;
@@ -118,22 +137,45 @@ pub(super) fn fit<E>(
         for (at, ((run, stations), sections)) in
             way.runs.iter().zip(&stations).zip(&sections).enumerate()
         {
-            let Some(mut wall) = through(stations, sections, radius) else {
+            if let Some((exact, by)) = run.exact(radius) {
+                let Some(wall) = exactly(run, exact, by, sections, radius) else {
+                    return Ok(kept.map_err(|_: usize| at));
+                };
+                if wall.by.is_nan() || wall.by > most {
+                    sound = sound.and(Err(at));
+                }
+                walls.push(wall);
+                continue;
+            }
+            let Some((surface, seam)) = through(stations, sections, radius) else {
                 return Ok(kept.map_err(|_: usize| at));
             };
-            let Some(offs) = off(&wall.surface, run, stations, radius) else {
+            let Some(offs) = off(&surface, run, stations, radius) else {
                 return Ok(kept.map_err(|_: usize| at));
             };
-            wall.by = offs.iter().map(|off| off.by).fold(0.0, f64::max);
+            let by = offs.iter().map(|off| off.by).fold(0.0, f64::max);
             let forward = offs.iter().all(|off| off.forward);
             let tightest = stations.iter().map(|t| run.bend(*t)).fold(0.0, f64::max) * radius;
             let around = way.closed && way.runs.len() == 1;
-            if !(wall.by <= most && forward && is_sound(&wall.surface, tightest, around)) {
+            if !(by <= most && forward && is_sound(&surface, tightest, around)) {
                 sound = sound.and(Err(at));
             }
-            if !(wall.by <= aim && forward) {
+            if !(by <= aim && forward) {
                 more.push((at, refined(stations, &offs, aim)));
             }
+            let &[first, .., last] = sections.0.as_slice() else {
+                return Ok(kept.map_err(|_: usize| at));
+            };
+            let wall = Wall {
+                shape: Shape::Net {
+                    surface: Arc::new(surface),
+                    seam: Arc::new(seam),
+                    span: run.span(),
+                },
+                ends: [first, last],
+                radius,
+                by,
+            };
             walls.push(wall);
         }
         match sound {
@@ -173,6 +215,34 @@ fn is_sound(surface: &NurbsSurface<3>, tightest: f64, around: bool) -> bool {
     };
     let short = tightest * std::f64::consts::SQRT_2 < 1.0;
     nurbs_health(surface).is_healthy() && (short || proved())
+}
+
+/// The wall of `radius` along `run`, which is `exact` but for `by` (mm), between its two `sections`: the
+/// first is where the run before ends, and goes as that does.
+fn exactly(
+    run: &Run,
+    exact: Exact,
+    by: f64,
+    (sections, _): &Sections,
+    radius: f64,
+) -> Option<Wall> {
+    let &[first, .., last] = sections.as_slice() else {
+        return None;
+    };
+    let mut most = by;
+    for (section, t) in [first, last].into_iter().zip(run.span()) {
+        let [centre, v, _] = run.jet(t)?;
+        let faces = v.normalized()?.as_vec();
+        let off = (centre - section.centre).length() + (faces - section.faces).length() * radius;
+        // The rounding of the numbers that it is made of.
+        most = most.max(by + off + 8.0 * f64::EPSILON * (centre.length() + radius));
+    }
+    Some(Wall {
+        shape: Shape::Exact(exact),
+        ends: [first, last],
+        radius,
+        by: most,
+    })
 }
 
 /// The stations of `run` to begin with, no more than a sixteenth of a turn apart: as many of the cells,
@@ -291,8 +361,9 @@ type Sections = (Vec<Section>, Vec<(usize, [Vec3; 3])>);
 /// starts there is one section.
 ///
 /// The radii are carried from one to the next by two reflections, in the plane between the two
-/// centres and in the one between the two ways that they then face.
-fn sections(way: &Way, stations: &[Vec<f64>]) -> Option<Vec<Sections>> {
+/// centres and in the one between the two ways that they then face. Along a line and an arc that is
+/// exact.
+fn sections(way: &Way, stations: &[Vec<f64>], is_free: &[bool]) -> Option<Vec<Sections>> {
     let mirrored = |v: Vec3, across: Vec3| {
         let size = across.dot(across);
         if size > 0.0 {
@@ -330,7 +401,7 @@ fn sections(way: &Way, stations: &[Vec<f64>]) -> Option<Vec<Sections>> {
         all.push(out);
     }
     let turn = if way.closed {
-        closed(&mut all, stations)?
+        closed(&mut all, stations, is_free)?
     } else {
         0.0
     };
@@ -346,10 +417,10 @@ fn sections(way: &Way, stations: &[Vec<f64>]) -> Option<Vec<Sections>> {
             at.seam * -spin - faces * other.dot(turn),
         ])
     };
-    let runs = way.runs.iter().zip(stations).zip(all);
-    runs.map(|((run, stations), sections)| {
+    let runs = way.runs.iter().zip(stations).zip(all).zip(is_free);
+    runs.map(|(((run, stations), sections), is_free)| {
         let [lo, hi] = run.span();
-        let spin = turn / (hi - lo);
+        let spin = if *is_free { turn / (hi - lo) } else { 0.0 };
         let starts = run.pieces.iter().map(|piece| piece.span[0]).chain([hi]);
         let held = starts.map(|t| {
             let at = stations.binary_search_by(|s| s.total_cmp(&t)).ok()?;
@@ -361,16 +432,19 @@ fn sections(way: &Way, stations: &[Vec<f64>]) -> Option<Vec<Sections>> {
     .collect()
 }
 
-/// Turns the seams of `all`, evenly in the parameter of each run and as much on each, so that the last one
-/// is the first; and makes the last section the first. How much they turn on a run, in radians.
-fn closed(all: &mut [Vec<Section>], stations: &[Vec<f64>]) -> Option<f64> {
+/// Turns the seams of `all`, evenly in the parameter of each run that `is_free` and as much on each, so
+/// that the last one is the first; and makes the last section the first. How much they turn on such a run,
+/// in radians. On a line or an arc they do not turn: its wall is cut along a line or an arc.
+fn closed(all: &mut [Vec<Section>], stations: &[Vec<f64>], is_free: &[bool]) -> Option<f64> {
     let first = *all.first()?.first()?;
     let last = *all.last()?.last()?;
     let other = first.faces.cross(first.seam);
     let ahead = fmath::atan2(last.seam.dot(other), last.seam.dot(first.seam));
-    let turn = -ahead / f64::from(u32::try_from(all.len()).ok()?);
+    let count = is_free.iter().filter(|is_free| **is_free).count();
+    let turn = -ahead / f64::from(u32::try_from(count).ok()?);
     let mut before = 0.0;
-    for (sections, stations) in all.iter_mut().zip(stations) {
+    for ((sections, stations), is_free) in all.iter_mut().zip(stations).zip(is_free) {
+        let turn = if *is_free { turn } else { 0.0 };
         let (lo, hi) = (*stations.first()?, *stations.last()?);
         for (section, t) in sections.iter_mut().zip(stations) {
             let (s, c) = fmath::sin_cos(before + turn * ((t - lo) / (hi - lo)));
@@ -382,13 +456,17 @@ fn closed(all: &mut [Vec<Section>], stations: &[Vec<f64>]) -> Option<f64> {
     Some(turn)
 }
 
-/// The wall of `radius` through the `sections` at the `stations`.
+/// The wall of `radius` through the `sections` at the `stations`, and its seam.
 ///
 /// Where two pieces of the path meet it goes on by the same first derivative, and has its knot there
 /// twice: the path is smooth to the second derivative, but the radii go with its way, whose second
 /// derivative steps.
-fn through(stations: &[f64], (sections, held): &Sections, radius: f64) -> Option<Wall> {
-    let ([lo, .., hi], [first, .., last]) = (stations, sections.as_slice()) else {
+fn through(
+    stations: &[f64],
+    (sections, held): &Sections,
+    radius: f64,
+) -> Option<(NurbsSurface<3>, NurbsCurve<3>)> {
+    let [lo, .., hi] = stations else {
         return None;
     };
     let mut knots = vec![*lo; 3];
@@ -455,14 +533,7 @@ fn through(stations: &[f64], (sections, held): &Sections, radius: f64) -> Option
     let net = |of| Net::new(ROUND.len(), centres.len(), of).ok();
     let weights = Net::new(ROUND.len(), centres.len(), weights).ok()?;
     let surface = NurbsSurface::new(round, along, net(points)?, Some(weights)).ok()?;
-    Some(Wall {
-        surface: Arc::new(surface),
-        seam: Arc::new(seam),
-        span: [*lo, *hi],
-        ends: [*first, *last],
-        radius,
-        by: f64::INFINITY,
-    })
+    Some((surface, seam))
 }
 
 /// How far (mm) `wall` is from the tube of `radius` along `run` at most on each piece between two of

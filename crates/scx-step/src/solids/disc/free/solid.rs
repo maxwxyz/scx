@@ -1,10 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! The solid between the walls of a disc or a ring and its two caps.
 //!
-//! Each wall is one face, cut open along its seam. It meets the next one or a cap in a circle, which is an
-//! exact one about the path there. On a closed path there are no caps, and the last wall meets the first.
-//! Round the wall a circle goes in the parameter of a rational quadratic on four
-//! quarters, so its pcurve is known in closed form, and so are those of the seam.
+//! Each wall is one face, cut open along its seam: a fitted one, or a cylinder along a line and a torus
+//! along an arc. It meets the next one or a cap in a circle, which is an exact one about the path there. On
+//! a closed path there are no caps, and the last wall meets the first. Round a fitted wall a circle goes in
+//! the parameter of a rational quadratic on four quarters, so its pcurve is known in closed form, and so are
+//! those of the seam. On the others [`spline_body`] knows them.
 
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use scx_brep::Brep;
 use scx_brep::op::Cx;
 use scx_curve::arcs::Arcs;
-use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line2};
+use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_make::{
     BodyKind, Defect, MakeError, SplineBody, SplineEdge, SplineFace, SplinePcurve, spline_body,
 };
@@ -20,9 +21,10 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Cylinder, Plane, Surface, Torus};
 
-use super::wall::{Section, Wall, seam_of};
+use super::wall::{Section, Shape, Wall, seam_of};
+use crate::curves::directrix::way::Exact;
 
 fn curve(why: CurveError) -> MakeError {
     MakeError::Defect(Defect::Curve(why))
@@ -106,6 +108,85 @@ struct Rim {
     point: usize,
 }
 
+/// A wall as it is laid out: its surface, its seam from one end to the other, and on a fitted one the
+/// pcurves of the first circle, of the seam where the way round ends, of the last circle and of the seam
+/// where that starts.
+struct Laid {
+    surface: Surface,
+    seam: Curve,
+    along: Extent1d,
+    lines: Vec<Curve2>,
+}
+
+fn lay(wall: &Wall) -> Result<Laid, MakeError> {
+    let flat = || MakeError::Defect(Defect::PlaneFrame);
+    let bad = |why| MakeError::Defect(Defect::Surface(why));
+    let [first, last] = &wall.ends;
+    let radius = Length::from_mm(wall.radius);
+    match &wall.shape {
+        Shape::Net {
+            surface,
+            seam,
+            span,
+        } => {
+            let round = |at| -> Result<Curve2, MakeError> {
+                let turn = Arcs::turn(1.0);
+                let line = AngleLine2::new(turn, AngleAxis::U, 0.0, Sense::Forward, at, 0.0);
+                Ok(Curve2::AngleLine(line.map_err(curve)?))
+            };
+            let up = |at| -> Result<Curve2, MakeError> {
+                let line = Line2::new(Point2::new(at, 0.0), Vec2::new(0.0, 1.0));
+                Ok(Curve2::Line(line.map_err(curve)?))
+            };
+            Ok(Laid {
+                surface: Surface::Nurbs(Arc::clone(surface)),
+                seam: Curve::Nurbs(Arc::clone(seam)),
+                along: interval(*span)?,
+                lines: vec![round(span[0])?, up(1.0)?, round(span[1])?, up(0.0)?],
+            })
+        }
+        Shape::Exact(Exact::Line) => {
+            let way = (last.centre - first.centre).normalized().ok_or_else(flat)?;
+            let frame = Frame::new(first.centre.to_point(), way.as_vec(), first.seam);
+            let frame = frame.ok_or_else(flat)?;
+            let [from, to] = wall.ends.each_ref().map(|end| seam_of(end, wall.radius));
+            let long = from.distance(to);
+            let seam = Line::new(from, (to - from) / long).map_err(curve)?;
+            Ok(Laid {
+                surface: Surface::Cylinder(
+                    Cylinder::new(frame, radius, Sense::Forward).map_err(bad)?,
+                ),
+                seam: Curve::Line(seam),
+                along: interval([0.0, long])?,
+                lines: Vec::new(),
+            })
+        }
+        &Shape::Exact(Exact::Arc {
+            centre,
+            axis,
+            radius: arc,
+            turn,
+        }) => {
+            let out = first.centre - centre;
+            let frame = Frame::new(centre.to_point(), axis, out).ok_or_else(flat)?;
+            // The seam is a circle about the same axis, as far up it and out as it starts.
+            let [up, wide] =
+                [frame.z(), frame.x()].map(|v| first.seam.dot(v.as_vec()) * wall.radius);
+            let middle = centre + frame.z().as_vec() * up;
+            let about = Frame::new(middle.to_point(), axis, out).ok_or_else(flat)?;
+            let wide = Length::from_mm(arc + wide);
+            let seam = Circle::new(about, wide, Sense::Forward).map_err(curve)?;
+            let torus = Torus::new(frame, Length::from_mm(arc), radius, Sense::Forward);
+            Ok(Laid {
+                surface: Surface::Torus(torus.map_err(bad)?),
+                seam: Curve::Circle(seam),
+                along: interval([0.0, turn])?,
+                lines: Vec::new(),
+            })
+        }
+    }
+}
+
 /// The face of `wall` between its two `rims`, its `front` out of the solid.
 fn side(
     body: &mut SplineBody,
@@ -113,50 +194,34 @@ fn side(
     [start, end]: [Rim; 2],
     front: Sense,
 ) -> Result<SplineFace, MakeError> {
+    let laid = lay(wall)?;
+    let along = laid.along;
     let (up, down) = (Sense::Forward, Sense::Reversed);
-    let along = interval(wall.span)?;
     let seam = body.edges.len();
     body.edges.push(SplineEdge {
-        curve: Curve::Nurbs(Arc::clone(&wall.seam)),
+        curve: laid.seam,
         interval: along,
         ends: [start.point, end.point],
         accuracy: None,
     });
-    let round = |rim: Rim, sense, at| -> Result<SplinePcurve, MakeError> {
-        let turn = Arcs::turn(1.0);
-        let line = AngleLine2::new(turn, AngleAxis::U, 0.0, up, at, 0.0).map_err(curve)?;
-        Ok(SplinePcurve {
-            edge: rim.edge,
-            sense,
-            pcurve: Curve2::AngleLine(line),
-            interval: interval([0.0, TAU])?,
-        })
+    let round = interval([0.0, TAU])?;
+    let uses = [
+        (start.edge, up, round),
+        (seam, up, along),
+        (end.edge, down, round),
+        (seam, down, along),
+    ];
+    let pcurve = |((edge, sense, interval), pcurve)| SplinePcurve {
+        edge,
+        sense,
+        pcurve,
+        interval,
     };
-    let straight = |sense, at| -> Result<SplinePcurve, MakeError> {
-        let line = Line2::new(Point2::new(at, 0.0), Vec2::new(0.0, 1.0)).map_err(curve)?;
-        Ok(SplinePcurve {
-            edge: seam,
-            sense,
-            pcurve: Curve2::Line(line),
-            interval: along,
-        })
-    };
-    let [lo, hi] = wall.span;
     Ok(SplineFace {
-        surface: Surface::Nurbs(Arc::clone(&wall.surface)),
+        surface: laid.surface,
         front,
-        loops: vec![vec![
-            (start.edge, up),
-            (seam, up),
-            (end.edge, down),
-            (seam, down),
-        ]],
-        pcurves: vec![
-            round(start, up, lo)?,
-            straight(up, 1.0)?,
-            round(end, down, hi)?,
-            straight(down, 0.0)?,
-        ],
+        loops: vec![uses.map(|(edge, sense, _)| (edge, sense)).into()],
+        pcurves: uses.into_iter().zip(laid.lines).map(pcurve).collect(),
     })
 }
 
