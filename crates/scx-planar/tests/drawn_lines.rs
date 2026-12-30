@@ -453,3 +453,28 @@ fn a_hole_too_short_is_refused_beside_a_closed_notch_too() {
     }
     assert_eq!(read(&notched, &[shut, hole]).unwrap().1.len(), 2);
 }
+
+/// Which way round a sliver of a hole runs, 1,100 kilometres long, three resolutions wide and with
+/// many corners along it, is not told from rounding. It is refused under the number it was given,
+/// also after holes that are closed whole and leave the count.
+#[test]
+fn a_hole_not_told_is_named_as_given_after_holes_closed_whole() {
+    let far = 9e8;
+    let plate = [(-far, -far), (far, -far), (far, far), (-far, far)];
+    let along = |k: i32| f64::from(k) * 4e6;
+    let wide = 2e-5;
+    let up = (-100..=100).map(|k| (along(k), along(k)));
+    let back = (-100..=100)
+        .rev()
+        .map(|k| (along(k) - wide, along(k) + wide));
+    let sliver: Vec<(f64, f64)> = up.chain(back).collect();
+    let shut = |x: f64| [(x, 0.), (x + 10., 0.), (x, 0.)];
+    let (one, two) = (shut(7e8), shut(8e8));
+    let named = |k: usize| PlanarError::Undecided {
+        in_loop: LoopId::Hole(k),
+    };
+    assert_eq!(read(&plate, &[&sliver]).unwrap_err(), named(0));
+    assert_eq!(read(&plate, &[&one, &sliver]).unwrap_err(), named(1));
+    assert_eq!(read(&plate, &[&one, &two, &sliver]).unwrap_err(), named(2));
+    assert_eq!(read(&plate, &[&one, &sliver, &two]).unwrap_err(), named(1));
+}

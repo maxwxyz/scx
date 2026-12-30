@@ -463,6 +463,11 @@ pub fn outline_region(
             } => PlanarError::Empty {
                 in_loop: crate::LoopId::Hole(hole(k)),
             },
+            PlanarError::Undecided {
+                in_loop: crate::LoopId::Hole(k),
+            } => PlanarError::Undecided {
+                in_loop: crate::LoopId::Hole(hole(k)),
+            },
             e => e,
         };
         e.renamed(|at| {
