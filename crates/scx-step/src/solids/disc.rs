@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The disc of a `SWEPT_DISK_SOLID` and what it is swept along: a region, and the path of lines and
 //! circular arcs that `scx-make` sweeps it on, a full ellipse ([`ellipse`]), an open
-//! quadratic ([`quadratic`]) or an open cubic of one span ([`cubic`]).
+//! quadratic ([`quadratic`]) or an open cubic of one span ([`cubic`]), or a part of an ellipse
+//! ([`free`]).
 //!
 //! The curve may be of any kind that is made of such ([`directrix`]). It has no corner: what rounded
 //! numbers leave of one is taken out of it, where no point of the solid is moved for that by more than
@@ -10,6 +11,7 @@
 mod closed;
 mod cubic;
 mod ellipse;
+mod free;
 mod quadratic;
 
 use std::f64::consts::{PI, TAU};
@@ -177,6 +179,12 @@ impl Disc {
                 return Err(fault(s.entity, DirectrixFault::Unsure));
             }
             return cubic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
+        }
+        if let [s] = stretches.as_slice()
+            && let Some(way) = free::Way::of(&s.piece)
+        {
+            let reach = [ends, near];
+            return free::tube(&way, self.radii, reach, cx, work, [node, s.entity]);
         }
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
         // many as take the disc no farther than the zone, one after another.

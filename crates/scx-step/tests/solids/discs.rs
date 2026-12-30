@@ -16,6 +16,8 @@ use super::*;
 
 #[path = "discs/cubic.rs"]
 mod cubic;
+#[path = "discs/free.rs"]
+mod free;
 
 /// The curves a disc is swept along, drawn in the frame of a [`Place`], from #400 on.
 struct Drawing {
@@ -875,7 +877,13 @@ fn curves_no_disc_is_swept_along() {
         ("a corner", corner, 2.0, [0.0, 2.0], square),
         ("back", back, 2.0, [0.0, 2.0], DirectrixFault::Corner(PI)),
         ("a closed corner", drop, 2.0, [0.0, 2.0 + 1.5 * PI], square),
-        ("an ellipse", ellipse, 2.0, [0.0, 1.0], DirectrixFault::Kind),
+        (
+            "an ellipse to its bend",
+            ellipse,
+            2.5,
+            [0.0, 1.0],
+            DirectrixFault::Tight(2.5),
+        ),
         ("a spline", spline, 2.0, [0.0, 1.0], DirectrixFault::Kind),
         (
             "half of a short parameter",
