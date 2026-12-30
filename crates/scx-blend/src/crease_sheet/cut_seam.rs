@@ -35,6 +35,7 @@ use crate::balance::Share;
 use crate::chain::Link;
 use crate::crease_trim::{Creased, Cut, end_face_plane};
 use crate::geom::{GeomError, on_surfaces};
+use crate::own_splits::one_point_set;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_face};
 use crate::trace::{Chord, Run, SeamSection};
 use crate::{BlendAsk, InsertError, Plan, Trace, TraceError};
@@ -148,7 +149,8 @@ fn goes_on(
 }
 
 /// Whether a smooth edge of a face the end's run lies on ends on the end face near the chain's end,
-/// where the foot could cross its line.
+/// where the foot could cross its line. An edge that splits one surface is none: the support is the
+/// same on both sides of it.
 // perf: the end is marched only beside such an edge
 fn beside_a_seam(
     body: &Brep,
@@ -175,6 +177,11 @@ fn beside_a_seam(
         .chain(end.run.faces())
         .chain(planned.rolled().iter().flat_map(Run::faces))
         .collect();
+    let splits = |e: EdgeId| {
+        let mut fins = body.edge(e)?.fins();
+        let (a, b) = (body.face(fins.next()?.face)?, body.face(fins.next()?.face)?);
+        one_point_set(a, b, a.surface(), b.surface())
+    };
     let mut read: Vec<EdgeId> = Vec::new();
     for f in faces {
         for lp in body.face(f).into_iter().flat_map(scx_brep::Face::loops) {
@@ -185,7 +192,7 @@ fn beside_a_seam(
                 }
                 read.push(e);
                 match crate::sides(body, e, size, budget, cx.stop) {
-                    Err(TraceError::Smooth { .. }) => return Ok(true),
+                    Err(TraceError::Smooth { .. }) if splits(e).is_none() => return Ok(true),
                     Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                     Err(TraceError::Stopped) => return Err(InsertError::Stopped),
                     _ => {}
