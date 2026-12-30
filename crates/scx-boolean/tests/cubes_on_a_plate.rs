@@ -49,7 +49,7 @@ fn right(b: &Brep, what: &str) {
     assert_eq!(four.len(), 1, "{what}: the edges of four faces");
     let mut ends = [four[0].start(), four[0].end()];
     ends.sort_by(|a, b| a.point().z.total_cmp(&b.point().z));
-    let at = ends.map(|v| v.point());
+    let at = ends.map(scx_brep::Vertex::point);
     let want = [5.0, 25.0].map(|z| Point3::new(25.0, 25.0, z));
     assert!(
         at.iter().zip(want).all(|(p, q)| p.distance(q) <= 1e-9),
