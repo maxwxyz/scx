@@ -26,6 +26,8 @@ use scx_check::{Finding, Undecided};
 use scx_num::budget::Budget;
 use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
+use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use super::{Inside, Lies, START, sheet_of, trimmed_in};
 use crate::balance::Share;
@@ -33,7 +35,7 @@ use crate::chain::Link;
 use crate::crease_trim::{Creased, Cut, end_face_plane};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_face};
 use crate::trace::{Chord, Run, SeamSection};
-use crate::{BlendAsk, InsertError, Plan, Trace, TraceError};
+use crate::{BlendAsk, Corner, CornerKind, EndKind, InsertError, Plan, Trace, TraceError};
 
 /// How many times an end run is marched farther before its sections are taken not to pass the end
 /// face.
@@ -64,9 +66,10 @@ struct End<'a> {
     cut: Cut,
 }
 
-/// The two ends of `planned`'s open chain, each on one flat end face; `None` for one that is not. A
-/// face that another blend of `plan` runs along at the vertex is no end face: that blend takes it
-/// back there, and the corner of the two ends the chain.
+/// The two ends of `planned`'s open chain, each on one flat end face; `None` for one that is not.
+/// Only an end that `plan` puts on the faces across the vertex is cut by one of them. A chain that
+/// meets other blends is closed by their corner, and one whose edge runs on smoothly by a cap across
+/// it: the one plane beside it is the wall run on there, or another blend's support.
 fn ends<'a>(
     body: &Brep,
     plan: &Plan,
@@ -95,15 +98,16 @@ fn ends<'a>(
         let [a, b] = edge.ends();
         let first = start == link.is_forward();
         let vertex = if first { a } else { b };
-        let keep = curve.point(interval.mid());
-        let (face, cut) = end_face_plane(body, vertex, &faces, keep)?;
-        let along = |e: &EdgeId| {
-            let mut fins = (body.edge(*e).into_iter()).flat_map(scx_brep::Edge::fins);
-            fins.any(|f| f.face == face)
+        // no corner where the chain ran on to an edge not asked
+        let across = |c: &Corner| {
+            let kind = c.kind();
+            matches!(kind, CornerKind::End(EndKind::OnEndFace | EndKind::RunsOut))
         };
-        if (plan.corner(vertex)).is_some_and(|c| c.blended().iter().any(along)) {
+        if !plan.corner(vertex).is_none_or(across) {
             return None;
         }
+        let keep = curve.point(interval.mid());
+        let (face, cut) = end_face_plane(body, vertex, &faces, keep)?;
         Some(End {
             run,
             top: !first,
@@ -112,6 +116,34 @@ fn ends<'a>(
             cut,
         })
     })
+}
+
+/// Whether `f` lies on a plane.
+fn flat(body: &Brep, f: FaceId) -> bool {
+    let of = body.face(f).map(scx_brep::Face::surface);
+    matches!(of, Some(Surface::Plane(_)))
+}
+
+/// Whether a foot that crosses a smooth edge from `f` to `g` stays on one surface: the edge only
+/// parts it, as it does two planes that meet smoothly.
+fn one_support(body: &Brep, f: FaceId, g: FaceId) -> bool {
+    flat(body, f) && flat(body, g) || crate::past_opening::one_surface(body, f, g)
+}
+
+/// Whether `run` is a chamfer along one straight edge between two planes. Beside an earlier round
+/// that the end face parts its section over, it is held to the two planes (row `PF11635`), so its
+/// support is not changed here.
+fn flat_chamfer(body: &Brep, run: &Run) -> bool {
+    let line = body.edge(run.lead()).is_some_and(|e| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let tol = body.resolution().approx().mm();
+        curve.line_within(*interval, tol).is_some()
+    });
+    run.blend().section() == Section::Chord
+        && line
+        && run.pieces().faces(body).all(|f| flat(body, f))
 }
 
 /// Whether a smooth edge of a face the end's run lies on ends on the end face near the chain's end,
@@ -138,6 +170,11 @@ fn beside_a_seam(
             })
         })
     };
+    let one = |e: EdgeId| {
+        let of = (body.edge(e).into_iter()).flat_map(scx_brep::Edge::fins);
+        let of: Vec<FaceId> = of.map(|f| f.face).collect();
+        matches!(of[..], [f, g] if one_support(body, f, g))
+    };
     let faces: Vec<FaceId> = (end.run.pieces().faces(body))
         .chain(end.run.faces())
         .chain(planned.rolled().iter().flat_map(Run::faces))
@@ -151,6 +188,9 @@ fn beside_a_seam(
                     continue;
                 }
                 read.push(e);
+                if one(e) {
+                    continue;
+                }
                 match crate::sides(body, e, size, budget, cx.stop) {
                     Err(TraceError::Smooth { .. }) => return Ok(true),
                     Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
@@ -253,6 +293,9 @@ fn parting(
             _ => return Ok(Parting::Told),
         };
         let (was, now, kept) = if first { (a, c, d) } else { (b, d, c) };
+        if one_support(body, was, now) {
+            continue;
+        }
         let [Some(was), Some(now), Some(kept)] = [was, now, kept].map(|f| body.face(f)) else {
             return Ok(Parting::Told);
         };
@@ -521,7 +564,7 @@ pub(crate) fn parted_end(
             continue;
         };
         for end in ends(body, plan, planned, trace).iter().flatten() {
-            if !beside_a_seam(body, end, planned, budget, cx)? {
+            if flat_chamfer(body, end.run) || !beside_a_seam(body, end, planned, budget, cx)? {
                 continue;
             }
             let Some(out) = past(body, end, budget, cx)? else {
