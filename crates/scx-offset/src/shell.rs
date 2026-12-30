@@ -39,7 +39,10 @@
 //! lines (research 74 §95, `CO12b`); a cavity that vanishes there keeps the refusal.
 //! A closed shell whose pockets' grown walls break through the body's own offset (a hole
 //! beside a rim) is the body less its pockets' filled body moved in, less each pocket grown
-//! out (`crate::features`, row PF1277), with either join. Anything else keeps the refusal.
+//! out (`crate::features`, row PF1277), with either join. An outward shell whose boss grows past the face
+//! it stands on (a pipe on a disc's side, over the rounds of the disc's rims) is the grown body of what
+//! the boss stands on and the grown boss, united (`crate::bosses`, issue 2622), with [`Join::Extend`].
+//! Anything else keeps the refusal.
 //!
 //! **Rounded wall** ([`Join::Round`], research 74 §95, `CO17`). The rounded offset adds faces
 //! (tubes and balls where the offsets part), so the shell is always the Boolean of the body
@@ -207,6 +210,13 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// [`NotHonoured::ShellSealed`] warning, and a result walled where it was asked open is refused
 /// ([`ShellWhy::OpeningLost`]; row `PF7356`, [`declared_openings`]).
 ///
+/// The shell may be heavier than its wall asks for beside a pocket that is undercut at its mouth, where a wall of the
+/// pocket leans in over it. The thickness behind that wall reaches past the plane of the mouth, so the pocket is grown
+/// past that plane too, to sharp edges, and at the pocket's corners those reach farther than the wall is thick. What
+/// this takes of the cavity past the plane, in a boss beside the mouth, comes in connected pieces. A piece that the
+/// pocket grown to round edges does not meet stays cavity. One that it meets anywhere is taken whole, with what of it
+/// lies farther from the pocket than the wall. No warning says so (row `PF11498`, `crate::features`).
+///
 /// # Errors
 ///
 /// - [`OffsetError::Thickness`] for a thickness not finite or within the resolution of zero;
@@ -255,6 +265,13 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// pin's `Clearance::SpherePoles`, solidcraft#31454); it owes [`Owed::PinRetry`] too (RD102,
 /// PF4928), and keeps the placed sphere. A shell built by a
 /// route taken after the faces' offset refused owes [`Owed::ScxRetry`] (RD54, PF1221).
+///
+/// Where two rounds turn a corner of the face they both roll on (the ends of a slot whose edges are
+/// rounded) and an inward wall is thinner than they are, the patch between them is made again as they are:
+/// a turn at the radius less the wall about the moved sharp edge, not the parallel of the old patch, which
+/// has a hole of the wall's size about the old edge. Up to 0.4.0 some of these walls had that parallel.
+/// Only the exact turn between planes is made again; a patch of another shape is offset where it stands,
+/// or refused.
 pub fn shell(
     body: &Brep,
     open: &[FaceId],
@@ -1578,6 +1595,14 @@ pub(crate) fn hollow_on(
     {
         return Ok(done);
     }
+    // A drafted prism whose corners' cones the wall uses up, on the way up or whole: the cavity is a
+    // drafted extrusion of its own (row `PF12069`), decided up front from the cones' radii.
+    if t < 0.0
+        && join == Join::Extend
+        && let Some(done) = crate::regions::corner_used_up(body, &opened, outer, t, cx)?
+    {
+        return Ok(done);
+    }
     // An inward wall past a round's radius drops the round from the cavity's source, decided
     // from the faces' closed forms (the pin's collapsed-face drop, the `drop` module).
     if t < 0.0 && join == Join::Extend {
@@ -1652,7 +1677,7 @@ pub(crate) fn hollow_on(
     // source is the body rewired as the offset's topology stands (the pin's open lens,
     // `crate::open_lens`), decided up front in closed form.
     let lensed = if join == Join::Extend {
-        crate::open_lens::rewired(body, &opened, thickness, cx)?
+        crate::open_lens::rewired(body, &opened, thickness, look, cx)?
     } else {
         None
     };
@@ -1719,6 +1744,27 @@ pub(crate) fn hollow_on(
             return fell_back(made, cx);
         }
         Err(e) if reshapes(&e) => {
+            // Outwards, where every route below declines, a boss grown past the face it stands on is
+            // grown apart (`crate::bosses`), on one budget with the offset before.
+            if t > 0.0 && join == Join::Extend {
+                let mut budget = cx.budget();
+                let looked = look.used().saturating_sub(looked);
+                budget.record(tried.work(cx).saturating_add(looked));
+                let grown = crate::bosses::grown(source, &asks, &opened, &e, &mut budget, cx)?;
+                if let Some(other) = grown {
+                    let nothing = Report::empty(0);
+                    let made =
+                        cx.metered(&mut budget, |cx| by_boolean(outer, &other, t, nothing, cx));
+                    match made {
+                        // The offset's refusal names the faces; the Boolean's would name nothing asked.
+                        Err(e) if e.declines() => {
+                            let Done { report, .. } = other;
+                            cx.scratch.note_unreported(report.work);
+                        }
+                        made => return fell_back(made, cx),
+                    }
+                }
+            }
             // An empty cavity is refused (`NoSolid`): the offset's touch is local, and an
             // empty section may as well be walls crossing far past the zone, so neither shows
             // the whole cavity within the zone of gone (zzJN Q1; the band-2 answer is owed

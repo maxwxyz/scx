@@ -34,7 +34,8 @@ use scx_num::eft::{two_prod, two_sum, two_sum_error};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_up};
+use scx_num::tol::zone_for_size;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -43,7 +44,8 @@ use scx_surface::{Closed, Surface};
 use super::Contact::{self, Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, step_bounds};
 use super::overlap::{Map1, Span1, apart_angle, lifts, rectangles, spans};
-use super::{Intersection, Places, ThinLens};
+use super::quadric::Told;
+use super::{Intersection, Overlap, Places, ThinLens};
 
 /// The reference radius, in mm, from which a cone's meridian starts at its extent instead
 /// ([`Revolution::start`]): about a kilometre. A sum under it loses less than 2.4e-10 of a radius.
@@ -131,6 +133,57 @@ impl Revolution {
             }
             _ => return None,
         })
+    }
+
+    /// Where the place at height `v` of `other`'s axis stands along this one and how far off it,
+    /// enclosed from the axes as stored: an origin far from the walls leaves a height as large to take
+    /// off, and at 2^33 the two rounded by themselves are 1.9e-6 off. How far off is
+    /// [`Self::axis_off`].
+    fn foot(&self, other: &Self, v: Ivl) -> [Ivl; 2] {
+        let (o, c) = (self.axes.o, other.axes.o);
+        let from = Vec3::new(
+            Ivl::difference(c.x, o.x),
+            Ivl::difference(c.y, o.y),
+            Ivl::difference(c.z, o.z),
+        );
+        let (p, z) = (
+            from + other.axes.z.map(Ivl::from) * v,
+            self.axes.z.map(Ivl::from),
+        );
+        // (an axis is stored a unit vector to a rounding, which counts over the length)
+        [p.dot(z) / z.norm_squared(), self.axis_off(other, v)]
+    }
+
+    /// [`axis_off`] of the place at height `v` of `other`'s axis from this one.
+    fn axis_off(&self, other: &Self, v: Ivl) -> Ivl {
+        axis_off((self.axes.o, self.axes.z), (other.axes.o, other.axes.z), v)
+    }
+
+    /// The heights of its extent that `other`'s axis runs along too, between the feet of `other`'s
+    /// ends: those that surely are, and those that may be, which differ by what the feet round.
+    /// `None` where none surely is, or where the two do not run along each other.
+    fn shared_heights(&self, other: &Self) -> Option<[[f64; 2]; 2]> {
+        let along = other.axes.z.dot(self.axes.z);
+        if along.abs() < 0.5 {
+            return None;
+        }
+        let [v, w] = other.heights.map(|v| self.foot(other, Ivl::from(v))[0]);
+        let (low, high) = if along < 0.0 { (w, v) } else { (v, w) };
+        let [p, q] = self.heights;
+        let sure = [p.max(low.hi), q.min(high.lo)];
+        (sure[0] < sure[1]).then_some([sure, [p.max(low.lo), q.min(high.hi)]])
+    }
+
+    /// A cylinder of radius `r` over the heights `on` and `room` past them, as far as it goes.
+    fn cut_to(&self, on: [f64; 2], room: f64, r: f64) -> Self {
+        let [p, q] = self.heights;
+        let heights = [p.max(on[0] - room), q.min(on[1] + room)];
+        Self {
+            heights,
+            along: heights,
+            reach: heights[0].abs().max(heights[1].abs()) + r,
+            ..*self
+        }
     }
 
     /// The point `(rho, height)` a cone's meridian is read from: where its reference radius `r`
@@ -567,7 +620,10 @@ pub(super) fn circles(
         return None;
     }
     let x = 0.5 * (d + (r1 - r2) * (r1 + r2) / d);
-    let half = (out * (d + r1 + r2) * (d - r1 + r2) * (d + r1 - r2)).sqrt() / (2.0 * d);
+    // The radii's difference first: `d` added to a radius before the other is taken off keeps only
+    // what of it stands above the radius's last place (two walls of 5000 mm, 1.2e-5 apart, had
+    // their crossings 1.8e-4 off both).
+    let half = (out * (d + r1 + r2) * (d - (r1 - r2)) * (d + (r1 - r2))).sqrt() / (2.0 * d);
     let w = Vec2::new(-u.y, u.x) * half;
     Some(Meet::Points(vec![
         (at(x) - w, Transversal),
@@ -692,6 +748,11 @@ const SIDE_PARTS: u32 = 1024;
 /// counts, and far past it [`lifts`] could not step from one turn to the next.
 const MOST_ANGLE: f64 = 64.0;
 
+/// The rounding of a distance read between two surfaces on one axis.
+fn rounding(a: &Revolution, b: &Revolution) -> f64 {
+    64.0 * f64::EPSILON * ((b.axes.o - a.axes.o).length() + a.reach + b.reach)
+}
+
 /// The pieces of no width of two coincident patches on one axis, judged by the distance in
 /// space that the axes' snap, the meridians' difference and the gaps in both coordinates make
 /// together.
@@ -719,14 +780,13 @@ impl<'a> Sides<'a> {
             },
             turns: matches!(a.form, Form::Torus { .. }),
         };
-        let size = (b.axes.o - a.axes.o).length() + a.reach + b.reach;
         Self {
             a,
             b,
             maps: [around(a, b), along],
             tol,
             delta,
-            rounding: 64.0 * f64::EPSILON * size,
+            rounding: rounding(a, b),
         }
     }
 
@@ -1156,7 +1216,7 @@ const POLAR_VISITS: u32 = 512;
 /// the distance where the chord is the tolerance stays undecided, and once its ends are a
 /// rounding apart it is read at its least distance ([`Reading::Last`]): within the
 /// tolerance there, to the rounding of its distances. Only for a `rho` that tightens as the
-/// piece narrows (a sphere's, `overlap`'s `by_pieces`). A pair whose slack is wider (frames
+/// piece narrows (a sphere's or a cone's, `overlap`'s `by_pieces`). A pair whose slack is wider (frames
 /// apart by `delta`) can stay undecided there, and any piece still undecided at
 /// [`POLAR_DEPTH`], or past [`POLAR_VISITS`] pieces read in all, leaves the pair undecided:
 /// `None`, the general method's, as before (PF6263 review zzPZ: a torus's `rho`, the same
@@ -1328,7 +1388,25 @@ fn revolved(
                 }
                 (lo, hi)
             };
-            overlap([(a, ra), (b, rb)], vs, rho, tol, slack, false)
+            // Up to its apex a cone's angle tells no touch from a gap over all of its heights, as
+            // a ball's does not up to its pole: read piece by piece ([`polar`]) for one cone, so
+            // that points of one height on the two are one point (PF11846: opposite wedges of a
+            // cone meet at its axis alone). One to the rounding every distance here has: wedges
+            // turned each from a side of its own come by their axis through products of their own.
+            // Halving keeps it, heights and radii running straight between a piece's ends.
+            let rounding = rounding(ra, rb);
+            let one = matches!((ra.form, rb.form), (Form::Cone { .. }, Form::Cone { .. }))
+                && delta <= rounding
+                && vs.as_ref().is_some_and(|vs| {
+                    vs.iter()
+                        .flat_map(|v| v.a.into_iter().zip(v.b))
+                        .all(|(v, w)| {
+                            let ([p, up], [q, on]) = (profile(ra, v), profile(rb, w));
+                            (p - q).abs() <= rounding && (h + dir * on - up).abs() <= rounding
+                        })
+                });
+            let slack = if one { tol } else { slack };
+            overlap([(a, ra), (b, rb)], vs, rho, tol, slack, one)
         }
         _ => Closed::General,
     }
@@ -1392,6 +1470,39 @@ impl OnAxis {
         (self.off_wall > one || built + local > least)
             .then(|| Length::from_mm(self.off_wall + built + local))
     }
+}
+
+/// How far off the line through `o` along `z` the place `c + w v` stands, enclosed. The origins'
+/// difference and `w` are each crossed with `z` by themselves, in exact products: what is lost is a
+/// rounding of how far the lines part at the origins, never of how far away those are (PF12136).
+#[must_use]
+pub fn axis_off(line: (Point3, Vec3), other: (Point3, Vec3), v: Ivl) -> Ivl {
+    axis_across(line, other, v).norm()
+}
+
+/// Where the place `c + w v` stands off the line through `o` along `z`, a unit direction, turned a
+/// quarter turn about it: `d x z`, `d` the place from the line, enclosed as [`axis_off`] says.
+#[must_use]
+pub fn axis_across((o, z): (Point3, Vec3), (c, w): (Point3, Vec3), v: Ivl) -> Vec3<Ivl> {
+    let [x, y, h] = [(c.x, o.x), (c.y, o.y), (c.z, o.z)].map(|(c, o)| two_sum(c, -o));
+    let lost = Vec3::new(x.1, y.1, h.1).map(Ivl::from);
+    let (from, z_ivl) = (crossed(Vec3::new(x.0, y.0, h.0), z), z.map(Ivl::from));
+    let long = z_ivl.norm();
+    (from + lost.cross(z_ivl) + crossed(w, z) * v).map(|x| x / long)
+}
+
+/// `a x b` of the numbers as stored, enclosed: each part the difference of two exact products.
+fn crossed(a: Vec3, b: Vec3) -> Vec3<Ivl> {
+    let part = |p: f64, q: f64, r: f64, s: f64| {
+        let ((x, x_lost), (y, y_lost)) = (two_prod(p, q), two_prod(r, s));
+        let (d, d_lost) = two_sum(x, -y);
+        Ivl::from(d) + (Ivl::from(d_lost) + Ivl::difference(x_lost, y_lost))
+    };
+    Vec3::new(
+        part(a.y, b.z, a.z, b.y),
+        part(a.z, b.x, a.x, b.z),
+        part(a.x, b.y, a.y, b.x),
+    )
 }
 
 /// Whether the axes of `a` and `b` are proved one line from the numbers as stored: one direction or
@@ -1483,22 +1594,23 @@ fn ball_meridian(ball: &Revolution, rev: &Revolution, h: f64, off: f64, tol: f64
 /// the two ends of a rod leaning about its middle together: rods 20 long that lean
 /// 9.2e-7 to each other stand 9.2e-6 apart at the ends, read as 3e-5 (PF7794).
 ///
-/// Each end is taken from the other's origin before anything is added to it: as a place in space it
-/// would round to the spacing of numbers there, 3.8e-6 for walls 2.6e10 out, and 1.9e-5 apart read
-/// as 1.7e-5 (PF10175).
+/// Bounded from above by the axes as stored ([`Revolution::axis_off`]): as places in space the ends would
+/// round to the spacing of numbers there, 3.8e-6 for walls 2.6e10 out, and 1.9e-5 apart read as 1.7e-5
+/// (PF10175); and a height as large taken off rounds by as much again (PF12136).
 fn axes_apart(a: &Revolution, b: &Revolution) -> f64 {
     let apart = |on: &Revolution, of: &Revolution| {
-        let from = of.axes.o - on.axes.o;
-        let [p, q] = of
-            .heights
-            .map(|v| along_and_off(on.axes.z, from + of.axes.z * v).1);
+        let [p, q] = of.heights.map(|v| on.axis_off(of, Ivl::from(v)).hi);
         p.max(q)
     };
     apart(a, b).max(apart(b, a))
 }
 
-/// Puts `a` and `b` on one axis (module docs).
-fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
+/// Puts `a` and `b` on one axis (module docs), `b` on `a`'s. Of two cylinders that lean and face each
+/// other ([`super::Rims::facing`]) the one that moves less goes on the other's, whichever comes first
+/// (PF12137): a long wall leaves a short one's axis where the short one stays on its. Two that face one
+/// way are read in their order: one wall of the result stands for both there, over all of either, and
+/// a short wall's axis carried along a long one leaves it.
+fn shared(a: &Revolution, b: &Revolution, tol: f64, facing: bool) -> Option<OnAxis> {
     let sphere = |s: &Revolution| matches!(s.form, Form::Sphere { .. });
     let (axis, ma, mb, delta) = match (sphere(a), sphere(b)) {
         (true, true) => {
@@ -1532,6 +1644,14 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
             }
             let dir = along.signum();
             let (h, off) = on_axis(&a.axes, b.axes.o);
+            let cylinders = match (a.form, b.form) {
+                (Form::Cylinder { r: q }, Form::Cylinder { r }) => Some((q, r)),
+                _ => None,
+            };
+            let off = match cylinders {
+                Some(_) => a.axis_off(b, Ivl::from(0.0)).hi,
+                None => off,
+            };
             let tilt = (b.axes.z - a.axes.z * dir).length();
             let on = |wall: f64, delta: f64| OnAxis {
                 axis: a.axes,
@@ -1546,7 +1666,7 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
             // square of the tilt). Both together are within the tolerance, or the heights read off
             // the shared axis are not the wall's: a short piece far from its origin was read as
             // apart from the wall it crosses.
-            if let (Form::Cylinder { r: q }, Form::Cylinder { r }) = (a.form, b.form)
+            if let Some((q, r)) = cylinders
                 && tilt > 0.0
             {
                 let wall = axes_apart(a, b) + tilt * tilt * r;
@@ -1554,6 +1674,19 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
                 let slide = tilt * r + 0.5 * tilt * tilt * far;
                 if wall + (r - q).abs() <= tol && slide <= tol {
                     return Some(on(wall, fmath::hypot(wall, slide)));
+                }
+                let moved = b.axis_off(a, Ivl::from(0.0)).hi + tilt * a.reach;
+                if facing && moved < off + tilt * b.reach {
+                    return (moved <= tol).then(|| OnAxis {
+                        axis: b.axes,
+                        meridians: [
+                            a.meridian(on_axis(&b.axes, a.axes.o).0, dir),
+                            b.meridian(0.0, 1.0),
+                        ],
+                        wall: moved,
+                        delta: moved,
+                        off_wall: moved + tilt * tol,
+                    });
                 }
             }
             let delta = off + tilt * b.reach;
@@ -1569,6 +1702,181 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
         // ([`ball_meridian`])
         off_wall: 2.0 * delta,
     })
+}
+
+/// Two cylinders over the heights both reach, the same whichever comes first.
+struct Stretch {
+    /// Both walls cut to those heights, with room for the tolerance and the lean.
+    cut: [Revolution; 2],
+    /// How long the heights are that both surely have, without that room, along either axis.
+    length: f64,
+    /// How far one wall's heights shift against the other's, at most.
+    slide: f64,
+    /// The part of that which is the lean's alone: its share of the larger radius.
+    rise: f64,
+    /// How far the one's axis, put on the other's, moves its wall off itself over the cut heights, at
+    /// most.
+    wall: f64,
+    /// How far the axes surely part at an end of the heights where both walls stand all round.
+    parted: f64,
+    radii: [f64; 2],
+}
+
+impl Stretch {
+    /// `None` for any other pair, and for cylinders that surely share no height or stand across each
+    /// other.
+    fn of(ra: &Revolution, rb: &Revolution, tol: f64) -> Option<Self> {
+        let (Form::Cylinder { r: q }, Form::Cylinder { r }) = (ra.form, rb.form) else {
+            return None;
+        };
+        let ([on_a, may_a], [on_b, may_b]) = (ra.shared_heights(rb)?, rb.shared_heights(ra)?);
+        let (za, zb) = (ra.axes.z, rb.axes.z);
+        let za = za * zb.dot(za).signum();
+        let tilt = Vec3::new(
+            Ivl::difference(zb.x, za.x),
+            Ivl::difference(zb.y, za.y),
+            Ivl::difference(zb.z, za.z),
+        )
+        .norm()
+        .hi;
+        // A place of a wall stands off the foot of its height on the other's axis by the lean's share
+        // of its distance from its own axis.
+        let rise = tilt * q.max(r);
+        let (ca, cb) = (
+            ra.cut_to(may_a, tol + rise, q),
+            rb.cut_to(may_b, tol + rise, r),
+        );
+        // Cylinders slide on themselves along the axis. The slide grows with the radius and moves no
+        // wall: it only shifts one wall's heights against the other's, which `heights_met` puts back.
+        let far = (ca.reach - q).max(cb.reach - r);
+        // A crossing is claimed by this, so it is bounded from below.
+        let parted = |of: &Revolution, on: &Revolution, [v, w]: [f64; 2]| {
+            let ends = [
+                Ivl::from(v) + Ivl::from(rise),
+                Ivl::from(w) - Ivl::from(rise),
+            ];
+            let [v, w] = ends.map(|v| on.axis_off(of, v).lo);
+            v.max(w)
+        };
+        // A height read off the other's axis rounds by as much as its foot does.
+        let blur = [(on_a, may_a), (on_b, may_b)]
+            .map(|(sure, may)| (sure[0] - may[0]).max(may[1] - sure[1]));
+        Some(Self {
+            length: (on_a[1] - on_a[0]).min(on_b[1] - on_b[0]),
+            slide: rise + 0.5 * tilt * tilt * far + blur[0].max(blur[1]),
+            rise,
+            wall: axes_apart(&ca, &cb) + tilt * tilt * q.max(r),
+            parted: parted(ra, rb, on_a).min(parted(rb, ra, on_b)),
+            cut: [ca, cb],
+            radii: [q, r],
+        })
+    }
+
+    /// Whether one wall surely runs inside the other all the way, touching it nowhere: the axes part by
+    /// less than the radii do.
+    fn clear(&self) -> bool {
+        Ivl::difference(self.radii[1], self.radii[0]).mig() > round_up(self.wall)
+    }
+
+    /// Whether the walls surely cross there: the axes part by at least the radii's difference. Not the
+    /// contrary of [`Self::clear`]: where the rounding or the room at the ends leaves it open, neither.
+    fn crosses(&self) -> bool {
+        self.parted >= Ivl::difference(self.radii[1], self.radii[0]).mag()
+    }
+}
+
+/// The overlap of two cylinders' walls that face each other ([`super::Rims::facing`])
+/// and lean apart by a hair, where they are one over all the heights both reach, though not over the
+/// rest of either: a pocket's wall 1 deep that leans 9e-6, and the upright wall of a boss raised 10
+/// from its floor (PF11682). Farther along only one of the two is there, so how far apart they come
+/// says nothing of where they meet; and the crossing the lean draws between them bounds nothing but
+/// a gap, a web or a step thinner than the tolerance, which goes.
+///
+/// How far apart they may stand there: the tolerance, which holds what the faces are recorded to; on
+/// walls less than half a millimetre across, where the resolution is coarser than the zone a part of
+/// that size is read at ([`zone_for_size`]), that zone. The smaller limit only restricts what this
+/// reading allows, on the side of a small part's real crossings: posts 4e-4 across that stand 1e-5
+/// apart cross for real, and one wall for both is 1 in 10 off. A disc moved by `d` loses
+/// `4 d / (pi D)` of its area on one side at most and gains it on the other, and one `d` larger in radius by
+/// `4 d / D + 4 d^2 / D^2`: with `d` the resolution, about 1 in 12 000 at half a millimetre. Faces
+/// recorded to more than the resolution have that much more.
+///
+/// Whether the two cross there does not decide it: a post that stands clear in a hole a hair wider all the
+/// way down leaves a gap as thin as one that touches it, and on one axis such a pair is one wall. Refused
+/// here, it was one wall in the order that puts the shorter one on the longer one's axis and two in the
+/// other: a pin joined to the plate it stands in, or refused (PF12137). But a clear pair has a step all
+/// round that is built as it is, and by the lean's slide alone that step's rim may pass the tolerance on
+/// a wide wall. So a slide that does not fit in the tolerance beside the distance takes a crossing that is
+/// proved ([`Stretch::crosses`]), not one that is only not disproved: walls of radius 20 leaning 3e-5
+/// over a tenth, 3.02e-6 apart, stand clear by 1e-8 and slide 6e-4. In doubt they are read as before.
+///
+/// Both walls are cut to those heights and read there as any pair is ([`shared`], [`revolved`]). A
+/// place of one wall past them is farther than the tolerance from every place of the other, so what
+/// is told of the cut walls holds for the whole ones. `None` where they are not one, for walls
+/// standing end to end, whose rims meet and no more (a pipe's two runs at a bend), and where the
+/// overlap's own outline is not told.
+fn one_over_stretch(
+    [(a, ra), (b, rb)]: [(&Surface, &Revolution); 2],
+    tol: f64,
+    zone: f64,
+) -> Option<Closed<Intersection>> {
+    let on = Stretch::of(ra, rb, tol)?;
+    if on.wall + on.rise > tol && !on.crosses() {
+        return None;
+    }
+    let Stretch {
+        cut: [ca, cb],
+        length,
+        slide,
+        wall,
+        radii,
+        ..
+    } = on;
+    // The overlap's outline is out by the slide and the tolerance at most at either end: at least
+    // half of what it holds is on both walls. Of the heights both have, without the room.
+    if length <= 4.0 * (tol + slide) {
+        return None;
+    }
+    let sized = zone_for_size(2.0 * radii[0].min(radii[1])).mm();
+    let limit = if sized < zone { sized } else { tol };
+    if wall + (radii[1] - radii[0]).abs() > limit {
+        return None;
+    }
+    match revolved(a, b, &ca, &cb, tol, fmath::hypot(wall, slide)) {
+        Closed::Solved(Intersection::Coincident(pieces)) => {
+            let pieces = pieces
+                .into_iter()
+                .map(|o| heights_met((a, &ca), (b, &cb), o));
+            Some(Closed::Solved(Intersection::Coincident(pieces.collect())))
+        }
+        Closed::General => None,
+        told => Some(told),
+    }
+}
+
+/// `o` with each corner on `b` at the height where the corner on `a` stands along `b`'s axis, held
+/// to the heights `b` reaches: on walls that lean, one height of `a` is not one height of `b`.
+fn heights_met(
+    (a, ra): (&Surface, &Revolution),
+    (b, rb): (&Surface, &Revolution),
+    o: Overlap,
+) -> Overlap {
+    let (Surface::Cylinder(ka), Surface::Cylinder(kb)) = (a, b) else {
+        return o;
+    };
+    let [low, high] = rb.heights;
+    let met = |(&p, &q): (&Point2, &Point2)| {
+        let on_a = ka.to_step(p);
+        let place = ra.axes.o - rb.axes.o + from_origin(ra, on_a.x, on_a.y);
+        kb.from_step(Point2::new(
+            kb.to_step(q).x,
+            place.dot(rb.axes.z).clamp(low, high),
+        ))
+    };
+    Overlap {
+        on_b: o.on_a.iter().zip(&o.on_b).map(met).collect(),
+        on_a: o.on_a,
+    }
 }
 
 /// Whether [`coaxial`] reads two spheres of radii `r1` and `r2`, their centres `d` apart, as
@@ -1610,11 +1918,29 @@ pub(super) fn coaxial_lens(
     zone: f64,
     how: (ThinLens, Places),
 ) -> Closed<Intersection> {
-    coaxial_told(a, ae, b, be, tol, zone, how, &mut false)
+    coaxial_faced(a, ae, b, be, tol, zone, how, false)
 }
 
-/// [`coaxial_lens`], and whether its answer is two cylinders' given as two nodes (`super::quadric::pair`):
-/// what [`super::necks`] reads, so that it says of a pair what the pair is given.
+/// [`coaxial_lens`], for walls that face each other or not ([`super::Rims::facing`]).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair, its extents and how it is read"
+)]
+pub(super) fn coaxial_faced(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    tol: Length,
+    zone: f64,
+    how: (ThinLens, Places),
+    facing: bool,
+) -> Closed<Intersection> {
+    coaxial_told(a, ae, b, be, tol, zone, how, facing, &mut Told::default())
+}
+
+/// [`coaxial_lens`], and what its answer is besides ([`Told`]): what [`super::necks`] and
+/// [`super::ring_rod_sides_sampled`] read, so that each says of a pair what the pair is given.
 #[expect(
     clippy::too_many_arguments,
     reason = "the pair, its extents, how it is read and what it was given as"
@@ -1627,7 +1953,8 @@ pub(super) fn coaxial_told(
     tol: Length,
     zone: f64,
     (lens, places): (ThinLens, Places),
-    nodes: &mut bool,
+    facing: bool,
+    told: &mut Told,
 ) -> Closed<Intersection> {
     let tol = tol.mm();
     let (Some(pa), Some(pb), Some(ra), Some(rb)) = (
@@ -1636,7 +1963,9 @@ pub(super) fn coaxial_told(
         Revolution::of(a, ae),
         Revolution::of(b, be),
     ) else {
-        return Closed::General;
+        // A section of its own on one side at least (row PF12005).
+        return super::parallels::meet(a, ae, b, be, tol, zone)
+            .map_or(Closed::General, Closed::Solved);
     };
     if let (Form::Sphere { r: r1 }, Form::Sphere { r: r2 }) = (ra.form, rb.form) {
         let d = (rb.axes.o - ra.axes.o).length();
@@ -1649,10 +1978,19 @@ pub(super) fn coaxial_told(
             return Closed::Solved(Intersection::Empty);
         }
     }
+    let leaning = matches!(
+        (ra.form, rb.form),
+        (Form::Cylinder { .. }, Form::Cylinder { .. })
+    ) && ra.axes.z != rb.axes.z
+        && ra.axes.z != rb.axes.z * -1.0;
+    // Where the readings of one axis and of two leave the pair open, over the heights both have one wall
+    // may still stand clear inside the other, as the other order tells it.
+    let stands_clear = || leaning && Stretch::of(&ra, &rb, tol).is_some_and(|s| s.clear());
     // Off one axis; a pair the quadrics leave open may still be told by its least distance.
     let mut off_axis = || {
         let clip = Clip::new(pa, pb, tol).placed(places, zone);
-        match super::quadric::pair((a, ae), b, [&ra, &rb], &clip, tol, zone, lens, nodes) {
+        match super::quadric::pair((a, ae), b, [&ra, &rb], &clip, tol, zone, lens, told) {
+            Closed::General if stands_clear() => Closed::Solved(Intersection::Empty),
             Closed::General => {
                 let tilt = (rb.axes.z - ra.axes.z * rb.axes.z.dot(ra.axes.z).signum()).length();
                 let delta = on_axis(&ra.axes, rb.axes.o).1 + tilt * rb.reach;
@@ -1663,7 +2001,15 @@ pub(super) fn coaxial_told(
             answer => answer,
         }
     };
-    let Some(on) = shared(&ra, &rb, tol) else {
+    // Before either wall is put on the other's axis: that counts the lean over all of one of them, so
+    // which of the two is meant would decide (PF12137).
+    if leaning
+        && facing
+        && let Some(one) = one_over_stretch([(a, &ra), (b, &rb)], tol, zone)
+    {
+        return one;
+    }
+    let Some(on) = shared(&ra, &rb, tol, facing) else {
         return off_axis();
     };
     let [ma, mb] = on.meridians;
@@ -1674,6 +2020,9 @@ pub(super) fn coaxial_told(
         copies: 0.0,
     };
     let Some(found) = meet(&ma, &mb, tol, tol + on.delta, depth) else {
+        if stands_clear() {
+            return Closed::Solved(Intersection::Empty);
+        }
         return Closed::General;
     };
     let points = match found {

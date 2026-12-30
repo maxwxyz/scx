@@ -23,7 +23,9 @@ use scx_surface::Surface;
 
 use crate::boundary::{Boundary, Enclosed, UvSide};
 use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box, grown};
+use crate::content::{Pay, in_blocks};
 use crate::id::ShellId;
+use crate::paying::READ_PER_UNIT;
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, FaceSide, LoopRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage, Vertex};
@@ -99,11 +101,33 @@ impl FaceRecord {
     /// lifts. Use the same boxes as the ray test, before clipping to the domain.
     #[must_use]
     pub fn containment_box(&self) -> Option<Extent2d> {
+        let hull = self.winding_box()?;
+        self.is_bounded_region()?.then_some(hull)
+    }
+
+    /// The unclipped enclosure of the boundary used by the winding test, for
+    /// either loop direction. A finite point in the surface domain strictly
+    /// outside this box has zero winding. For a clockwise loop that point is
+    /// in the surrounding region, possibly on the domain edge.
+    ///
+    /// Returns `None` on periodic surfaces or when the winding test has no
+    /// certified box. For a box of the region itself use [`Self::containment_box`].
+    #[must_use]
+    pub fn winding_box(&self) -> Option<Extent2d> {
         let d = self.surface.domain();
         if d.u.period().is_some() || d.v.period().is_some() {
             return None;
         }
-        Boundary::of(self).outer_hull()
+        Boundary::of(self).winding_hull()
+    }
+
+    /// [`Self::winding_box`] on a periodic surface too: the box of the boundary where its pcurves
+    /// are written, not taken into the domain. A point has zero winding where no lift of it, moved
+    /// by whole periods, lies in the box.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn winding_box_of_lifts(&self) -> Option<Extent2d> {
+        Boundary::of(self).winding_hull()
     }
 
     /// The extent the face's region actually reaches in uv, where its loops bound it from
@@ -214,16 +238,32 @@ impl FaceRecord {
         }
         let tol = extent_tol(loose);
         let mut out: Option<Extent2d> = None;
-        for u in self.loops.iter().flat_map(|l| &l.uses) {
-            let Some(e) = (match &u.geom {
-                UseGeom::Pcurve { curve, interval } => {
-                    curve.extent_over_within(interval.min(), interval.max(), tol, budget, stop)?
-                }
-                UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
-            }) else {
-                return Ok(None);
-            };
-            out = Some(out.map_or(e, |o| o.union(e)));
+        for (lp, l) in self.loops.iter().enumerate() {
+            // A loop whose box lies within the extent found so far cannot widen it: a hole, once
+            // the outline is read.
+            // perf: a box test for each such hole, in place of a search along each of its pcurves
+            // (#2478).
+            if out
+                .zip(b.loop_box(lp))
+                .is_some_and(|(o, bx)| o.union(bx) == o)
+            {
+                continue;
+            }
+            for u in &l.uses {
+                let Some(e) = (match &u.geom {
+                    UseGeom::Pcurve { curve, interval } => curve.extent_over_within(
+                        interval.min(),
+                        interval.max(),
+                        tol,
+                        budget,
+                        stop,
+                    )?,
+                    UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
+                }) else {
+                    return Ok(None);
+                };
+                out = Some(out.map_or(e, |o| o.union(e)));
+            }
         }
         Ok(out.and_then(|o| o.intersect(loose)))
     }
@@ -520,6 +560,65 @@ fn on_net(net: &NurbsSurface<3>, axis: ParamAxis, [from, to]: [f64; 2]) -> Optio
     Some(([a, b], slope * t * (1.0 + 1e-12)))
 }
 
+/// The plane that the net `net` of `s` lies in over `cover`, as [`Face::outward_flat`] reads it, for a face
+/// that runs on past it by `past`; the normal is the net's own.
+fn flat_over<E>(
+    (s, net): (&Surface, &NurbsSurface<3>),
+    (cover, past): (Extent2d, f64),
+    res: Resolution,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<(Point3, Vec3)>, E> {
+    let (lo, hi) = (cover.min(), cover.max());
+    let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    let Some(n) = s.normal(mid, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let (at, n) = (s.point(mid), n.as_vec());
+    // the points' heights are twice this apart at most
+    let near = 1e-3 * res.zone().mm() / (1.0 + 2.0 * past);
+    let on = |[x, y, z]: [f64; 3], w: f64| {
+        w > 0.0 && (Vec3::new(x, y, z) - at.to_vec() * w).dot(n).abs() <= near * w
+    };
+    let flat = match (net.weighted_points(), net.weights()) {
+        (Some(p), Some(w)) => {
+            let (p, w) = (p.points().chunks(READ_AT_ONCE), w.points());
+            let mut flat = true;
+            for (p, w) in p.zip(w.chunks(READ_AT_ONCE)) {
+                charge(p.len() as u64)?;
+                flat = p.iter().zip(w).all(|(&p, &w)| on(p, w));
+                if !flat {
+                    break;
+                }
+            }
+            flat
+        }
+        _ => all_by(net.points().points(), &mut charge, |&p| on(p, 1.0))?,
+    };
+    Ok(flat.then_some((at, n)))
+}
+
+/// The plane `surface` lies in, by a point of it and its unit normal: its own, or the one its net lies in
+/// over the whole of its domain, by the rule of [`Face::outward_flat`]. For a surface that is not on a face
+/// yet, as a draft's before it is put in; a face is read by that. `None` for one that is not flat so.
+///
+/// `charge` is told before each read how many control points of a net it takes; a plane costs nothing.
+///
+/// # Errors
+///
+/// The one `charge` gives, which ends the read: it says nothing of whether the surface is flat.
+// perf: a net's control points, read once until one stands off.
+pub fn flat_surface_by<E>(
+    surface: &Surface,
+    res: Resolution,
+    charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<(Point3, Vec3)>, E> {
+    match surface {
+        Surface::Plane(p) => Ok(Some((p.frame().origin(), p.frame().z().as_vec()))),
+        Surface::Nurbs(net) => flat_over((surface, net), (net.domain(), 0.0), res, charge),
+        _ => Ok(None),
+    }
+}
+
 impl Face<'_> {
     /// Parameters of the face's net, inside its domain, over which the net holds the whole face:
     /// what a caller has to read the control points of to speak of the face (they enclose it
@@ -558,6 +657,20 @@ impl Face<'_> {
         let mut unpaid = UNPAID;
         let Ok(cover) = self.net_cover_past_by(&mut unpaid);
         cover
+    }
+
+    /// [`Face::net_cover_past`] for a caller that pays for it or may stop it: `charge` is told before each read
+    /// how much it is, as [`Face::outward_flat_by`] tells it but for the control points, which are not read. A
+    /// face on no net costs nothing. The sum is the same whether an earlier read has filled the loops' box or not.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read.
+    pub fn net_cover_past_within<E>(
+        self,
+        charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<(Extent2d, f64)>, E> {
+        self.net_cover_past_by(&mut Some(charge))
     }
 
     /// [`Face::net_cover_past`], with `meter` told how much it reads next, as [`Face::uv_reach_by`] does; its
@@ -661,41 +774,15 @@ impl Face<'_> {
         let (at, n, past) = match self.surface() {
             Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec(), 0.0),
             s @ Surface::Nurbs(net) => {
-                let Some((cover, past)) = self.net_cover_past_by(&mut meter)? else {
+                let Some((over, body)) = self.net_cover_past_by(&mut meter)?.zip(self.at.body)
+                else {
                     return Ok(None);
                 };
-                let mut charge = |n| meter.as_mut().map_or(Ok(()), |m| m(n));
-                let (lo, hi) = (cover.min(), cover.max());
-                let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
-                let normal = s.normal(mid, [Approach::Above; 2]);
-                let Some((n, body)) = normal.zip(self.at.body) else {
+                let charge = |n| meter.as_mut().map_or(Ok(()), |m| m(n));
+                let Some((at, n)) = flat_over((s, net), over, body.resolution, charge)? else {
                     return Ok(None);
                 };
-                let (at, n) = (s.point(mid), n.as_vec());
-                // the points' heights are twice this apart at most
-                let near = 1e-3 * body.resolution.zone().mm() / (1.0 + 2.0 * past);
-                let on = |[x, y, z]: [f64; 3], w: f64| {
-                    w > 0.0 && (Vec3::new(x, y, z) - at.to_vec() * w).dot(n).abs() <= near * w
-                };
-                let flat = match (net.weighted_points(), net.weights()) {
-                    (Some(p), Some(w)) => {
-                        let (p, w) = (p.points().chunks(READ_AT_ONCE), w.points());
-                        let mut flat = true;
-                        for (p, w) in p.zip(w.chunks(READ_AT_ONCE)) {
-                            charge(p.len() as u64)?;
-                            flat = p.iter().zip(w).all(|(&p, &w)| on(p, w));
-                            if !flat {
-                                break;
-                            }
-                        }
-                        flat
-                    }
-                    _ => all_by(net.points().points(), &mut charge, |&p| on(p, 1.0))?,
-                };
-                if !flat {
-                    return Ok(None);
-                }
-                (at, n, past)
+                (at, n, over.1)
             }
             _ => return Ok(None),
         };
@@ -965,6 +1052,21 @@ impl<'a, S: Stage> Face<'a, S> {
         Boundary::of(self.rec).side_cell(self.rec, cell)
     }
 
+    /// [`Face::side_of_cell`] for a caller that pays for it or may stop it, as [`Face::contains_uv_by`]
+    /// pays for a point: `charge` is told before each step of the look what it comes to. The answer is
+    /// the same, and [`Face::read_region_within`] pays for the boundary before it.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn side_of_cell_by<E>(
+        self,
+        cell: Extent2d,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        Boundary::of(self.rec).side_cell_by(self.rec, cell, &mut charge)
+    }
+
     /// [`Face::side_of_cell`] (and [`Face::contains_uv`]) for many cells and points, the
     /// pcurves' enclosures each query works out kept for the next ([`CellSides`]).
     #[must_use]
@@ -1172,6 +1274,47 @@ pub(crate) fn edge_box(t: &Tables, g: &EdgeGeom, resolution: Resolution) -> Opti
     }
 }
 
+/// Pays for a first building of the body's boxes and fills what it keeps of each face and edge, so that the
+/// building after it only puts kept boxes together ([`crate::Brep::read_boxes_by`]).
+pub(crate) fn read_boxes_by<E>(t: &Tables, pay: &mut Pay<'_, E>) -> Result<(), E> {
+    let mut faces = 0_usize;
+    for slot in 0..t.faces.slots() {
+        pay(1)?;
+        let Some((_, rec)) = t.faces.at(slot) else {
+            continue;
+        };
+        faces += 1;
+        // the loops and uses of the rim, read for its largest record
+        in_blocks(rec.loops.len(), pay)?;
+        for l in &rec.loops {
+            in_blocks(l.uses.len(), pay)?;
+        }
+        rec.region_by(|n| pay(usize::try_from(n).unwrap_or(usize::MAX)))?;
+        let b = Boundary::of(rec);
+        in_blocks(b.pieces(), pay)?;
+        // perf: one read of the net, paid whole before it
+        pay(b.uv_box().map_or(0, |uv| rec.surface.box_work(uv)))?;
+        SurfaceBox::of(rec);
+    }
+    for slot in 0..t.edges.slots() {
+        pay(1)?;
+        if let Some((_, g)) = t.edges.at(slot) {
+            if let EdgeShape::Curve { curve, .. } = &g.shape
+                && let Curve::Nurbs(n) = curve
+            {
+                pay((n.points().len() + n.knots().len()) / READ_PER_UNIT)?;
+            }
+            curve_box(g);
+        }
+    }
+    in_blocks(t.vertices.slots(), pay)?;
+    // the tree over the faces, each looked at once a level
+    in_blocks(
+        faces * (1 + faces.checked_ilog2().unwrap_or(0) as usize),
+        pay,
+    )
+}
+
 /// The vertex's grown box.
 pub(crate) fn vertex_box(v: &VertexRecord, resolution: Resolution) -> Option<Extent3d> {
     let acc = v.accuracy.as_deref().map(|r| r.acc);
@@ -1297,6 +1440,24 @@ mod tests {
         for halt in told.len() - 5..=told.len() {
             assert_eq!(paid(face, halt), (told[..halt].to_vec(), Err("halted")));
         }
+        // The cover alone: the same charges up to the points, and a halt at any of them ends it.
+        let cover = |halt: usize| {
+            let mut seen = Vec::new();
+            let cover = face.net_cover_past_within(|n| {
+                seen.push(n);
+                if seen.len() == halt {
+                    Err("halted")
+                } else {
+                    Ok(())
+                }
+            });
+            (seen, cover)
+        };
+        let all = told[..told.len() - 3].to_vec();
+        for halt in 1..=all.len() {
+            assert_eq!(cover(halt), (all[..halt].to_vec(), Err("halted")));
+        }
+        assert_eq!(cover(0), (all, Ok(face.net_cover_past())));
     }
 
     /// A flat net 16 by 1 whose first direction has the knots `[lo, lo, hi, hi]`.

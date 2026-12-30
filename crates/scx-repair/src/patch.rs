@@ -61,9 +61,10 @@
 //!
 //! **One hole, G1 or G2** ([`patch_loop`], research 88 PT32). The holes above are each one
 //! loop of every open edge; [`patch_loop`] patches the one loop of the open edges picked,
-//! as the same placing, joining and closing (one path for both). Asked [`Continuity::G0`]
-//! it is the hole above. Asked [`Continuity::G1`] on a loop that stands as a height field
-//! over its plane ([`scx_make::stands_as_height_field`], decided before filling, row PF1792)
+//! with the same placing, joining and closing. Without points, a patch
+//! on the outline of a flat sheet takes the sheet's place on the same open edges
+//! (`patch/flat_sheet.rs`). Other open loops are holes as above. Asked [`Continuity::G1`] on a
+//! loop that stands as a height field over its plane ([`scx_make::stands_as_height_field`], row PF1792)
 //! the loop takes the matched fill below with its tangent rows only (no curvature asked);
 //! elsewhere the pin's general fill ([`scx_make::iso_fill`], [`Fill::Iso`], row PF1910: the
 //! pin's `patch_edges_report` sends every spec but the plain G0 one to it) wherever it lays
@@ -161,6 +162,7 @@
 //! the whole body's tolerance to the allowance). The loop placed, the cap closes the body as
 //! any patch does. No joins are measured, as for a plane fill.
 
+mod flat_sheet;
 mod holed;
 mod rim;
 mod tangency;
@@ -171,7 +173,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use scx_brep::op::{
-    Cx, Done, Outcome, Raise, Report, Skipped, StepBudget, Warning, WarningKind, record_owed,
+    Cx, Done, Outcome, Rad, Raise, Report, Skipped, StepBudget, Warning, WarningKind, record_owed,
     sampled_warnings,
 };
 use scx_brep::{
@@ -181,10 +183,10 @@ use scx_brep::{
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
-    ArcForm, CurvatureJump, FIRST_SIDE_STATIONS, InnerJoin, IsoAchieved, IsoLayout, IsoSpec,
-    MatchedAcross, MatchedSpec, MatchedStation, Neighbour, PatchError, PatchRefusal, PatchSide,
-    RingBreak, RingEdge, Tangency, coons, dome_loop, fill_matched_held, iso_fill, n_sided,
-    n_sided_tangent, ring_breaks, stands_as_height_field,
+    ArcForm, CurvatureJump, FIRST_SIDE_STATIONS, G1_ANGLE, InnerJoin, IsoAchieved, IsoLayout,
+    IsoSpec, MatchedAcross, MatchedSpec, MatchedStation, Neighbour, PatchError, PatchRefusal,
+    PatchSide, RingBreak, RingEdge, Tangency, coons, dome_loop, fill_matched_held, iso_fill,
+    n_sided, n_sided_tangent, ring_breaks, stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -199,6 +201,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{SignPending, StitchError, StitchUnsupported, Want, open_edges, stitch};
+use scx_surface::certificate::SpanBound;
 use scx_surface::{Aim, Bracket, GapError, Short, pcurve_edge_gap};
 use scx_surface::{KeptSide, Plane, Surface};
 
@@ -249,8 +252,10 @@ pub struct Hole {
     /// The result's edges between the patch and its neighbours, in id order, with their
     /// tangency; empty for [`Fill::Plane`] and [`Fill::Support`].
     pub joins: Vec<Join>,
-    /// The result's edges inside an n-sided patch, in the constructor's order, with the
-    /// tangency it proved.
+    /// The result's edges inside a patch of several faces, with the tangency proved: an n-sided
+    /// patch's in the constructor's order, a [`Fill::Iso`]'s in id order. One read creased by more
+    /// than [`scx_make::G1_ANGLE`] is a warning too
+    /// ([`WarningKind::PatchCreased`]).
     pub inner: Vec<Join>,
     /// The curvature jump to each side's neighbour, in loop order (`edges`), where a G2
     /// fill bounds it; empty otherwise (a [`Fill::Matched`] reports [`Hole::matched`]).
@@ -440,6 +445,19 @@ pub fn patch_holes(
 /// ([`Fill::Iso`], row PF1848); at G0 with no points by a plane, or else the height field
 /// crowned ([`Fill::Matched`]).
 ///
+/// Without points, the outline of a flat sheet bounds the sheet itself and no hole. The patch
+/// takes the place of the sheet, all of its faces joined to that outline, on its plane and facing its
+/// way, and keeps the outline's edges. It fills the whole outline: a hole in the sheet that was not
+/// picked goes. The sheet is flat where every one of its faces is proved less than the resolution off one
+/// plane. What else the body holds stays, and where some of it stands in the way of the patch, a sheet or
+/// a solid in a hole that was open, it is [`PatchCause::Obstructed`]. A face that stood on the sheet
+/// without being joined to it may go on standing there. It is refused where it also meets a hole, the rim
+/// of the hole included, or has a vertex in common with the sheet that is not on the outline. A vertex
+/// also on the picked outline stays on the patch and may still hold the old contact.
+///
+/// Through points, or crowned at G1 or G2, such a loop is still taken as a hole. So is one of several rims whose side is not proved, and the
+/// patch can then cover the sheet a second time.
+///
 /// **A rim** (row PF2701, the pin's `patch_edges`, which fills any closed loop of a body's
 /// edges): picks that are one loop of the body's edges but not all open (the rim of a
 /// solid, or edges between two sheet faces) are not a hole of the body, so the body is not
@@ -461,7 +479,8 @@ pub fn patch_holes(
 /// [`scx_make::PatchRefusal::PointOutside`], [`scx_make::PatchUnsupported::PointsOff`]),
 /// [`PatchCause::Crown`] for a crown out of range, [`PatchCause::CrownAtG0`] for one at G0,
 /// [`PatchCause::EnclosesNoVolume`] when the patched body closes on no volume (a patch that
-/// is the face across its hole), and the placing's causes; otherwise as [`patch_holes`].
+/// is the face across its hole), [`PatchCause::Obstructed`] on the outline of a flat sheet, and the
+/// placing's causes; otherwise as [`patch_holes`].
 pub fn patch_loop(
     body: &Brep,
     edges: &[EdgeId],
@@ -498,15 +517,21 @@ pub fn patch_loop(
         points,
         crown,
     };
-    patch(
-        body,
-        &loops,
-        Route::Fill(asked),
-        host,
-        OnItemFailure::Stop,
-        cx.budget(),
-        cx,
-    )
+    let mut budget = cx.budget();
+    // A plane goes on in the sheet's plane at any continuity; a crown at G1 or G2 asks for a dome.
+    if matches!(host, Host::Holes)
+        && points.is_empty()
+        && (crown == 0.0 || continuity == Continuity::G0)
+        && let [Ok(ring)] = loops.as_slice()
+        && let Some(sheet) =
+            flat_sheet::outlined(body, &ring.outline, *cx.doc, &mut budget, cx.stop)?
+    {
+        let loops = [Ok(Ring::alone(sheet.outline.clone()))];
+        let (route, host) = (Route::FlatSheet(&sheet), Host::Flat(&sheet));
+        return patch(body, &loops, route, host, OnItemFailure::Stop, budget, cx);
+    }
+    let route = Route::Fill(asked);
+    patch(body, &loops, route, host, OnItemFailure::Stop, budget, cx)
 }
 
 /// The one hole of `body` whose open edges are `edges` closed by a cap on `support`'s face
@@ -638,8 +663,8 @@ pub fn crown_sheet(
 type Loops = Vec<Result<Ring, PatchCause>>;
 
 /// Where a patch goes: joined into the body at its hole, or alone on a rim (row PF2701).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Host {
+#[derive(Clone, Copy)]
+enum Host<'a> {
     /// The body's holes, closed in place.
     Holes,
     /// A loop not all open: the patch alone on its edges; `not_open` is its lowest edge
@@ -647,12 +672,18 @@ enum Host {
     Rim { not_open: EdgeId },
     /// The one loop of the sheet's one face, which the patch replaces ([`crown_sheet`]).
     Sheet { face: FaceId },
+    /// The outline of a flat sheet, whose place the patch takes ([`patch_loop`]).
+    Flat(&'a flat_sheet::Sheet),
 }
 
 /// `edges` as the one loop they must be: [`patch_loop`]'s and [`patch_on_face`]'s picks.
 /// All open, it is a hole of the body; otherwise, when `rim` allows it, a rim
 /// ([`Host::Rim`]), else [`PatchCause::NotOpen`].
-fn one_loop(body: &Brep, edges: &[EdgeId], rim: bool) -> Result<(Loops, Host), RepairError> {
+fn one_loop(
+    body: &Brep,
+    edges: &[EdgeId],
+    rim: bool,
+) -> Result<(Loops, Host<'static>), RepairError> {
     let refuse = |c| RepairError::Cause(RepairCause::Patch(c));
     let mut picked: Vec<EdgeId> = edges.to_vec();
     picked.sort_unstable();
@@ -778,6 +809,8 @@ fn rim_draft(body: &Brep, runs: &[Run]) -> Result<(Draft, scx_brep::ShellId), Re
 #[derive(Clone, Copy)]
 enum Route<'a> {
     Fill(Asked<'a>),
+    /// The plane of a flat sheet, inside its outline.
+    FlatSheet(&'a flat_sheet::Sheet),
     Support(&'a On<'a>),
     /// A sheet's one face made a dome over its loop ([`crown_sheet`]).
     Dome {
@@ -809,7 +842,7 @@ fn patch(
     body: &Brep,
     loops: &[Result<Ring, PatchCause>],
     route: Route<'_>,
-    host: Host,
+    host: Host<'_>,
     on_failure: OnItemFailure,
     mut budget: StepBudget,
     cx: &mut Cx<'_>,
@@ -827,6 +860,7 @@ fn patch(
                 .ok_or(RepairError::Defect(RepairDefect::Draft))?;
             (d, Some(old.sides))
         }
+        Host::Flat(sheet) => (sheet.taken_off(body)?, Some(sheet.sides)),
         Host::Rim { .. } => {
             let runs = loops
                 .first()
@@ -955,6 +989,11 @@ fn patch(
     } else {
         (joined, changes, Vec::new(), Vec::new(), 0)
     };
+    if let Host::Flat(sheet) = host {
+        for &fill in placed.iter().flat_map(|(_, _, p)| &p.faces) {
+            sheet.clear(body, (&result, fill), *cx.doc, &mut budget, cx.stop)?;
+        }
+    }
     // The caps' raises come first: they are made before the closing stitch's.
     let warnings: Vec<Warning> = own_raised
         .iter()
@@ -989,6 +1028,8 @@ fn patch(
         } else {
             p.inner
         };
+        // What the patch promises of its own joins it says where one falls short.
+        warnings.extend(inner.iter().filter_map(creased));
         holes.push(Hole {
             item,
             edges,
@@ -1260,6 +1301,7 @@ fn place(
     let runs = ring.outline.as_slice();
     let asked = match route {
         Route::Fill(asked) => asked,
+        Route::FlatSheet(sheet) => return sheet.place(t, doc, budget, stop),
         Route::Support(on) => return place_on(body, t, runs, on, doc, budget, stop),
         Route::Dome { crown, contact } => {
             let sides = alone.ok_or_else(defect)?;
@@ -1432,6 +1474,7 @@ fn place(
             brep: sheet,
             inner: &inner,
             pieces: None,
+            off: Vec::new(),
             face_sides,
             within: zone.mm(),
         },
@@ -2020,6 +2063,17 @@ fn place_matched(
         };
         // One patch is joined by its corners; the others by their pieces, each run's in its
         // order.
+        let mut bounds = made.faces.sides.iter();
+        let off = per_edge
+            .iter()
+            .map(|c| {
+                let mine = bounds.by_ref().take(*c);
+                mine.fold(0.0_f64, |m, b| match b {
+                    SpanBound::Bounded(x) => m.max(x.mm()),
+                    SpanBound::Unbounded => m,
+                })
+            })
+            .collect();
         let by_run = (layout != IsoLayout::One).then(|| {
             let mut borders = made.faces.borders.iter();
             per_edge
@@ -2035,6 +2089,7 @@ fn place_matched(
                 brep: made.body,
                 inner: &[],
                 pieces: by_run,
+                off,
                 face_sides,
                 within: tol.max(zone.mm()),
             },
@@ -2561,6 +2616,9 @@ struct Sheet<'a> {
     /// the sheet gives them (an isoparametric fill about a centre or in a ring); `None` where
     /// they are found from the hole's corners.
     pieces: Option<Vec<Vec<EdgeId>>>,
+    /// For each run, how far (millimetres) the maker proved its sides to stand off the edge at
+    /// the edge's own parameter run evenly along them; none where it states nothing.
+    off: Vec<f64>,
     face_sides: [scx_brep::ShellId; 2],
     /// How far (millimetres) the sheet may stand off the hole's edges: the fill's tolerance,
     /// at least the zone.
@@ -2918,6 +2976,7 @@ fn join_in(
                 curve: c,
                 interval: *interval,
                 pcurve: pc,
+                off: s.off.get(i).copied().unwrap_or(0.0),
             };
             let (pcurve, gap) =
                 rim::pcurve_on((r.edge, &curve, on), &side, uv, s.within, res, budget, stop)
@@ -3246,12 +3305,14 @@ fn convex_corners(sides: &[(&Curve, Extent1d, Sense)]) -> bool {
     })
 }
 
+/// The stations [`plane_of`] reads on each side.
+const STATIONS: usize = 8;
+
 /// The plane the loop is certified within `zone` (mm) of, if there is one: a conic's in it,
 /// otherwise its Newell plane through the middle of its points; its normal is the loop's
 /// turning, so the loop runs counter-clockwise about it.
 fn plane_of(sides: &[(&Curve, Extent1d, Sense)], zone: f64) -> Option<Frame> {
-    // Points along the loop in the patch's order: each side at eight stations.
-    const STATIONS: usize = 8;
+    // Points along the loop in the patch's order.
     let mut pts: Vec<Point3> = Vec::with_capacity(sides.len() * STATIONS);
     for (c, i, s) in sides {
         for k in 0..STATIONS {
@@ -3363,6 +3424,21 @@ fn off_plane(curve: &Curve, interval: Extent1d, o: Point3, z: Vec3) -> Option<f6
         _ => return None,
     };
     bound.is_finite().then_some(bound)
+}
+
+/// The warning of a joint between two of a patch's faces read creased by more than [`G1_ANGLE`],
+/// within which a joint is called tangent. One proved within it, or not proved and nowhere read
+/// past it, is [`Hole::inner`]'s to tell: no warning is no assurance.
+fn creased(j: &Join) -> Option<Warning> {
+    let Tangency::Unproven { sampled } = j.tangency else {
+        return None;
+    };
+    (sampled > G1_ANGLE).then_some(Warning {
+        entity: Entity::Edge(j.edge),
+        kind: WarningKind::PatchCreased {
+            angle: Rad::new(sampled),
+        },
+    })
 }
 
 /// The edges between two of the patch's faces, in id order, with their tangency.

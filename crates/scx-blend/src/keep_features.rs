@@ -33,9 +33,10 @@
 //!
 //! **Decided before the blend** ([`ahead`]), on the pin's step 1 and the band's closed form:
 //! an asked edge whose round is the same in every section (of one size; a law's is read as
-//! below), either straight between two faces each a plane or a cylinder about a line along it, or a closed
-//! circle on a plane square to its axis whose other face turns about that axis (a rim); on
-//! each of its faces, a loop holding no asked edge whose rim edges are all concave (a boss) or
+//! below), either straight between two faces each a plane or a cylinder about a line along it,
+//! or a closed circle on a plane square to its axis whose other face turns about that axis
+//! (a rim), or an arc of such a rim for cuts on a cylinder under a convex blend of one size.
+//! On the support, a loop holding no asked edge whose rim edges are all concave (a boss) or
 //! all convex (a cut), its faces cut off from the rest of the body by the rim, or a cut that runs
 //! on through the body to other mouths, each told a hole in its face (row `PF8643`: its void goes
 //! from mouth to mouth, and each is run out); a support that is a net proved a plane or a cylinder
@@ -47,7 +48,8 @@
 //! line, for a rim strictly between the edge's circle and the contact's; on a cylinder along
 //! a straight edge, between its ends and on the far side from the axis of the plane through
 //! the edge and the contact ruling (the arc between them); on a cylinder or cone about a
-//! rim's axis, between the heights of the edge's circle and the contact's (PF1076). A law's
+//! rim's axis, between the heights of the edge's circle and the contact's (PF1076). For a
+//! rim arc the mouth must also lie on the arc's side of its chord, clear of both ends. A law's
 //! band on a plane keeps a footprint between the edge's ends that starts, across from the
 //! edge, inside the law's greatest width over the footprint's span along the edge (a bound
 //! from the law's certified range there) and runs on past the contact line as it likes:
@@ -161,6 +163,13 @@
 //! [`KeepError::SealedCut`], naming the cut and the asked edge: a closed cavity is not the kept
 //! feature. A boss astride the contact line is kept as one inside the strip.
 //!
+//! **What stands in a cut** (row `PF12377`), a peg in a hole or a rib across it, is made of the cut's own
+//! faces, and what of it stands out of the cut's mouths is no part of `B0`: it is put back as it stands,
+//! `∪ (B \ B0)`, all of it ([`standing_out`]). A blend that takes material away and comes near what is
+//! missing of it is refused ([`KeepError::StandsInCut`]): `R0 \ V` would cut the peg off. That refusal looks
+//! at what stands out of the mouth alone and is no guard for every contact line that crosses the bore: a
+//! convex blend that ends across the bore still cuts a notch in the peg (row `PF12511`).
+//!
 //! **Differs from the pin.** The pin refuses a boss whose walls lean past the fillet's angular
 //! tolerance (30 and 45 degrees in its tests, and a cone widening 26.6); here a boss is kept
 //! at any lean, on its own sides (above). That refusal is the tolerance cap of the pin's normal test, not a limit of
@@ -169,6 +178,7 @@
 //! a boss standing through the fill. Here each is its closed form (the tests in
 //! `tests/keep_features.rs`).
 
+use core::convert::Infallible;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqDefect, BodyqError, PointClass};
@@ -316,6 +326,23 @@ impl<'a> Walk<'a> {
             self.pay(1)?;
         }
         self.seen = (self.seen + 1) % READ_PER_UNIT;
+        Ok(())
+    }
+
+    /// `n` entities more, all paid for before the first is read.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn steps(&mut self, n: usize) -> Result<(), InsertError> {
+        let per = READ_PER_UNIT as usize;
+        // those the last unit still pays for
+        let left = (per - self.seen as usize) % per;
+        let units = n.saturating_sub(left).div_ceil(per);
+        if units > 0 {
+            self.pay(units as u64)?;
+        }
+        self.seen = ((self.seen as usize + n) % per) as u32;
         Ok(())
     }
 
@@ -503,6 +530,26 @@ pub enum KeepError {
         /// The boss's wall over the gap, where one that stands on `support` is told.
         over: Option<FaceId>,
     },
+    /// The blend takes all the material a boss, a post or a peg stands on, which would leave it as a
+    /// loose piece beside the part (row PF8065).
+    ///
+    /// Told where picks take the strip between them whole, as both edges of a cut corner can, and where
+    /// a finished blend has come apart. One edge's overflow that does the same is refused before that
+    /// as [`crate::RollWhy::Loose`], which names the edge and not the feature.
+    SupportTaken {
+        /// The face the feature stands on, where one is told.
+        support: Option<FaceId>,
+        /// The feature's faces.
+        feature: Vec<FaceId>,
+    },
+    /// A peg or a rib in a cut stands out of its mouth, and a blend that takes material away reaches it
+    /// there or is not told to keep clear of it (row PF12377).
+    StandsInCut {
+        /// The cut's support.
+        support: FaceId,
+        /// The blend's face, in the blend of the body without the features.
+        face: FaceId,
+    },
     /// The body's other solids were not set aside from the one the picks are on (row PF8677).
     Others(ErrorKind),
     /// Something of the body stands in the way of the cuts at a flat end, and a sheet, a wire or a
@@ -526,6 +573,8 @@ impl KeepError {
             | Self::Planes { .. }
             | Self::Beside { .. }
             | Self::GapUnder { .. }
+            | Self::SupportTaken { .. }
+            | Self::StandsInCut { .. }
             | Self::Loose => ErrorKind::Unsupported,
             Self::Others(kind) => *kind,
             Self::SealedCut { .. } | Self::SidesDoNotClose { why: None, .. } => ErrorKind::Refused,
@@ -574,6 +623,16 @@ impl core::fmt::Display for KeepError {
             Self::GapUnder { .. } => write!(
                 f,
                 "a boss hangs over the blend of the rim, which would leave a gap under it"
+            ),
+            Self::SupportTaken { .. } => write!(
+                f,
+                "the blend takes away all the material that a boss or a post stands on, which would \
+                 leave it loose; use a smaller size, or add it after the blend"
+            ),
+            Self::StandsInCut { .. } => write!(
+                f,
+                "a peg or a rib in a hole stands out of its mouth, where a blend that takes material \
+                 away reaches it"
             ),
             Self::Loose => write!(
                 f,
@@ -719,7 +778,8 @@ pub(crate) struct Kept {
     /// The concave asked edges that end on each boss's support: their fills stand on it too
     /// ([`at_end`]).
     ending: BTreeMap<FaceId, BTreeSet<scx_brep::EdgeId>>,
-    /// The concave asked edges, whose blends only add material, where a boss is put back as it stands.
+    /// The concave asked edges, whose blends only add material, where a boss, or what stands out of a
+    /// cut, is put back as it is.
     adding: BTreeSet<scx_brep::EdgeId>,
 }
 
@@ -819,6 +879,13 @@ pub(crate) fn ahead(
                 continue;
             };
             if nets && bend == Bend::Convex {
+                continue;
+            }
+            // Only a cut wholly under a convex arc of constant size. A contact crossing
+            // the mouth belongs to the trim, even close to the far side of the mouth.
+            if matches!(along, Along::Arc { .. })
+                && (bend != Bend::Convex || matches!(ask.size, Size::Law(_)))
+            {
                 continue;
             }
             // a concave edge reads its contact only with a loop on a face of the edge whose
@@ -1050,7 +1117,9 @@ pub(crate) fn ahead(
                     // perf: PF7372: one more reading of a footprint that is not whole in the
                     // band of a convex constant round
                     let touch_band = match law {
-                        None if !whole && !concave => band.reaching(foot, zone),
+                        None if !whole && !concave && !matches!(along, Along::Arc { .. }) => {
+                            band.reaching(foot, zone)
+                        }
                         _ => None,
                     };
                     let touches = match &touch_band {
@@ -1249,7 +1318,8 @@ pub(crate) fn ahead(
     let supports = supports.map(|f| f.support).collect();
     let ending = at_end::ending_on(body, asks, &supports, &mut lines, budget, cx)?;
     let mut adding = BTreeSet::new();
-    if (features.iter().filter_map(|f| f.column.as_ref())).any(|c| c.alone.is_some()) {
+    let alone = |f: &Feature| f.column.as_ref().is_some_and(|c| c.alone.is_some());
+    if features.iter().any(|f| f.through.is_some() || alone(f)) {
         for ask in asks {
             let size = ask.size.scale().mm();
             for &e in &ask.edges {
@@ -1483,7 +1553,7 @@ fn clear_station(
         boxes.iter().all(|b| {
             let (normal, out) = match along {
                 Along::Line(dir) => (dir, None),
-                Along::Ring { centre, axis } => {
+                Along::Ring { centre, axis } | Along::Arc { centre, axis, .. } => {
                     (axis.cross(p - centre), Some((centre, p - centre)))
                 }
             };
@@ -1520,6 +1590,13 @@ enum Along {
         /// Its axis.
         axis: Vec3,
     },
+    /// A finite rim on a cylinder. The radius to its middle distinguishes the two
+    /// arcs with the same ends, even for a half turn or an interval across the seam.
+    Arc {
+        centre: Point3,
+        axis: Vec3,
+        middle: Vec3,
+    },
 }
 
 impl Along {
@@ -1546,9 +1623,6 @@ impl Along {
         let Curve::Circle(c) = curve else {
             return None;
         };
-        if ends[0] != ends[1] {
-            return None;
-        }
         let (centre, z) = (c.frame().origin(), c.frame().z());
         let axis = Vec3::from(z);
         let radius = c.radius().mm();
@@ -1560,8 +1634,23 @@ impl Along {
         let about = |s: &Surface| {
             scx_surface::turns_about(s, centre, z, Length::from_mm(zone), Length::from_mm(radius))
         };
-        ((square(sa) && about(sb)) || (square(sb) && about(sa)))
-            .then_some(Self::Ring { centre, axis })
+        if !((square(sa) && about(sb)) || (square(sb) && about(sa))) {
+            return None;
+        }
+        if ends[0] == ends[1] {
+            return Some(Self::Ring { centre, axis });
+        }
+        if interval.length() >= core::f64::consts::TAU
+            || !(matches!(sa, Surface::Cylinder(_)) || matches!(sb, Surface::Cylinder(_)))
+        {
+            return None;
+        }
+        let middle = (curve.point(interval.mid()) - centre).normalized()?;
+        Some(Self::Arc {
+            centre,
+            axis,
+            middle: middle.into(),
+        })
     }
 }
 
@@ -1652,7 +1741,8 @@ fn still_feet(
 /// The band on a support (a plane where `plane`, else `surface`) of a round running `along`
 /// the edge `a`..`b` with its contact there at `foot` (module docs): a strip or a ring on a
 /// plane, an arc on a cylinder along a straight edge, a slab on a cylinder or cone about a
-/// rim's axis; `None` on any other support. A law's band (`near`, at its greatest value over
+/// rim's axis, clipped at both end rulings for an arc on a cylinder. `None` on any other
+/// support. A law's band (`near`, at its greatest value over
 /// a footprint, [`widest`]) is read on its near side ([`Across`]).
 fn band_of(
     along: Along,
@@ -1679,6 +1769,15 @@ fn band_of(
         (Along::Ring { centre, axis }, false, Surface::Cylinder(_) | Surface::Cone(_)) => {
             Some(Band::slab(centre, axis, a, foot, near))
         }
+        (
+            Along::Arc {
+                centre,
+                axis,
+                middle,
+            },
+            false,
+            Surface::Cylinder(_),
+        ) if !near => Some(Band::rim_arc(centre, axis, middle, a, b, foot)),
         _ => None,
     }
 }
@@ -1793,7 +1892,8 @@ enum Band {
     /// about a line along the edge (along the edge between its ends, and on the far side from
     /// the axis of the plane through the edge and the contact line: on the cylinder that is
     /// the arc between them, short of a half turn), and a rim round's on a cylinder or cone
-    /// about the rim's axis (along the axis between the rim's circle and the contact's).
+    /// about the rim's axis (along the axis between the rim's circle and the contact's,
+    /// and on the arc's side of the chord for a partial rim on a cylinder).
     Slabs {
         /// The point the slabs are measured from, on the support.
         at: Point3,
@@ -2017,6 +2117,32 @@ impl Band {
             } else {
                 Across::Whole
             },
+        }
+    }
+
+    /// On the cylinder, the plane through the end rulings cuts out precisely the arc
+    /// on the side of its middle. The projection of either end on that radius is
+    /// R cos(half the sweep), negative for a major arc. Test the whole mouth against
+    /// that plane as well as against the two heights (#2064).
+    fn rim_arc(
+        centre: Point3,
+        axis: Vec3,
+        middle: Vec3,
+        a: Point3,
+        b: Point3,
+        foot: Point3,
+    ) -> Self {
+        let chord = (a - centre).dot(middle).max((b - centre).dot(middle));
+        let h = (a - centre).dot(axis);
+        let k = (foot - centre).dot(axis);
+        Self::Slabs {
+            at: centre,
+            x: axis,
+            slabs: vec![
+                (middle, [chord, f64::INFINITY]),
+                (axis, [h.min(k), h.max(k)]),
+            ],
+            across: Across::Whole,
         }
     }
 
@@ -5714,6 +5840,197 @@ fn less_filled(
     Ok(Some((step.body, mapped, work)))
 }
 
+/// What of `body` lies outside `bare`, the body without its features, and the support of the first cut that
+/// something may stand out of (row `PF12377`: a peg in a hole, taller than the hole is deep). `None` where the
+/// faces of every cut are told to keep behind its mouths, and where `body` has nothing outside `bare`. A
+/// cut's faces are those of all that stands in it, so filling the cut takes the peg away with it; the part of
+/// it inside the mouth is the cut's plug, which the cut leaves alone. The bosses are in it too, whole: which of
+/// its solids is a boss alone and which has a peg grown to it is not told, nor asked.
+///
+/// # Errors
+///
+/// [`InsertError::Kept`] where the Boolean does not finish; a spent budget and a stop.
+fn standing_out(
+    since: u64,
+    body: &Brep,
+    bare: &Brep,
+    kept: &Kept,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Kit, FaceId)>, InsertError> {
+    let first = reading(since, cx, |budget, cx| {
+        let mut walk = Walk::new(budget, cx.stop);
+        for f in kept.features.iter().filter(|f| f.column.is_none()) {
+            if !keeps_behind(body, f, &mut walk)? {
+                return Ok(Some(f.support));
+            }
+        }
+        Ok(None)
+    })?;
+    let Some(support) = first else {
+        return Ok(None);
+    };
+    // perf: PF12377: a Boolean where a face of a cut is not told to keep behind its mouths, and one more
+    // where something does stand out; a third where that comes near a blend that takes material away
+    let out = op(since, body, bare, BooleanOp::Subtract, cx).map_err(|e| InsertError::Kept {
+        face: support,
+        cause: KeepError::Boolean(e),
+    })?;
+    if !out.body.regions().any(scx_brep::Region::is_solid) {
+        return Ok(None);
+    }
+    let out = Kit {
+        body: out.body,
+        changes: out.changes,
+    };
+    Ok(Some((out, support)))
+}
+
+/// `changes`, `made` and `corners` carried over the union `step` of what they are of and `out`, what stood out
+/// of `body`, that made `after`; `live` as in [`Kit::stands_for`]. Every entry and origin is paid for before it
+/// is read, each time that is, `walk`'s stop polled among them.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn joined(
+    (changes, made, corners): (Changes, &mut Vec<MadeFace>, &mut [crate::MadeCorner]),
+    (step, after): (Changes, &Brep),
+    (out, body): (&Kit, &Brep),
+    live: impl Fn(Entity) -> Origin,
+    walk: &mut Walk<'_>,
+) -> Result<Changes, InsertError> {
+    let mapped = step.map_operand_origins_by(
+        |op, e, pay| {
+            if op.raw() != 1 {
+                return Ok(Vec::new());
+            }
+            for _ in 0..out.named(e).map_or(1, |os| os.as_slice().len()) {
+                pay(1)?;
+            }
+            Ok(out.stands_for(body, e, &live))
+        },
+        |n| walk.steps(n),
+    )?;
+    carry_made_by(made, corners, &mapped, after, &mut |n| walk.steps(n))?;
+    changes.then_by(mapped, after, |o| o, |n| walk.steps(n))
+}
+
+/// The box of `face`, grown (`whole`) or its surface's own, all that a first read of it goes through paid for
+/// before.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn paid_box(
+    face: scx_brep::Face<'_>,
+    whole: bool,
+    walk: &mut Walk<'_>,
+) -> Result<Option<Extent3d>, InsertError> {
+    for _ in face.uses() {
+        walk.step()?;
+    }
+    if let Some(over) = face.uv_box_by(|n| walk.pay(n))? {
+        let work = face.surface().box_work(over);
+        if work > 0 {
+            walk.pay(work as u64)?;
+        }
+    }
+    Ok(if whole {
+        face.bounding_box()
+    } else {
+        face.surface_box()
+    })
+}
+
+/// The first of the faces `taking` of `at`, each made by a blend that takes material away, that is not told to
+/// keep clear of `out`, box against box.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn reached_by(
+    at: &Brep,
+    taking: &[FaceId],
+    out: &Brep,
+    walk: &mut Walk<'_>,
+) -> Result<Option<FaceId>, InsertError> {
+    let mut rounds = Vec::new();
+    for &f in taking {
+        walk.step()?;
+        let of = match at.face(f) {
+            Some(face) => paid_box(face, true, walk)?,
+            None => None,
+        };
+        rounds.push((f, of));
+    }
+    if rounds.is_empty() {
+        return Ok(None);
+    }
+    for f in out.faces() {
+        let held = [paid_box(f, true, walk)?];
+        for one in &rounds {
+            walk.step()?;
+            if let Some(face) = not_clear(&held, core::slice::from_ref(one)) {
+                return Ok(Some(face));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the faces of the cut `f` are told to keep behind each of its mouths, all of them flat, or to
+/// stand out of one by less than the zone, which counts as level with it. Then nothing stands out of the
+/// cut: what does crosses a mouth, and is in front of it there.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn keeps_behind(body: &Brep, f: &Feature, walk: &mut Walk<'_>) -> Result<bool, InsertError> {
+    let mut own = BTreeSet::new();
+    for &w in &f.faces {
+        walk.step()?;
+        own.insert(w);
+    }
+    let mut mouths = BTreeSet::from([f.support]);
+    let mut boxes = Vec::new();
+    for face in own.iter().filter_map(|&w| body.face(w)) {
+        for u in face.uses() {
+            for fin in u.edge().fins() {
+                walk.step()?;
+                if !own.contains(&fin.face) {
+                    mouths.insert(fin.face);
+                }
+            }
+        }
+        let Some(held) = paid_box(face, false, walk)? else {
+            return Ok(false);
+        };
+        boxes.push(held);
+    }
+    let zone = Ivl::from(body.resolution().zone().mm());
+    for m in mouths {
+        walk.step()?;
+        let flat = matches!(
+            body.face(m).map(scx_brep::Face::surface),
+            Some(Surface::Plane(_))
+        );
+        let Some(mouth) = flat
+            .then(|| scx_bodyq::outward_plane(body, m).ok())
+            .flatten()
+        else {
+            return Ok(false);
+        };
+        for held in &boxes {
+            walk.step()?;
+            let behind = |c: Point3| (over_plane(c, mouth.point, mouth.outward) - zone).hi < 0.0;
+            if !held.corners().into_iter().all(behind) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// `body` with `asks` blended and the features of `kept` kept (module docs), all its steps on one budget: a
 /// step that runs out of it, or is stopped, is named as that and not as a feature that is not kept.
 ///
@@ -6391,13 +6708,64 @@ fn kept_in_steps(
         changes = changes.then(mapped, &less, |o| o);
         at = less;
     }
+    // what stands in a cut and out of its mouth went with the cut's faces, and is no part of the body the
+    // round was made on. All of the body outside that one is joined: a round that only adds leaves every part
+    // of it, and what is there again already, a boss, stays as it is
+    if let Some((out, support)) = standing_out(since, body, &deleted.body, kept, cx)? {
+        // a round that takes away would cut a peg off its lower part, or leave a notch in it. This is no guard
+        // for every contact line that crosses the cut: only what stands out of the mouth is looked at, and
+        // the notch below it is row PF12511
+        let mut taking = Vec::new();
+        reading(since, cx, |budget, cx| {
+            let mut walk = Walk::new(budget, cx.stop);
+            for m in &made {
+                walk.step()?;
+                if !kept.adding.contains(&m.edge) {
+                    taking.push(m.face);
+                }
+            }
+            Ok(())
+        })?;
+        let reached = |of: &Brep, cx: &mut Cx<'_>| {
+            reading(since, cx, |budget, cx| {
+                reached_by(&at, &taking, of, &mut Walk::new(budget, cx.stop))
+            })
+        };
+        let mut missed = true;
+        if reached(&out.body, cx)?.is_some() {
+            // a boss there may be put back already: what counts is what is missing still
+            let missing = op(since, &out.body, &at, BooleanOp::Subtract, cx)
+                .map_err(|e| refuse(support)(KeepError::Boolean(e)))?
+                .body;
+            missed = missing.regions().any(scx_brep::Region::is_solid);
+            if missed && let Some(face) = reached(&missing, cx)? {
+                return Err(refuse(support)(KeepError::StandsInCut { support, face }));
+            }
+        }
+        if missed {
+            let step = op(since, &at, &out.body, BooleanOp::Union, cx)
+                .map_err(|e| refuse(support)(KeepError::Boolean(e)))?;
+            changes = reading(since, cx, |budget, cx| {
+                joined(
+                    (changes, &mut made, &mut shaped),
+                    (step.changes, &step.body),
+                    (&out, body),
+                    |e| live(&at, e),
+                    &mut Walk::new(budget, cx.stop),
+                )
+            })?;
+            at = step.body;
+        }
+    }
     // asked to keep the far edge, the round rolled past it: the pick is named
     if opts.edge_overflow == crate::EdgeOverflow::KeepEdges {
         for &(e, _) in &kept.past {
             cx.scratch.note_warning(crate::insert::rolled_past(e));
         }
     }
-    let changes = named_again(changes, &at);
+    let changes = reading(since, cx, |budget, cx| {
+        named_again(changes, &at, &mut Walk::new(budget, cx.stop))
+    })?;
     within_budget(since, cx)?;
     let report = reported(&at, cx.scratch.charged().saturating_sub(since));
     Ok(Blended::new(Done::new(at, changes, report), made, shaped))
@@ -6511,25 +6879,46 @@ struct Kit {
 const TAKEN_OFF: scx_brep::Operand = scx_brep::Operand::from_raw(1);
 
 /// `changes` with what is marked [`TAKEN_OFF`] named as the body's own again: a boss's face, edge or vertex
-/// was removed and what is left of it came back, as pieces of it. `body` is what the changes made.
-fn named_again(changes: Changes, body: &Brep) -> Changes {
-    let marked = |o: &Origin| matches!(o, Origin::Operand(TAKEN_OFF, _));
-    let own = |c: &Changes| {
-        (c.faces.created.iter().map(|(_, os)| os))
-            .chain(c.edges.created.iter().map(|(_, os)| os))
-            .chain(c.vertices.created.iter().map(|(_, os)| os))
-            .any(|os| os.iter().any(marked))
-            || (c.faces.merged.iter().map(|m| &m.taken))
-                .chain(c.edges.merged.iter().map(|m| &m.taken))
-                .chain(c.vertices.merged.iter().map(|m| &m.taken))
-                .any(|os| os.iter().any(marked))
-    };
-    if !own(&changes) {
-        return changes;
+/// was removed and what is left of it came back, as pieces of it. `body` is what the changes made. Every entry
+/// and origin is paid for before it is read.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn named_again(changes: Changes, body: &Brep, walk: &mut Walk<'_>) -> Result<Changes, InsertError> {
+    fn marked<I>(c: &scx_brep::EntityChanges<I>, walk: &mut Walk<'_>) -> Result<bool, InsertError> {
+        let lists = (c.created.iter().map(|(_, os)| os.as_slice()))
+            .chain(c.merged.iter().map(|m| m.taken.as_slice()));
+        for list in lists {
+            walk.step()?;
+            for o in list {
+                walk.step()?;
+                if matches!(o, Origin::Operand(TAKEN_OFF, _)) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
-    let named = operand_origins(changes, |e| vec![Origin::of(e).unwrap_or(Origin::Free)]);
+    let any = marked(&changes.faces, walk)?
+        || marked(&changes.edges, walk)?
+        || marked(&changes.vertices, walk)?;
+    if !any {
+        return Ok(changes);
+    }
+    let named = changes.map_operand_origins_by(
+        |op, e, pay| {
+            pay(1)?;
+            Ok(if op == TAKEN_OFF {
+                vec![Origin::of(e).unwrap_or(Origin::Free)]
+            } else {
+                Vec::new()
+            })
+        },
+        |n| walk.steps(n),
+    )?;
     // the splits follow from the origins
-    named.then(Changes::default(), body, |o| o)
+    named.then_by(Changes::default(), body, |o| o, |n| walk.steps(n))
 }
 
 impl Kit {
@@ -6549,13 +6938,7 @@ impl Kit {
                 o => o,
             }
         };
-        let created = match e {
-            Entity::Face(x) => self.changes.faces.origins(x),
-            Entity::Edge(x) => self.changes.edges.origins(x),
-            Entity::Vertex(x) => self.changes.vertices.origins(x),
-            _ => None,
-        };
-        match created {
+        match self.named(e) {
             Some(os) => os
                 .iter()
                 .map(|o| match o {
@@ -6566,6 +6949,16 @@ impl Kit {
                 })
                 .collect(),
             None => vec![ours(e)],
+        }
+    }
+
+    /// The origins of the tool's entity `e`, where the tool's making made it.
+    fn named(&self, e: Entity) -> Option<&scx_brep::Origins> {
+        match e {
+            Entity::Face(x) => self.changes.faces.origins(x),
+            Entity::Edge(x) => self.changes.edges.origins(x),
+            Entity::Vertex(x) => self.changes.vertices.origins(x),
+            _ => None,
         }
     }
 }
@@ -7678,23 +8071,43 @@ pub(crate) fn carry_made(
     c: &Changes,
     out: &Brep,
 ) {
+    let done = carry_made_by(made, corners, c, out, &mut |_| Ok::<_, Infallible>(()));
+    let Ok(()) = done;
+}
+
+/// [`carry_made`], `pay` told of each entry of `c` and each face before it is read.
+///
+/// # Errors
+///
+/// The one `pay` gives; some of the corners may be carried then.
+fn carry_made_by<E>(
+    made: &mut Vec<MadeFace>,
+    corners: &mut [crate::MadeCorner],
+    c: &Changes,
+    out: &Brep,
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
+    let named =
+        (made.iter().map(|m| m.face)).chain(corners.iter().flat_map(|c| c.faces().iter().copied()));
+    let pieces = crate::made_corner::Pieces::of(named, c, pay)?;
     let mut next = Vec::with_capacity(made.len());
     for m in made.iter() {
-        if out.face(m.face).is_some() && !c.faces.removed.contains(&m.face) {
+        pay(1)?;
+        if out.face(m.face).is_some() && !pieces.is_gone(m.face) {
             next.push(m.clone());
         }
-        for (piece, os) in &c.faces.created {
-            if os.contains(Origin::Face(m.face)) {
-                let mut p = m.clone();
-                p.face = *piece;
-                next.push(p);
-            }
+        for &piece in pieces.from(m.face) {
+            pay(1)?;
+            let mut p = m.clone();
+            p.face = piece;
+            next.push(p);
         }
     }
     *made = next;
     for corner in corners {
-        corner.carried(c, out);
+        corner.carried_by(&pieces, out, pay)?;
     }
+    Ok(())
 }
 
 impl scx_brep::Located for KeepError {
@@ -7704,6 +8117,7 @@ impl scx_brep::Located for KeepError {
             Self::Make(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
             Self::OtherRound { face } | Self::Beside { face } => face.loci(),
+            Self::StandsInCut { support, face } => [support.loci(), face.loci()].concat(),
             Self::Others(_) | Self::Loose => Vec::new(),
             Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
             Self::Unbounded { support, .. } => support.loci(),
@@ -7719,6 +8133,9 @@ impl scx_brep::Located for KeepError {
                 over.map_or_else(Vec::new, |f| f.loci()),
             ]
             .concat(),
+            Self::SupportTaken { support, feature } => {
+                [support.map_or_else(Vec::new, |f| f.loci()), feature.loci()].concat()
+            }
             Self::BoreNotCarried {
                 support,
                 other,
@@ -7734,6 +8151,127 @@ impl scx_brep::Located for KeepError {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// #2064: an edge of the mouth runs on the cylinder, between the two heights.
+    /// Its whole arc has to clear both end rulings, even when both vertices do.
+    #[test]
+    fn a_rim_arc_stops_at_both_ends() {
+        use core::f64::consts::{FRAC_PI_4, TAU};
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = plain.cx(&doc);
+        let zone = doc.resolution().zone().mm();
+        let at = Point3::new(0.0, 0.0, 10.0);
+        let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        let circle = Curve::Circle(
+            scx_curve::Circle::new(frame, Length::from_mm(20.0), Sense::Forward).unwrap(),
+        );
+        for half in [FRAC_PI_4, 2.0 * FRAC_PI_4, 3.0 * FRAC_PI_4] {
+            let end = |t| circle.point(t) - Vec3::Z * 10.0;
+            let band = Band::rim_arc(
+                Point3::ORIGIN,
+                Vec3::Z,
+                Vec3::X,
+                end(-half),
+                end(half),
+                Point3::new(20.0, 0.0, 15.0),
+            );
+            let inside = |lo, hi| {
+                let mut reach = Reach::of(&band);
+                reaches(
+                    &band,
+                    (&circle, Extent1d::new(lo, hi).unwrap()),
+                    (circle.point(lo), circle.point(hi)),
+                    zone,
+                    &mut reach,
+                    &mut cx.budget(),
+                    &cx,
+                )
+                .unwrap()
+                .unwrap();
+                band.holds(&reach, zone)
+            };
+            assert!(inside(-half + 0.01, half - 0.01));
+            assert!(!inside(-half, 0.0));
+            assert!(!inside(0.0, half));
+            assert!(!inside(-half - 0.01, -half + 0.01));
+            assert!(!inside(half - 0.01, half + 0.01));
+            assert!(!inside(half - 0.01, TAU - half + 0.01));
+        }
+    }
+
+    /// #2064: classify the real mouths just either side of the farthest point.
+    /// Below it the contact crosses the mouth, so test the decision here without
+    /// prescribing how the separate trim handles that crossing.
+    #[test]
+    fn a_drum_arc_takes_a_cut_only_after_passing_its_whole_mouth() {
+        use core::f64::consts::FRAC_PI_2;
+        use scx_surface::blend::Section;
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        let p = Point2::new;
+        let rect = [p(0.0, -10.0), p(20.0, -10.0), p(20.0, 10.0), p(0.0, 10.0)];
+        let sides = (0..4)
+            .map(|i| Segment::line(rect[i], rect[(i + 1) % 4]))
+            .collect();
+        let section = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let on = Frame::new(Point3::new(-10.0, 0.0, -10.0), -Vec3::Z, Vec3::X).unwrap();
+        let tool = |z| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let drill = scx_make::cylinder(&tool(2.0), mm(4.0), mm(12.0), cx)
+            .unwrap()
+            .body;
+        let mut tools = vec![(drill, 14.0)];
+        for (r, z) in [
+            (10.0, 17.0),
+            (9.0, 16.0),
+            (8.0, 15.0),
+            (6.0, 13.0),
+            (4.0, 11.5),
+        ] {
+            let ball = scx_make::sphere(&tool(z), mm(r), cx).unwrap().body;
+            let gap = fmath::hypot(10.0, z + 10.0) - 20.0;
+            tools.push((ball, 10.0 + (r * r - gap * gap).sqrt()));
+        }
+        for quarters in 1..=3 {
+            let turn = scx_make::Turn::Partial {
+                from: 0.0,
+                to: f64::from(quarters) * FRAC_PI_2,
+            };
+            let drum = scx_make::revolve(&section, &on, turn, cx).unwrap().body;
+            for (cut, limit) in &tools {
+                let body = boolean(&drum, cut, BooleanOp::Subtract, cx).unwrap().body;
+                let rims: Vec<_> = body
+                    .edges()
+                    .filter(|e| {
+                        matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                        if (c.radius().mm() - 20.0).abs() < 1e-9)
+                    })
+                    .map(scx_brep::Edge::id)
+                    .collect();
+                assert_eq!(rims.len(), 2);
+                for edge in rims {
+                    for delta in [-0.01, 0.01] {
+                        let ask = BlendAsk {
+                            edges: vec![edge],
+                            size: Size::Radius(mm(limit + delta)),
+                            section: Section::Circle,
+                        };
+                        let kept =
+                            ahead(&body, &[ask], crate::WallFoot::Stop, &mut cx.budget(), cx)
+                                .unwrap()
+                                .value;
+                        assert_eq!(
+                            kept.is_some(),
+                            delta > 0.0,
+                            "{quarters} quarters, {edge:?}, {limit} + {delta}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     /// The prism over the polygon `p`, `high` along `up` from `at`.
     fn prism_of(p: &[[f64; 2]], at: Point3, up: Vec3, high: f64) -> Brep {
@@ -9327,5 +9865,163 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A hole with a peg short of its mouth or level with it is told to keep behind its mouths by the
+    /// faces alone, so an ordinary hole costs no Boolean; a peg out of either end is not. Every read is
+    /// paid for before it is made, with the stop looked at.
+    #[test]
+    fn a_cut_nothing_stands_out_of_is_told_by_its_faces() {
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        use scx_testkit::bodies::made;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        let up =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let mut op = |a: &Brep, b: &Brep, how| boolean(a, b, how, cx).unwrap().body;
+        let slab = |z: f64, y: f64, size: [f64; 3]| {
+            made::block(&up(0.0, y, z), size.map(mm), &doc)
+                .unwrap()
+                .body
+        };
+        let rod = |z: [f64; 2], r: f64| {
+            let at = up(20.0, -4.0, z[0]);
+            made::cylinder(&at, mm(r), mm(z[1] - z[0]), &doc)
+                .unwrap()
+                .body
+        };
+        let stand = op(
+            &slab(0.0, -15.0, [40.0, 22.0, 9.0]),
+            &slab(9.0, 0.0, [40.0, 7.0, 6.0]),
+            BooleanOp::Union,
+        );
+        let blind = op(&stand, &rod([4.0, 12.0], 3.0), BooleanOp::Subtract);
+        let open = op(&stand, &rod([-1.0, 12.0], 3.0), BooleanOp::Subtract);
+        let mut bodies = vec![("a hole", blind.clone(), true), ("a bore", open, true)];
+        for (what, top, behind) in [
+            ("short", 7.0, true),
+            ("level", 9.0, true),
+            ("out", 9.1, false),
+        ] {
+            bodies.push((
+                what,
+                op(&blind, &rod([2.0, top], 1.5), BooleanOp::Union),
+                behind,
+            ));
+        }
+        for (what, body, behind) in bodies {
+            let foot = body.edges().find(|e| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| v.point().y == 0.0 && v.point().z == 9.0)
+            });
+            let asks = [BlendAsk {
+                edges: vec![foot.unwrap().id()],
+                size: Size::Radius(mm(2.0)),
+                section: scx_surface::blend::Section::Circle,
+            }];
+            let cx = &mut PlainCx::new();
+            let cx = &mut cx.cx(&doc);
+            let kept = ahead(&body, &asks, crate::WallFoot::Stop, &mut cx.budget(), cx)
+                .unwrap()
+                .value
+                .unwrap();
+            let [cut] = &kept.features[..] else {
+                panic!("{what}: {} features", kept.features.len());
+            };
+            let stop = Stop::new();
+            let mut all = Budget::unlimited();
+            let told = keeps_behind(&body, cut, &mut Walk::new(&mut all, &stop)).unwrap();
+            assert_eq!(told, behind, "{what}");
+            let paid = all.used();
+            assert!(paid > 0, "{what}");
+            let mut short = Budget::new(paid - 1);
+            let ends = keeps_behind(&body, cut, &mut Walk::new(&mut short, &stop));
+            assert!(matches!(ends, Err(InsertError::Exhausted(_))), "{what}");
+            let stops = every_stop(|walk| keeps_behind(&body, cut, walk));
+            assert!(stops > 1, "{what}: {stops}");
+        }
+    }
+
+    /// `read` stopped at each of its payments in turn ends there; how many it makes.
+    fn every_stop<T>(read: impl Fn(&mut Walk<'_>) -> Result<T, InsertError>) -> u64 {
+        for fuse in 0.. {
+            let (stop, mut all) = (Stop::new(), Budget::unlimited());
+            let mut walk = Walk::new(&mut all, &stop);
+            walk.fuse = Some(fuse);
+            match read(&mut walk) {
+                Err(InsertError::Stopped) => {}
+                Ok(_) => return fuse,
+                Err(e) => panic!("{fuse}: {e:?}"),
+            }
+        }
+        unreachable!()
+    }
+
+    /// The histories a peg's union is composed of are paid for by all they name, as often as they name it: a
+    /// face the peg's own history makes of 5000, and 8 faces of the union each made of that one. So are the
+    /// boxes of what is joined, the last of many faces in reach. Short of it, or stopped at any payment, each
+    /// ends there.
+    #[test]
+    fn what_joining_a_peg_reads_is_paid_for_and_stopped() {
+        use scx_brep::{Document, Origins};
+        use scx_testkit::bodies::made;
+        let id = FaceId::from_raw;
+        let (origins, times) = (5000, 8);
+        let mut own = Changes::default();
+        let many = (0..origins).map(|k| Origin::Face(id(k))).collect();
+        own.faces.created.push((id(40), Origins::new(many)));
+        let mut step = Changes::default();
+        let peg = Origin::Operand(scx_brep::Operand::from_raw(1), Entity::Face(id(40)));
+        step.faces.created = (100..100 + times)
+            .map(|k| (id(k), Origins::new(vec![peg])))
+            .collect();
+
+        let doc = Document::default();
+        let posts = |x: f64| {
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            made::block(&at, [1.0; 3].map(Length::from_mm), &doc)
+                .unwrap()
+                .body
+        };
+        let mut row = posts(0.0).into_draft();
+        for k in 1..60 {
+            row.append(&posts(2.0 * f64::from(k))).unwrap();
+        }
+        let row = row.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let last = posts(118.5);
+        let near: Vec<FaceId> = last.faces().map(scx_brep::Face::id).collect();
+        let reach = |walk: &mut Walk<'_>| reached_by(&last, &near[..1], &row, walk);
+        let out = Kit {
+            body: last.clone(),
+            changes: own,
+        };
+        let composed = |walk: &mut Walk<'_>| {
+            let to = (Changes::default(), &mut Vec::new(), &mut [][..]);
+            let live = |_: Entity| Origin::Free;
+            joined(to, (step.clone(), &last), (&out, &last), live, walk).map(|_| ())
+        };
+        let far = posts(500.0);
+        let clear = |walk: &mut Walk<'_>| reached_by(&far, &near, &row, walk);
+
+        let spent = |read: &dyn Fn(&mut Walk<'_>) -> Result<(), InsertError>, least: u64| {
+            let stop = Stop::new();
+            let mut all = Budget::unlimited();
+            read(&mut Walk::new(&mut all, &stop)).unwrap();
+            let paid = all.used();
+            assert!(paid >= least, "{paid} for {least}");
+            for grant in (0..16).map(|k| paid * k / 16).chain([paid - 1]) {
+                let ends = read(&mut Walk::new(&mut Budget::new(grant), &stop));
+                assert!(matches!(ends, Err(InsertError::Exhausted(_))), "{grant}");
+            }
+            assert!(read(&mut Walk::new(&mut Budget::new(paid), &stop)).is_ok());
+            assert!(every_stop(read) > 1);
+        };
+        spent(&composed, u64::from(origins * times) / 16);
+        spent(&|w| reach(w).map(|f| assert_eq!(f, Some(near[0]))), 60);
+        spent(&|w| clear(w).map(|f| assert_eq!(f, None)), 60 * 6 * 6 / 16);
     }
 }

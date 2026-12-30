@@ -441,7 +441,8 @@ pub enum Tangency {
         angle: f64,
     },
     /// Not proved within [`G1_ANGLE`]: the enclosures stayed wider than it within their
-    /// limit, or the normals are apart by more at a sampled point. `sampled` is the largest
+    /// limit, the normals are apart by more at a sampled point, or a sampled point has no
+    /// normal on one side. `sampled` is the largest
     /// angle measured between the two normals at the pieces' middles (a measurement, not a
     /// bound).
     Unproven {
@@ -815,8 +816,26 @@ pub enum PatchUnsupported {
         /// Whether the patch folds.
         folded: bool,
     },
+    /// A ring of [`iso_fill`] has a corner between two faces of one tangent plane that stand up
+    /// from the opening, their common way into the fill more than 45 degrees off the chord to
+    /// the ring's inner corner (a tube's wavy end): held to both, its cap would start with the
+    /// walls' own curvature and rise far off its rim.
+    IsoRimCorner {
+        /// How far (radians) the rim turns there.
+        turn: f64,
+    },
+    /// A point of a sample of [`iso_fill`]'s ring (9 by 9 a patch) stands past the heights of
+    /// the rim's control points by more than its tolerance and than its angle tolerance over
+    /// the rim's size, though no face across and no point pulls it there. Read on the fill
+    /// before a crown is put on it. Not a certificate: a ring that passes may still stray
+    /// between the sample's points.
+    IsoStrays {
+        /// How far past the rim's heights, along the rim's area vector, the farthest of them.
+        past: f64,
+    },
     /// A solve of [`iso_fill`]'s inside met a pivot not positive and finite, or gave a result not
-    /// finite. It doesn't say why, nor that no fill exists.
+    /// finite, or a rim gives equations near that: through points, a side of several edges beside a
+    /// crease the rim turns out of its plane by. It doesn't say why, nor that no fill exists.
     IsoSingular,
     /// A loop [`iso_fill`] has no layout for: fewer than three corners not in four pieces
     /// (the pin's ring takes four); the sides given and the corners among them.
@@ -897,6 +916,70 @@ impl PatchError {
         }
     }
 
+    /// This error of [`coons`], whose sides are numbered round its loop, with each side `k`
+    /// named `side(k)`: for a caller that placed the sides itself. A [`PatchRefusal::Gap`]'s
+    /// join lies between two sides and is left as it is.
+    #[must_use]
+    pub fn with_sides(self, side: impl Fn(usize) -> usize) -> Self {
+        use PatchRefusal as R;
+        let r = match self {
+            Self::Refused(r) => r,
+            // these number no side of a loop of four
+            e @ (Self::Unsupported(_)
+            | Self::Compatible(_)
+            | Self::Surface(_)
+            | Self::Fit(_)
+            | Self::Certificate(_)
+            | Self::Exhausted(_)
+            | Self::Stopped
+            | Self::Make(_)
+            | Self::Defect { .. }) => return e,
+        };
+        Self::Refused(match r {
+            R::Interval(k) => R::Interval(side(k)),
+            R::Closed(k) => R::Closed(side(k)),
+            // Listed one by one, so that a new refusal with a number is looked at here: these
+            // name no side, or `coons` does not raise them.
+            r @ (R::Gap { .. }
+            | R::Open(_)
+            | R::Count { .. }
+            | R::Curves { .. }
+            | R::Crossings { .. }
+            | R::Touching { .. }
+            | R::Order(_)
+            | R::CrossEndAndPartway
+            | R::CrossOppositeEnds { .. }
+            | R::MustStartOn { .. }
+            | R::PointMisplaced
+            | R::PointInside(_)
+            | R::PointHeld(_)
+            | R::Neighbours { .. }
+            | R::Neighbour(_)
+            | R::NotEdge { .. }
+            | R::NotOpen { .. }
+            | R::OffFace { .. }
+            | R::NoSide { .. }
+            | R::TurnsBack { .. }
+            | R::CrossNotTangent { .. }
+            | R::CrossCurvature { .. }
+            | R::CreasedCorner { .. }
+            | R::StrengthOutOfRange { .. }
+            | R::StrengthFolds { .. }
+            | R::PastTolerance { .. }
+            | R::Domain(_)
+            | R::CornerDerivative { .. }
+            | R::Twist { .. }
+            | R::NoTangent { .. }
+            | R::ZeroAcross { .. }
+            | R::EndKnot { .. }
+            | R::AcrossAngle
+            | R::MatchSpec
+            | R::MatchPoints { .. }
+            | R::PointOutside(_)
+            | R::CrownMissesPoints { .. }) => r,
+        })
+    }
+
     /// The stable name.
     #[must_use]
     pub const fn name(&self) -> &'static str {
@@ -963,6 +1046,8 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::MatchShort { .. }) => "patch_match_short",
             Self::Unsupported(PatchUnsupported::PointsOff { .. }) => "patch_points_off",
             Self::Unsupported(PatchUnsupported::IsoShort { .. }) => "patch_iso_short",
+            Self::Unsupported(PatchUnsupported::IsoRimCorner { .. }) => "patch_iso_rim_corner",
+            Self::Unsupported(PatchUnsupported::IsoStrays { .. }) => "patch_iso_strays",
             Self::Unsupported(PatchUnsupported::IsoSingular) => "patch_iso_singular",
             Self::Unsupported(PatchUnsupported::IsoLayout { .. }) => "patch_iso_layout",
             Self::Unsupported(PatchUnsupported::CrownRoom) => "patch_crown_room",
@@ -1161,39 +1246,38 @@ fn looped(
     };
     let ([a0, a1], [b0, b1]) = (ends(first)?, ends(second)?);
     let near = |p: Point3| p.distance(b0).min(p.distance(b1));
-    let mut turned = vec![false; sides.len()];
-    let mut turn = |k: usize| {
-        if let Some(t) = turned.get_mut(k) {
-            *t = true;
-        }
-    };
-    if near(a1) > zone {
-        if near(a0) <= zone {
-            if let Some(f) = forms.first_mut() {
-                *f = f.reversed();
-                turn(0);
+    let all = forms.iter().map(ends).collect::<Result<Vec<_>, _>>()?;
+    // which sides are turned, the first as told
+    let chain = |first: bool| -> Result<Vec<bool>, PatchError> {
+        let start = if first { a1 } else { a0 };
+        let mut prev = if first { a0 } else { a1 };
+        let mut turned = vec![first];
+        for (k, [s, e]) in all.iter().enumerate().skip(1) {
+            let (ds, de) = (s.distance(prev), e.distance(prev));
+            if ds > zone && de > zone {
+                return Err(gap(k - 1, ds.min(de)));
             }
-        } else {
-            return Err(gap(0, near(a1).min(near(a0))));
+            turned.push(ds > zone);
+            prev = if ds > zone { *s } else { *e };
         }
-    }
-    let mut prev = ends(forms.first().ok_or(defect("a first side"))?)?[1];
-    for (k, f) in forms.iter_mut().enumerate().skip(1) {
-        let [s, e] = ends(f)?;
-        let (ds, de) = (s.distance(prev), e.distance(prev));
-        if ds <= zone {
-        } else if de <= zone {
+        let closing = prev.distance(start);
+        if closing > zone {
+            return Err(gap(all.len() - 1, closing));
+        }
+        Ok(turned)
+    };
+    let turned = match (near(a0) <= zone, near(a1) <= zone) {
+        (false, false) => return Err(gap(0, near(a1).min(near(a0)))),
+        (true, false) => chain(true)?,
+        (false, true) => chain(false)?,
+        // both its ends lie on the second's (two sides between the same two points, the others
+        // collapsed): as given, or the other way where only that closes
+        (true, true) => chain(false).or_else(|e| chain(true).map_err(|_| e))?,
+    };
+    for (f, turned) in forms.iter_mut().zip(&turned) {
+        if *turned {
             *f = f.reversed();
-            turn(k);
-        } else {
-            return Err(gap(k - 1, ds.min(de)));
         }
-        prev = ends(f)?[1];
-    }
-    let start = ends(forms.first().ok_or(defect("a first side"))?)?[0];
-    let closing = prev.distance(start);
-    if closing > zone {
-        return Err(gap(forms.len() - 1, closing));
     }
     // The corners: corner k is where side k starts.
     let n = forms.len();

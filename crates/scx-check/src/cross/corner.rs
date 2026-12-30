@@ -375,8 +375,7 @@
 //!   vertices, so its direction from `V` lies in the hull of the legs' cones ([`arc_hull`])
 //!   widened for the gaps ([`end_arc`]).
 //! - The seam: the face's box is read a period past each end, as where it runs into `V`
-//!   itself ([`seamed_at`]), and a cell past the box's end is outside the face only where the
-//!   cell a period back is ([`near_cells`]).
+//!   itself ([`seamed_at`]).
 //!
 //! The band beside a shared edge is as wide as the widest of the edges the run is of
 //! ([`edge_bound`]).
@@ -1944,8 +1943,6 @@ fn near_cells(
     // The boundary's enclosures each cell's query works out, kept for the next cells (row
     // PF3710: cells about one point halve the same pieces down the same ranges).
     let mut sides = region.map(Face::cell_sides);
-    let d = s.domain();
-    let (own, periods) = (region.and_then(Face::uv_box), [d.u.period(), d.v.period()]);
     // Each cell with its depth and whether the boundary proved a cell holding it inside.
     let mut cells = vec![(bx, 0_u32, false)];
     while let Some((cell, depth, held)) = cells.pop() {
@@ -1962,17 +1959,7 @@ fn near_cells(
         if past {
             continue;
         }
-        // Past the box's end across a seam the cell holds the points a period back ([`across_seam`]),
-        // where the face's boundary is read.
-        let side = sides.as_mut().filter(|_| !held).map(|sides| {
-            let side = sides.side_of(cell);
-            if side != Some(UvSide::Outside) {
-                return side;
-            }
-            let copies = own.map_or_else(Vec::new, |own| period_copies(cell, own, periods));
-            let other = |c| Some(sides.side_of(c)).filter(|&x| x != Some(UvSide::Outside));
-            copies.into_iter().find_map(other).unwrap_or(side)
-        });
+        let side = sides.as_mut().filter(|_| !held).map(|s| s.side_of(cell));
         if side == Some(Some(UvSide::Outside)) {
             continue;
         }
@@ -2577,7 +2564,7 @@ fn chain<'a>(e: Edge<'a>, vertex: VertexId, up: bool, v: Point3, r: f64) -> Opti
             over: (interval.min(), interval.max()),
             up,
         }),
-        EdgeShape::Collapsed { .. } => None,
+        EdgeShape::Collapsed => None,
     };
     let mut found = Chain {
         legs: vec![leg(e, up)?],
@@ -5088,13 +5075,13 @@ fn seamed_at(f: Face<'_>, vertex: VertexId, near: f64) -> bool {
 /// The uses of its face that use `x` runs on into from `vertex` (at `v`), `out` of it or into it, through
 /// the vertices within `r` that the face passes once, with the span of each that is read: a ring's
 /// half from this end. `None` where the face passes such a vertex otherwise.
-fn uses_on<'a>(
-    x: scx_brep::Use<'a>,
+fn uses_on(
+    x: scx_brep::Use<'_>,
     out: bool,
     vertex: VertexId,
     v: Point3,
     r: f64,
-) -> Option<Vec<(scx_brep::Use<'a>, Extent1d)>> {
+) -> Option<Vec<(scx_brep::Use<'_>, Extent1d)>> {
     let mut found = Vec::new();
     let mut x = x;
     for _ in 0..=THROUGH {
