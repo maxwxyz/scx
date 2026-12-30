@@ -53,7 +53,7 @@ The area between the walls and the two contacts is closed form. The section's ow
 | Another section between two flat walls, beside a side of several faces, beside tapered or free-form walls, or with a varying radius | `Section` |
 | `Size::ChordWidth` there | `SizeKind` |
 | A section flatter than the body's resolution, or one the walls don't admit | `Section` |
-| `Fullness::MiddleRadius` | `Section`: the search for its weight takes the radius to fall while the weight grows, which isn't so beside a round wall. The edge blend refuses it too, that is an issue of its own |
+| `Fullness::MiddleRadius` | `Section`: the search for its weight takes the radius to fall while the weight grows, which isn't so beside a round wall. The edge blend refuses it too, see #3573. This change takes the curve from the same function, so mending it there should serve here as well; I haven't tried that |
 | `Fullness::LeadIn`, and `Size::Touches` that goes with it | `Section`, `SizeKind`: it is drawn to where two flat walls would meet, so beside a round wall it misses the circle it is asked to touch. The edge blend refuses it there too |
 | A chord wider than any ball reaches | `TooLarge` or `NoBall` |
 | An end that is not a level plane under a conic or smooth section | `EndNotSquare` |
