@@ -2564,7 +2564,7 @@ fn chain<'a>(e: Edge<'a>, vertex: VertexId, up: bool, v: Point3, r: f64) -> Opti
             over: (interval.min(), interval.max()),
             up,
         }),
-        EdgeShape::Collapsed { .. } => None,
+        EdgeShape::Collapsed => None,
     };
     let mut found = Chain {
         legs: vec![leg(e, up)?],
@@ -5075,13 +5075,13 @@ fn seamed_at(f: Face<'_>, vertex: VertexId, near: f64) -> bool {
 /// The uses of its face that use `x` runs on into from `vertex` (at `v`), `out` of it or into it, through
 /// the vertices within `r` that the face passes once, with the span of each that is read: a ring's
 /// half from this end. `None` where the face passes such a vertex otherwise.
-fn uses_on<'a>(
-    x: scx_brep::Use<'a>,
+fn uses_on(
+    x: scx_brep::Use<'_>,
     out: bool,
     vertex: VertexId,
     v: Point3,
     r: f64,
-) -> Option<Vec<(scx_brep::Use<'a>, Extent1d)>> {
+) -> Option<Vec<(scx_brep::Use<'_>, Extent1d)>> {
     let mut found = Vec::new();
     let mut x = x;
     for _ in 0..=THROUGH {
