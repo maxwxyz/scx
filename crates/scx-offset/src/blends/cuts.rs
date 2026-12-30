@@ -64,11 +64,11 @@ pub(super) fn read(
     cx: &mut Cx<'_>,
 ) -> Result<Option<[FaceId; 2]>, OffsetError> {
     let (mut on, unsure) = tangent(body, f, radius, cx)?;
-    on.extend(unsure.map(|(g, _)| g));
+    on.extend(unsure.iter().map(|&(g, _)| g));
     if on.len() < 2 || !on.iter().any(|g| asked.contains_key(g)) {
         return Ok(None);
     }
-    if let Some((_, edge)) = unsure {
+    if let Some(&(_, edge)) = unsure.last() {
         return Err(unsupported(f, BlendWhy::NotTangent { edge }));
     }
     let mut it = on.into_iter();
@@ -78,9 +78,9 @@ pub(super) fn read(
     Ok(at_an_angle([rail_normal(body, f, a, cx)?, rail_normal(body, f, b, cx)?]).then_some([a, b]))
 }
 
-/// The faces along a round's rulings proved tangent to it, and the last one not told ([`read`]), with
+/// The faces along a round's rulings proved tangent to it, and those not told ([`read`]), each with
 /// its edge.
-type Tangent = (BTreeSet<FaceId>, Option<(FaceId, EdgeId)>);
+type Tangent = (BTreeSet<FaceId>, Vec<(FaceId, EdgeId)>);
 
 /// The faces tangent to `f`, a round of `radius`.
 fn tangent(
@@ -90,7 +90,7 @@ fn tangent(
     cx: &mut Cx<'_>,
 ) -> Result<Tangent, OffsetError> {
     let mut on: BTreeSet<FaceId> = BTreeSet::new();
-    let mut unsure: Option<(FaceId, EdgeId)> = None;
+    let mut unsure: Vec<(FaceId, EdgeId)> = Vec::new();
     let Some(face) = body.face(f) else {
         return Ok((on, unsure));
     };
@@ -113,7 +113,7 @@ fn tangent(
             Ok(scx_bodyq::Tangency::NotTangent { .. }) => {}
             Err(scx_bodyq::BodyqError::Cancelled) => return Err(OffsetError::Stopped),
             Err(scx_bodyq::BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
-            _ => unsure = Some((g, e.id())),
+            _ => unsure.push((g, e.id())),
         }
     }
     Ok((on, unsure))
