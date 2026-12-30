@@ -325,6 +325,90 @@ fn one_piece_of_a_split_lid_moved_is_refused() {
     none(&bad);
 }
 
+/// Two pieces of the lid stored as two planes are one support where they lie within an eighth of the
+/// zone, 1.25e-6 mm, of each other: apart by as much, or drifting by it over the piece where one leans.
+/// Just inside, each move is that beside the lid whole. Just outside, and up to the zone, where the
+/// body is still sound, it is refused by name. On a short block a rail that leans 1e-8 rad off tangent
+/// comes first ([`BlendWhy::NotTangent`]).
+#[test]
+fn pieces_on_two_planes_are_one_support_up_to_an_eighth_of_the_zone() {
+    let most = 1.25e-6;
+    let tangent = 1e-8;
+    let mut bad = Vec::new();
+    for long in [40.0, 400.0] {
+        let b = block([0.0; 3], [long, 30.0, 20.0]);
+        let b = fillet(&b, &[[20.0, 0.0, 20.0]], 3.0);
+        let b = split(&b, LID, [23.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let (round, lid) = (face_at(&b, ROUND), pieces(&b, LID));
+        assert_eq!(lid.len(), 2);
+        assert_eq!(b.resolution().zone().mm() / 8.0, most);
+        // the piece `f` higher by `up`, and leaning by `lean` about the split; the edges stay
+        let laid = |f: FaceId, up: f64, lean: f64| {
+            let about = Point3::new(23.0, 0.0, 20.0);
+            let turn = Affine::rotation(about, Vec3::Y, lean).unwrap();
+            let up = Affine::translation(Vec3::Z * up);
+            let at = b.face(f).unwrap().surface().transformed(&turn).unwrap().0;
+            let at = at.transformed(&up).unwrap().0;
+            let mut draft = b.edit();
+            draft.edit_face(f, |r| r.surface = at).unwrap();
+            let doc = Document::default();
+            draft.finish(&doc).map_err(|e| e.cause).unwrap().0
+        };
+        // the angle at which the piece read second drifts so far from the other
+        let second = b.face(*lid.iter().max().unwrap()).unwrap();
+        let Surface::Plane(p) = second.surface() else {
+            panic!("a lid is flat");
+        };
+        let over = second.bounding_box().unwrap();
+        let drift = most / over.max_distance_to_point(p.frame().origin());
+        assert_eq!(drift < tangent, long > 40.0);
+        let hair = |why| matches!(why, BlendWhy::NotTangent { .. });
+        let leans: fn(BlendWhy) -> bool = if drift < tangent { supports } else { hair };
+        let lean = drift.min(tangent);
+        for &f in &lid {
+            for (up, lean, named) in [
+                (0.95 * most, 0.0, None),
+                (-0.95 * most, 0.0, None),
+                (0.0, 0.95 * lean, None),
+                (0.0, -0.95 * lean, None),
+                (1.05 * most, 0.0, Some(supports as fn(BlendWhy) -> bool)),
+                (-1.05 * most, 0.0, Some(supports)),
+                (4.0 * most, 0.0, Some(supports)),
+                (-7.9 * most, 0.0, Some(supports)),
+                (0.0, 1.05 * lean, Some(leans)),
+                (0.0, -1.05 * lean, Some(leans)),
+            ] {
+                let b = laid(f, up, lean);
+                let sound = with_cx(|cx| scx_check::check(&b, cx, Scope::Full).unwrap());
+                assert!(sound.is_clean(), "{up:e} {lean:e}: {sound:?}");
+                for (l, r) in [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (1.0, 1.0)] {
+                    let what = format!("{long}, {f:?} {up:e} {lean:e}, lid {l}, round {r}");
+                    let of: Vec<_> = lid.iter().map(|&f| (f, l)).chain([(round, r)]).collect();
+                    let of: Vec<_> = of.into_iter().filter(|(_, d)| *d != 0.0).collect();
+                    if let Some(named) = named {
+                        bad.extend(refused(&what, &b, &of, named));
+                        continue;
+                    }
+                    let want = left(l, 0.0, 3.0 - r) * long / 40.0;
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let found = offset(&b, &of, proofs).map(|m| {
+                            let c =
+                                with_cx(|cx| scx_check::check(&m.body, cx, Scope::Full).unwrap());
+                            let same = c.is_clean() && counts(&m.body) == counts(&b);
+                            // (the piece itself lies up to `most` off)
+                            (same, rel(vol(&m.body), want) < 1e-7)
+                        });
+                        if !matches!(found, Ok((true, true))) {
+                            bad.push(format!("{what}, {proofs:?}: {found:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    none(&bad);
+}
+
 /// Two faces at one height beside a slot are no neighbours, so not one support: a notch whose tip
 /// meets the round's rail, where they share a corner alone, a slot as deep as the rail, and one into the
 /// round. A round cut so was moved about its own axis, 22415.664 beside the slot, clean. Asked with

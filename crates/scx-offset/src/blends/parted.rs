@@ -26,7 +26,7 @@ use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_surface::{Cylinder, Surface, Torus, same_surface};
 
 use super::{
@@ -56,8 +56,19 @@ pub(super) fn by(asked: &BTreeMap<FaceId, Length>, f: FaceId) -> f64 {
     asked.get(&f).map_or(0.0, |d| d.mm())
 }
 
-/// The pieces of the face `f`, itself among them: the faces on its surface joined to it by edges of
-/// two faces, one after the other, that `asked` moves as it moves `f`.
+/// The resolution within which a piece's surface is that of the first ([`same_surface`]): an eighth of
+/// the body's, 1.25e-6 mm by default. The records may differ in their last digits.
+///
+/// An edge that comes to rest on the first piece is written on the others too, which an exact pcurve
+/// takes within half the zone ([`Resolution::approx`]). A quarter of that for each of the most sizes a
+/// kind compares, a torus's four, keeps every piece within it. Farther apart the pieces are no one
+/// support.
+fn alike(body: &Brep) -> Option<Resolution> {
+    Resolution::new(Length::from_mm(body.resolution().approx().mm() / 4.0))
+}
+
+/// The pieces of the face `f`, itself among them: the faces on its surface ([`alike`]) joined to it by
+/// edges of two faces, one after the other, that `asked` moves as it moves `f`.
 ///
 /// **Cost.** A step for each use of the pieces' edges.
 fn pieces(
@@ -71,11 +82,12 @@ fn pieces(
     let Some(first) = body.face(f) else {
         return Ok(all);
     };
+    let res = alike(body);
     let one = |g: Face<'_>| {
         g.surface() == first.surface()
-            || g.bounding_box().is_some_and(|over| {
-                same_surface(g.surface(), first.surface(), &over, body.resolution())
-            })
+            || g.bounding_box()
+                .zip(res)
+                .is_some_and(|(over, res)| same_surface(g.surface(), first.surface(), &over, res))
     };
     let mut todo = vec![first];
     while let Some(face) = todo.pop() {
