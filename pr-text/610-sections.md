@@ -1,6 +1,6 @@
 scx-blend: `blend_between` rounds with other sections than the circle, and by the width of the chord
 
-Closes #610. Builds on #3235, on the round between a tapered boss and a flat wall and on the one beside a side of several faces: only the last commit is new here. All of it stands on 0.6.0.
+Closes #610. Builds on #3235, on the round between a tapered boss and a flat wall and on the one beside a side of several faces: of the changes only the last one is new here, and a merge brings the correction of the payment for faces across a rim. All of it stands on 0.6.0.
 
 ## Problem
 

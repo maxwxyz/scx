@@ -1,6 +1,6 @@
 scx-blend: `blend_between` rounds between a tapered boss and a flat wall
 
-Part of #610. Builds on #3235, two flat walls. New here are the last two commits: a small one that follows two remarks in the review of #3235, and this change. All of it stands on 0.6.0.
+Part of #610. Builds on #3235, two flat walls. New here are the last three commits: a small one that follows two remarks in the review of #3235, this change, and a correction of what it pays for. All of it stands on 0.6.0.
 
 ## Problem
 
@@ -51,6 +51,7 @@ The two agree to 1e-7 of the volume or better. That is as far as the adding up g
 
 - **One path for all of it.** The flat wall is a side of the tapered path, not a cone of a huge radius, so nothing is lost to rounding.
 - **A ball whose filling doesn't reach a top doesn't care for it.** Where the round has left the boss below a slanting top, it is built. A slanting top that leaves the wall in a level line ends the filling flat at that line.
+- **What is paid for.** Each rim is asked whether the wall goes on over it. The outline of the face across is paid for only where it is read: a cap or a floor beside a round wall is told by its kind. It was paid for at every rim at first, so a cylinder with its top rim in 64 edges cost 134 units instead of 67.
 - **Right under the place where two rounds would meet** their edges on the top turn too sharply to be fitted. That gave the unspecific `Definition`, between two tapered bosses too, and is `Grazes` now, which tells the caller to change the radius a little. It holds up to 1/64 of the radius below that place, and only where no body came out.
 
 ## Limits
