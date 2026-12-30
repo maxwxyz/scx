@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Brep, Cx, FaceId, Motion, OffsetError, Request, Surface, Vec3};
-#[cfg(test)]
 use crate::thin::outward_plane;
 use scx_brep::op::{Closure, Mm, UsedUp};
 use scx_brep::{Edge, EdgeShape};
@@ -44,22 +43,11 @@ fn over(p: Point3, (q, m): (Point3, Vec3)) -> f64 {
         .quotient(&Expansion::of(1.))
 }
 
-/// The plane a face lies in, stored or read off its flat net as the face offset
-/// reads it ([`Face::outward_flat`](scx_brep::Face::outward_flat)). A net's points
-/// are paid for before each read.
-fn flat(face: scx_brep::Face<'_>, tick: &mut impl FnMut() -> Option<()>) -> Option<(Point3, Vec3)> {
-    let read = face.outward_flat_by(|n| (0..n).try_for_each(|_| tick()).ok_or(()));
-    read.ok()?.map(|(p, n, _)| (p, n))
-}
-
-/// [`flat`] with its origin moved to the foot of one of the
+/// [`outward_plane`] with its origin moved to the foot of one of the
 /// face's own corners, so that plain arithmetic on it rounds no more
 /// than the coordinates of the body do.
-fn local_plane(
-    face: scx_brep::Face<'_>,
-    tick: &mut impl FnMut() -> Option<()>,
-) -> Option<(Point3, Vec3)> {
-    let (p, n) = flat(face, tick)?;
+fn local_plane(face: scx_brep::Face<'_>) -> Option<(Point3, Vec3)> {
+    let (p, n) = outward_plane(face)?;
     let q = face.uses().next()?.start().point();
     let foot = q - n * over(q, (p, n));
     foot.to_vec().dot(n).is_finite().then_some((foot, n))
@@ -230,7 +218,7 @@ fn closes(
     tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<(UsedUp, f64)> {
     let f = b.face(id)?;
-    let (o, n) = flat(f, tick)?;
+    let (o, n) = outward_plane(f)?;
     let asked = super::rim::target(request, index, id, o, n)?;
     let travel = asked.travel(f, o, n, tick)?;
     // The least the plane surely travels, and which way.
@@ -243,7 +231,7 @@ fn closes(
     if !least.is_finite() || least <= zone || f.loops().len() != 1 {
         return None;
     }
-    let (p, n) = local_plane(f, tick)?;
+    let (p, n) = local_plane(f)?;
     let d = distance(request, index, p, n)?;
     if !d.is_finite() || d * way <= 0. {
         return None;
@@ -258,7 +246,7 @@ fn closes(
         Request::Motion(_) => None,
     };
     let went = Some(least * way);
-    if let Some((m, met)) = rail_meeting(b, id, ids, p, n, tick) {
+    if let Some((m, met)) = rail_meeting(b, id, ids, p, n) {
         let at = m.on.dot(n);
         // The middle of its corners, carried to where the rails meet: the edge between the
         // two is found from there.
@@ -374,7 +362,7 @@ fn isolated(
         if !straight(edge)
             || edge.fins().len() != 2
             || ids.contains_key(&other)
-            || flat(b.face(other)?, tick).is_none()
+            || !matches!(b.face(other)?.surface(), Surface::Plane(_))
         {
             return None;
         }
@@ -506,12 +494,7 @@ pub(super) fn separate(
         let Some(face) = body.face(id) else {
             return Ok(None);
         };
-        let read = face.outward_flat_by(|n| {
-            cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-            cx.scratch.note_charged(n);
-            budget.charge(n).map_err(|_| OffsetError::Exhausted)
-        });
-        if read?.is_none() {
+        if !matches!(face.surface(), Surface::Plane(_)) {
             return Ok(None);
         }
         for u in face.uses() {
@@ -686,14 +669,9 @@ struct End {
 }
 
 impl End {
-    fn new(
-        (face, rim): (scx_brep::Face<'_>, [Point3; 2]),
-        tick: &mut impl FnMut() -> Option<()>,
-    ) -> Self {
+    fn new((face, rim): (scx_brep::Face<'_>, [Point3; 2])) -> Self {
         let cap = match face.surface() {
-            Surface::Plane(_) | Surface::Nurbs(_) => {
-                flat(face, tick).map(|(z, w)| Cap::Plane(z, w))
-            }
+            Surface::Plane(_) => outward_plane(face).map(|(z, w)| Cap::Plane(z, w)),
             Surface::Sphere(s) => Some(Cap::Ball(s.frame().origin(), s.radius().mm())),
             Surface::Cylinder(c) => {
                 let axis = c.frame().z().as_vec();
@@ -1029,7 +1007,6 @@ fn rail_meeting(
     ids: &BTreeMap<FaceId, usize>,
     p: Point3,
     n: Vec3,
-    tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<(Meeting, [FaceId; 2])> {
     let f = b.face(id)?;
     let edges = f.loops().next()?.uses();
@@ -1049,11 +1026,10 @@ fn rail_meeting(
         let face = b.face(other)?;
         *side = Some((
             other,
-            End::new((face, [u.start().point(), u.end().point()]), tick),
+            End::new((face, [u.start().point(), u.end().point()])),
         ));
         match face.surface() {
-            Surface::Plane(_) if straight(edge) => *rail = flat(face, tick),
-            Surface::Nurbs(_) if straight(edge) => *rail = Some(flat(face, tick)?),
+            Surface::Plane(_) if straight(edge) => *rail = outward_plane(face),
             Surface::Sphere(_) => curved = true,
             Surface::Cylinder(c) => {
                 let axis = c.frame().z().as_vec();
@@ -1147,7 +1123,7 @@ fn joined(
     tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<Place> {
     let f = body.face(id)?;
-    let (p, n) = local_plane(f, tick)?;
+    let (p, n) = local_plane(f)?;
     let d = distance(request, *ids.get(&id)?, p, n)?;
     let zone = body.resolution().zone().mm();
     let other = |u: scx_brep::Use<'_>| {
@@ -1157,12 +1133,12 @@ fn joined(
         }
         e.fins().find(|fin| fin.face != id).map(|fin| fin.face)
     };
-    let mut fixed = |u| {
+    let fixed = |u| {
         let k = other(u)?;
         if ids.contains_key(&k) {
             return None;
         }
-        local_plane(body.face(k)?, tick)
+        local_plane(body.face(k)?)
     };
     let (x, u) = fixed(r)?;
     let (y, v) = fixed(s)?;
@@ -1178,7 +1154,7 @@ fn joined(
     let along = u.cross(v);
     let mut meet = |end: scx_brep::Use<'_>| {
         let fid = other(end)?;
-        let (z, w) = local_plane(body.face(fid)?, tick)?;
+        let (z, w) = local_plane(body.face(fid)?)?;
         let shift = if let Some(&j) = ids.get(&fid) {
             distance(request, j, z, w)? * time
         } else {
@@ -1234,7 +1210,7 @@ fn joined(
                     if ids.contains_key(&neighbor) {
                         remaining += 1;
                         if neighbor != id {
-                            let (o, m) = local_plane(body.face(neighbor)?, tick)?;
+                            let (o, m) = local_plane(body.face(neighbor)?)?;
                             let travel = distance(request, *ids.get(&neighbor)?, o, m)?;
                             let gap = (q - o).dot(m) - travel * time;
                             if !gap.is_finite() || gap.abs() > zone {
@@ -1294,7 +1270,7 @@ fn joined(
                         }
                         fixed = false;
                     } else {
-                        let (o, m) = local_plane(body.face(fin.face)?, tick)?;
+                        let (o, m) = local_plane(body.face(fin.face)?)?;
                         let gap = (q - o).dot(m);
                         if !gap.is_finite() || gap.abs() > zone {
                             return None;
@@ -1413,7 +1389,7 @@ fn common_cap(
     for (&id, &index) in ids {
         tick()?;
         let f = body.face(id)?;
-        let (p, n) = local_plane(f, tick)?;
+        let (p, n) = local_plane(f)?;
         let d = distance(request, index, p, n)?;
         if !d.is_finite() || d <= zone || f.loops().len() != 1 {
             return None;
@@ -1446,18 +1422,18 @@ fn common_cap(
     let eps = 128. * f64::EPSILON;
     let mut lid = None;
     'candidate: for id in [first, second].into_iter().chain(caps) {
-        let Some((top, up)) = flat(body.face(id)?, tick) else {
+        let Some((top, up)) = outward_plane(body.face(id)?) else {
             continue;
         };
         for &cut in ids.keys() {
             tick()?;
-            if flat(body.face(cut)?, tick)?.1.dot(up) <= eps {
+            if outward_plane(body.face(cut)?)?.1.dot(up) <= eps {
                 continue 'candidate;
             }
         }
         for f in body.faces() {
             tick()?;
-            if let Some((p, n)) = flat(f, tick)
+            if let Some((p, n)) = outward_plane(f)
                 && (n + up).length() <= eps
                 && (top - p).dot(up) > zone
             {
@@ -1507,11 +1483,11 @@ impl Prism {
         walls: &[FaceId],
         tick: &mut impl FnMut() -> Option<()>,
     ) -> Option<Self> {
-        let mut before = local_plane(body.face(*walls.last()?)?, tick)?;
+        let mut before = local_plane(body.face(*walls.last()?)?)?;
         let mut corners = Vec::with_capacity(walls.len());
         for &id in walls {
             tick()?;
-            let wall = local_plane(body.face(id)?, tick)?;
+            let wall = local_plane(body.face(id)?)?;
             corners.push(corner(before, wall, lid)?);
             before = wall;
         }
@@ -1621,11 +1597,11 @@ fn prism_rim(
     let zone = body.resolution().zone().mm();
     let eps = 128. * f64::EPSILON;
     let lid = common_cap(body, ids, request, tick)?;
-    let (top, up) = local_plane(body.face(lid)?, tick)?;
+    let (top, up) = local_plane(body.face(lid)?)?;
     let mut base = None;
     for f in body.faces() {
         tick()?;
-        let Some((p, n)) = flat(f, tick) else {
+        let Some((p, n)) = outward_plane(f) else {
             continue;
         };
         if f.id() != lid
@@ -1678,7 +1654,7 @@ fn prism_rim(
             || boundary
                 .insert(k, [u.start().point(), u.end().point()])
                 .is_some()
-            || flat(body.face(k)?, tick)?.1.dot(up).abs() > eps
+            || outward_plane(body.face(k)?)?.1.dot(up).abs() > eps
         {
             return None;
         }
@@ -1697,7 +1673,7 @@ fn prism_rim(
             return None;
         }
         let f = body.face(id)?;
-        let (p, n) = local_plane(f, tick)?;
+        let (p, n) = local_plane(f)?;
         let d = distance(request, index, p, n)?;
         let mut at_lid = None;
         let mut side = None;
@@ -1711,7 +1687,7 @@ fn prism_rim(
                     return None;
                 }
             } else if boundary.contains_key(&k) {
-                let wall = local_plane(body.face(k)?, tick)?;
+                let wall = local_plane(body.face(k)?)?;
                 let Some(at) = planar_meeting(p, n, (top, up), wall) else {
                     continue;
                 };
@@ -1781,7 +1757,7 @@ fn prism_rim(
         // A short end panel can separate two cuts. The cap and one
         // stationary upright bound its opposite edges. Both cuts
         // must pass the corner at their common transverse plane.
-        let (o, z) = local_plane(f, tick)?;
+        let (o, z) = local_plane(f)?;
         if z.dot(up).abs() > eps
             || f.loops().len() != 1
             || !matches!(f.loops().next()?.uses().len(), 3 | 4)
@@ -1805,7 +1781,7 @@ fn prism_rim(
         };
         let wall_ends = boundary.get(&w)?;
         let wall_tops = prism.tops.get(&w)?;
-        let (x, m) = local_plane(body.face(w)?, tick)?;
+        let (x, m) = local_plane(body.face(w)?)?;
         let q = corner((o, z), (x, m), (top, up))?;
         let mut shared = false;
         let mut met = BTreeSet::from([lid, w]);
@@ -1814,7 +1790,7 @@ fn prism_rim(
             return None;
         }
         for k in cuts.into_iter().flatten() {
-            let (p, n) = local_plane(body.face(k)?, tick)?;
+            let (p, n) = local_plane(body.face(k)?)?;
             let d = distance(request, *ids.get(&k)?, p, n)?;
             let h = (q - p).dot(n);
             if !h.is_finite()
@@ -1825,7 +1801,7 @@ fn prism_rim(
             }
             let (side, after) = spans.get(&k)?;
             last = last.max(after.min(d));
-            let (v, t) = local_plane(body.face(*side)?, tick)?;
+            let (v, t) = local_plane(body.face(*side)?)?;
             // The intersection on the transverse plane must be
             // the actual shared corner, not an extension of either
             // wall beyond the finite prism.
@@ -2144,12 +2120,9 @@ mod tests {
             along: Vec3::Y,
             supports,
             across: Vec3::Y,
-            ends: ends.each_ref().map(|(b, id)| {
-                End::new(
-                    (b.face(*id).unwrap(), [Point3::new(0., 1000., 0.); 2]),
-                    &mut || Some(()),
-                )
-            }),
+            ends: ends
+                .each_ref()
+                .map(|(b, id)| End::new((b.face(*id).unwrap(), [Point3::new(0., 1000., 0.); 2]))),
         };
         let zone = Document::default().resolution().zone().mm();
         meeting.reached(&target, p, n, deep.signum(), zone)

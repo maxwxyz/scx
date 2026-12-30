@@ -1902,7 +1902,7 @@ fn plan(
         // A sphere or cylinder can keep clear of the filled material
         // (filled_clear, #19692). For planar strips, try pairing the
         // ridges only if a face survived both coarse tests.
-        let mut strip = None;
+        let strip = std::cell::OnceCell::new();
         let mut apart = BTreeSet::new();
         for &f in &near {
             if filled_clear(work, f, &faces, zone)? {
@@ -1913,26 +1913,23 @@ fn plan(
                 continue;
             }
             work.stop.check().map_err(|_| LocalError::Stopped)?;
-            if strip.is_none() {
+            if strip.get().is_none() {
                 work.budget
                     .charge(gone.len() as u64)
                     .map_err(CurveError::Exhausted)?;
-                let mut pay = Paid::on(work.budget, work.stop);
-                let boxes = if faces.len() == gone.len() {
-                    strip_boxes(body, gone, &plan, &mut pay)
-                } else {
-                    // The plan accumulates pieces in key order. Prove the
-                    // entire prefix, including any earlier disjoint spans.
-                    let covered = piece
-                        .iter()
-                        .filter_map(|(&id, k)| (k <= p).then_some(id))
-                        .collect();
-                    strip_boxes(body, &covered, &plan, &mut pay)
-                };
-                pay.held()?;
-                strip = Some(boxes);
             }
-            if let Some(Some(parts)) = &strip {
+            if let Some(parts) = strip.get_or_init(|| {
+                if faces.len() == gone.len() {
+                    return strip_boxes(body, gone, &plan);
+                }
+                // The plan accumulates pieces in key order. Prove the
+                // entire prefix, including any earlier disjoint spans.
+                let covered = piece
+                    .iter()
+                    .filter_map(|(&id, k)| (k <= p).then_some(id))
+                    .collect();
+                strip_boxes(body, &covered, &plan)
+            }) {
                 let face = body.face(f).ok_or_else(|| absent(f.into()))?;
                 let mut clear = true;
                 for (frame, b) in parts {
@@ -2112,39 +2109,7 @@ fn plan(
     Ok(plan)
 }
 
-/// What a search that answers with an `Option` reads, paid for; the error that ended it is kept.
-struct Paid<'a> {
-    budget: &'a mut Budget,
-    stop: &'a Stop,
-    ended: Option<LocalError>,
-}
-
-impl<'a> Paid<'a> {
-    fn on(budget: &'a mut Budget, stop: &'a Stop) -> Self {
-        Self {
-            budget,
-            stop,
-            ended: None,
-        }
-    }
-
-    /// `n` about to be read; `None` where the budget is spent or a stop is set.
-    fn read(&mut self, n: u64) -> Option<()> {
-        let paid = match self.stop.check() {
-            Err(_) => Err(LocalError::Stopped),
-            Ok(()) => (self.budget.charge(n)).map_err(|e| CurveError::Exhausted(e).into()),
-        };
-        paid.map_err(|e| self.ended = Some(e)).ok()
-    }
-
-    /// The error that ended a read, if one did.
-    fn held(self) -> Result<(), LocalError> {
-        self.ended.map_or(Ok(()), Err)
-    }
-}
-
-/// A flat strip can turn around an unrelated wall, on planes or on nets that
-/// [`Face::outward_flat`](scx_brep::Face::outward_flat) reads. Pair each deleted
+/// A planar strip can turn around an unrelated wall. Pair each deleted
 /// quadrilateral with its own new ridge. Each transverse edge must
 /// collapse to a single junction, and the two rails must be replaced
 /// on their original supports.
@@ -2152,15 +2117,7 @@ impl<'a> Paid<'a> {
 /// convex hull of the quad and the ridge. At the ends the same hull
 /// contains the closing triangle. Adjacent spans share the connector
 /// at their common junction. Straight spokes move along their lines.
-///
-/// The nets' points are paid for on `pay` before each read. `None` too where that ends one: the caller
-/// asks it ([`Paid::held`]).
-fn strip_boxes(
-    body: &Brep,
-    gone: &BTreeSet<FaceId>,
-    plan: &Plan,
-    pay: &mut Paid<'_>,
-) -> Option<Vec<(Held, Extent3d)>> {
+fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<(Held, Extent3d)>> {
     if plan.edges.len() != gone.len()
         || !plan.fresh.is_empty()
         || !plan.caps.is_empty()
@@ -2211,22 +2168,13 @@ fn strip_boxes(
         }
     }
     let mut ridges = BTreeMap::new();
-    for ((curve, over, [a, b]), [l, r]) in plan.edges.iter().zip(sides) {
+    for ((curve, _, [a, b]), [l, r]) in plan.edges.iter().zip(sides) {
         let mut pair = [l?, r?];
-        // On flat nets the ridge is a net curve: the points that hold it join the hull.
-        let hull = match curve {
-            Curve::Line(_) => (Vec::new(), 0.0),
-            Curve::Nurbs(net) => {
-                pay.read(net.points().len() as u64)?;
-                curve.hull_points(over.min(), over.max())?
-            }
-            _ => return None,
-        };
-        if a == b {
+        if !matches!(curve, Curve::Line(_)) || a == b {
             return None;
         }
         pair.sort_unstable();
-        if (ridges.insert((*a.min(b), *a.max(b)), (pair, hull))).is_some() {
+        if ridges.insert((*a.min(b), *a.max(b)), pair).is_some() {
             return None;
         }
     }
@@ -2256,15 +2204,10 @@ fn strip_boxes(
         }
         Some(key)
     };
-    // perf: a net's control points, read for the strip it is and for each strip beside it.
-    let mut normal = |f: scx_brep::Face<'_>| match f.surface() {
-        Surface::Plane(p) => Some(*p.frame().z()),
-        _ => Some((f.outward_flat_by(|n| pay.read(n).ok_or(()))).ok()??.1),
-    };
     let mut parts = Vec::with_capacity(gone.len());
     for &g in gone {
         let f = body.face(g)?;
-        if normal(f).is_none() || f.loops().len() != 1 {
+        if !matches!(f.surface(), Surface::Plane(_)) || f.loops().len() != 1 {
             return None;
         }
         let mut edges = f.loops().next()?.uses();
@@ -2272,13 +2215,13 @@ fn strip_boxes(
             return None;
         }
         let mut ring = [edges.next()?, edges.next()?, edges.next()?, edges.next()?];
-        let mut other = |u: scx_brep::Use<'_>| {
+        let other = |u: scx_brep::Use<'_>| {
             let e = u.edge();
             if e.fins().len() != 2 || !straight(e) {
                 return None;
             }
             let n = e.fins().find(|fin| fin.face != g)?.face;
-            normal(body.face(n)?).map(|_| n)
+            matches!(body.face(n)?.surface(), Surface::Plane(_)).then_some(n)
         };
         let follows = |u: scx_brep::Use<'_>| {
             let v = u.start().id();
@@ -2305,14 +2248,22 @@ fn strip_boxes(
         let mut walls = [other(r)?, other(s)?];
         walls.sort_unstable();
         let (x, y) = (end(a.edge())?, end(b.edge())?);
-        let (pair, (ridge, by)) = ridges.remove(&(x.min(y), x.max(y)))?;
-        if walls[0] == walls[1] || walls.iter().any(|k| gone.contains(k)) || pair != walls {
+        if walls[0] == walls[1]
+            || walls.iter().any(|k| gone.contains(k))
+            || ridges.remove(&(x.min(y), x.max(y)))? != walls
+        {
             return None;
         }
         // A single world box can still span the middle of a turned
         // part. Bound each strip along its ridge and a support normal.
-        let z = normal(body.face(walls[0])?)?;
-        let along = z.cross(normal(body.face(walls[1])?)?);
+        let normal = |id| {
+            let Surface::Plane(p) = body.face(id)?.surface() else {
+                return None;
+            };
+            Some(*p.frame().z())
+        };
+        let z = normal(walls[0])?;
+        let along = z.cross(normal(walls[1])?);
         if along.length() < 1e-6 {
             return None;
         }
@@ -2321,10 +2272,8 @@ fn strip_boxes(
         let old = ring.map(|u| u.start().point());
         let points = [*plan.points.get(&x)?, *plan.points.get(&y)?];
         let grow = body.resolution().zone().mm() + f.accuracy().map_or(0., |a| a.length().mm());
-        // a coordinate along the frame's directions sums three of the points' own
-        let grow = grow + by * 3.0_f64.sqrt();
-        let all = old.into_iter().chain(points).chain(ridge);
-        parts.push((frame, frame.hull(all)?.expanded(grow)?));
+        let area = frame.hull(old.into_iter().chain(points))?.expanded(grow)?;
+        parts.push((frame, area));
     }
     if !plan.points.keys().all(|v| mapped.contains_key(v)) {
         return None;

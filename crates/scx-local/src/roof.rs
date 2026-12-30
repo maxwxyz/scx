@@ -5,11 +5,9 @@
 //!
 //! **Where it applies.** [`draft_faces`](crate::draft_faces) reads the front below on every draft
 //! of a body that is a right prism over its floor, before anything is built, and takes this route
-//! where the front has closed by the top: two flat faces not drafted, the floor in the neutral
+//! where the front has closed by the top: two planar faces not drafted, the floor in the neutral
 //! plane facing against the pull and the top parallel to it, one loop each, every other face a
-//! drafted vertical side with one edge on the floor, every vertex on the floor or the top. A net is
-//! flat where [`Face::outward_flat`](scx_brep::Face::outward_flat) reads it so, a side by the net it
-//! is drafted to, which its face keeps (issue #1241). The
+//! drafted vertical side with one edge on the floor, every vertex on the floor or the top. The
 //! prism is a lump: what else the body holds is not read and stays as it is, and a draft of
 //! several lumps' sides reads each by itself (row `PF8395`). Any
 //! other prism or draft is the replacement's, and so is a prism whose ridges pass the top (the top
@@ -71,13 +69,13 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Ended, Mm, Proofs, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, Ended, Mm, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin, RegionId, VertexId,
-    VertexRecord, flat_surface_by,
+    VertexRecord,
 };
-use scx_curve::{Curve, CurveError, Line};
-use scx_num::budget::{Budget, Stop};
+use scx_curve::{Curve, Line};
+use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -962,44 +960,13 @@ pub(crate) fn solid_behind(body: &Brep, face: FaceId) -> Option<RegionId> {
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`]; a spent budget; [`DraftUnsupported::Roof`] for a top that is consumed by a
-/// roof that does not hold its checks.
+/// [`LocalError::Stopped`]; [`DraftUnsupported::Roof`] for a top that is consumed by a roof that
+/// does not hold its checks.
 pub(crate) fn roof_draft(
     body: &Brep,
     with: &[(FaceId, Surface)],
     neutral: &Plane,
     pull: UnitVec3,
-    cx: &mut Cx<'_>,
-) -> Result<Roof, LocalError> {
-    cx.own_budget(|budget, cx| {
-        let mut roof = roof_on(body, with, (neutral, pull), budget, cx)?;
-        let work = match &mut roof {
-            Roof::Built(done) => &mut done.report.work,
-            Roof::No { work } => work,
-        };
-        *work = work.saturating_add(budget.used());
-        Ok(roof)
-    })
-}
-
-/// Pays `n` for a net's points about to be read.
-///
-/// # Errors
-///
-/// [`LocalError::Stopped`]; a spent budget.
-fn pay(n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
-    stop.check().map_err(|_| LocalError::Stopped)?;
-    budget.charge(n).map_err(CurveError::Exhausted)?;
-    Ok(())
-}
-
-/// [`roof_draft`], the nets it reads and the edges it fits on `budget`; the work it states is the
-/// front's alone.
-fn roof_on(
-    body: &Brep,
-    with: &[(FaceId, Surface)],
-    (neutral, pull): (&Plane, UnitVec3),
-    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Roof, LocalError> {
     let tol = body.resolution().zone().mm();
@@ -1067,11 +1034,10 @@ fn roof_on(
         return Ok(Roof::No { work: 0 });
     }
     for (f, want) in [(floor, -1.0), (top, 1.0)] {
-        // perf: an end's control points read once, and so are a side's below.
-        let Some((_, out, _)) = f.outward_flat_by(|n| pay(n, budget, cx.stop))? else {
+        let (Surface::Plane(p), Some(s)) = (f.surface(), out_side(body, f.id())?) else {
             return Ok(Roof::No { work: 0 });
         };
-        if (out.dot(z) - want).abs() > 1e-9 {
+        if (p.frame().z().as_vec().dot(z) * s - want).abs() > 1e-9 {
             return Ok(Roof::No { work: 0 });
         }
     }
@@ -1116,11 +1082,7 @@ fn roof_on(
         let Some(&side) = fs.iter().find(|&&f| f != floor.id()) else {
             return Ok(Roof::No { work: 0 });
         };
-        let Some(to) = drafted.get(&side) else {
-            return Ok(Roof::No { work: 0 });
-        };
-        let flat = flat_surface_by(to, body.resolution(), |n| pay(n, budget, cx.stop));
-        let Some((o, m)) = flat? else {
+        let Some(Surface::Plane(p)) = drafted.get(&side) else {
             return Ok(Roof::No { work: 0 });
         };
         let (p0, p1) = (
@@ -1133,8 +1095,9 @@ fn roof_on(
             return Ok(Roof::No { work: 0 });
         }
         let inward = [-t[1] / len, t[0] / len];
+        let m = p.frame().z().as_vec();
         let (pa, pb, pc) = (m.dot(fl.x), m.dot(fl.y), m.dot(fl.z));
-        let pd = m.dot(o - fl.o);
+        let pd = m.dot(p.frame().origin() - fl.o);
         let g = fmath::hypot(pa, pb);
         if g <= 1e-9 {
             return Ok(Roof::No { work: 0 });
@@ -1352,24 +1315,9 @@ fn roof_on(
                 };
             }
         }
-        let loops = if matches!(surface, Surface::Plane(_)) {
-            d.exact_loops(&surface, &[uses], cx.doc)
-                .map_err(LocalDefect::Pcurves)?
-        } else {
-            // An edge that runs aslant over a net has no exact pcurve there: a line on a flat one,
-            // it is fitted and proved, as the replacement's is.
-            let (doc, stop) = (cx.doc, cx.stop);
-            let (loops, fits) = d
-                .fitted_loops(&surface, &[uses], &[], doc, Proofs::Prove, budget, stop)
-                .map_err(|e| match stop.check() {
-                    Err(_) => LocalError::Stopped,
-                    Ok(()) => LocalDefect::Pcurves(e).into(),
-                })?;
-            if fits.iter().any(|u| !u.proved || u.raise.is_some()) {
-                return Ok(Roof::No { work: sk.work });
-            }
-            loops
-        };
+        let loops = d
+            .exact_loops(&surface, &[uses], cx.doc)
+            .map_err(LocalDefect::Pcurves)?;
         d.edit_face(side, |f| {
             f.surface = surface;
             f.loops = loops;
@@ -1811,50 +1759,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// The ends and the drafted sides are read off their nets on the caller's budget: what that costs is
-    /// said with the answer, and a spent budget or a stop ends the reading. On planes it costs nothing.
-    #[test]
-    fn the_nets_of_a_prism_are_paid_for() {
-        use scx_base::error::ErrorKind;
-        use scx_brep::Document;
-        use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
-        use scx_num::frame::Frame;
-        use scx_num::units::Length;
-
-        let doc = Document::default();
-        let size = [10.0, 20.0, 30.0].map(Length::from_mm);
-        let block = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc));
-        let block = block.unwrap().body;
-        let nets = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
-        // its sides as they are, upright: the top stays, and this is not the route's case
-        let read = |b: &Brep, limit: u64, stop: &Stop| {
-            let sides: Vec<_> = (b.faces())
-                .filter(|f| f.outward_flat().unwrap().1.z.abs() < 0.5)
-                .map(|f| (f.id(), f.surface().clone()))
-                .collect();
-            assert_eq!(sides.len(), 4);
-            let settings = Settings::new().with_budget(limit);
-            let mut scratch = Scratch::new();
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-            let floor = Plane::new(Frame::WORLD);
-            match roof_draft(b, &sides, &floor, UnitVec3::Z, &mut cx) {
-                Ok(Roof::No { work }) => Ok(work),
-                Ok(Roof::Built(_)) => panic!("a roof on upright walls"),
-                Err(e) => Err((e.kind(), scratch.unreported())),
-            }
-        };
-        let go = Stop::new();
-        let flat = read(&block, u64::MAX, &go).unwrap();
-        let all = read(&nets, u64::MAX, &go).unwrap();
-        // each end its four uses and its net's four points, and the four points of the first side, which
-        // is upright and ends the reading
-        assert_eq!(all - flat, 2 * (4 + 4) + 4);
-        assert_eq!(read(&nets, 3, &go), Err((ErrorKind::Exhausted, 4)));
-        assert_eq!(read(&nets, 19, &go), Err((ErrorKind::Exhausted, 20)));
-        let stop = Stop::new();
-        stop.set();
-        assert_eq!(read(&nets, u64::MAX, &stop), Err((ErrorKind::Cancelled, 0)));
     }
 }

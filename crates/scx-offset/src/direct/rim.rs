@@ -837,7 +837,7 @@ pub(super) fn flats(
     };
     // A move that goes from closing to closing (`crate::between`) takes these bevels
     // out in their turn, and with them one that closes only where the move ends.
-    if let Some(asks) = super::levels(body, faces, request, budget, cx)?
+    if let Some(asks) = super::levels(body, faces, request)
         && super::walked(body, &asks, &mut Vec::new(), budget, cx)?
     {
         return Ok(None);
