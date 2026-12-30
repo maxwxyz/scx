@@ -9,13 +9,24 @@ Auf e8abab6adc (Kopf von 3423), in dieser Reihenfolge:
    (`crossed_bores_lean::both_walls_of_an_edge_written_as_nets_build_proved`).
 3. 3ed24837ea `closed_traced_rim`: Der Test hielt ein offenes Paar fest, das jetzt entschieden ist. Er verlangt nun gar kein offenes Paar.
 
-**Kopf zum Übertragen: 3ed24837ea396ea761fce0b9bb2820438eab6fdb.**
+4. 121e97ea50 `groove_on_host::a_barely_turned_slits_bevels_are_united_face_by_face` (rot in der CI, 2 erwartet, 1 gekommen).
+   Der Körper ist derselbe wie auf main, die erste offene Stelle auch. Entschieden ist jetzt das zweite Paar, die Flächen 24 und 37.
+   Das stimmt: Die beiden teilen die Kante 72 und stehen dort senkrecht aufeinander. Unabhängig von der Prüfung gemessen, an 21577 Punkten
+   der einen Fläche bis 3e-7 mm an die Kante heran, ist der Abstand zur anderen überall mindestens das 0,996-Fache des Wegs zur Kante und
+   liegt immer auf derselben Seite. Sie treffen sich also sonst nirgends. Der Test verlangt jetzt bei 0,99 und 1,01 genau eine offene Stelle.
 
-## Gelaufen auf 3ed24837ea
+**Kopf zum Übertragen: 121e97ea506e90e84a21c1c84545ff1bbc8ad523 (Vorgänger 3ed24837ea).**
 
+## Gelaufen
+
+Auf 121e97ea50:
 - `cargo xtask lint`: bestanden (Rückgabewert 0).
+- der geänderte Test: bestanden.
+
+Auf 3ed24837ea (121e97ea50 ändert nur den einen Test):
 - `scx-check`: lib 541, tests/all 349 bestanden, 2 ignoriert.
 - `scx-blend --lib`: 2467 bestanden.
-- `scx-make`, die 25 Testdateien, die offene Paare der Prüfung festhalten: 419 bestanden, 3 ignoriert.
+- die Testdateien, die offene Paare der Prüfung festhalten, in elf Crates, kein Fehler: make 419, offset 202, local 76, bodyq 6, taper 77,
+  prismatic 5, repair 12, plastic 72, paths 12, step 351, boolean 231. `scx-lab` gehört nicht zum Workspace und lief nicht.
 
-Es laufen noch: die ganze Suite `scx-blend` tests/all (6158 Tests) und dieselbe Auswahl in den übrigen Crates.
+Es läuft noch: die ganze Suite `scx-blend` tests/all, 6158 Tests, bei 1641 ohne Fehler. Das Ergebnis kommt in 649.md.
