@@ -366,5 +366,6 @@ mod turned_back_wall;
 mod turned_hollow;
 mod twisted_joins;
 mod used_up;
+mod wall_over_a_rim_round;
 mod wall_shows_past_a_fold;
 mod warnings_carried;
