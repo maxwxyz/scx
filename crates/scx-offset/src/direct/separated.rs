@@ -69,7 +69,8 @@ pub(super) fn pair(
     let (Some((p, n)), Some((q, m))) = (plane(*a), plane(*b)) else {
         return Ok(None);
     };
-    let Some(steps) = super::levels(body, faces, request) else {
+    let mut budget = cx.budget();
+    let Some(steps) = super::levels(body, faces, request, &mut budget, cx)? else {
         return Ok(None);
     };
     let [(_, left), (_, right)] = steps.as_slice() else {
@@ -102,7 +103,6 @@ pub(super) fn pair(
     if !separated {
         return Ok(None);
     }
-    let mut budget = cx.budget();
     let mut order = [(*a, d), (*b, h)];
     order.sort_by_key(|&(id, _)| id);
     // The planes a translation puts the two in, as they are stored.

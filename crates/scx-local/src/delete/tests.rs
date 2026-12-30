@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::error::ErrorKind;
 use scx_brep::op::PlainCx;
 use scx_brep::{
     Brep, Document, EdgeId, EdgeShape, EdgeUse, Face, FaceId, Finished, LoopRecord, UseGeom,
@@ -34,10 +35,10 @@ use scx_surface::{Cone, Cylinder, Plane, RecognizeKinds, Sphere, Surface, Torus}
 use super::Held;
 use super::flat::Flat;
 use super::{
-    Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
-    changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run, net_apart,
-    net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning,
-    read_as, surface_pieces, within,
+    Band, Distances, Paid, Plan, RING_PIECES, Rebuild, Stretch, Tube, anchored, arc_between,
+    beside_plane, changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes,
+    nearest_run, net_apart, net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints,
+    outside_trim, plan, planning, read_as, strip_boxes, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::{ReplaceRefusal, Work};
@@ -2916,11 +2917,7 @@ fn a_piece_not_read_out_is_not_passed_over() {
     assert!(first.unwrap());
     for limit in [0, all / 2, all - 1] {
         let e = ask(limit, &Stop::new()).0.unwrap_err();
-        assert_eq!(
-            e.kind(),
-            scx_num::error::ErrorKind::Exhausted,
-            "{limit}: {e:?}"
-        );
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
     }
     let stop = Stop::new();
     stop.set();
@@ -4498,4 +4495,70 @@ fn a_gap_is_read_once_for_all_that_ask() {
     let mut budget = Budget::new(once as u64);
     let whole = super::one_band_alone(&body, &[top], &[top], &mut budget, &go);
     assert_eq!(whole.unwrap(), None);
+}
+
+/// The strips two bevels leave are read off the caller's budget where the walls are nets: each ridge's points
+/// and each face's. On planes that costs nothing. A budget that ends in it is said, and so is a stop.
+#[test]
+fn the_nets_of_a_strip_are_paid_for() {
+    use scx_boolean::{BooleanOp, boolean};
+
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    // a block 20 wide with two edges of its top cut off, each square to the slope through (9, 9)
+    let at = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+    let mut body = scx_make::block(&at, [mm(20.0); 3], cx).unwrap().body;
+    for (x, y) in [(1.0, 0.0), (0.0, 1.0)] {
+        let (z, along) = (Vec3::new(x, y, 1.0), Vec3::new(-y, x, 0.0));
+        let from = Point3::new(9.0 * x, 9.0 * y, 9.0) - along * 20.0 - z.cross(along) * 20.0;
+        let off = Frame::new(from, z, along).unwrap();
+        let tool = scx_make::block(&off, [mm(40.0), mm(60.0), mm(9.0)], cx).unwrap();
+        let cut = boolean(&body, &tool.body, BooleanOp::Subtract, cx).unwrap();
+        body = cut.body;
+    }
+    let gone: BTreeSet<FaceId> = (body.faces())
+        .filter(|f| (f.outward_flat().unwrap().1.z.abs() - 0.5_f64.sqrt()).abs() < 1e-9)
+        .map(Face::id)
+        .collect();
+    assert_eq!(gone.len(), 2);
+    let nets = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    for (b, net) in [(&body, false), (&nets, true)] {
+        let res = b.resolution();
+        let go = Stop::new();
+        let mut budget = Budget::unlimited();
+        let within = (res, res.xsect().mm());
+        let mut work = planning(b, within, &mut budget, &go, Distances::Shorter);
+        let how = (Rebuild::Extend, &[][..]);
+        let plan = plan(&mut work, &gone, &BTreeMap::new(), true, how, cx).unwrap();
+        let ridges: usize = (plan.edges.iter())
+            .map(|(c, ..)| match c {
+                Curve::Nurbs(n) => n.points().len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(ridges > 0, net);
+        let read = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let mut pay = Paid::on(&mut budget, stop);
+            let strips = strip_boxes(b, &gone, &plan, &mut pay).map(|s| s.len());
+            let ended = pay.held().map_err(|e| e.kind());
+            (strips, ended, budget.used())
+        };
+        let (strips, ended, used) = read(u64::MAX, &go);
+        assert_eq!((strips, ended), (Some(2), Ok(())));
+        // the ridges, and the four points of each bevel and of the two walls it lies between
+        let least = ridges as u64 + 2 * 3 * 4;
+        assert!(
+            if net { used >= least } else { used == 0 },
+            "{used}, {least}"
+        );
+        if net {
+            let (strips, ended, _) = read(used - 1, &go);
+            assert_eq!((strips, ended), (None, Err(ErrorKind::Exhausted)));
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(read(u64::MAX, &stop), (None, Err(ErrorKind::Cancelled), 0));
+        }
+    }
 }

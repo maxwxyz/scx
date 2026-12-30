@@ -1902,7 +1902,7 @@ fn plan(
         // A sphere or cylinder can keep clear of the filled material
         // (filled_clear, #19692). For planar strips, try pairing the
         // ridges only if a face survived both coarse tests.
-        let strip = std::cell::OnceCell::new();
+        let mut strip = None;
         let mut apart = BTreeSet::new();
         for &f in &near {
             if filled_clear(work, f, &faces, zone)? {
@@ -1913,23 +1913,26 @@ fn plan(
                 continue;
             }
             work.stop.check().map_err(|_| LocalError::Stopped)?;
-            if strip.get().is_none() {
+            if strip.is_none() {
                 work.budget
                     .charge(gone.len() as u64)
                     .map_err(CurveError::Exhausted)?;
+                let mut pay = Paid::on(work.budget, work.stop);
+                let boxes = if faces.len() == gone.len() {
+                    strip_boxes(body, gone, &plan, &mut pay)
+                } else {
+                    // The plan accumulates pieces in key order. Prove the
+                    // entire prefix, including any earlier disjoint spans.
+                    let covered = piece
+                        .iter()
+                        .filter_map(|(&id, k)| (k <= p).then_some(id))
+                        .collect();
+                    strip_boxes(body, &covered, &plan, &mut pay)
+                };
+                pay.held()?;
+                strip = Some(boxes);
             }
-            if let Some(parts) = strip.get_or_init(|| {
-                if faces.len() == gone.len() {
-                    return strip_boxes(body, gone, &plan);
-                }
-                // The plan accumulates pieces in key order. Prove the
-                // entire prefix, including any earlier disjoint spans.
-                let covered = piece
-                    .iter()
-                    .filter_map(|(&id, k)| (k <= p).then_some(id))
-                    .collect();
-                strip_boxes(body, &covered, &plan)
-            }) {
+            if let Some(Some(parts)) = &strip {
                 let face = body.face(f).ok_or_else(|| absent(f.into()))?;
                 let mut clear = true;
                 for (frame, b) in parts {
@@ -2109,6 +2112,37 @@ fn plan(
     Ok(plan)
 }
 
+/// What a search that answers with an `Option` reads, paid for; the error that ended it is kept.
+struct Paid<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    ended: Option<LocalError>,
+}
+
+impl<'a> Paid<'a> {
+    fn on(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            ended: None,
+        }
+    }
+
+    /// `n` about to be read; `None` where the budget is spent or a stop is set.
+    fn read(&mut self, n: u64) -> Option<()> {
+        let paid = match self.stop.check() {
+            Err(_) => Err(LocalError::Stopped),
+            Ok(()) => (self.budget.charge(n)).map_err(|e| CurveError::Exhausted(e).into()),
+        };
+        paid.map_err(|e| self.ended = Some(e)).ok()
+    }
+
+    /// The error that ended a read, if one did.
+    fn held(self) -> Result<(), LocalError> {
+        self.ended.map_or(Ok(()), Err)
+    }
+}
+
 /// A flat strip can turn around an unrelated wall, on planes or on nets that
 /// [`Face::outward_flat`](scx_brep::Face::outward_flat) reads. Pair each deleted
 /// quadrilateral with its own new ridge. Each transverse edge must
@@ -2118,7 +2152,15 @@ fn plan(
 /// convex hull of the quad and the ridge. At the ends the same hull
 /// contains the closing triangle. Adjacent spans share the connector
 /// at their common junction. Straight spokes move along their lines.
-fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<(Held, Extent3d)>> {
+///
+/// The nets' points are paid for on `pay` before each read. `None` too where that ends one: the caller
+/// asks it ([`Paid::held`]).
+fn strip_boxes(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    plan: &Plan,
+    pay: &mut Paid<'_>,
+) -> Option<Vec<(Held, Extent3d)>> {
     if plan.edges.len() != gone.len()
         || !plan.fresh.is_empty()
         || !plan.caps.is_empty()
@@ -2174,7 +2216,10 @@ fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<
         // On flat nets the ridge is a net curve: the points that hold it join the hull.
         let hull = match curve {
             Curve::Line(_) => (Vec::new(), 0.0),
-            Curve::Nurbs(_) => curve.hull_points(over.min(), over.max())?,
+            Curve::Nurbs(net) => {
+                pay.read(net.points().len() as u64)?;
+                curve.hull_points(over.min(), over.max())?
+            }
             _ => return None,
         };
         if a == b {
@@ -2212,9 +2257,9 @@ fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<
         Some(key)
     };
     // perf: a net's control points, read for the strip it is and for each strip beside it.
-    let normal = |f: scx_brep::Face<'_>| match f.surface() {
+    let mut normal = |f: scx_brep::Face<'_>| match f.surface() {
         Surface::Plane(p) => Some(*p.frame().z()),
-        _ => Some(f.outward_flat()?.1),
+        _ => Some((f.outward_flat_by(|n| pay.read(n).ok_or(()))).ok()??.1),
     };
     let mut parts = Vec::with_capacity(gone.len());
     for &g in gone {
@@ -2227,7 +2272,7 @@ fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<
             return None;
         }
         let mut ring = [edges.next()?, edges.next()?, edges.next()?, edges.next()?];
-        let other = |u: scx_brep::Use<'_>| {
+        let mut other = |u: scx_brep::Use<'_>| {
             let e = u.edge();
             if e.fins().len() != 2 || !straight(e) {
                 return None;

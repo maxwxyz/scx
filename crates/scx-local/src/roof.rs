@@ -74,10 +74,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::{Cx, Done, Ended, Mm, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin, RegionId, VertexId,
-    VertexRecord, flat_surface,
+    VertexRecord, flat_surface_by,
 };
-use scx_curve::{Curve, Line};
-use scx_num::budget::Stop;
+use scx_curve::{Curve, CurveError, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -962,13 +962,44 @@ pub(crate) fn solid_behind(body: &Brep, face: FaceId) -> Option<RegionId> {
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`]; [`DraftUnsupported::Roof`] for a top that is consumed by a roof that
-/// does not hold its checks.
+/// [`LocalError::Stopped`]; a spent budget; [`DraftUnsupported::Roof`] for a top that is consumed by a
+/// roof that does not hold its checks.
 pub(crate) fn roof_draft(
     body: &Brep,
     with: &[(FaceId, Surface)],
     neutral: &Plane,
     pull: UnitVec3,
+    cx: &mut Cx<'_>,
+) -> Result<Roof, LocalError> {
+    cx.own_budget(|budget, cx| {
+        let mut roof = roof_on(body, with, (neutral, pull), budget, cx)?;
+        let work = match &mut roof {
+            Roof::Built(done) => &mut done.report.work,
+            Roof::No { work } => work,
+        };
+        *work = work.saturating_add(budget.used());
+        Ok(roof)
+    })
+}
+
+/// Pays `n` for a net's points about to be read.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`]; a spent budget.
+fn pay(n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+    stop.check().map_err(|_| LocalError::Stopped)?;
+    budget.charge(n).map_err(CurveError::Exhausted)?;
+    Ok(())
+}
+
+/// [`roof_draft`], the nets it reads and the edges it fits on `budget`; the work it states is the
+/// front's alone.
+fn roof_on(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    (neutral, pull): (&Plane, UnitVec3),
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Roof, LocalError> {
     let tol = body.resolution().zone().mm();
@@ -1037,7 +1068,7 @@ pub(crate) fn roof_draft(
     }
     for (f, want) in [(floor, -1.0), (top, 1.0)] {
         // perf: an end's control points read once, and so are a side's below.
-        let Some((_, out)) = f.outward_flat() else {
+        let Some((_, out, _)) = f.outward_flat_by(|n| pay(n, budget, cx.stop))? else {
             return Ok(Roof::No { work: 0 });
         };
         if (out.dot(z) - want).abs() > 1e-9 {
@@ -1085,8 +1116,11 @@ pub(crate) fn roof_draft(
         let Some(&side) = fs.iter().find(|&&f| f != floor.id()) else {
             return Ok(Roof::No { work: 0 });
         };
-        let to = drafted.get(&side);
-        let Some((o, m)) = to.and_then(|s| flat_surface(s, body.resolution())) else {
+        let Some(to) = drafted.get(&side) else {
+            return Ok(Roof::No { work: 0 });
+        };
+        let flat = flat_surface_by(to, body.resolution(), |n| pay(n, budget, cx.stop));
+        let Some((o, m)) = flat? else {
             return Ok(Roof::No { work: 0 });
         };
         let (p0, p1) = (
@@ -1227,7 +1261,6 @@ pub(crate) fn roof_draft(
         return Err(refuse(top.id()));
     }
     // Write the body.
-    let mut budget = cx.budget();
     let mut d = body.edit();
     d.remove_face(top.id()).ok_or_else(defect)?;
     let mut vid: Vec<VertexId> = corners.clone();
@@ -1327,23 +1360,13 @@ pub(crate) fn roof_draft(
             // it is fitted and proved, as the replacement's is.
             let (doc, stop) = (cx.doc, cx.stop);
             let (loops, fits) = d
-                .fitted_loops(
-                    &surface,
-                    &[uses],
-                    &[],
-                    doc,
-                    Proofs::Prove,
-                    &mut budget,
-                    stop,
-                )
+                .fitted_loops(&surface, &[uses], &[], doc, Proofs::Prove, budget, stop)
                 .map_err(|e| match stop.check() {
                     Err(_) => LocalError::Stopped,
                     Ok(()) => LocalDefect::Pcurves(e).into(),
                 })?;
             if fits.iter().any(|u| !u.proved || u.raise.is_some()) {
-                return Ok(Roof::No {
-                    work: sk.work.saturating_add(budget.used()),
-                });
+                return Ok(Roof::No { work: sk.work });
             }
             loops
         };
@@ -1361,7 +1384,7 @@ pub(crate) fn roof_draft(
     }
     let warning = lost_top((&sk, n, &vid), (top.id(), big_h), |q| fl.world(q));
     let (made, changes) = d.finish(cx.doc).map_err(|u| LocalDefect::Finish(u.cause))?;
-    let mut report = Report::empty(sk.work.saturating_add(budget.used()));
+    let mut report = Report::empty(sk.work);
     report.warnings.extend(warning);
     Ok(Roof::Built(Box::new(Done::new(made, changes, report))))
 }
@@ -1788,5 +1811,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The ends and the drafted sides are read off their nets on the caller's budget: what that costs is
+    /// said with the answer, and a spent budget or a stop ends the reading. On planes it costs nothing.
+    #[test]
+    fn the_nets_of_a_prism_are_paid_for() {
+        use scx_base::error::ErrorKind;
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+
+        let doc = Document::default();
+        let size = [10.0, 20.0, 30.0].map(Length::from_mm);
+        let block = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc));
+        let block = block.unwrap().body;
+        let nets = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
+        // its sides as they are, upright: the top stays, and this is not the route's case
+        let read = |b: &Brep, limit: u64, stop: &Stop| {
+            let sides: Vec<_> = (b.faces())
+                .filter(|f| f.outward_flat().unwrap().1.z.abs() < 0.5)
+                .map(|f| (f.id(), f.surface().clone()))
+                .collect();
+            assert_eq!(sides.len(), 4);
+            let settings = Settings::new().with_budget(limit);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let floor = Plane::new(Frame::WORLD);
+            match roof_draft(b, &sides, &floor, UnitVec3::Z, &mut cx) {
+                Ok(Roof::No { work }) => Ok(work),
+                Ok(Roof::Built(_)) => panic!("a roof on upright walls"),
+                Err(e) => Err((e.kind(), scratch.unreported())),
+            }
+        };
+        let go = Stop::new();
+        let flat = read(&block, u64::MAX, &go).unwrap();
+        let all = read(&nets, u64::MAX, &go).unwrap();
+        // each end its four uses and its net's four points, and the four points of the first side, which
+        // is upright and ends the reading
+        assert_eq!(all - flat, 2 * (4 + 4) + 4);
+        assert_eq!(read(&nets, 3, &go), Err((ErrorKind::Exhausted, 4)));
+        assert_eq!(read(&nets, 19, &go), Err((ErrorKind::Exhausted, 20)));
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(read(&nets, u64::MAX, &stop), Err((ErrorKind::Cancelled, 0)));
     }
 }

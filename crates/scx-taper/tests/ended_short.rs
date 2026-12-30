@@ -191,6 +191,37 @@ fn walls_that_meet_at_the_end_use_it_up() {
     assert_eq!((made.faces.ends.len(), made.warnings().len()), (1, 0));
 }
 
+/// A frame of bars 4 wide closes all round at once, 2 / tan 20 up. Where that is the span's end, no region
+/// goes on over it to say so: the end is used up all the same, and that is said once, as a longer span
+/// says once that it ends short.
+#[test]
+fn a_frame_that_closes_at_the_end_uses_it_up() {
+    let outer = [[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]];
+    let hole = [[4.0, 4.0], [36.0, 4.0], [36.0, 36.0], [4.0, 36.0]];
+    let h = 2.0 / tan20();
+    let at = |made: &Made<TaperFaces>| match made.warnings()[..] {
+        [w] => match w.kind {
+            WarningKind::FaceUsedUp { at, .. } | WarningKind::EndedShort { at, .. } => {
+                at.map(Mm::mm)
+            }
+            _ => panic!("{w:?}"),
+        },
+        ref all => panic!("one end: {all:?}"),
+    };
+    let made = taper(&outer, &[&hole], [0.0, h], 20.0);
+    assert_eq!(made.faces.ends.len(), 0);
+    used_up(&made, at(&made), h);
+    let long = taper(&outer, &[&hole], [0.0, h + 1.0], 20.0);
+    one(&said(&long), at(&made), h, h + 1.0, Ended::Part);
+    // on the middle line of the bars, 2 in from the outside
+    let [x, y, _] = at(&made);
+    let off = (x - 20.0).abs().max((y - 20.0).abs());
+    assert!((off - 18.0).abs() < 1e-9, "{x} {y}");
+    // a bar keeps its face to the end: nothing is said
+    let made = taper(&outer, &[&hole], [0.0, h - 0.01], 20.0);
+    assert_eq!((made.faces.ends.len(), made.warnings().len()), (1, 0));
+}
+
 /// Walls that end the resolution, 0.00001, under where they meet keep the cap they leave, twice that times the
 /// tangent wide: as much as the resolution stays (ruling D190). At 20 degrees that cap is 0.0000073 wide and
 /// goes, as a shorter one does at any angle.
