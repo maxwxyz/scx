@@ -1529,6 +1529,12 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    // Between nets a face is seen to close on the planes they are.
+    if closes.is_none()
+        && let Some(made) = cx.metered(&mut budget, |cx| pull::closed(body, faces, request, cx))?
+    {
+        return Ok(made);
+    }
     // Only some of the selected faces may have reached their ridges.
     // Delete those first, then offset the survivors by the full request.
     // Both steps must succeed, with one history and one shared budget.
