@@ -1035,8 +1035,13 @@ pub(super) fn matched(
         // perf: the written curves are built once more here and sampled 32 times a piece: two
         // parallel squares +0.21M instructions (+22%), two fitted eggs +8.5M (+19%).
         owed.push(Owed::WallsFold);
-        if folds::walls_fold(&placed, joins.as_deref(), res)? {
-            return Err(LoftError::Refused(LoftRefusal::WallsFold { section: 0 }));
+        if let Some(folds::Fold { place, by }) = folds::walls_fold(&placed, joins.as_deref(), res)?
+        {
+            return Err(LoftError::Refused(LoftRefusal::WallsFold {
+                section: 0,
+                place,
+                by,
+            }));
         }
     }
     for o in retried {
