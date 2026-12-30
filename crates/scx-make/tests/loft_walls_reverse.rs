@@ -5,7 +5,7 @@
 //! sides (PF7471, solidcore's `rounded_rectangle_loft_refuses_walls_crossing_between_sections`
 //! and the two tests after it).
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
@@ -124,6 +124,61 @@ fn rounded_rectangles_whose_top_wall_turns_round_are_refused() {
     walls_cross(&loft([43.0, 67.0, 60.0]));
     // One radius keeps the top 50 wide everywhere.
     sound(&loft([43.0; 3]));
+}
+
+/// `section` with each of its lines and arcs drawn in two.
+fn in_halves(section: &Section) -> Section {
+    let halves = |s: &Segment| {
+        let mid = |a: Point2, b: Point2| Point2::ORIGIN + ((a - b) * 0.5 + (b - Point2::ORIGIN));
+        match *s {
+            Segment::Line { start, end } => {
+                let m = mid(start, end);
+                [Segment::line(start, m), Segment::line(m, end)]
+            }
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => {
+                let way = (mid(start, end) - centre).normalized().unwrap();
+                let m = centre + *way * start.distance(centre);
+                let arc = |a, b| Segment::arc(centre, a, b, sense);
+                [arc(start, m), arc(m, end)]
+            }
+            _ => panic!("{s:?}"),
+        }
+    };
+    let all = section.segments.iter().flat_map(halves).collect();
+    Section::new(section.frame, all)
+}
+
+/// Where a side is drawn in two the walls have no rail, but they cross all the same: refused in the
+/// words of the loft of the whole sides, capped and alone (issue 1497).
+#[test]
+fn crossing_walls_drawn_in_halves_are_refused_as_the_whole_ones() {
+    let doc = Document::default();
+    let plain = Loft::new();
+    for whole in [
+        [
+            (70.0, 97.6, 43.0),
+            (120.0, 182.6, 67.0),
+            (200.0, 357.6, 67.0),
+        ]
+        .map(|(x, top, r)| rounded(x, top, r)),
+        [(0.0, 8.0, 5.0), (30.0, 0.2, 3.0), (60.0, 0.2, 5.0)].map(|(x, w, h)| slot(x, w, h)),
+    ] {
+        let halves: [Section; 3] = [0, 1, 2].map(|k| in_halves(&whole[k]));
+        let [a, b] = [&whole, &halves].map(|s| made(s).unwrap_err().to_string());
+        assert_eq!(a, b);
+        assert!(a.contains("loft walls cross"), "{a}");
+        let alone = |s: &[Section]| {
+            loft_uncapped(s, &plain, &mut PlainCx::new().cx(&doc))
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(alone(&whole), alone(&halves));
+    }
 }
 
 /// A slot 8, 1 and 8 wide: its middle control width is -6, but it is nowhere narrower than 1. The
@@ -292,4 +347,78 @@ fn a_step_whose_corner_passes_the_wall_below_it_is_built() {
         let got = vol(&sound(&sections));
         assert!((got - want).abs() < within, "{w:?} {h:?}: {got} vs {want}");
     }
+}
+
+/// The refusal names the place and how wide the slot is where it is turned round (issue 1477): the
+/// least of the quadratic through the three widths. The middle section's parameter is the mean over
+/// the outline's corners, the first counted again as the last, of the first step's share of both.
+#[test]
+fn a_slot_says_where_and_how_far_it_is_turned_round() {
+    for (widths, h) in [
+        ([8.0, 0.2, 0.2], [5.0, 3.0, 5.0]),
+        ([8.0, 0.2, 0.2], [5.0, 5.0, 5.0]),
+        ([8.0, 0.5, 1.0], [5.0, 3.0, 5.0]),
+    ] {
+        let sections = [0, 1, 2].map(|k| slot(30.0 * k as f64, widths[k], h[k]));
+        let corner = |k: usize, i: usize| {
+            let p = sections[k].segments[i % 8].start();
+            Point3::new(30.0 * k as f64, p.x, p.y)
+        };
+        let share = |i: usize| {
+            let [d0, d1] = [0, 1].map(|k| corner(k, i).distance(corner(k + 1, i)));
+            d0 / (d0 + d1)
+        };
+        let m = (0..9).map(share).sum::<f64>() / 9.0;
+        let [a, b, c] = widths;
+        let wide = |t: f64| {
+            a * (t - m) * (t - 1.0) / m
+                + b * t * (t - 1.0) / (m * (m - 1.0))
+                + c * t * (t - m) / (1.0 - m)
+        };
+        let want = -(0..=100_000)
+            .map(|i| wide(f64::from(i) * 1e-5))
+            .fold(f64::INFINITY, f64::min);
+        let e = made(&sections).unwrap_err();
+        let text = e.to_string();
+        let MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross { place, by, .. })) = e
+        else {
+            panic!("{e:?}");
+        };
+        assert!((by - want).abs() < 1e-2 * want, "{widths:?}: {by} {want}");
+        // In the slot, where the width is 0: at its one side and its other.
+        assert!((place.y - 6.0).abs() < 1.0, "{place:?}");
+        assert!((0.0..=60.0).contains(&place.x), "{place:?}");
+        assert!(text.contains(" mm near ("), "{text}");
+    }
+}
+
+/// Walls are refused for a crossing deeper than the resolution only: the middle width at which a
+/// slot 8 and 0.2 wide at its ends begins to be refused turns it round for hardly more than that.
+#[test]
+fn a_slot_turned_round_by_less_than_the_resolution_is_not_refused_for_it() {
+    let of = |middle: f64| {
+        let [a, b, c] = [
+            slot(0.0, 8.0, 5.0),
+            slot(30.0, middle, 3.0),
+            slot(60.0, 0.2, 5.0),
+        ];
+        made(&[a, b, c])
+    };
+    let (mut refused, mut built) = (0.2, 4.0);
+    assert!(of(built).is_ok());
+    let mut last = of(refused).unwrap_err();
+    for _ in 0..50 {
+        let mid = 0.5 * (refused + built);
+        match of(mid) {
+            Ok(_) => built = mid,
+            Err(e) => (refused, last) = (mid, e),
+        }
+    }
+    let MakeError::Loft(LoftError::Refused(
+        LoftRefusal::WallsCross { by, .. } | LoftRefusal::PassesThrough { by, .. },
+    )) = last
+    else {
+        panic!("{last:?}");
+    };
+    assert!((1.0e-5..3.0e-5).contains(&by), "{by}");
 }
