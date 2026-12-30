@@ -97,6 +97,7 @@ use super::held::HeldSections;
 use super::leave::{self, Drift, Leave, LeaveRule, Leaves, Left, LimitedSwell, Swell};
 use super::lies_back::lies_back;
 use super::nurbs;
+use super::parts::Joints;
 use super::rails::Crossing;
 use super::rolled::Rolled;
 use super::section::{Holds, Matched, Placed, Section, SectionRule, Way, matched};
@@ -568,7 +569,7 @@ fn uncapped_within(
         plan.turn(how.leaves(leaves), how.swell, zone, cx.stop)?;
     }
     let zone = cx.doc.resolution().zone().mm();
-    let cuts = plan.cuts(&plan.plain.surface);
+    let cuts = plan.cuts(&plan.plain.surface)?;
     let us = &cuts.us;
     let found = crossing_alone(&plan.asked(us), true, zone, budget, cx.stop)?;
     plan.neck(found, cx);
@@ -810,7 +811,7 @@ impl Plan {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Necks, LoftError> {
-        let us = self.cuts(&self.plain.surface).us;
+        let us = self.cuts(&self.plain.surface)?.us;
         let level = self.placed.first().map(|on| on.n);
         let last = self.placed.last().filter(|_| self.apex.is_none());
         let caps = [level, last.map(|on| on.n)];
@@ -1168,6 +1169,10 @@ pub(super) struct Plan {
     pub(super) crossings: Vec<Vec<Crossing>>,
     /// Each section's given segments under each wall ([`LoftFaces::sources`]).
     pub(super) sources: Vec<Vec<Vec<usize>>>,
+    /// Which walls run over several curves of a section.
+    several: Vec<bool>,
+    /// Where the sections were drawn in parts, for a face each.
+    joints: Option<Joints>,
     /// What the match owes (`Matched::owed`); the caller with the operation's `Cx` owes each
     /// ([`Plan::owe`]).
     pub(super) owed: Vec<Owed>,
@@ -1220,16 +1225,26 @@ impl Written {
 }
 
 /// Where a skin's walls are cut into faces: at every wall's ends and inside a wall where the
-/// skin creases (the module doc, "Faces at the skin's creases").
+/// skin creases (the module doc, "Faces at the skin's creases") or a section was drawn in parts.
 pub(super) struct Cuts {
     /// The faces' bounds in `u`, increasing, the skin's ends among them: face `i` is the skin
     /// over `[us[i], us[i + 1]]`.
     pub(super) us: Vec<f64>,
-    /// The wall each face is part of.
-    pub(super) of: Vec<usize>,
+    /// What each face is part of.
+    of: Vec<Part>,
     /// [`Owed::SurfaceHealth`] where a full knot inside a wall was read smooth by the sampled
     /// test and left uncut: the face may crease between the lines the test reads.
     pub(super) owed: Option<Owed>,
+}
+
+/// What a face of a loft is part of.
+#[derive(Clone)]
+struct Part {
+    /// Its wall.
+    wall: usize,
+    /// The segments of each section it runs over, where they are not all the wall's: a section was
+    /// drawn in parts ([`Joints`]).
+    sources: Option<Vec<Vec<usize>>>,
 }
 
 impl Cuts {
@@ -1243,13 +1258,13 @@ impl Cuts {
     ) -> Result<Vec<f64>, LoftError> {
         let faces = self.us.windows(2).zip(&self.of);
         let (mut us, mut of, mut at) = (Vec::new(), Vec::new(), Vec::new());
-        for (on, &wall) in faces {
+        for (on, part) in faces {
             let &[lo, hi] = on else { continue };
             us.push(lo);
-            of.push(wall);
+            of.push(part.clone());
             for t in touches(skin, last, (lo, hi), zone)? {
                 us.push(t);
-                of.push(wall);
+                of.push(part.clone());
                 at.push(t);
             }
         }
@@ -1263,11 +1278,13 @@ impl Cuts {
     pub(super) fn sources(&self, sources: &[Vec<Vec<usize>>]) -> Vec<Vec<Vec<usize>>> {
         sources
             .iter()
-            .map(|walls| {
-                self.of
-                    .iter()
-                    .filter_map(|&j| walls.get(j).cloned())
-                    .collect()
+            .enumerate()
+            .map(|(k, walls)| {
+                let of = |p: &Part| match &p.sources {
+                    Some(own) => own.get(k).cloned(),
+                    None => walls.get(p.wall).cloned(),
+                };
+                self.of.iter().filter_map(of).collect()
             })
             .collect()
     }
@@ -1375,6 +1392,7 @@ impl Plan {
             crossings,
             mut owed,
             warnings,
+            drawn,
             ..
         } = matched(sections, to, res, budget, stop)?;
         if let (Some(a), Some(last)) = (apex, placed.last()) {
@@ -1409,7 +1427,23 @@ impl Plan {
             draft_end(ends[0], Some(0)),
             draft_end(ends[1], placed.len().checked_sub(1)),
         ];
-        let sources = super::section::sources(sections, &placed, joins.as_deref())?;
+        let joined = joins.as_deref();
+        let sources = super::section::sources(sections, &placed, joined)?;
+        // The walls of several curves, one curve drawn in parts being one.
+        let walls_of = |s: &[Vec<Vec<usize>>]| -> Vec<bool> {
+            let several = |j: usize| s.iter().any(|s| s.get(j).is_some_and(|w| w.len() > 1));
+            (0..walls).map(several).collect()
+        };
+        let (several, joints) = match &drawn {
+            Some(drawn) => {
+                let whole: Vec<Section> = drawn.iter().map(|d| d.section.clone()).collect();
+                let of = super::section::sources(&whole, &placed, joined)?;
+                let as_drawn = (drawn.as_slice(), placed.as_slice());
+                let joints = Joints::new(sections, as_drawn, &written, res, budget, stop)?;
+                (walls_of(&of), joints)
+            }
+            None => (walls_of(&sources), None),
+        };
         let (v, plain, by_height) = plain_loft(
             &curves, &placed, apex, ends, &drafts, to.corners, across, to.rule, res, stop,
         )?;
@@ -1428,6 +1462,8 @@ impl Plan {
             apex,
             crossings,
             sources,
+            several,
+            joints,
             owed,
             warnings,
             corners: to.corners.to_vec(),
@@ -1555,7 +1591,7 @@ impl Plan {
                 end(row.and_then(<[_]>::last), last),
             ]
         };
-        let mut cuts = self.cuts(skin);
+        let mut cuts = self.cuts(skin)?;
         // The walls pinched to a point where the sections touch (PF3286).
         let touched = match (flat, self.apex) {
             (Flat::Solid(zone) | Flat::Uncapped(zone), None) => {
@@ -1590,11 +1626,7 @@ impl Plan {
         let own_length: Vec<bool> = cuts
             .of
             .iter()
-            .map(|&j| {
-                self.sources
-                    .iter()
-                    .any(|s| s.get(j).is_some_and(|w| w.len() > 1))
-            })
+            .map(|p| self.several.get(p.wall) == Some(&true))
             .collect();
         let pinched = |at| MakeError::from(LoftError::Refused(LoftRefusal::Pinched { at }));
         if let Some(&at) = self.necks.first()
@@ -1681,7 +1713,7 @@ impl Plan {
         // the edge in its place, where the caps leave one.
         let collapsed = gone
             .iter()
-            .filter_map(|&(k, e)| Some((*cuts.of.get(k)?, e)))
+            .filter_map(|&(k, e)| Some((cuts.of.get(k)?.wall, e)))
             .collect();
         let mut k = 0;
         cuts.of.retain(|_| {
@@ -1716,7 +1748,7 @@ impl Plan {
         skin: &NurbsSurface<3>,
     ) -> Result<(Brep, Vec<FaceId>, Cuts), MakeError> {
         let dom = skin.domain();
-        let cuts = self.cuts(skin);
+        let cuts = self.cuts(skin)?;
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
         let mut asm = Assembly::one_sheet(cx.doc)?;
@@ -1745,21 +1777,44 @@ impl Plan {
 
     /// Where `skin`'s walls are cut into faces: wall `j`'s part of every section is over
     /// `[j, j + 1]`, and inside it the skin is cut at each knot of full multiplicity where it
-    /// creases (the module doc, "Faces at the skin's creases").
-    pub(super) fn cuts(&self, skin: &NurbsSurface<3>) -> Cuts {
+    /// creases (the module doc, "Faces at the skin's creases"), and where a section's curve was
+    /// drawn in parts ([`Joints`]).
+    pub(super) fn cuts(&self, skin: &NurbsSurface<3>) -> Result<Cuts, LoftError> {
         let (creases, owed) = creases(skin, (0.0, self.walls() as f64));
         let mut us = vec![0.0];
         let mut of = Vec::new();
-        for j in 0..self.walls() {
-            let (lo, hi) = (j as f64, (j + 1) as f64);
-            for &t in creases.iter().filter(|&&t| lo < t && t < hi) {
-                us.push(t);
-                of.push(j);
+        for wall in 0..self.walls() {
+            let (lo, hi) = (wall as f64, (wall + 1) as f64);
+            for t in creases.iter().copied().chain([hi]) {
+                let from = us.last().copied().unwrap_or(lo);
+                if !(from < t && t <= hi) {
+                    continue;
+                }
+                let Some(joints) = &self.joints else {
+                    us.push(t);
+                    of.push(Part {
+                        wall,
+                        sources: None,
+                    });
+                    continue;
+                };
+                let own: Vec<Vec<usize>> = self
+                    .sources
+                    .iter()
+                    .map(|s| s.get(wall).cloned().unwrap_or_default())
+                    .collect();
+                let mut a = from;
+                for b in joints.inside((from, t))?.into_iter().chain([t]) {
+                    us.push(b);
+                    of.push(Part {
+                        wall,
+                        sources: Some(joints.sources(&own, (a, b))?),
+                    });
+                    a = b;
+                }
             }
-            us.push(hi);
-            of.push(j);
         }
-        Cuts { us, of, owed }
+        Ok(Cuts { us, of, owed })
     }
 }
 
