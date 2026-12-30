@@ -13,6 +13,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, Face, FaceId};
 use scx_local::Motion;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{acos, atan, powf};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -241,7 +242,7 @@ fn a_tapered_top_between_nets_closes_where_they_meet() {
         ] {
             let b = nets(&b);
             let top = at(&b, 2, 6.);
-            let left = whole * 0.001_f64.powf(share);
+            let left = whole * powf(0.001, share);
             moved_as_nets(&b, top, 3.99, more + whole - left);
             moved_as_nets(&b, top, 4., more + whole);
             moved_as_nets(&b, top, 5., more + whole);
@@ -264,7 +265,7 @@ fn a_side_drafted_past_a_pocket_of_nets_opens_it() {
     };
     let square = self::block([-8., -8., 8.], [8., 8., 28.]);
     // The pocket's section left of the plane at the distance `x` from its axis.
-    let disc = |x: f64| 64. * (PI - (x / 8.).acos()) + x * (64. - x * x).max(0.).sqrt();
+    let disc = |x: f64| 64. * (PI - acos(x / 8.)) + x * (64. - x * x).max(0.).sqrt();
     let row = |x: f64| 16. * (x + 8.);
     let sections: [(&Brep, &dyn Fn(f64) -> f64); 2] = [(&round, &disc), (&square, &row)];
     for (pocket, section) in sections {
@@ -296,7 +297,7 @@ fn a_side_drafted_past_a_pocket_of_nets_opens_it() {
                 let doc = Document::default();
                 let (mut scratch, stop) = (Scratch::new(), Stop::new());
                 let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                let made = draft_faces(&b, &[side], &foot, UnitVec3::Z, lean.atan(), cx);
+                let made = draft_faces(&b, &[side], &foot, UnitVec3::Z, atan(lean), cx);
                 let made = made.unwrap_or_else(|e| panic!("{name}: {e:?}")).body;
                 let v = sound(&made, &name);
                 assert!((v - want).abs() < 1e-5, "{name}: {v} not {want}");

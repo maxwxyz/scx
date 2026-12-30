@@ -11,6 +11,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::Motion;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::powi;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -28,7 +29,7 @@ fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 }
 
 fn all(b: &Brep) -> Vec<FaceId> {
-    b.faces().map(|f| f.id()).collect()
+    b.faces().map(scx_brep::Face::id).collect()
 }
 
 /// Every face of `b` cut by the plane through the origin square to `n`.
@@ -111,7 +112,7 @@ fn a_ball_in_pieces_is_moved_as_the_whole_ball() {
         let b = split(&ball, n);
         assert!(b.faces().len() > 1, "{name}");
         for by in [0.5, -0.5] {
-            moved(&b, by, 4. / 3. * PI * (5. + by).powi(3), name);
+            moved(&b, by, 4. / 3. * PI * powi(5. + by, 3), name);
         }
     }
 }
