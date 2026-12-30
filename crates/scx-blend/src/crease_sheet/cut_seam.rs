@@ -21,9 +21,11 @@
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_check::{Finding, Undecided};
+use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -34,6 +36,7 @@ use super::{Inside, Lies, START, sheet_of, trimmed_in};
 use crate::balance::Share;
 use crate::chain::Link;
 use crate::crease_trim::{Creased, Cut, end_face_plane};
+use crate::geom::{GeomError, on_surfaces};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_face};
 use crate::trace::{Chord, Run, SeamSection};
 use crate::{BlendAsk, Corner, CornerKind, EndKind, InsertError, Plan, Trace, TraceError};
@@ -438,6 +441,159 @@ fn past(
         }
     }
     Ok(None)
+}
+
+/// The longest piece of an end face's edge, in zones, that the end face's cut runs on over
+/// ([`to_corners`]): every point of it is within a zone of one of its ends, which are on the cut.
+const PIECE: f64 = 2.0;
+
+/// A short piece of an edge between the corner a cut starts at and where the cut meets that edge
+/// again, and the cut to run on over it.
+struct Short {
+    piece: EdgeId,
+    cut: EdgeId,
+    /// The corner, and the vertex at the second meet.
+    ends: [VertexId; 2],
+    /// Whether the cut's lower end is the one at the second meet.
+    low: bool,
+    /// The cut's parameter at the corner.
+    to: f64,
+}
+
+/// `open`, the body less what the blend takes, with each cut on an end face of `ends` run on to its
+/// corner. A round leaves its supports at a tangent, so its cut runs along the end face's edge there,
+/// closer to it than either is made. The two may meet again a hair past the corner. The edge's piece
+/// between the two meets is then left on the end face, and no edge of `inside` is beside it. Where it is
+/// no longer than [`PIECE`] zones it is taken out. The cut is one curve and holds its own corner.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(super) fn to_corners(
+    inside: &Inside,
+    open: Brep,
+    ends: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Brep, InsertError> {
+    let of = |b: &Brep, e: EdgeId| match b.edge(e)?.shape() {
+        EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+        EdgeShape::Collapsed => None,
+    };
+    let on = inside.on().iter().filter(|(_, lies)| match lies {
+        Lies::On(faces) => faces.iter().any(|f| ends.contains(f)),
+        _ => false,
+    });
+    let cuts: Vec<(Curve, Extent1d)> = on.filter_map(|(e, _)| of(inside.body(), *e)).collect();
+    let zone = cx.doc.resolution().zone().mm();
+    let tol = cx.doc.resolution().approx().mm();
+    let mut budget = cx.budget();
+    let mut found: Vec<Short> = Vec::new();
+    for e in open.edges() {
+        cx.stop.check()?;
+        budget.charge(1)?;
+        let Some((curve, over)) = of(&open, e.id()) else {
+            continue;
+        };
+        let [p, m, q] = [over.min(), over.mid(), over.max()].map(|t| curve.point(t));
+        if e.fins().len() != 1 || p.distance(m) + m.distance(q) > PIECE * zone {
+            continue;
+        }
+        let [a, b] = e.ends();
+        for [corner, meet] in [[a, b], [b, a]] {
+            let (Some(at), Some(v)) = (open.vertex(corner), open.vertex(meet)) else {
+                continue;
+            };
+            let mut others = v.edges().filter(|x| x.id() != e.id());
+            let (Some(x), None) = (others.next(), others.next()) else {
+                continue;
+            };
+            let Some((curve, over)) = of(&open, x.id()).filter(|_| x.fins().len() == 1) else {
+                continue;
+            };
+            let [lower, upper] = x.ends();
+            let low = lower == meet;
+            let whole = cuts.iter().filter(|(c, _)| *c == curve).find_map(|(_, w)| {
+                let to = if low { w.min() } else { w.max() };
+                let on = if low {
+                    to < over.min()
+                } else {
+                    over.max() < to
+                };
+                (on && curve.point(to).distance(at.point()) <= zone).then_some(to)
+            });
+            if let Some(to) = whole.filter(|_| lower != upper) {
+                found.push(Short {
+                    piece: e.id(),
+                    cut: x.id(),
+                    ends: [corner, meet],
+                    low,
+                    to,
+                });
+                break;
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok(open);
+    }
+    let mut draft = open.edit();
+    for s in &found {
+        let [corner, meet] = s.ends;
+        let Some((x, face)) =
+            (draft.edge(s.cut)).and_then(|x| Some((x.geometry().clone(), x.fins().next()?.face)))
+        else {
+            return Ok(open);
+        };
+        let EdgeShape::Curve { curve, interval } = x.shape else {
+            return Ok(open);
+        };
+        let over = if s.low {
+            Extent1d::new(s.to, interval.max())
+        } else {
+            Extent1d::new(interval.min(), s.to)
+        };
+        let image = open.face(face).and_then(|f| {
+            let u = f.uses().find(|u| u.record().edge == s.cut)?;
+            match &u.record().geom {
+                UseGeom::Pcurve { curve, .. } => Some((f.surface(), curve.clone())),
+                UseGeom::Point(_) => None,
+            }
+        });
+        let (Some(over), Some((surface, image))) = (over, image) else {
+            return Ok(open);
+        };
+        let on = [(surface, &image)];
+        let bound = match on_surfaces(&on, &curve, over, tol, &mut budget, cx.stop) {
+            Ok(Some(b)) => b,
+            Err(GeomError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(GeomError::Stopped) => return Err(InsertError::Stopped),
+            Ok(None) | Err(_) => return Ok(open),
+        };
+        let written = draft.edit_face(face, |rec| {
+            for l in &mut rec.loops {
+                l.uses.retain(|u| u.edge != s.piece);
+                for u in l.uses.iter_mut().filter(|u| u.edge == s.cut) {
+                    u.geom = UseGeom::Pcurve {
+                        curve: image.clone(),
+                        interval: over,
+                    };
+                    u.bound = Some(Arc::clone(&bound));
+                }
+            }
+        });
+        let Some(x) = draft.edge_mut(s.cut).filter(|_| written.is_some()) else {
+            return Ok(open);
+        };
+        x.shape = EdgeShape::Curve {
+            curve,
+            interval: over,
+        };
+        x.ends = x.ends.map(|v| if v == meet { corner } else { v });
+        if draft.remove_edge(s.piece).is_none() || draft.remove_vertex(meet).is_none() {
+            return Ok(open);
+        }
+    }
+    Ok(draft.finish(cx.doc).map_or(open, |(b, _)| b))
 }
 
 /// One edge of a flat piece: the edge as the piece writes it, and its two ends.
