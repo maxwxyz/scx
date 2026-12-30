@@ -600,7 +600,9 @@ fn held(
                 } else {
                     foot
                 };
-                reach.meet(0, *k, foot.distance)?;
+                reach
+                    .meet(0, *k, foot.distance)
+                    .map_err(|e| found.named(e))?;
                 let k = (*k).min(per.len());
                 per.insert(
                     k,
@@ -749,11 +751,7 @@ fn held(
             .enumerate()
             .filter_map(|(k, v)| given(k).then_some(v))
             .collect();
-        done.held.retain_mut(|h| {
-            let section = rows.section(h.section);
-            h.section = section.unwrap_or(h.section);
-            section.is_some()
-        });
+        // (what is held was read before any section was laid in: it names those given)
     }
     if moved > 0.0 {
         done.skinned.through = (done.skinned.through + moved).next_up();

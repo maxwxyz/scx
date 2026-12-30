@@ -90,7 +90,7 @@ use super::guide::{
     rail_corners, runs_straight, smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::{HeldSections, LAID};
-use super::rail_turns::{Along, COARSE, Rows, goes_along};
+use super::rail_turns::{Along, COARSE, Rows, goes_by};
 use super::rolled::{Corner, Rolled};
 use super::section::{Holds, Piece, Placed, Section};
 use super::slab::At;
@@ -350,9 +350,12 @@ fn free_ends(
         };
         pay(a.points().len().saturating_mul(4), budget, stop)?;
         let square = end.conditioned().is_some_and(|(_, _, angle)| angle == 0.0);
-        let far = [n, -n].into_iter().find_map(|way| {
-            goes_along(&a, &b, way).filter(|[least, most]| *least >= 0.0 && *most > 0.0)
-        });
+        let mut far = None;
+        for way in [n, -n] {
+            let on = goes_by(&a, &b, way, budget, stop)?;
+            let on = on.filter(|[least, most]| *least >= 0.0 && *most > 0.0);
+            far = far.or(on);
+        }
         let corner = turned.iter().any(|&(k, _)| k == next);
         let straight = far.is_some_and(|[least, most]| corner || most - least <= res);
         if !(square && straight && runs_straight(rail, from, to, tol, budget, stop)?) {

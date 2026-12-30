@@ -753,6 +753,45 @@ fn a_sheet_turns_with_its_rail_too() {
     }
 }
 
+/// A rail a hair off a section, within the tolerance, is held through it, and the certificate says at
+/// which of the sections given: also behind a corner, where a section is laid in before it. A strip on the
+/// rail by one end, and the bar.
+#[test]
+fn a_section_held_behind_a_corner_is_named_as_given() {
+    let bend = Bend::new(60.0, 0.0, 0.0);
+    let off = 1e-3;
+    for (k, far) in [(0, -30.0), (1, 30.0)] {
+        let ends = [-30.0, 30.0].map(|at: f64| {
+            let turn = if at < 0.0 { 0.0 } else { bend.turn };
+            let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+            // the rail ends this much short of the strip
+            let short = if at == far { off } else { 0.0 };
+            let [x, y] = bend.at(at, 0.0);
+            CurveSection {
+                curve: chords(&[short, 5.0, 10.0].map(|u| [x + u * c, y + u * s, 0.0])),
+                plane: Vec3::new(-s, c, 0.0)
+                    .normalized()
+                    .map(|n| (Point3::new(x, y, 0.0), n)),
+            }
+        });
+        let made = loft_rails_space(
+            &ends,
+            &[bend.rail(By::Corner)],
+            RailFit::Scale,
+            accuracy(TOL),
+            SpaceEnds::Open,
+            &mut PlainCx::new().cx(&fine()),
+        );
+        let made = made.unwrap_or_else(|e| panic!("held at {k}: {e}"));
+        let held = &made.faces.certificate.held;
+        let [one] = held[..] else {
+            panic!("held at {k}: {held:?}");
+        };
+        assert_eq!((one.rail, one.section), (0, k));
+        assert!((one.moved - off).abs() < 1e-9, "{held:?}");
+    }
+}
+
 /// Where the sections do not go round with the rail it only sizes them, and nothing is laid in: level
 /// squares that grow from 10 to 20 and back along a rail with a kink are what they were, a frustum either
 /// side of the one across the kink. With none across it, a bulge of the rail leaves the squares level.

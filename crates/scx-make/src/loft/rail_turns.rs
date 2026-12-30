@@ -57,6 +57,7 @@
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::bezier::{bezier_spans, binomial, split};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
@@ -71,6 +72,10 @@ use super::rolled::{Corner, NONE, Turn, about, then, turned};
 
 /// The even parts of a curved stretch its headings are read at: none turns by half a turn in one.
 const PARTS: u32 = 8;
+
+/// How often each span of two sections is halved to tell how far apart they are along the rail, where a
+/// control point of theirs goes back: those then stand out past the curves by a part in 4,000 of what they did.
+const FINER: u32 = 6;
 
 /// How often a section is halved to tell whether it reaches the next section's plane.
 const HALVINGS: u32 = 16;
@@ -926,6 +931,12 @@ fn clear(
     let Some(way) = (b.at - a.at).normalized() else {
         return Ok(true); // (all the way round)
     };
+    let least = res.max(least * a.at.distance(b.at));
+    // (a section laid in between two of other weights has some of both: the steps from point to point are
+    // then no curve on the weights of either)
+    if curves[0].weights() != curves[1].weights() {
+        return on_by(curves, way.as_vec(), least, budget, stop);
+    }
     let points = curves[0].points().iter().zip(curves[1].points());
     let steps: Vec<[f64; 3]> = points
         .map(|(p, q)| (Point3::from_array(*q) - Point3::from_array(*p)).to_array())
@@ -936,11 +947,135 @@ fn clear(
         &steps,
         Point3::ORIGIN,
         way.as_vec(),
-        res.max(least * a.at.distance(b.at)),
+        least,
         HALVINGS,
         budget,
         stop,
     )
+}
+
+/// The product of two polynomials of one degree by their Bernstein coefficients.
+fn product(a: &[f64], b: &[f64]) -> Option<Vec<f64>> {
+    let n = a.len().checked_sub(1)?;
+    let mut out = vec![0.0; 2 * n + 1];
+    for (i, x) in a.iter().enumerate() {
+        for (j, y) in b.iter().enumerate() {
+            let share = binomial(n, i)? * binomial(n, j)? / binomial(2 * n, i + j)?;
+            *out.get_mut(i + j)? += share * x * y;
+        }
+    }
+    Some(out)
+}
+
+/// Whether the polynomial with these Bernstein coefficients is nowhere below nothing.
+fn nowhere_below(
+    c: &[[f64; 1]],
+    halvings: u32,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LoftError> {
+    pay(c.len(), budget, stop)?;
+    let on = |c: &[f64; 1]| c[0] >= 0.0;
+    if c.iter().all(on) {
+        return Ok(true);
+    }
+    if halvings == 0 || ![c.first(), c.last()].into_iter().flatten().all(on) {
+        return Ok(false);
+    }
+    let (a, b) = split(c, 0.5)?;
+    Ok(nowhere_below(&a, halvings - 1, budget, stop)?
+        && nowhere_below(&b, halvings - 1, budget, stop)?)
+}
+
+/// Whether each point of the second of `curves` is on along the unit `way` from its own of the first, by
+/// `least` or more, whatever the weights of the two: told from the curves, not from their control points,
+/// which may stand out past them. The two are on the same knots.
+fn on_by(
+    curves: [&NurbsCurve<3>; 2],
+    way: Vec3,
+    least: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LoftError> {
+    let bad = LoftError::Defect(LoftDefect::Matching);
+    pay(curves[0].points().len().saturating_mul(2), budget, stop)?;
+    let [Some(a), Some(b)] = curves.map(bezier_spans) else {
+        return Err(bad);
+    };
+    if a.len() != b.len() {
+        return Err(bad);
+    }
+    for (a, b) in a.iter().zip(&b) {
+        // each times its weight, so `b / wb - a / wa >= least` is `b wa - a wb - least wa wb >= 0`
+        let along = |s: &[([f64; 3], f64)]| -> (Vec<f64>, Vec<f64>) {
+            s.iter()
+                .map(|&(p, w)| (Vec3::from_array(p).dot(way), w))
+                .unzip()
+        };
+        let ((a, wa), (b, wb)) = (along(a), along(b));
+        pay(a.len().saturating_mul(a.len()), budget, stop)?;
+        let (Some(on), Some(back), Some(whole)) =
+            (product(&b, &wa), product(&a, &wb), product(&wa, &wb))
+        else {
+            return Err(bad);
+        };
+        let far: Vec<[f64; 1]> = on
+            .iter()
+            .zip(&back)
+            .zip(&whole)
+            .map(|((on, back), whole)| [on - back - least * whole])
+            .collect();
+        if !nowhere_below(&far, HALVINGS, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// [`goes_along`] of the curves themselves where a control point goes back: those stand out past the
+/// curves, so each span is halved [`FINER`] times first.
+pub(super) fn goes_by(
+    a: &NurbsCurve<3>,
+    b: &NurbsCurve<3>,
+    way: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, LoftError> {
+    let Some([least, most]) = goes_along(a, b, way) else {
+        return Ok(None);
+    };
+    let (Some(way), true) = (way.normalized(), least < 0.0) else {
+        return Ok(Some([least, most]));
+    };
+    let bad = LoftError::Defect(LoftDefect::Matching);
+    pay(a.points().len().saturating_mul(2), budget, stop)?;
+    let (Some(a), Some(b)) = (bezier_spans(a), bezier_spans(b)) else {
+        return Err(bad);
+    };
+    let mut out = [f64::INFINITY, f64::NEG_INFINITY];
+    for (a, b) in a.iter().zip(&b) {
+        // (the weights are alike)
+        let steps: Vec<[f64; 2]> = (a.iter().zip(b))
+            .map(|((p, w), (q, _))| {
+                let step = Vec3::from_array(*q) - Vec3::from_array(*p);
+                [step.dot(way.as_vec()), *w]
+            })
+            .collect();
+        let mut parts = vec![steps];
+        for _ in 0..FINER {
+            pay(parts.len().saturating_mul(a.len()), budget, stop)?;
+            let mut halves = Vec::with_capacity(2 * parts.len());
+            for part in &parts {
+                let (low, high) = split(part, 0.5)?;
+                halves.extend([low, high]);
+            }
+            parts = halves;
+        }
+        for [far, w] in parts.iter().flatten() {
+            out = [out[0].min(far / w), out[1].max(far / w)];
+        }
+    }
+    Ok(Some(out))
 }
 
 /// How far a loft that runs smooth through a joint bows the longer of the `legs` beside it, where the rail
@@ -1471,8 +1606,12 @@ impl Along<'_> {
             let [a, b] = [span, span + 1].map(|k| self.curves.curve(k));
             let (a, b) = (a.ok_or(bad)?, b.ok_or(bad)?);
             pay(a.points().len().saturating_mul(2), budget, stop)?;
-            if let Some([least, most]) = goes_along(&a, &b, one.leaves()) {
-                if least < -self.res {
+            let way = one.leaves();
+            if let Some([least, most]) = goes_by(&a, &b, way, budget, stop)? {
+                if least < -self.res
+                    && let Some(way) = way.normalized()
+                    && !on_by([&a, &b], way.as_vec(), -self.res, budget, stop)?
+                {
                     return Err(LoftError::Refused(LoftRefusal::TurnsWithin { span }));
                 }
                 *along = Some(least / most);
@@ -2183,6 +2322,11 @@ mod tests {
         }
         let folds = rows.named(LoftError::Refused(LoftRefusal::Turning { span: 1 }));
         assert_eq!(folds, LoftError::Refused(LoftRefusal::Turning { span: 0 }));
+        // (the row laid in is named by the section before it)
+        for (section, given) in [(0, 0), (1, 0), (2, 1)] {
+            let off = |section| LoftError::Refused(LoftRefusal::OffSection { rail: 0, section });
+            assert_eq!(rows.named(off(section)), off(given), "{section}");
+        }
     }
 
     #[test]
@@ -2204,5 +2348,60 @@ mod tests {
         assert_eq!(goes_along(&a, &line(&mitre), way), Some([2.0, 12.0]));
         let (aside, _) = bar([0.1, 7.0], 0.0);
         assert_eq!(goes_along(&a, &aside, way), None);
+    }
+
+    /// Two sections of other weights, as a section laid in and one given may be: the one behind is on by 1 at
+    /// its ends and by 0.5 at its middle control point, but its own middle is 0.75 behind that of the other.
+    #[test]
+    fn sections_of_other_weights_are_told_apart_by_their_points() {
+        let arch = |z: [f64; 3], w: f64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.0, z[0]], [1.0, 0.0, z[1]], [2.0, 0.0, z[2]]];
+            NurbsCurve::new(knots, points, Some(vec![1.0, w, 1.0])).unwrap()
+        };
+        let post = |z: f64| Post {
+            at: Point3::new(0.0, 0.0, z),
+            normal: Vec3::Z,
+            sides: Sides {
+                into: Vec3::Z,
+                on: Vec3::Z,
+            },
+        };
+        let told = |a: &NurbsCurve<3>, b: &NurbsCurve<3>| {
+            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+            clear([&post(0.0), &post(1.0)], [a, b], 0.0, 1e-7, budget, &stop).unwrap()
+        };
+        let a = arch([0.0, 5.0, 0.0], 1.0);
+        assert!(!told(&a, &arch([1.0, 5.5, 1.0], 0.2)));
+        assert!(told(&a, &arch([1.0, 5.5, 1.0], 1.0)));
+        // with that control point at 14 its middle is on by 0.67; and a short budget ends the reading
+        let b = arch([1.0, 14.0, 1.0], 0.2);
+        assert!(told(&a, &b));
+        let stop = Stop::new();
+        let spent = on_by([&a, &b], Vec3::Z, 0.0, &mut Budget::new(3), &stop);
+        assert!(matches!(spent, Err(LoftError::Exhausted(_))), "{spent:?}");
+    }
+
+    /// Control points stand out past their curve: a bow whose middle one goes 2 back is still on by 1 at
+    /// its middle, where the curve is.
+    #[test]
+    fn a_section_is_told_by_its_curve_not_its_control_points() {
+        let bow = |z: [f64; 3]| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.0, z[0]], [1.0, 0.0, z[1]], [2.0, 0.0, z[2]]];
+            NurbsCurve::new(knots, points, None).unwrap()
+        };
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let (flat, on) = (bow([0.0; 3]), bow([4.0, -2.0, 4.0]));
+        assert_eq!(goes_along(&flat, &on, Vec3::Z), Some([-2.0, 4.0]));
+        let [least, most] = goes_by(&flat, &on, Vec3::Z, budget, &stop)
+            .unwrap()
+            .unwrap();
+        assert!(
+            least <= 1.0 && least > 0.99 && most == 4.0,
+            "{least} {most}"
+        );
+        assert!(on_by([&flat, &on], Vec3::Z, 0.99, budget, &stop).unwrap());
+        assert!(!on_by([&flat, &on], Vec3::Z, 1.01, budget, &stop).unwrap());
     }
 }
