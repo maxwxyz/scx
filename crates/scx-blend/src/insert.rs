@@ -18582,6 +18582,25 @@ fn passes(
                 {
                     return Ok(settled(done, cx, mark));
                 }
+                // a chain whose end face cuts the section its foot changes support at so close to
+                // the change that the supports are not told apart (#2724), which one of them
+                // alone did not build: the sheet of both, else the refusal
+                // perf: #2724: on a refusal only, the end's reading, and where it is one the sheet
+                if crate::crease_sheet::cut_seam_refused(&e).is_none()
+                    && let Some(at) =
+                        crate::crease_sheet::parted_end(body, plan, asks, true, budget, cx)?
+                {
+                    match crate::crease_sheet::cut_seam(body, plan, asks, at, budget, cx) {
+                        Ok((out, changes, made, corners)) => {
+                            crate::room::room(&out, &changes, &made, &corners, budget, cx)?;
+                            let report = reported(&out, budget.used());
+                            let done = Done::new(out, changes, report);
+                            return Ok(settled(Blended::new(done, made, corners), cx, mark));
+                        }
+                        Err(refused) if refused.halts() => return Err(refused),
+                        Err(_) => {}
+                    }
+                }
                 // the pin's `end_passing_over_end_face` (#19454), once nothing else built the
                 // chain: refused as too large where one of its Ends passes over its end face
                 return Err(match e {
@@ -21543,7 +21562,10 @@ fn once(
     }
     // a blend whose end face cuts the section where its foot changes support (#2724): one piece
     // alone would run on over the wrong face in the corner there
-    if let Some(made) = crate::crease_sheet::cut_seam(body, plan, asks, budget, cx)? {
+    // perf: #2724: beside a smooth edge that ends on a chain's flat end face only, the end run is
+    // marched on past that face; where it is, the sheet's nets, cut and sewn
+    if let Some(at) = crate::crease_sheet::parted_end(body, plan, asks, false, budget, cx)? {
+        let made = crate::crease_sheet::cut_seam(body, plan, asks, at, budget, cx)?;
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
