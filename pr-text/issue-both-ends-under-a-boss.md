@@ -29,6 +29,8 @@ The place of the bar's seam makes no difference (0°, 90°, 180°). Both rims in
 The `scx_bodyq::nurbs_twin` of the body, 24 high with 5 and 5, is built in one call: 9718.774722 at 90° and 180°. At 0° it is
 refused for #3841.
 
+The same on main 40e3be1075 (release 0.10.0) with the change for #3841 merged in. There the nets are built at 0° too.
+
 ## Expected
 
 The bodies of the last column in one call too. 9718.774722 is the bar and the boss (π · (144 · 24 + 147)) less 811.578102 for each

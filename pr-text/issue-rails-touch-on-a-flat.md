@@ -26,6 +26,8 @@ Release 0.9.0 (6a39924916), `Prove` and `Sample` alike, on planes and on nets. `
 
 Rounds of the same sizes do the same: 10061.864926, clean at 0° only.
 
+The same on main 40e3be1075 (release 0.10.0) with the change for #3841 merged in.
+
 ## Expected
 
 The body of 0° at every seam, or a refusal by name. The volume is right; what is wrong is the end face, whose two loops touch in a

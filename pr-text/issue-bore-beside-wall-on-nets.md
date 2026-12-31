@@ -36,6 +36,8 @@ Release 0.9.0 (6a39924916), `Prove` and `Sample` alike. All bodies are given out
   the blend's cut came in two pieces and only one of them was taken off, which one by the seam.
 - Seams checked with promotion off: 0° and 90°.
 
+The sizes were run again on main 40e3be1075 (release 0.10.0) with the change for #3841 merged in: the same wrong volumes.
+
 ## Expected
 
 The volumes of the second column, at every seam, or a refusal by name. They are those of an independent integral: the block, the wall
