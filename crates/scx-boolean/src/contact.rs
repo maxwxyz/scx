@@ -35,7 +35,7 @@ use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::deviation::distance_within;
 use scx_ssi::general::SpindlePair;
@@ -4041,13 +4041,42 @@ pub(crate) fn off_the_section(
     Beside::of(wall, other, p, read, budget, stop).is_some_and(|b| b.off_the_section(reach))
 }
 
-/// Whether an edge of `wall` is close to `other` from its end `p` to where it crosses it, at `q`, only
-/// because the two cross there: the section of the two comes nowhere within `reach` of `p`
-/// ([`off_the_section`]), and from `p` to `q` they bend by less than twice `reach`. The two are nearly tangent
-/// there, as two rounds beside the place their rails cross at (#3604), and part as they bend. A stretch that is long
-/// against the bends is a film between the two that thins out to `q` (a rod that rises through a
-/// block's top over 5 mm, its seam 9e-6 under it at the end), and is not asked away here.
-// perf: two closed-form feet.
+/// Whether the surfaces `wall` and `other` part to either side of each other from the point `p` of `wall` on: one
+/// way they bend together and another way apart ([`Beside::part_either_way`]).
+// perf: two closed-form feet and three curvatures at each.
+pub(crate) fn part_either_way(
+    wall: &Surface,
+    other: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    Beside::of(wall, other, p, 0.0, budget, stop).is_some_and(|b| b.part_either_way())
+}
+
+/// Whether an edge of `wall` that crosses `other` farther on is within `reach` of it at its end `p` only
+/// because the section of the two runs by there: two rounds beside the place their rails cross at, nearly
+/// tangent (#3604). The section comes nowhere within `reach` of `p` ([`off_the_section`]), and the two part to either
+/// side of each other ([`part_either_way`]), so it runs on. Two balls that dip into each other by less than
+/// `reach` bend apart every way: their section closes round a lens, which is one touch. A rod under a flat
+/// bends from it one way alone: what is between the two is a film along the rod.
+// perf: two closed-form feet, and three curvatures at each where the section is off.
+pub(crate) fn crosses_past(
+    wall: &Surface,
+    other: &Surface,
+    p: Point3,
+    (reach, read): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    Beside::of(wall, other, p, read, budget, stop)
+        .is_some_and(|b| b.off_the_section(reach) && b.part_either_way())
+}
+
+/// As [`crosses_past`], for the piece of the edge from `p` to its crossing `q`: `other` holds no such piece where
+/// it is short against the bends too, the two bending by less than twice `reach` over it. A longer one is along
+/// a film that thins out to `q`.
+// perf: as `crosses_past`.
 pub(crate) fn beside_a_crossing(
     wall: &Surface,
     other: &Surface,
@@ -4059,16 +4088,25 @@ pub(crate) fn beside_a_crossing(
     Beside::of(wall, other, p, read, budget, stop).is_some_and(|b| {
         let along = p.distance(q);
         let bent: Option<f64> = (b.of.iter())
-            .map(|(s, o)| Some(bend_bound(s, *o, 2.0 * along)? * along * along / 2.0))
+            .map(|f| Some(bend_bound(f.on, f.at, 2.0 * along)? * along * along / 2.0))
             .sum();
-        b.off_the_section(reach) && bent.is_some_and(|x| x < 2.0 * reach)
+        b.off_the_section(reach) && b.part_either_way() && bent.is_some_and(|x| x < 2.0 * reach)
     })
+}
+
+/// A point's foot on a surface.
+#[derive(Clone, Copy)]
+struct Foot<'s> {
+    on: &'s Surface,
+    uv: Point2,
+    at: Point3,
+    normal: UnitVec3,
 }
 
 /// How two surfaces stand to each other beside a point of the first ([`passes_beside`]).
 struct Beside<'s> {
-    /// The two surfaces, each with the point's foot on it.
-    of: [(&'s Surface, Point3); 2],
+    /// The point's feet on the two surfaces.
+    of: [Foot<'s>; 2],
     /// The point's height over the second.
     h: f64,
     /// What is not known of the height: the readings' bound, the point's own distance from the first and
@@ -4088,27 +4126,32 @@ impl<'s> Beside<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<Self> {
-        let mut foot = |s: &Surface| {
-            if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        let mut foot = |on: &'s Surface| {
+            if matches!(on, Surface::Nurbs(_) | Surface::Procedural(_)) {
                 return None;
             }
-            let f = s.invert(p, None, None, budget, stop).ok()?.into_foot();
-            let n = s.normal(f.at, [Approach::Above; 2])?;
-            Some((f.point, *n))
+            let f = on.invert(p, None, None, budget, stop).ok()?.into_foot();
+            let n = on.normal(f.at, [Approach::Above; 2])?;
+            Some(Foot {
+                on,
+                uv: f.at,
+                at: f.point,
+                normal: n,
+            })
         };
-        let ((q, nw), (at, no)) = (foot(wall)?, foot(other)?);
+        let of @ [own, over] = [foot(wall)?, foot(other)?];
         Some(Self {
-            of: [(wall, q), (other, at)],
-            h: (p - at).dot(no).abs(),
-            slack: read + p.distance(q) + rounding_of_copies(size_of(&[p])).mm(),
-            sin: nw.cross(no).length(),
+            of,
+            h: (p - over.at).dot(over.normal.as_vec()).abs(),
+            slack: read + p.distance(own.at) + rounding_of_copies(size_of(&[p])).mm(),
+            sin: own.normal.as_vec().cross(over.normal.as_vec()).length(),
         })
     }
 
     /// The most the two bends are worth over a step `u`; `None` where not bounded.
     fn bends(&self, u: f64) -> Option<f64> {
-        let of = |(s, o): (&Surface, Point3), x: f64| {
-            let k = bend_bound(s, o, 2.0 * x)?;
+        let of = |f: Foot<'_>, x: f64| {
+            let k = bend_bound(f.on, f.at, 2.0 * x)?;
             let y = k * x;
             (y <= 0.5).then_some(k * x * x / 2.0 * (1.0 + y * y))
         };
@@ -4124,6 +4167,31 @@ impl<'s> Beside<'s> {
             && self
                 .bends(reach)
                 .is_some_and(|b| self.h > self.sin * reach + b + self.slack)
+    }
+
+    /// Whether the height of the one surface over the other bends up one way and down another here, by more than
+    /// the rounding of their curvatures: a saddle.
+    fn part_either_way(&self) -> bool {
+        let [own, over] = self.of;
+        let n = own.normal.as_vec();
+        let x = own.normal.any_perp().as_vec();
+        let y = n.cross(x);
+        let turn = over.normal.as_vec().dot(n).signum();
+        let mut largest = 0.0;
+        // How the one bends away from the other along `d`.
+        let mut apart = |d: Vec3| {
+            let of = |f: Foot<'_>| f.on.normal_curvature(f.uv, [Approach::Above; 2], d);
+            let (a, b) = (of(own)?, of(over)?);
+            largest = a.largest + b.largest;
+            Some(a.along - turn * b.along)
+        };
+        let (Some(p), Some(q), Some(r)) = (apart(x), apart(y), apart(x + y)) else {
+            return false;
+        };
+        // the mean of the two principal ones, and half their difference
+        let mean = (p + q) / 2.0;
+        let gap = fmath::hypot((p - q) / 2.0, r - mean);
+        gap - mean.abs() > 64.0 * f64::EPSILON * largest
     }
 }
 
@@ -5311,10 +5379,10 @@ fn on_face(
         // The corner's own hit stays. A line against a plane has its root already, and a NURBS curve
         // keeps it beside its end (PF1085).
         // Where the angle is too small for that proof against the bends, the edge's own root says that
-        // the two cross, and it is enough that no wall's section with the face comes to the corner
-        // (`off_the_section`): the seam of a bore's round that starts 7e-6 over the round of the disc's
-        // rim, the two 5e-3 radians apart, and goes through it 1.3e-3 on. The run then holds that one
-        // root and no turn, so past it the edge leaves the coincidence.
+        // the two cross, and it is enough that the section of no wall with the face comes to the corner, nor
+        // closes about it (`crosses_past`): the seam of a bore's round that starts 7e-6 over the round of
+        // the disc's rim, the two 5e-3 radians apart, and goes through it 1.3e-3 on. The run then holds
+        // that one root and no turn, so past it the edge leaves the coincidence.
         // perf: per end hit of a conic edge, or of a straight one on a curved face, four closed-form feet per wall (a NURBS wall read
         // once more); a second read only where a wall passes or its section stays off.
         else if !matches!(
@@ -5346,8 +5414,7 @@ fn on_face(
                         *slot = true;
                         break;
                     }
-                    none_comes =
-                        none_comes && off_the_section(own, &surface, p, reads, budget, stop);
+                    none_comes = none_comes && crosses_past(own, &surface, p, reads, budget, stop);
                 }
                 *off = !*slot && none_comes;
             }
