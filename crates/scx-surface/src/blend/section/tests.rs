@@ -650,6 +650,85 @@ fn middle_radius_is_the_reference_and_is_met() {
     }
 }
 
+/// #3573: the ball of radius 10 runs outside two upright cylinders of radius 15.
+/// Put t = 0 halfway up the 30 mm edge. Both rails rise with the spine.
+fn between_cylinders(half: f64, want: f64) -> Result<SectionCurve, SectionError> {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let centre = Point3::new(0.0, (625.0 - half * half).sqrt(), 15.0);
+    let axes = [-half, half].map(|x| Point3::new(x, 0.0, 15.0));
+    let foot = |axis: Point3| axis + (centre - axis) * (15.0 / 25.0);
+    let walls = axes.map(|axis| {
+        let frame = Frame::new(axis, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let cylinder = Cylinder::new(frame, mm(15.0), Sense::Forward).unwrap();
+        // The rail takes the cylinder's arc parameter, not the polar angle.
+        let uv = cylinder.invert(foot(axis), None).into_foot().at;
+        let seed = rail(uv, Vec2::new(0.0, 1.0));
+        Support::new(Arc::new(Surface::Cylinder(cylinder)), Side::Front, seed)
+    });
+    let blend = Blend::new(
+        walls,
+        Curve::Line(Line::new(centre, up).unwrap()),
+        Size::Constant(mm(10.0)),
+        Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::MiddleRadius(mm(want)),
+        },
+    )
+    .unwrap();
+    let station = blend
+        .station_in(0.0, &mut crate::blend::StationCache::new())
+        .unwrap();
+    assert!(station.centre().distance(centre) < 1e-12);
+    for (got, axis) in station.feet().into_iter().zip(axes) {
+        assert!(got.distance(foot(axis)) < 1e-12);
+    }
+    blend.section_at(&station, &mut SectionMemo::new())
+}
+
+const LEAST: f64 = 15.328_520_185_333_032;
+
+/// For the left foot take F = (-14, 0) + 15 (14, y) / d, d = 25 + 10 e,
+/// y = sqrt(d² - 14²). Keep only the normal part of the quadratic coefficient.
+/// At e = -t/(1-w+wt), mix that quadratic with its reflection at 1-t in the ratio
+/// (1-t)³ to t³. At t = 1/2 the radius is x'²/|y''|. Solving this in decimal
+/// arithmetic gives the minimum and the smaller weights below.
+#[test]
+fn middle_radius_uses_the_falling_side_between_round_walls() {
+    for (want, weight) in [
+        (16.0, 0.575_618_186_485_931_7),
+        (20.0, 0.220_198_116_276_662_4),
+        (25.0, -0.142_490_419_265_559_35),
+        (40.0, -1.150_552_668_132_757),
+        (15.34, 0.699_735_277_398_050_4),
+        (LEAST + 1e-9, 0.715_134_847_658_281_2),
+        (LEAST, 0.715_139_278_276_062_5),
+    ] {
+        let section = between_cylinders(14.0, want).unwrap();
+        let got = middle_radius(section.curve()).unwrap();
+        assert!((got - want).abs() < 1e-9, "{want}: radius {got}");
+        let w = section.weight().unwrap();
+        // At the minimum a rounding of the radius moves the root by its square root.
+        let tol = if want == LEAST { 1e-7 } else { 1e-10 };
+        assert!((w - weight).abs() < tol, "{want}: weight {w}");
+        assert_eq!(section.proved_weight(), None);
+    }
+}
+
+#[test]
+fn middle_radius_outside_the_range_of_round_walls_is_refused() {
+    for (half, want) in [
+        (14.0, 14.0),
+        (14.0, 15.0),
+        (14.0, LEAST - 1e-9),
+        // The separate bosses of blend_between (#610) have axes 40 apart.
+        (20.0, 1e-6),
+        (20.0, 1e9),
+    ] {
+        let error = between_cylinders(half, want).unwrap_err();
+        assert_eq!(error.name(), "section_middle_radius_unreachable", "{want}");
+    }
+}
+
 /// A memo hit is the fresh solve's weight bit for bit, and the memo keeps one weight per
 /// order and half angle.
 #[test]

@@ -376,8 +376,8 @@ fn middle_radius(curve: &NurbsCurve<3>) -> Option<f64> {
     r.is_finite().then_some(r)
 }
 
-/// The top of the weights a middle radius is sought in (the section shrinks into the
-/// corner as `w` rises to 1).
+/// The top of the weights a middle radius is sought in (between planes the section
+/// shrinks into the corner as `w` rises to 1).
 const MIDDLE_TOP: f64 = 1.0 - 1.0e-9;
 /// The bottom (the section flattens towards the chord as `w` falls).
 const MIDDLE_BOTTOM: f64 = -1.0e6;
@@ -472,10 +472,45 @@ fn smooth(
     }
 }
 
-/// The weight whose section has the middle radius `radius`: the radius falls as the weight
-/// rises, so a bracket grown below `-1` holds it, and the Illinois method (regula falsi that
-/// halves a kept end's value when the same end moves twice) narrows it, bisecting a step
-/// that falls outside.
+/// Beside a curved wall the middle radius can fall to a minimum and then rise again.
+/// Narrow in on the minimum only until a sample lies below the requested radius:
+/// that sample brackets the first crossing from the right. Keep an exact touch too.
+/// Search in `q = w / (2 - w)` as in [`unimodal`], so the long tail of negative
+/// weights and the turn near 1 both fit in (-1, 1).
+fn middle_dip(
+    gap: &impl Fn(f64) -> Result<f64, SectionError>,
+) -> Result<Option<(f64, f64)>, SectionError> {
+    let mut a = MIDDLE_BOTTOM / (2.0 - MIDDLE_BOTTOM);
+    let mut b = MIDDLE_TOP / (2.0 - MIDDLE_TOP);
+    let mut touch = None;
+    for _ in 0..MIDDLE_STEPS {
+        let third = (b - a) / 3.0;
+        let (p, q) = (a + third, b - third);
+        if !(a < p && p < q && q < b) {
+            break;
+        }
+        let (u, v) = (unimodal::weight_of(p), unimodal::weight_of(q));
+        let (fu, fv) = (gap(u)?, gap(v)?);
+        let lower = if fu <= fv {
+            b = q;
+            (u, fu)
+        } else {
+            a = p;
+            (v, fv)
+        };
+        if lower.1 < 0.0 {
+            return Ok(Some(lower));
+        }
+        if lower.1 == 0.0 {
+            touch = Some(lower);
+        }
+    }
+    Ok(touch)
+}
+
+/// The smaller weight giving the middle radius. Between planes the radius falls all
+/// the way to the top weight. Otherwise a point in the dip can serve as the high end.
+/// The Illinois method halves a kept end's value when the same end moves twice.
 fn middle_weight(
     n: usize,
     radius: Length,
@@ -494,11 +529,15 @@ fn middle_weight(
     };
     let mut hi = MIDDLE_TOP;
     let mut fhi = gap(hi)?;
-    if fhi > 0.0 {
-        return Err(unreachable);
-    }
     let mut lo = -1.0_f64;
     let mut flo = gap(lo)?;
+    if fhi > 0.0 && flo > 0.0 {
+        (hi, fhi) = middle_dip(&gap)?.ok_or(unreachable)?;
+        if hi < lo {
+            lo = MIDDLE_BOTTOM;
+            flo = gap(lo)?;
+        }
+    }
     while flo < 0.0 {
         (hi, fhi) = (lo, flo);
         lo = 2.0 * lo - 1.0;
