@@ -7,12 +7,22 @@
 //!
 //! The volumes are integrated without a kernel, the chamfer in the planes through the axis and the
 //! round as the balls that roll between the wall and the top, each cut at the side `y = 0`.
+//!
+//! A ball that rolls round a face and does not come back is not followed for long: the two top edges
+//! beside a block's rounded upright, whose balls go on round it, are rounded within a count of work.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{InsertError, RollWhy};
+use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
 use crate::rim_foot_past_corner::{Of, Rim, SECTIONS, TOP, blended, edges, moved, part};
@@ -239,5 +249,79 @@ fn a_rims_foot_is_back_with_another_edge_asked() {
                 );
             }
         }
+    }
+}
+
+/// `edges` of `body` rounded `r` in at most `work` units, and the volume.
+fn rounded_within(body: &Brep, edges: Vec<EdgeId>, r: f64, work: u64) -> (Brep, f64) {
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(work);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(body, &[ask], cx)
+        .unwrap_or_else(|e| panic!("{r} in {work}: {e:?}"))
+        .done
+        .body;
+    let accuracy = RelAccuracy::new(1e-12).unwrap();
+    let whole = &mut Budget::unlimited();
+    let v = volume(&out, accuracy, &mut scratch, whole, &stop).unwrap();
+    (out, v.value)
+}
+
+/// The volume of a cube of 20 whose upright is rounded `big` and the two top edges beside it `r`: each
+/// level is the upright's section, set in from both sides by what the rounds take there.
+fn beside_an_upright(big: f64, r: f64) -> f64 {
+    // what the upright's round takes of a level set in by `s`: the square at the corner less its part of
+    // the circle
+    let corner = |s: f64| {
+        let w = big - s;
+        let c = (big * big - w * w).max(0.0).sqrt();
+        if w <= c {
+            return 0.0;
+        }
+        w * w - w * c - 0.5 * big * big * (fmath::asin(w / big) - fmath::asin(c / big))
+    };
+    let level = |s: f64| (20.0 - s) * (20.0 - s) - corner(s);
+    let n = 2000;
+    let step = core::f64::consts::FRAC_PI_2 / f64::from(n);
+    let rim: f64 = (0..=n)
+        .map(|i| {
+            let sin = fmath::sin(f64::from(i) * step);
+            let weight = match i {
+                0 => 1.0,
+                _ if i == n => 1.0,
+                _ if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            weight * level(r - r * sin) * r * sin
+        })
+        .sum();
+    level(0.0) * (20.0 - r) + rim * step / 3.0
+}
+
+/// The top edges beside a rounded upright: the ball's foot leaves the side for the upright's round, goes
+/// on round it, and never comes back. One edge takes about 5,500 units and both about 22,000. Followed
+/// to the last section a march may have, one ball alone took 262,000, and a round of one edge 8 s.
+#[test]
+fn a_rim_beside_a_rounded_upright_is_not_followed_round_it() {
+    let doc = Document::default();
+    for (big, r) in [(2.0, 1.25), (3.0, 1.25), (3.0, 2.0), (5.0, 2.0)] {
+        let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let sizes = [Length::from_mm(20.0); 3];
+        let cube = scx_make::block(&at, sizes, &mut PlainCx::new().cx(&doc)).unwrap();
+        let upright = edges(&cube.body, |p| p.x.abs() < 1e-9 && p.y.abs() < 1e-9);
+        let (body, _) = rounded_within(&cube.body, upright, big, 2_000);
+        let along_x = edges(&body, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+        let along_y = edges(&body, |p| p.x.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+        assert_eq!([along_x.len(), along_y.len()], [1, 1]);
+        rounded_within(&body, along_x.clone(), r, 20_000);
+        let (_, got) = rounded_within(&body, [along_x, along_y].concat(), r, 80_000);
+        let truth = beside_an_upright(big, r);
+        assert!((got - truth).abs() < 1e-7, "{big}, {r}: {got}, not {truth}");
     }
 }
