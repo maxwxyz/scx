@@ -31,8 +31,9 @@ Loft durch Kreise r = 10, 20, 10, 20, 10 bei z = -10, 0, 10, 20, 30, oben offen,
 
 - Eine gerade Fortsetzung, die wegen fehlender Normale abgelehnt wird, wird kurz vor der Spitze gekürzt und einmal neu gefragt. Dazu dient `scx_surface::ruled_short_of_crossing`, das `scx-local` für ersetzte Flächen schon benutzt. Keine neue Toleranz.
 - Die Innenwand hat ihre eigene Spitze, etwas vor der der Seite. Auch davor wird gehalten. Ohne das blieb bei 2,42 die Full-Prüfung mit `FaceFolds` unentschieden.
-- Was heute baut, geht nicht über diesen Weg.
-- Neues Modul `crates/scx-offset/src/run_on_tip.rs`, in `meets.rs` nur der Aufruf. PR 3501 fasst keine dieser Dateien an, nur `tests/all.rs`, und dort eine andere Stelle.
+- Baut die Verbindung mit dem gekürzten Auslauf nicht, gilt die erste Ablehnung weiter (`join.rs`). Ohne das nannte `moved_form_shell` einen anderen Grund.
+- Nur eine Verbindung, die main wegen fehlender Normale ablehnt, geht über diesen Weg.
+- Neues Modul `crates/scx-offset/src/run_on_tip.rs`, in `meets.rs` der Aufruf, in `join.rs` die gemerkte Ablehnung. PR 3501 fasst keine dieser Dateien an, nur `tests/all.rs`, und dort eine andere Stelle.
 
 ## Volumen von Hand
 
