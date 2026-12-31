@@ -22,7 +22,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, InsertError, PlanError, Size, TraceError, blend};
+use scx_blend::{BlendAsk, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId};
 use scx_mass::{RelAccuracy, volume};
@@ -301,28 +301,13 @@ fn arched() -> (Brep, EdgeId) {
     (body, top)
 }
 
-/// Over the bore a ball of r rolls onto the round and back. It is held up at the top for every r over
-/// 1, where `r + 1.5 - 2`, the depth of its centre in the round, is over `1.5 - r`. A little under
-/// that its march slows down as much as before a turn, passes, and goes on. The round is refused
-/// there all the same, as the ball's path bends more tightly than the ball itself from
-/// `(r - 1/2) r = (12 - r) sqrt(2 (1 - r))` up, r 0.998973. That is the size named, or a thousandth
-/// under it, or none.
+/// Over the bore a ball of r rolls onto the round and off it again. At the top its centre is
+/// r - 1/2 under the round's axis, which it can't be past 3/2 - r: every ball over 1 is held up
+/// there. That is told in the work of any other refusal (553,000 units before, and no size), with the
+/// height of the front over the bore, 1/2, less the margin.
 #[test]
-fn a_ball_that_slows_down_and_passes_is_not_taken_to_turn_back() {
+fn a_ball_held_up_over_a_bore_is_refused_as_soon() {
     let (body, top) = arched();
-    for r in [0.99999, 0.999_999_9] {
-        let (got, _) = rounded(&body, vec![top], r, Proofs::Prove);
-        let Err(InsertError::Plan(PlanError::Trace {
-            cause: TraceError::BallFolds { fits, .. },
-            ..
-        })) = got
-        else {
-            panic!("{r}: {:?}", got.map(|b| vol(&b)));
-        };
-        let near = |f: f64| f < 0.998_974 && f > 0.998_973 * 0.999 - 1e-5;
-        assert!(fits.is_none_or(near), "{r}: {fits:?}");
-    }
-    // and one that is held up is told in the time of any other: 582,000 units before
     let (fits, work) = named(&body, top, 1.001, Proofs::Prove);
     assert!((fits - 0.49).abs() < 1e-6, "{fits}");
     assert!(work < 100_000, "{work}");

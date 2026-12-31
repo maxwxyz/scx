@@ -180682,7 +180682,7 @@ between the two places, the section's and the seam's, and a face between them th
 - **Not done:** the size named is not the largest that builds. On this block 1.018 does, for the sizes beside it too.
 - `perf:` none for a leg that does not creep but one comparison a span, and the step rule read once more at each doubling. A read takes 30 to 60 knots, up to about 1,200 units.
 - sampled: the read ahead, which only ends a leg that is refused. retries: none. splits: none.
-- Tests: `scx-blend/tests/round_turns_back.rs` (the four slow rows of the issue under `Prove`, `Defer` and `Sample`, both ends, mirrored, on nets; volumes by integrals).
+- Tests: `scx-blend/tests/round_turns_back.rs` (the four slow rows of the issue under `Prove`, `Defer` and `Sample`, both ends, mirrored, on nets; volumes by integrals), `scx-blend/src/trace/tests/turns.rs` (the read against a turn known by hand, which legs ask, the ball that passes).
 
 ## PF11987 as built (12-31): a tapered hole that reaches a wall in one point opens there (issue #2718)
 

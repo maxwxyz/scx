@@ -18256,7 +18256,10 @@ impl<'a> Tracer<'a> {
         {
             return Ok(None);
         }
-        self.turn_ahead(cur, open, [limit, dir], budget, stop)
+        let turn = self.turn_ahead(cur, open, [limit, dir], budget, stop)?;
+        #[cfg(test)]
+        tests::turns::read(turn.is_some());
+        Ok(turn)
     }
 
     /// Where the ball's path from `from` along `dir` turns back short of `limit`, no rail of `open`
@@ -20436,6 +20439,8 @@ mod tests {
         assert!(grow(AIM * tol, last(3.61e-6)) < 1.2e-10);
         assert!(grow(AIM * tol, last(4e-12)) >= 2e-10);
     }
+
+    pub(super) mod turns;
 
     /// The marches begun past a first station accepted, counted for the one test that asks
     /// ([`march_begins`]).
