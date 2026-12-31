@@ -16,7 +16,7 @@
 use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed};
 use scx_num::fmath::{cos, sin};
@@ -44,7 +44,11 @@ fn tower() -> Brep {
         )
     };
     let sections = [square(0.0, 0.0), square(45.0, 100.0)];
-    with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body)
+    with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 fn ball() -> Brep {
@@ -230,8 +234,11 @@ fn post_cavity(r: f64, t: f64) -> f64 {
             4.0 * a * (q * q - a * a).sqrt() + q * q * turn
         }
     };
+    // where the grown bore leaves nothing of the sunk ball at the top, the top is covered and has its own wall (PF11994)
+    let mouth = ((55.0 - t) * (55.0 - t) - 2500.0).sqrt() - (r + t);
+    let end = if mouth > 0.0 { 100.0 } else { 100.0 - t };
     let n = 200_000;
-    let h = (100.0 - t) / f64::from(n);
+    let h = (end - t) / f64::from(n);
     (0..n)
         .map(|i| {
             let z = t + h * (f64::from(i) + 0.5) - 50.0;

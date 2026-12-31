@@ -29,26 +29,64 @@
 //! run on through one edge, two ribs that cross, straight or at a slant, it need not be said which
 //! goes through.
 //!
-//! **Not joined** ([`SheetWhy::Shared`], naming the edge): no two faces run on; it is not clear
-//! which do; a part comes back to an edge it goes through or begins at; a wall not the same on both
-//! sides, for the side of the rib is then the caller's to say, and a natural normal is not
-//! something they see.
+//! **Bends** (row `PF12774`): an even number of faces at the edge of which no two run on. Neighbours
+//! round the edge make bends, each one part, thickened with its mitre as two walls alone are. A ring
+//! has two such pairings, and the one with the smaller sum of angles is taken ([`paired`]). The angles
+//! are those between the faces' tangents at the edge, read where it starts, at its middle and where it
+//! ends: that is the rule, not a sample of it, and where the three do not agree it is not clear which
+//! pair. Faces that are one part already, joined past the end of the edge, are a pair
+//! whatever their angle, for no other pairing gives parts that do not stand on themselves. Of two sums
+//! alike within [`SMOOTH_ANGLE`] neither is taken.
+//!
+//! - **Heights.** Walls of different heights cut the line into several edges. Two bends each of one
+//!   height are built. A bend of two unlike walls is refused, by itself as among others.
+//! - **The side.** A sheet stitched from walls has faces that look every way, by the order they were
+//!   given in, so a one-sided wall does not go by them. [`Thicken::Out`] is the side inside the bends,
+//!   where the faces' angle is less than a half turn, and [`Thicken::In`] the other. A part whose
+//!   bends open to different sides has no such side. Faces of a bend that look apart are turned over in
+//!   the copy that is thickened.
+//! - **What they share.** Inside, two bends only touch, along the edge: the body has an edge of four
+//!   faces there. Outside and to both sides they overlap, and the union counts that once.
+//!
+//! **An odd number** of faces at the edge of which no two run on (row `PF7243`): three walls that
+//! meet like a Y. Each stands on the edge as a rib does, a part of its own with a square end
+//! ([`Ring::fan`]). Between two neighbours less than a half turn apart nothing is left open: a point
+//! there within `h` of the edge lies ahead of the end of one of them, so the nearest point of that
+//! wall is not on the edge and the line to it is square to the wall: the point is within `h` over it,
+//! of a curved wall as of a flat one, where it does not bend tighter than `h`. Two that are
+//! more than a half turn apart, and there is one such pair at most, would leave a notch between their
+//! ends, so they are a bend, whose mitre fills it. Which of the two a pair is is proved over the
+//! whole edge ([`scx_bodyq::opens_under_half_turn`]): a pair that passes the half turn on the way, or is
+//! not proved, is not clear. So are neighbours that are one part already, as
+//! where two of the walls go on higher than the third.
+//!
+//! **Not joined** ([`SheetWhy::Shared`], naming the edge): two pairings alike; it is not clear which
+//! run on; a part comes back to an edge it goes through or begins at; a wall not the same on both
+//! sides where a face runs on through or the number is odd, for the side of the rib is then the
+//! caller's to say, and a natural normal is not something they see.
 //!
 //! The pin has no such sheet to thicken: its stitch joins two of the faces and leaves the third
 //! beside them (docs/12 `three-sheets-on-one-edge-joins-two`).
 
+use core::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find;
-use scx_bodyq::{AtEdge, BodyqError, Partner, partners};
+use scx_bodyq::{AtEdge, BodyqError, Partner, opens_under_half_turn, partners};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Became, Cx, Done, Mm, Raise, Report, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, Draft, Edge, EdgeShape, Entity, EntityChanges, EntityKind, Face, FaceId,
+    Brep, Changes, Draft, Edge, EdgeId, EdgeShape, Entity, EntityChanges, EntityKind, Face, FaceId,
     Operand, Origin, RegionId, ShellRecord, UseGeom, Voids,
 };
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_nurbs::Approach;
+use scx_surface::sweep_along::SMOOTH_ANGLE;
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, SharedWhy, SheetWhy};
 use crate::join::Join;
@@ -66,7 +104,7 @@ fn sheet(why: SheetWhy) -> OffsetError {
 }
 
 /// Polls the stop, then charges `n` units for what is walked or copied next.
-fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+pub(crate) fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     let n = u64::try_from(n).unwrap_or(u64::MAX);
     budget.charge(n).map_err(|_| OffsetError::Exhausted)
@@ -112,14 +150,18 @@ pub(crate) fn thickened(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Thickened>, OffsetError> {
     let split = parts(body, budget, cx.stop)?;
-    let reach = match how {
-        Thicken::Both { out, inside } if out == inside => out.mm(),
-        _ => {
-            let edge = body.edges().find(shared).ok_or_else(defect)?.id();
-            let why = SharedWhy::SideNotSaid;
-            return Err(sheet(SheetWhy::Shared { edge, why }));
-        }
+    let unsaid = match how {
+        Thicken::Both { out, inside } if out == inside => None,
+        // a place is on one side of one wall
+        Thicken::Toward { .. } => Some(body.edges().find(shared).ok_or_else(defect)?.id()),
+        _ => split.iter().find_map(|p| p.unsaid),
     };
+    if let Some(edge) = unsaid {
+        let why = SharedWhy::SideNotSaid;
+        return Err(sheet(SheetWhy::Shared { edge, why }));
+    }
+    let [out, inside] = how.parts();
+    let reach = out.max(inside);
     let mark = cx.scratch.owed_mark();
     let mut made: Option<Done<Thickened>> = None;
     for part in &split {
@@ -143,8 +185,8 @@ pub(crate) fn thickened(
     let left = Left::of(&made.changes, budget, cx.stop)?;
     pay(body.face_slots(), budget, cx.stop)?;
     for part in &split {
-        if part.iter().all(|&f| !left.has(f))
-            && let Some(&face) = part.first()
+        if part.faces.iter().all(|&f| !left.has(f))
+            && let Some(&face) = part.faces.first()
         {
             made.report.warnings.push(Warning {
                 entity: Entity::Face(face),
@@ -164,10 +206,27 @@ fn slots(body: &Brep) -> usize {
     body.face_slots() + body.edge_slots() + body.vertex_slots()
 }
 
+/// Turns over the faces of `part` that look the other way, on the draft it is taken out in.
+fn turned(draft: &mut Draft, part: &Part, cx: &Cx<'_>) -> Result<(), OffsetError> {
+    if part.turned.is_empty() {
+        return Ok(());
+    }
+    // what cannot be turned stays a bend whose faces look apart
+    let apart = || {
+        part.bend
+            .map_or_else(defect, |faces| sheet(SheetWhy::FacingApart { faces }))
+    };
+    // its warning is for a caller who asked for the turn; here it only makes the part's faces agree
+    draft
+        .turn_over(cx.doc, &part.turned)
+        .map(|_| ())
+        .map_err(|_| apart())
+}
+
 /// The first part: the sheet itself without its other faces, with that edit.
 fn without_others(
     body: &Brep,
-    part: &BTreeSet<FaceId>,
+    part: &Part,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(Brep, Changes), OffsetError> {
@@ -175,7 +234,7 @@ fn without_others(
     let mut others = BTreeSet::new();
     for f in body.faces() {
         pay_face(f, budget, cx.stop)?;
-        if !part.contains(&f.id()) {
+        if !part.faces.contains(&f.id()) {
             others.insert(f.id());
         }
     }
@@ -183,6 +242,7 @@ fn without_others(
     draft
         .remove_faces(&others, &BTreeSet::new(), &BTreeSet::new(), Voids::Joined)
         .map_err(|_| defect())?;
+    turned(&mut draft, part, cx)?;
     draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))
@@ -192,12 +252,7 @@ fn without_others(
 /// the sheet's id, so that a refusal names what the caller gave. The ids the sheet gave to others
 /// stay unused, those past the part's last too. What the sheet's record says of the whole, the
 /// features left out of it and its notes, is with the first part.
-fn copied(
-    body: &Brep,
-    part: &BTreeSet<FaceId>,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Brep, OffsetError> {
+fn copied(body: &Brep, part: &Part, budget: &mut Budget, cx: &Cx<'_>) -> Result<Brep, OffsetError> {
     /// Leaves the ids of `kind` from `next` up to `to` unused.
     fn up_to(d: &mut Draft, kind: EntityKind, next: usize, to: usize) -> Result<(), OffsetError> {
         let count = u32::try_from(to.saturating_sub(next)).map_err(|_| defect())?;
@@ -205,7 +260,7 @@ fn copied(
     }
     pay(slots(body), budget, cx.stop)?;
     let (mut edges, mut vertices) = (BTreeSet::new(), BTreeSet::new());
-    for &f in part {
+    for &f in &part.faces {
         let f = body.face(f).ok_or_else(defect)?;
         pay_face(f, budget, cx.stop)?;
         edges.extend(f.uses().map(|u| u.edge().id()));
@@ -237,7 +292,7 @@ fn copied(
         .add_shell(ShellRecord::new(RegionId::OUTSIDE))
         .map_err(|_| defect())?;
     next = 0;
-    for &f in part {
+    for &f in &part.faces {
         let face = body.face(f).ok_or_else(defect)?;
         pay_face(face, budget, cx.stop)?;
         let mut rec = face.record().clone();
@@ -247,18 +302,244 @@ fn copied(
         next = f.index() + 1;
     }
     up_to(&mut draft, EntityKind::Face, next, body.face_slots())?;
+    turned(&mut draft, part, cx)?;
     let (alone, _) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
     Ok(alone)
 }
 
+/// A part of the sheet (module docs).
+#[derive(Debug, Default)]
+struct Part {
+    faces: BTreeSet<FaceId>,
+    /// Those that look the other way than the part does: into its bends, where it has any.
+    turned: Vec<FaceId>,
+    /// The first bend's two faces, the lower id first.
+    bend: Option<[FaceId; 2]>,
+    /// An edge at which no side of the part is said, for a wall not the same on both sides.
+    unsaid: Option<EdgeId>,
+}
+
+/// A face's use of a shared edge.
+#[derive(Debug, Clone, Copy)]
+struct Wall {
+    face: FaceId,
+    sense: Sense,
+}
+
+/// An edge where no face runs on, with its walls in order round it, and the angle from each to the next
+/// where the edge starts, at its middle and where it ends.
+struct Ring {
+    edge: EdgeId,
+    walls: Vec<Wall>,
+    gaps: [Vec<f64>; 3],
+    /// Where the number of walls is odd, whether each is less than a half turn from the next, proved all
+    /// along the edge.
+    under: Vec<bool>,
+}
+
+impl Ring {
+    fn new(e: &Edge<'_>, walls: Vec<Wall>) -> Option<Self> {
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
+            return None;
+        };
+        let gaps = [
+            gaps(e, interval.min(), Approach::Above)?,
+            gaps(e, interval.mid(), Approach::Above)?,
+            gaps(e, interval.max(), Approach::Below)?,
+        ];
+        Some(Self {
+            edge: e.id(),
+            walls,
+            gaps,
+            under: Vec::new(),
+        })
+    }
+
+    /// Proves `under` along the whole edge, on its curve, for its walls' uses `on`.
+    fn read_under(
+        &mut self,
+        (curve, interval): (&Curve, Extent1d),
+        on: &[AtEdge<'_>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), OffsetError> {
+        for (a, b) in on.iter().zip(on.iter().cycle().skip(1)) {
+            match opens_under_half_turn(curve, interval, [a, b], budget, stop) {
+                Ok(Some(under)) => self.under.push(under),
+                Ok(None) | Err(BodyqError::Unsupported(_)) => {
+                    let (edge, why) = (self.edge, SharedWhy::Unclear);
+                    return Err(sheet(SheetWhy::Shared { edge, why }));
+                }
+                Err(e) => return Err(unread(e)),
+            }
+        }
+        Ok(())
+    }
+
+    /// The bends round the edge ([`paired`]), the same at each of the three places.
+    fn bends(&self, one: impl Fn(usize, usize) -> bool) -> Result<Vec<Bend>, SharedWhy> {
+        let [start, middle, end] = &self.gaps;
+        let first = paired(middle, &one)?;
+        if paired(start, &one)? != first || paired(end, &one)? != first {
+            return Err(SharedWhy::Unclear);
+        }
+        let next = self.walls.iter().cycle().skip(1);
+        let pairs = self.walls.iter().zip(next);
+        let gaps = start.iter().zip(middle).zip(end);
+        (pairs.zip(gaps).skip(first).step_by(2))
+            .map(|((&a, &b), ((s, m), e))| {
+                // Which side is inside turns where the walls open past a half turn on the way.
+                let less = *m < PI;
+                if (*s < PI) != less || (*e < PI) != less {
+                    return Err(SharedWhy::Unclear);
+                }
+                Ok(Bend::new(self.edge, [a, b], less))
+            })
+            .collect()
+    }
+
+    /// The bends round the edge where the number of walls is odd, every other wall a part by itself:
+    /// neighbours more than a half turn apart, and those `one` says are one part already.
+    fn fan(&self, one: impl Fn(usize, usize) -> bool) -> Result<Vec<Bend>, SharedWhy> {
+        let n = self.walls.len();
+        let next = self.walls.iter().cycle().skip(1);
+        let pairs = self.walls.iter().zip(next).zip(&self.under);
+        let mut bends = Vec::new();
+        let mut taken = BTreeSet::new();
+        for (i, ((&a, &b), &less)) in pairs.enumerate() {
+            let j = (i + 1) % n;
+            if less && !one(i, j) {
+                continue;
+            }
+            // a wall in two bends would make one part of three walls at the edge
+            if !taken.insert(i) || !taken.insert(j) {
+                return Err(SharedWhy::OnItself);
+            }
+            bends.push(Bend::new(self.edge, [a, b], less));
+        }
+        Ok(bends)
+    }
+}
+
+/// Two walls at an edge that are one part.
+#[derive(Debug, Clone, Copy)]
+struct Bend {
+    edge: EdgeId,
+    faces: [FaceId; 2],
+    /// Whether each face's natural normal points inside the bend.
+    inward: [bool; 2],
+}
+
+/// The angle from each face at the parameter `at` of `e` to the next one round it, counter-clockwise as
+/// the fins run ([`Edge::uses`], an order the body is checked for), read from the edge's side `from`.
+/// `None` where a face has no normal there, the edge no direction, or the angles are not one turn.
+fn gaps(e: &Edge<'_>, at: f64, from: Approach) -> Option<Vec<f64>> {
+    let EdgeShape::Curve { curve, .. } = e.shape() else {
+        return None;
+    };
+    let along = curve.tangent_dir(at, from)?.as_vec();
+    let mut leaves = Vec::with_capacity(e.fins().len());
+    for u in e.uses() {
+        let UseGeom::Pcurve { curve, .. } = u.geom() else {
+            return None;
+        };
+        let n = u
+            .face()
+            .surface()
+            .normal(curve.point(at), [Approach::Above; 2])?;
+        leaves.push(n.as_vec().cross(along) * u.sense().sign());
+    }
+    let next = leaves.iter().cycle().skip(1);
+    let gaps = leaves.iter().zip(next).map(|(a, b)| {
+        let turn = fmath::atan2(a.cross(*b).dot(along), a.dot(*b));
+        // Two that leave alike may read a hair out of their order: no turn, not a whole one.
+        if turn < -SMOOTH_ANGLE {
+            turn + TAU
+        } else {
+            turn
+        }
+    });
+    let gaps: Vec<f64> = gaps.collect();
+    ((gaps.iter().sum::<f64>() - TAU).abs() < SMOOTH_ANGLE).then_some(gaps)
+}
+
+/// Which of the two pairings of a ring of walls into neighbours is taken, `gaps` the angle from each
+/// to the next and `one(i, j)` whether two are one part already: the place its first bend begins at, 0
+/// or 1.
+fn paired(gaps: &[f64], one: impl Fn(usize, usize) -> bool) -> Result<usize, SharedWhy> {
+    let n = gaps.len();
+    let mut fits = [true; 2];
+    let mut joined = false;
+    for i in 0..n {
+        for j in i + 1..n {
+            if one(i, j) {
+                joined = true;
+                for (first, fits) in fits.iter_mut().enumerate() {
+                    *fits &= (i % 2 == first && j == i + 1) || (first == 1 && i == 0 && j == n - 1);
+                }
+            }
+        }
+    }
+    match fits {
+        [true, false] => return Ok(0),
+        [false, true] => return Ok(1),
+        _ if joined => return Err(SharedWhy::OnItself),
+        _ => {}
+    }
+    let sum = |first: usize| gaps.iter().skip(first).step_by(2).sum::<f64>();
+    let (a, b) = (sum(0), sum(1));
+    if (a - b).abs() <= SMOOTH_ANGLE {
+        return Err(SharedWhy::PairsAlike);
+    }
+    Ok(usize::from(b < a))
+}
+
+impl Bend {
+    /// The bend at `edge` from the wall `a` to the next one round it, `b`, `less`
+    /// than a half turn from it or more.
+    fn new(edge: EdgeId, [a, b]: [Wall; 2], less: bool) -> Self {
+        // Counter-clockwise from a face is the side of its use's sense times its normal. Where the
+        // walls are more than a half turn apart that side is outside the bend.
+        let inward = [
+            (a.sense == Sense::Forward) == less,
+            (b.sense == Sense::Reversed) == less,
+        ];
+        Self {
+            edge,
+            faces: [a.face, b.face],
+            inward,
+        }
+    }
+}
+
+/// The uses of `e`, in order round it.
+fn uses_at<'a>(e: &'a Edge<'_>) -> Vec<AtEdge<'a>> {
+    e.uses()
+        .map(|u| AtEdge {
+            face: u.face().id(),
+            surface: u.face().surface(),
+            image: match u.geom() {
+                UseGeom::Pcurve { curve, .. } => Some((curve, u.sense())),
+                UseGeom::Point(_) => None,
+            },
+            sense: u.sense(),
+        })
+        .collect()
+}
+
+/// The refusal for faces at an edge that were not read.
+fn unread(e: BodyqError) -> OffsetError {
+    match e {
+        BodyqError::Cancelled => OffsetError::Stopped,
+        BodyqError::Exhausted { .. } => OffsetError::Exhausted,
+        _ => defect(),
+    }
+}
+
 /// The sheet's parts (module docs), each by its faces, in the order of their lowest face.
-fn parts(
-    body: &Brep,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<BTreeSet<FaceId>>, OffsetError> {
+fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, OffsetError> {
     pay(body.face_slots() + body.edge_slots(), budget, stop)?;
     let mut many: Vec<Edge<'_>> = Vec::new();
     // Part sets, and the sheet's pieces, which every edge joins.
@@ -291,30 +572,17 @@ fn parts(
     let each = budget.remaining() / (many.len() as u64 + 1);
     // At each edge, a face of every part that is there, once for each time it is.
     let mut there = Vec::with_capacity(many.len());
+    let mut through_at = None;
+    let mut rings = Vec::new();
     for e in &many {
         let refused = |why| sheet(SheetWhy::Shared { edge: e.id(), why });
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(defect());
         };
         pay(e.fins().len(), budget, stop)?;
-        let on: Vec<AtEdge<'_>> = e
-            .uses()
-            .map(|u| AtEdge {
-                face: u.face().id(),
-                surface: u.face().surface(),
-                image: match u.geom() {
-                    UseGeom::Pcurve { curve, .. } => Some((curve, u.sense())),
-                    UseGeom::Point(_) => None,
-                },
-                sense: u.sense(),
-            })
-            .collect();
+        let on = uses_at(e);
         let read = partners(curve, *interval, &on, each, budget, stop);
-        let read = read.map_err(|e| match e {
-            BodyqError::Cancelled => OffsetError::Stopped,
-            BodyqError::Exhausted { .. } => OffsetError::Exhausted,
-            _ => defect(),
-        })?;
+        let read = read.map_err(unread)?;
         if read.contains(&Partner::Unclear) {
             return Err(refused(SharedWhy::Unclear));
         }
@@ -332,9 +600,85 @@ fn parts(
             begins.push(u.face);
         }
         if !through {
-            return Err(refused(SharedWhy::NoneRunsOn));
+            let walls = on.iter().map(|u| Wall {
+                face: u.face,
+                sense: u.sense,
+            });
+            // no normal there: which are neighbours is not read
+            let ring = Ring::new(e, walls.collect());
+            let mut ring = ring.ok_or_else(|| refused(SharedWhy::Unclear))?;
+            if !on.len().is_multiple_of(2) {
+                ring.read_under((curve, *interval), &on, budget, stop)?;
+            }
+            rings.push(ring);
+            continue;
         }
+        through_at = through_at.or_else(|| Some(e.id()));
         there.push((e.id(), begins));
+    }
+    // The faces that keep their sides to each other: those joined before any bend is.
+    let mut fixed = of.clone();
+    let mut bends = Vec::new();
+    for ring in &rings {
+        let Ring { edge, walls, .. } = ring;
+        if !walls.len().is_multiple_of(2) {
+            continue;
+        }
+        pay(3 * walls.len() * walls.len(), budget, stop)?;
+        let roots: Vec<usize> = (walls.iter())
+            .map(|w| union_find::root(&mut fixed, w.face.index()))
+            .collect();
+        let made = ring
+            .bends(|i, j| roots.get(i) == roots.get(j))
+            .map_err(|why| sheet(SheetWhy::Shared { edge: *edge, why }))?;
+        for b in &made {
+            let [i, j] = b.faces.map(FaceId::index);
+            union_find::join(&mut of, i, j);
+        }
+        there.push((*edge, made.iter().map(|b| b.faces[0]).collect()));
+        bends.extend(made);
+    }
+    // After those, whose bends may go on past an edge with one wall less. A bend at one odd edge may
+    // join two walls of another, so they are read again until none does: each round but the last
+    // makes one part of two.
+    let odd: Vec<&Ring> = (rings.iter())
+        .filter(|r| !r.walls.len().is_multiple_of(2))
+        .collect();
+    let fans = loop {
+        let mut more = false;
+        let mut fans = Vec::with_capacity(odd.len());
+        for &ring in &odd {
+            let Ring { edge, walls, .. } = ring;
+            pay(3 * walls.len(), budget, stop)?;
+            let roots: Vec<usize> = (walls.iter())
+                .map(|w| union_find::root(&mut of, w.face.index()))
+                .collect();
+            let made = ring
+                .fan(|i, j| roots.get(i) == roots.get(j))
+                .map_err(|why| sheet(SheetWhy::Shared { edge: *edge, why }))?;
+            for b in &made {
+                let [i, j] = b.faces.map(FaceId::index);
+                more |= union_find::root(&mut of, i) != union_find::root(&mut of, j);
+                union_find::join(&mut of, i, j);
+            }
+            fans.push((ring, made));
+        }
+        if !more {
+            break fans;
+        }
+    };
+    for (ring, made) in fans {
+        pay(ring.walls.len() * (1 + made.len()), budget, stop)?;
+        let mut begins: Vec<FaceId> = ring.walls.iter().map(|w| w.face).collect();
+        // one of a bend's two: a face both of whose sides are here is there twice
+        for b in &made {
+            if let Some(at) = begins.iter().position(|f| *f == b.faces[1]) {
+                begins.remove(at);
+            }
+        }
+        through_at = through_at.or(Some(ring.edge));
+        there.push((ring.edge, begins));
+        bends.extend(made);
     }
     // Asked once every edge is read: a pair at one edge may bring a part back to another.
     for (edge, begins) in there {
@@ -346,14 +690,83 @@ fn parts(
             }
         }
     }
-    let mut sets: BTreeMap<usize, BTreeSet<FaceId>> = BTreeMap::new();
+    let looks = one_way(&bends, &mut fixed, budget, stop)?;
+    let mut sets: BTreeMap<usize, Part> = BTreeMap::new();
     for f in body.faces() {
         let root = union_find::root(&mut of, f.id().index());
-        sets.entry(root).or_default().insert(f.id());
+        sets.entry(root).or_default().faces.insert(f.id());
     }
-    let mut sets: Vec<BTreeSet<FaceId>> = sets.into_values().collect();
-    sets.sort_unstable_by_key(|s| s.first().copied());
+    // A part looks into its bends, where they open to one side of it.
+    let mut into: BTreeMap<usize, bool> = BTreeMap::new();
+    for b in &bends {
+        let [face, other] = b.faces;
+        let root = union_find::root(&mut of, face.index());
+        let part = sets.get_mut(&root).ok_or_else(defect)?;
+        part.bend
+            .get_or_insert_with(|| [face.min(other), face.max(other)]);
+        let turned = looks.get(&union_find::root(&mut fixed, face.index()));
+        let inward = b.inward[0] ^ turned.copied().unwrap_or(false);
+        if *into.entry(root).or_insert(inward) != inward {
+            part.unsaid.get_or_insert(b.edge);
+        }
+    }
+    for (root, part) in &mut sets {
+        // a face that runs on through an edge has a rib on it, or is one; so is one of an odd number
+        part.unsaid = through_at.or(part.unsaid);
+        let outward = into.get(root).is_some_and(|&i| !i);
+        for f in &part.faces {
+            let turned = looks.get(&union_find::root(&mut fixed, f.index()));
+            if turned.copied().unwrap_or(false) ^ outward {
+                part.turned.push(*f);
+            }
+        }
+    }
+    let mut sets: Vec<Part> = sets.into_values().collect();
+    sets.sort_unstable_by_key(|s| s.faces.first().copied());
     Ok(sets)
+}
+
+/// For each set of faces in `fixed` that a bend is at, by its root, whether it turns over so that the
+/// two faces of every bend look to one side of it. The set with the lowest root of those linked by
+/// bends stays.
+fn one_way(
+    bends: &[Bend],
+    fixed: &mut [usize],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<usize, bool>, OffsetError> {
+    let mut links: BTreeMap<usize, Vec<(usize, bool, EdgeId)>> = BTreeMap::new();
+    for b in bends {
+        pay(1, budget, stop)?;
+        let [i, j] = b.faces.map(|f| union_find::root(fixed, f.index()));
+        let apart = b.inward[0] != b.inward[1];
+        links.entry(i).or_default().push((j, apart, b.edge));
+        links.entry(j).or_default().push((i, apart, b.edge));
+    }
+    let mut turned: BTreeMap<usize, bool> = BTreeMap::new();
+    for &seed in links.keys() {
+        if turned.contains_key(&seed) {
+            continue;
+        }
+        turned.insert(seed, false);
+        let mut left = vec![(seed, false)];
+        while let Some((i, mine)) = left.pop() {
+            for &(j, apart, edge) in links.get(&i).into_iter().flatten() {
+                pay(1, budget, stop)?;
+                match turned.get(&j) {
+                    Some(&has) if has != mine ^ apart => {
+                        return Err(sheet(SheetWhy::NotOrientable { edge }));
+                    }
+                    Some(_) => {}
+                    None => {
+                        turned.insert(j, mine ^ apart);
+                        left.push((j, mine ^ apart));
+                    }
+                }
+            }
+        }
+    }
+    Ok(turned)
 }
 
 /// The union of `a` and `b`, two parts' solids, as one edit of the sheet both came from. Their
@@ -466,6 +879,8 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     /// Two halves of a floor and a rib on their joint, as one sheet.
     fn tee(doc: scx_brep::Document) -> Brep {
@@ -512,7 +927,7 @@ mod tests {
         let before = free.used();
         let stands = copied(&sheet, rib, &mut free, &run).unwrap();
         let ids = |b: &Brep| b.edges().map(|e| (e.id(), e.ends())).collect::<Vec<_>>();
-        assert!(stands.faces().map(Face::id).eq(rib.iter().copied()));
+        assert!(stands.faces().map(Face::id).eq(rib.faces.iter().copied()));
         assert!(ids(&stands).iter().all(|e| ids(&sheet).contains(e)));
         assert_eq!((ids(&stands).len(), slots(&stands)), (4, slots(&sheet)));
         for grant in [0, 1, free.used() - before - 1] {
@@ -536,5 +951,64 @@ mod tests {
             "{ends:?}"
         );
         assert_eq!(spent, Some(OffsetError::Stopped));
+    }
+
+    /// A wall that closes on itself at the line, with three more on it: both its sides are there, and one
+    /// of them is in the bend. The other still begins a part, the same one, so the wall is on itself.
+    #[test]
+    fn a_wall_whose_two_sides_are_at_the_line_is_told_as_on_itself() {
+        let doc = scx_brep::Document::default();
+        let mut plain = PlainCx::new();
+        let round = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0], [0.0, 0.0]];
+        let net = round.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 20.0]]);
+        let square = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, net.collect()).unwrap(),
+            None,
+        );
+        let square = scx_make::nurbs_sheet(square.unwrap(), None, &mut plain.cx(&doc));
+        let mut walls = vec![square.unwrap().body];
+        for deg in [135.0_f64, 45.0, 110.0] {
+            let (s, c) = fmath::sin_cos(deg.to_radians());
+            let on = Frame::new(Point3::ORIGIN, Vec3::new(s, -c, 0.0), Vec3::new(c, s, 0.0));
+            let at = [(0.0, 0.0), (6.0, 0.0), (6.0, 20.0), (0.0, 20.0)];
+            let at = at.map(|(x, y)| Point2::new(x, y));
+            let sides = at.iter().zip(at.iter().cycle().skip(1));
+            let sides = sides.map(|(a, b)| scx_planar::Segment::line(*a, *b));
+            let region = scx_planar::Region::new(sides.collect(), vec![], doc.resolution());
+            let made = scx_make::sheet(&[region.unwrap()], &on.unwrap(), &mut plain.cx(&doc));
+            walls.push(made.unwrap().body);
+        }
+        let walls: Vec<&Brep> = walls.iter().collect();
+        let whole = scx_stitch::stitch(&walls, scx_stitch::Want::Sheets, &mut plain.cx(&doc));
+        let whole = whole.unwrap().done.body;
+        let (mut free, stop) = (Budget::unlimited(), Stop::new());
+
+        let many: Vec<Edge<'_>> = whole.edges().filter(shared).collect();
+        let [e] = many.as_slice() else {
+            panic!("{} edges", many.len())
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("no curve")
+        };
+        let on = uses_at(e);
+        let ids: Vec<usize> = on.iter().map(|u| u.face.index()).collect();
+        assert_eq!(ids, [0, 2, 0, 3, 1]);
+        let walls = on.iter().map(|u| Wall {
+            face: u.face,
+            sense: u.sense,
+        });
+        let mut ring = Ring::new(e, walls.collect()).unwrap();
+        ring.read_under((curve, *interval), &on, &mut free, &stop)
+            .unwrap();
+        let bends = ring.fan(|_, _| false).unwrap();
+        let bends: Vec<_> = bends.iter().map(|b| b.faces.map(FaceId::index)).collect();
+        assert_eq!(bends, [[1, 0]]);
+
+        // were both of its sides dropped with the bend, the parts would come out as three
+        let why = SharedWhy::OnItself;
+        let refused = sheet(SheetWhy::Shared { edge: e.id(), why });
+        assert_eq!(parts(&whole, &mut free, &stop).unwrap_err(), refused);
     }
 }

@@ -22,7 +22,8 @@ use core::fmt;
 use scx_num::fmath;
 
 use crate::error::{Broken, Quantity as Number, Result, Sought, ThreadError};
-use crate::num::{Decimal, Rounding, inch_decimal_label, inch_fraction_label};
+use crate::num::{Decimal, Rounding, inch_decimal_label, inch_fraction_label, py_max};
+use crate::text::single_spaced;
 use crate::types::{Inches, Limits, Provenance, Side, checked_in_range};
 
 #[cfg(test)]
@@ -1035,23 +1036,28 @@ impl Thread {
         is_member(series, (size, tpi)).then_some(Thread { series, size, tpi })
     }
 
-    /// The thread a designation names, in either spelling and with any spacing: `1/4-20 UNC`, `1 1/8-7 UNC`,
-    /// `1-1/8-7 UNC`, `2-4 1/2 UNC`, `#10-24 UNC`, `1-1/8-12 UN`, `0.390-27 UNS`. Case is ignored.
+    /// The thread a designation names, in either spelling: `1/4-20 UNC`, `1 1/8-7 UNC`, `1-1/8-7 UNC`,
+    /// `2-4 1/2 UNC`, `#10-24 UNC`, `1-1/8-12 UN`, `0.390-27 UNS`. Case is ignored,
+    /// several spaces count as one, and spaces may stand round the hyphen before the threads per inch
+    /// (`1/4 - 20 UNC`), not round one inside the size: `4 - 1/2-16 UN` names no thread.
     pub fn from_designation(text: &str) -> Result<Thread> {
         let missing = ThreadError::NotFound {
             what: Sought::UnifiedDesignation,
         };
-        let wanted = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let wanted = single_spaced(text);
         let (body, symbol) = wanted.rsplit_once(' ').ok_or(missing)?;
         // The size and the threads per inch are split at each hyphen that can end the size (`1-1/8-7`
-        // splits at the second); the thread they name is the one whose designation is `wanted`.
+        // splits at the second); the thread they name is the one whose designation is the text's, closed up
+        // round that hyphen.
         for (i, _) in body.match_indices('-') {
-            let (Some(size), Some(tpi)) = (
-                body.get(..i).and_then(Size::parse),
-                body.get(i + 1..).and_then(parse_tpi),
-            ) else {
+            let (Some(size_text), Some(tpi_text)) = (body.get(..i), body.get(i + 1..)) else {
                 continue;
             };
+            let (size_text, tpi_text) = (size_text.trim_end(), tpi_text.trim_start());
+            let (Some(size), Some(tpi)) = (Size::parse(size_text), parse_tpi(tpi_text)) else {
+                continue;
+            };
+            let written = format!("{size_text}-{tpi_text} {symbol}");
             let found = Series::ALL
                 .into_iter()
                 .filter(|s| s.symbol().eq_ignore_ascii_case(symbol))
@@ -1059,7 +1065,7 @@ impl Thread {
                 .find(|t| {
                     [Spelling::Spaced, Spelling::Hyphenated]
                         .into_iter()
-                        .any(|sp| t.designation_spelled(sp).eq_ignore_ascii_case(&wanted))
+                        .any(|sp| t.designation_spelled(sp).eq_ignore_ascii_case(&written))
                 });
             if let Some(t) = found {
                 return Ok(t);
@@ -1236,7 +1242,7 @@ pub fn find(diameter: Inches, tpi: f64) -> Result<Thread> {
 }
 
 /// Checks a diameter and threads per inch and gives the pitch.
-fn checked_thread(diameter_in: f64, tpi: f64) -> Result<f64> {
+pub(crate) fn checked_thread(diameter_in: f64, tpi: f64) -> Result<f64> {
     checked_in_range(Number::Diameter, diameter_in, 0.0, MAX_DIAMETER_IN)?;
     checked_in_range(Number::ThreadsPerInch, tpi, 0.0, MAX_TPI)?;
     let p = 1.0 / tpi;
@@ -1450,29 +1456,36 @@ pub fn engagement(diameter: Inches, tpi: f64, series: Series) -> Result<Engageme
 /// the same float expression in the same order).
 fn minor_tolerance_internal(d: f64, tpi: f64, class: Class) -> f64 {
     let p = 1.0 / tpi;
-    let small = 0.05 * fmath::powf(p, 2.0 / 3.0) + 0.03 * p / d - 0.002;
-    // Python's max(a, b) and min(a, b) keep the first argument unless the second is strictly beyond it.
-    let max = |a: f64, b: f64| if b > a { b } else { a };
-    let min = |a: f64, b: f64| if b < a { b } else { a };
     match class {
         Class::B1 | Class::B2 => {
             if d < 0.25 {
-                max(min(small, 0.394 * p), 0.25 * p - 0.4 * p * p)
+                py_max(fine_minor_tolerance(d, p), 0.25 * p - 0.4 * p * p)
             } else if tpi < 4.0 {
                 0.15 * p
             } else {
                 0.25 * p - 0.4 * p * p
             }
         }
-        _ => {
-            let low = if tpi >= 13.0 {
-                0.23 * p - 1.5 * p * p
-            } else {
-                0.120 * p
-            };
-            max(min(small, 0.394 * p), low)
-        }
+        _ => minor_tolerance_3b(d, tpi),
     }
+}
+
+/// [`minor_tolerance_internal`] of class 3B. The holes for inserts take it for class 2B too, below 1/4 in.
+pub(crate) fn minor_tolerance_3b(d: f64, tpi: f64) -> f64 {
+    let p = 1.0 / tpi;
+    let low = if tpi >= 13.0 {
+        0.23 * p - 1.5 * p * p
+    } else {
+        0.120 * p
+    };
+    py_max(fine_minor_tolerance(d, p), low)
+}
+
+/// The rule for small sizes, at most `0.394 p`.
+fn fine_minor_tolerance(d: f64, p: f64) -> f64 {
+    let small = 0.05 * fmath::powf(p, 2.0 / 3.0) + 0.03 * p / d - 0.002;
+    // as Python's min(small, 0.394 * p), which keeps the first unless the second is beyond it
+    if 0.394 * p < small { 0.394 * p } else { small }
 }
 
 /// The values of one class as exact decimals (`h28_unified.construction`, for one class).

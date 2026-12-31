@@ -10,10 +10,14 @@
 //! empty), so a count larger than the input left is [`Truncated`](ReadCause::Truncated)
 //! before anything is allocated.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::units::Resolution;
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::{SlotKind, Tag};
+
+/// The most items a read makes room for on a count's word alone.
+pub(crate) const ROOM: usize = 1024;
 
 /// The format version this crate writes, and the newest it reads (63 §7.2). Adding a record
 /// kind or a field is a new version (01 §7.4). Decoding that depends on the version is a
@@ -171,7 +175,11 @@ use crate::tag::{SlotKind, Tag};
 ///   version whose body layout differs: an earlier body has no list and reads with none.
 /// - 39: adds the fullness tag 2, `lead_in` (`Fullness::LeadIn`), then the lead-in's length. Earlier
 ///   versions wrote none, so their layout is the same.
-pub const FORMAT_VERSION: u16 = 39;
+/// - 40: adds the fullness tags 3 and 4, `equal_area_held` and `unimodal_held` (`Fullness::EqualArea`
+///   and `Fullness::Unimodal`, held in between their supports, #3382). Tags 0 and 1 are the sections
+///   scx up to 0.6.0 defined, in every version, this one too (`Fullness::Saved`): a body saved then
+///   keeps them when it is saved again. The layout is the same.
+pub const FORMAT_VERSION: u16 = 40;
 
 /// Versions below [`FORMAT_VERSION`] this reader does not know, none of them ever written: 29 (set
 /// aside for row PF1992, whose format is 34) and 32 (row PF7730) stay unused, and 30 is reserved for
@@ -407,6 +415,8 @@ pub trait Source {
     fn line(&mut self);
     /// The record is over: refuse anything after it ([`ReadCause::Trailing`]).
     fn finish(self) -> Result<(), ReadError>;
+    /// The budget and the stop flag a value proved or fitted again on reading works within.
+    fn work(&mut self) -> (&mut Budget, &Stop);
 
     /// Read a top-level record's header: `magic`, then the version, refused when it is 0
     /// or newer than [`FORMAT_VERSION`], or one of [`UNKNOWN_VERSIONS`]. Returns the version, for the record's `match`.
@@ -457,7 +467,8 @@ pub trait Source {
         mut take: impl FnMut(&mut Self) -> Result<T, ReadError>,
     ) -> Result<Vec<T>, ReadError> {
         let n = self.count()?;
-        let mut out = Vec::with_capacity(n);
+        // an item is larger in memory than on the wire: room grows as items are read
+        let mut out = Vec::with_capacity(n.min(ROOM));
         for _ in 0..n {
             out.push(take(self)?);
         }
@@ -480,7 +491,7 @@ pub trait Source {
             return Err(ReadError::new(at, ReadCause::TooMany { count, limit }));
         }
         let total = count as usize;
-        let mut out = Vec::with_capacity(total.min(self.remaining()));
+        let mut out = Vec::with_capacity(total.min(ROOM));
         let mut after_gap = false;
         while out.len() < total {
             self.line();

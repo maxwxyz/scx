@@ -36,6 +36,7 @@ use scx_num::error::ErrorKind;
 use super::build::{Loft, Plan};
 use super::error::{Apart, Crossed, End, LoftError, LoftRefusal};
 use super::leave::leaves_of;
+use super::section::Placed;
 
 /// How often the stretch between an angle that passes the screen and one that does not is
 /// halved at most, where the two do not come to the same two figures before: down to 1/65536 of
@@ -63,7 +64,8 @@ pub(super) fn named(
         return LoftError::Stopped(stopped);
     }
     let LoftError::Refused(LoftRefusal::WallsCross {
-        at,
+        place,
+        by,
         how: Crossed::Walls,
         ..
     }) = e
@@ -77,6 +79,9 @@ pub(super) fn named(
         Ok(plan) => plan,
         Err(other) => return ended(other).err().unwrap_or(e),
     };
+    // How far the crossing is from the plane of a section.
+    let off = |on: &Placed| (place - on.origin).dot(on.n).abs();
+    let [first, last] = [plan.placed.first(), plan.placed.last()].map(|on| on.map(off));
     let mut tried = Tried {
         plan,
         how,
@@ -84,7 +89,7 @@ pub(super) fn named(
         budget,
         stop,
     };
-    let near = if at[1] < 0.5 {
+    let near = if first <= last {
         [End::Start, End::End]
     } else {
         [End::End, End::Start]
@@ -104,7 +109,8 @@ pub(super) fn named(
         return LoftError::Stopped(stopped);
     }
     LoftError::Refused(LoftRefusal::WallsCross {
-        at,
+        place,
+        by,
         how: Crossed::Walls,
         apart,
     })
@@ -222,6 +228,7 @@ pub(super) fn rounded_in(x: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::rules::LoftRules;
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
@@ -267,7 +274,7 @@ mod tests {
     /// start, and the angle suggested there.
     fn asked(sections: &[Section], how: &Loft) -> (bool, Option<f64>) {
         let (doc, stop) = (Document::default(), Stop::new());
-        let to = Holds::default();
+        let to = Holds::by(LoftRules::as_saved());
         let plan =
             Plan::build(sections, how.ends, to, doc, &mut Budget::unlimited(), &stop).unwrap();
         let zone = doc.resolution().zone().mm();
@@ -298,7 +305,7 @@ mod tests {
             LoftEnd::Leave(Leave { angle, strength })
         };
         for (other, want) in [(LoftEnd::Free, None), (leave(0.0, 1.5), Some(0.0))] {
-            let how = Loft::new().with_ends(leave(80.0, 1.0), other);
+            let how = Loft::new(LoftRules::as_saved()).with_ends(leave(80.0, 1.0), other);
             let (mut clear, mut crossed) = (10.0, 18.0);
             assert!(asked(&sections(clear), &how).1.is_some_and(|a| a > 0.0));
             assert!(!asked(&sections(crossed), &how).0);
@@ -343,7 +350,7 @@ mod tests {
             angle: 80_f64.to_radians(),
             strength: 1.0,
         };
-        let how = Loft::new().with_ends(LoftEnd::Leave(leave), LoftEnd::Free);
+        let how = Loft::new(LoftRules::as_saved()).with_ends(LoftEnd::Leave(leave), LoftEnd::Free);
         let made = |limit: u64| {
             let mut cx = PlainCx::with_budget(limit);
             crate::loft::loft(&sections, &how, &mut cx.cx(&doc)).unwrap_err()

@@ -23,9 +23,9 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_make::loft::{
-    Connector, Guides, Loft, LoftError, LoftFaces, LoftRefusal, RailNode, Section, SectionPoint,
-    Spiral, Wire, WireAt, loft, loft_connectors, loft_guided, loft_open, loft_rails, loft_spirals,
-    open_connectors,
+    Connector, Guides, Loft, LoftError, LoftFaces, LoftRefusal, LoftRules, RailNode, Section,
+    SectionPoint, Spiral, Wire, WireAt, loft, loft_connectors, loft_guided, loft_open, loft_rails,
+    loft_spirals, open_connectors,
 };
 use scx_make::{Made, MakeError, RailFit};
 use scx_mass::{RelAccuracy, area, volume};
@@ -102,7 +102,7 @@ fn places(sections: &[Section], shown: &[Connector]) -> Vec<Vec<Q>> {
 }
 
 fn how(connectors: &[Vec<SectionPoint>]) -> Loft {
-    Loft::new().with_connectors(connectors.to_vec())
+    Loft::new(LoftRules::as_saved()).with_connectors(connectors.to_vec())
 }
 
 fn shown(sections: &[Section], connectors: &[Vec<SectionPoint>]) -> Vec<Connector> {
@@ -208,7 +208,7 @@ fn without_connectors_the_edges_shown_are_the_matchs() {
     }
     let plain = loft(
         &given,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -362,7 +362,7 @@ fn a_rail_turns_a_circles_breaks_without_cutting() {
         let cx = &mut PlainCx::new();
         let edges = loft_connectors(
             sections,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             rails,
             &mut cx.cx(&Document::default()),
         );
@@ -397,7 +397,7 @@ fn a_rail_turns_a_circles_breaks_without_cutting() {
     assert!(close(&now, &edges(&given(false), rails)));
     let m = loft_rails(
         &given(true),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         rails,
         RailFit::Scale,
         Accuracy::new(Length::from_mm(1e-3)).unwrap(),
@@ -591,6 +591,26 @@ fn hostile_connector_points_are_refused_by_name() {
     let edges = shown(&given, &twice);
     let named: Vec<_> = edges.iter().filter_map(|c| c.given).collect();
     assert_eq!(named, [0]);
+}
+
+/// A connector on no segment of its section is off it in a section that is turned round, too, by
+/// whatever number.
+#[test]
+fn a_connector_past_the_last_segment_of_a_turned_section_is_refused_by_name() {
+    let mut back = square(20.0);
+    back.reverse();
+    for s in &mut back {
+        *s = Segment::line(s.end(), s.start());
+    }
+    let turned = [plain(0.0, square(20.0)), plain(40.0, back)];
+    for segment in [4, 5, 99, usize::MAX - 1, usize::MAX] {
+        let why = LoftRefusal::ConnectorOffSection {
+            connector: 0,
+            section: 1,
+        };
+        let points = vec![on(0, 0.5), on(segment, 0.5)];
+        assert_eq!(refused(&turned, &[points]), why, "{segment}");
+    }
 }
 
 /// Two open sections, two lines and one, with a connector inside both: a strip of one wall and one
@@ -917,7 +937,7 @@ fn a_guided_loft_has_the_walls_its_connectors_make_and_is_the_frustum() {
     // Without the connector it is four walls, and the same body.
     let alone = loft_guided(
         &given,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &guide,
         tol,
         &mut PlainCx::new().cx(&Document::default()),

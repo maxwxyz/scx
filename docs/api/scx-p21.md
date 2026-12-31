@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 247 (247 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 257 (257 with a doc comment)
 
 ### Entry-point functions
 
@@ -17,6 +17,7 @@
 | `scx_p21::parse` | `fn parse(text: &str) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` under the default `Limits`. |
 | `scx_p21::parse_as` | `fn parse_as(text: &str, options: &ParseOptions, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` as `options` say, telling `progress` how far it is. |
 | `scx_p21::parse_with` | `fn parse_with(text: &str, limits: Limits, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` under `limits`, telling `progress` how far it is. |
+| `scx_p21::part42::read::made_from` | `fn made_from(e: &Instance) -> Option<u64>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The one curve or surface (entity id) that the curve or surface `e` is trimmed from, offset from, a copy of or swept by. `None` for any other. |
 | `scx_p21::part42::write::axis1` | `fn axis1(w: &mut Writer, a: &Axis1) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS1_PLACEMENT` in millimetres. |
 | `scx_p21::part42::write::bspline_curve_on` | `fn bspline_curve_on(w: &mut Writer, b: &BSplineCurve, points: Vec<u64>) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | The B-spline curve `b` on the `CARTESIAN_POINT`s `points`, those of `b.points` in their order: for a caller that writes the points itself, a few at a time. `curve` writes the same. |
 | `scx_p21::part42::write::curve` | `fn curve(w: &mut Writer, c: &Curve) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A 3D curve. |
@@ -129,6 +130,9 @@
 | `InvalidValue::name` | `fn name(&self) -> &'static str` | [error.rs](../../crates/scx-p21/src/error.rs) | The cause's stable name, unique in the crate (research 62 D6). |
 | `scx_p21::links::Anchor` | `struct Anchor<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | A name exported by an ANCHOR section. |
 | `scx_p21::links::Finding` | `struct Finding<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | Why one reference could not be bound. Other references can still be resolved. |
+| `scx_p21::links::Found` | `struct Found<'s, 'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | An entity that a `Root` found (`Root::find`), with the exchanges it was found in. So what it names is looked up in those and no others, whatever names they have in another map. |
+| `Found::target` | `const fn target(&self) -> Target<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | The entity. |
+| `Found::resolve` | `fn resolve(&self, id: u64) -> Result<Self, Finding<'s>>` | [links.rs](../../crates/scx-p21/src/links.rs) | The entity that this one calls `#id`: an instance names others by the ids of its own exchange. |
 | `scx_p21::links::Problem` | `enum Problem<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | A failure to resolve an entity link. |
 | `scx_p21::links::Reference` | `struct Reference<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | An entity name supplied by a REFERENCE section. |
 | `scx_p21::links::Resolver` | `struct Resolver<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | The exchanges supplied by the caller, their references bound. Build once for any number of lookups (the module's Work). |
@@ -136,9 +140,10 @@
 | `Resolver::into_root` | `fn into_root(self, document: &str) -> Option<Root<'a>>` | [links.rs](../../crates/scx-p21/src/links.rs) | This with `document` found once, for any number of lookups that start there; `None` for a key not supplied. |
 | `Resolver::resolve` | `fn resolve<'s>(&'s self, document: &'s str, source: u64) -> Result<Target<'a>, Finding<'s>>` | [links.rs](../../crates/scx-p21/src/links.rs) | Look up an entity by its local id. Follow references iteratively, including an anchor that names another reference. A DATA id is local to its exchange. |
 | `scx_p21::links::Root` | `struct Root<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | A `Resolver` and the one document that lookups start in, found once by its key (`Resolver::into_root`). A lookup compares no names. |
-| `Root::ids` | `fn ids(&self) -> impl ExactSizeIterator<Item = u64> + '_` | [links.rs](../../crates/scx-p21/src/links.rs) | The local ids its REFERENCE section gives, in id order, each once (also one defined twice, whose lookup is `Problem::RepeatedId`). |
+| `Root::ids` | `fn ids(&self) -> impl DoubleEndedIterator<Item = u64> + ExactSizeIterator + '_` | [links.rs](../../crates/scx-p21/src/links.rs) | The local ids its REFERENCE section gives, in id order, each once (also one defined twice, whose lookup is `Problem::RepeatedId`). |
 | `Root::gives` | `fn gives(&self, id: u64) -> bool` | [links.rs](../../crates/scx-p21/src/links.rs) | Whether its REFERENCE section gives `id`: one search among the ids. |
 | `Root::resolve` | `fn resolve(&self, source: u64) -> Result<Target<'a>, Finding<'_>>` | [links.rs](../../crates/scx-p21/src/links.rs) | `Resolver::resolve` from this document. |
+| `Root::find` | `fn find(&self, source: u64) -> Result<Found<'_, 'a>, Finding<'_>>` | [links.rs](../../crates/scx-p21/src/links.rs) | `Self::resolve`, with the way on to what the entity names. |
 | `scx_p21::links::Target` | `struct Target<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | The exchange and local DATA instance at the end of a reference chain. |
 | `scx_p21::part42::geom::Associated` | `enum Associated` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | An item of a `SURFACE_CURVE`'s `associated_geometry`. |
 | `scx_p21::part42::geom::Axis1` | `struct Axis1` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `AXIS1_PLACEMENT`: an origin and a direction, as the file writes them. |
@@ -162,10 +167,11 @@
 | `scx_p21::part42::geom::Trim` | `enum Trim` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | One end of a `TRIMMED_CURVE`: a point on the basis curve or its parameter (a trim lists one or both). |
 | `scx_p21::part42::geom::TrimPreference` | `enum TrimPreference` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `trimming_preference`. |
 | `scx_p21::part42::geom::Vector` | `struct Vector` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `VECTOR`: an orientation and a magnitude, as the file writes them, and the unit factors of the space they are in. |
+| `scx_p21::part42::read::Ended` | `enum Ended` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | What ended a read that is paid for (`Reader::curve_paid`). It says nothing of the file. |
 | `scx_p21::part42::read::Reader` | `struct Reader<'a>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Reads geometry from one exchange structure, in one context's units. |
 | `Reader::new` | `fn new(ex: &'a Exchange, units: Units) -> Self` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A reader of `ex` whose lengths and angles are in `units`. |
 | `Reader::unused_points` | `fn unused_points(&self) -> &BTreeMap<u64, usize>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The B-splines read so far (entity ids) that list control points nothing uses, each with how many it left out: the outermost point (a surface's outermost row) at an end whose knot has the multiplicity degree + 2, one more than ISO 10303-42 allows. |
-| `Reader::unread_associated` | `fn unread_associated(&mut self) -> BTreeSet<u64>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The items of associated geometry (entity ids) of the curves read so far that do not read, each a pcurve or a surface: the curves in space stand without them. |
+| `Reader::unread_associated` | `fn unread_associated(&self) -> BTreeSet<u64>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The items of associated geometry (entity ids) of the curves read so far that do not read, each a pcurve or a surface: the curves in space stand without them. |
 | `Reader::units` | `fn units(&self) -> Units` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The units the reader converts from. |
 | `Reader::point` | `fn point(&self, id: u64) -> Result<P3>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `CARTESIAN_POINT` in millimetres. |
 | `Reader::plane_point` | `fn plane_point(&self, id: u64) -> Result<P3>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `CARTESIAN_POINT` of a drawing in the plane, of one or two coordinates: in millimetres, at z = 0. |
@@ -175,6 +181,9 @@
 | `Reader::frame` | `fn frame(&self, id: u64) -> Result<Placement>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A placement in 3D space (an assembly's or a mapped item's): `AXIS2_PLACEMENT_3D`, or an `AXIS2_PLACEMENT_2D` as the placement in the XY plane it describes. |
 | `Reader::axis1` | `fn axis1(&self, id: u64) -> Result<Axis1>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | An `AXIS1_PLACEMENT` in millimetres. |
 | `Reader::curve` | `fn curve(&mut self, id: u64) -> Result<Arc<Curve>>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A 3D curve entity. |
+| `Reader::curve_paid` | `fn curve_paid(&mut self, id: u64, budget: &mut Budget, stop: &Stop) -> core::result::Result<Result<Arc<Curve>>, Ended>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | `Self::curve`, paid for: a unit for each curve and surface that is read on the way (also those a surface curve lists beside its curve in space), and one for every `ITEMS_A_UNIT` items of their lists. |
+| `Reader::give_curve` | `fn give_curve(&mut self, id: u64, read: Curve)` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Takes `read` for the curve in space `#id`, an entity that this module has no form for: one with no curve nested in it. What is made from it, a trim or an offset, then reads as from any other curve. |
+| `Reader::give_surface` | `fn give_surface(&mut self, id: u64, read: Surface)` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Takes `read` for the surface `#id`, as `Self::give_curve`. |
 | `Reader::pcurve` | `fn pcurve(&mut self, id: u64) -> Result<Pcurve>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `PCURVE`: its surface, and the one 2D curve of its `DEFINITIONAL_REPRESENTATION` in the surface's parameter units. |
 | `Reader::surface` | `fn surface(&mut self, id: u64) -> Result<Arc<Surface>>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A surface entity. |
 | `Reader::solid` | `fn solid(&self, id: u64) -> Result<Solid>` | [solid.rs](../../crates/scx-p21/src/part42/read/solid.rs) | The solid `#id`, one given by its construction. |
@@ -271,10 +280,11 @@
 | `scx_p21::links::MAX_HOPS` | `const MAX_HOPS: usize` | [links.rs](../../crates/scx-p21/src/links.rs) | Maximum number of REFERENCE entries followed by one `Resolver::resolve`. |
 | `scx_p21::parse::MAX_BYTES` | `const MAX_BYTES: usize` | [parse.rs](../../crates/scx-p21/src/parse.rs) | The longest text read by default, in bytes. |
 | `scx_p21::parse::PEAK_PER_BYTE` | `const PEAK_PER_BYTE: usize` | [parse.rs](../../crates/scx-p21/src/parse.rs) | What a parse's memory is estimated at before it starts, per byte of text: at its peak, for the data. No limit an allocator is held to. |
+| `scx_p21::part42::read::ITEMS_A_UNIT` | `const ITEMS_A_UNIT: usize` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | How many items of the lists of a curve or surface (control points, weights, knots and multiplicities) are read for one unit of a budget (`Reader::curve_paid`). |
 | `scx_p21::part42::read::MAX_COORD` | `const MAX_COORD: f64` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Largest coordinate or length, in file units (exclusive). |
 | `scx_p21::part42::read::MAX_CTRL` | `const MAX_CTRL: usize` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Most control points in one B-spline (the whole net for a surface). |
 | `scx_p21::part42::read::MAX_DEGREE` | `const MAX_DEGREE: usize` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Highest B-spline degree. |
-| `scx_p21::part42::read::MAX_GEOM_DEPTH` | `const MAX_GEOM_DEPTH: usize` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Geometry nesting followed (a trimmed curve of a surface curve of …). Every curve and surface read checks it, so a reference cycle ends here. |
+| `scx_p21::part42::read::MAX_GEOM_DEPTH` | `const MAX_GEOM_DEPTH: usize` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Geometry nesting followed (a trimmed curve of a surface curve of …). |
 | `scx_p21::product::MAX_ASSEMBLY_DEPTH` | `const MAX_ASSEMBLY_DEPTH: usize` | [product.rs](../../crates/scx-p21/src/product.rs) | Deepest assembly nesting, and deepest chain of mapped items, read: the root is at depth 0, so at most 33 levels. |
 | `scx_p21::product::MAX_VISITS` | `const MAX_VISITS: usize` | [product.rs](../../crates/scx-p21/src/product.rs) | Most instances `ProductStructure::instances` expands (a sub-assembly used twice at every level would otherwise grow exponentially). |
 | `scx_p21::protocol::MAX_SCHEMAS` | `const MAX_SCHEMAS: usize` | [protocol.rs](../../crates/scx-p21/src/protocol.rs) | Most `FILE_SCHEMA` names looked at for a protocol. |

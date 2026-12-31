@@ -687,7 +687,6 @@ fn lamina(
         spent: None,
         filled: None,
         stops: false,
-        run_on: false,
     }))
 }
 

@@ -58,12 +58,13 @@
 //!   junction circles). Each edge is read at its ends and seven parameters between, and all
 //!   nine readings must pass; a crossing between two readings is not seen, so the case must
 //!   keep its edges separated by the plane;
-//! - `edges_at([[x, y, z], ...])`: the edges of the blended body at the points, and
+//! - `edges_at([[x, y, z], ...])`: the edges of the blended body at the points,
+//!   `outline_at([[x, y, z], ...])`: those of the outer boundary of the faces at the points, and
 //!   `shell(body, [[x, y, z], ...], wall)`, `body` hollowed with the faces at the points open,
 //!   and `draft(body, [[x, y, z], ...], frame, deg)`, the faces at the points drafted about the
 //!   frame's `x, y` plane ([`crate::hollow`], PF7686);
 //! - `loft(frame_a, profile_a, frame_b, profile_b[, #{ leave: [a0, a1], strength: [s0, s1],
-//!   limit_swell: true, hold: "points" }])`,
+//!   limit_swell: true, hold: "points", through: [[frame, profile], ...], rules: "saved" }])`,
 //!   the solid loft between two profiles leaving each end at an angle (degrees, `()` for none),
 //!   and `loft_seams(shape)`, the edges a loft of `shape`'s made at its first section's corners
 //!   ([`crate::loft`], PF6126);
@@ -243,18 +244,23 @@ fn bezier_loop(control: &Array, cuts: &Array) -> Fallible<BezierLoop> {
 }
 
 /// A loft's ends and swell from its options map (`#{ leave: [a0, a1], strength: [s0, s1],
-/// limit_swell: true, hold: "points" }`, any key left out for its default: no angle, strength 1,
-/// `false`, `"all"`; `()` for
+/// limit_swell: true, hold: "points", through: [[frame, profile]], rules: "saved" }`, any key left out for its default: no angle, strength 1,
+/// `false`, `"all"`, no section between, `"new"`; `()` for
 /// an end's angle 0), any other key refused.
 fn loft_of(
     at: [Place; 2],
     profiles: [crate::taper::Profile; 2],
     how: &Map,
 ) -> Fallible<crate::loft::Loft> {
-    if let Some(k) = how
-        .keys()
-        .find(|k| !["leave", "strength", "limit_swell", "hold"].contains(&k.as_str()))
-    {
+    let known = [
+        "leave",
+        "strength",
+        "limit_swell",
+        "hold",
+        "through",
+        "rules",
+    ];
+    if let Some(k) = how.keys().find(|k| !known.contains(&k.as_str())) {
         return fail(format!("loft: unknown option {k}"));
     }
     let pair = |key: &str, default: f64| -> Fallible<[f64; 2]> {
@@ -289,9 +295,36 @@ fn loft_of(
         Some(Ok(hold)) if hold == "points" => true,
         Some(_) => return fail("loft hold: not \"all\" or \"points\"".to_string()),
     };
+    let saved = match how.get("rules").map(|d| d.clone().into_string()) {
+        None => false,
+        Some(Ok(rules)) if rules == "new" => false,
+        Some(Ok(rules)) if rules == "saved" => true,
+        Some(_) => return fail("loft rules: not \"new\" or \"saved\"".to_string()),
+    };
+    let through = match how.get("through") {
+        None => Vec::new(),
+        Some(d) => {
+            let bad =
+                || -> Box<EvalAltResult> { "loft through: not [[frame, profile], ...]".into() };
+            let all = d.read_lock::<Array>().ok_or_else(bad)?;
+            all.iter()
+                .map(|s| {
+                    let s = s.read_lock::<Array>().ok_or_else(bad)?;
+                    let [f, p] = s.as_slice() else {
+                        return Err(bad());
+                    };
+                    let f = f.clone().try_cast::<Place>().ok_or_else(bad)?;
+                    let p = p.clone().try_cast::<crate::taper::Profile>();
+                    Ok((f, p.ok_or_else(bad)?))
+                })
+                .collect::<Fallible<Vec<_>>>()?
+        }
+    };
     Ok(crate::loft::Loft {
         at,
         profiles,
+        through,
+        saved,
         leave: pair("leave", 0.0)?,
         strength: pair("strength", 1.0)?,
         limited,
@@ -1731,6 +1764,13 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             return fail("edges_at: no point".to_string());
         }
         Ok(Joint(Edges::At { points }))
+    });
+    e.register_fn("outline_at", |points: Array| -> Fallible<Joint> {
+        let points = crate::hollow::points_of(&points, "outline_at point")?;
+        if points.is_empty() {
+            return fail("outline_at: no point".to_string());
+        }
+        Ok(Joint(Edges::Outline { points }))
     });
     let s = Rc::clone(state);
     e.register_fn(
