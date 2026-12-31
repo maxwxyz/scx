@@ -22,7 +22,7 @@ use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
 use super::{pt, unit};
-use crate::contact::{On, beside_a_crossing, off_the_section, passes_beside};
+use crate::contact::{On, beside_a_crossing, crosses_past, off_the_section, passes_beside};
 use crate::faceface::passed_by;
 use crate::points::Point;
 
@@ -451,19 +451,24 @@ fn a_corner_beside_a_flat_crossing_is_off_the_section() {
     }
 }
 
-/// #3604: the piece of an edge from its end to where it crosses a face is near the face only beside that
-/// crossing for the two rounds, over 1.5e-3. A rod's seam 9e-6 under a flat that rises through it 4.5 mm on is
-/// near it along a film, which is kept.
+/// #3604: the rounds part to either side of each other, so their section runs on past the corner. Two balls
+/// that dip into each other by 5e-6 bend apart every way: the corner is on their lens, 5e-3 from its rim. A rod's
+/// seam under a flat that rises through it 4.5 mm on, or 1e-4 on, is near it along a film, which is kept.
+/// Nor is a longer piece given up, over which the rounds bend by more than twice the coincidence.
 #[test]
-fn a_film_along_an_edge_is_not_beside_its_crossing() {
+fn a_lens_and_a_film_are_not_beside_a_crossing() {
     let mm = Length::from_mm;
     let turned = |x: f64, major: f64| {
         let frame = Frame::new(pt([x, 0.0, -0.5]), Vec3::Z, Vec3::X).unwrap();
         Surface::Torus(Torus::new(frame, mm(major), mm(0.5), Sense::Forward).unwrap())
     };
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let mut beside = |wall: &Surface, other: &Surface, p, q| {
-        beside_a_crossing(wall, other, (p, q), (REACH, 0.0), &mut budget, &stop)
+    let read = |wall: &Surface, other: &Surface, p: Point3, q: Point3| {
+        let (mut budget, stop, reads) = (Budget::unlimited(), Stop::new(), (REACH, 0.0));
+        assert!(off_the_section(wall, other, p, reads, &mut budget, &stop));
+        (
+            crosses_past(wall, other, p, reads, &mut budget, &stop),
+            beside_a_crossing(wall, other, (p, q), reads, &mut budget, &stop),
+        )
     };
     let (disc, bore) = (turned(0.0, 14.5), turned(9.4, 5.5));
     // on the bore's rail 2.88e-3 outside the disc's, and 1.47e-3 on down the bore's round
@@ -472,13 +477,30 @@ fn a_film_along_an_edge_is_not_beside_its_crossing() {
         let r = 5.5 - x;
         pt([9.4 + r * c, r * s, (0.25 - x * x).sqrt() - 0.5])
     };
-    assert!(beside(&bore, &disc, on(0.0), on(1.47e-3)));
+    assert_eq!(read(&bore, &disc, on(0.0), on(1.47e-3)), (true, true));
+    assert_eq!(read(&bore, &disc, on(0.0), on(4e-3)), (true, false));
 
-    let rise = 2e-6;
-    let along = Vec3::new(1.0, 0.0, rise);
-    let foot = pt([0.0, 0.0, -9e-6]);
-    let frame = Frame::new(foot - Vec3::Z * 3.0, along, Vec3::Z).unwrap();
-    let rod = Surface::Cylinder(Cylinder::new(frame, mm(3.0), Sense::Forward).unwrap());
+    let ball = |z: f64| {
+        let frame = Frame::new(pt([0.0, 0.0, z]), Vec3::Z, Vec3::X).unwrap();
+        Surface::Sphere(Sphere::new(frame, mm(5.0), Sense::Forward).unwrap())
+    };
+    let dip = 5e-6;
+    let (low, high) = (ball(-5.0), ball(5.0 - dip));
+    let near = 1e-3;
+    let place = |x: f64| pt([x, 0.0, (25.0 - x * x).sqrt() - 5.0]);
+    assert_eq!(
+        read(&low, &high, place(near), place((5.0 * dip).sqrt())),
+        (false, false)
+    );
+
     let flat = Surface::Plane(Plane::new(Frame::WORLD));
-    assert!(!beside(&rod, &flat, foot, foot + along * 4.5));
+    for (under, rise) in [(9e-6, 2e-6), (1e-8, 1e-4)] {
+        let along = Vec3::new(1.0, 0.0, rise);
+        let up = Vec3::new(-rise, 0.0, 1.0) * (1.0 / along.length());
+        let foot = pt([0.0, 0.0, -under]);
+        let frame = Frame::new(foot - up * 3.0, along, up).unwrap();
+        let rod = Surface::Cylinder(Cylinder::new(frame, mm(3.0), Sense::Forward).unwrap());
+        let crossing = foot + along * (under / rise);
+        assert_eq!(read(&rod, &flat, foot, crossing), (false, false), "{under}");
+    }
 }

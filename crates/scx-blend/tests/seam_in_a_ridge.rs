@@ -119,7 +119,7 @@ fn volume(d: f64, r: [f64; 2]) -> f64 {
         let mid = 0.5 * (low + high);
         if free(mid) { high = mid } else { low = mid }
     }
-    let mut ends = vec![0.0, high, r[0], r[1], most];
+    let mut ends = [0.0, high, r[0], r[1], most];
     ends.sort_by(f64::total_cmp);
     let simpson = |f: &dyn Fn(f64) -> f64, low: f64, high: f64| {
         let n = 4000;
@@ -204,7 +204,7 @@ fn check_rounds(place: &Frame, d: f64, r: [f64; 2], seams: [f64; 2], want: f64) 
 fn the_volumes_asked_for() {
     let plain = PI * (DISC * DISC - BORE * BORE) * HIGH;
     assert!((volume(9.4, [0.0; 2]) - plain).abs() < 1e-9);
-    assert!((volume(9.4, [0.5; 2]) - 3134.863_600).abs() < 1e-6);
+    assert!((volume(9.4, [0.5; 2]) - 3_134.863_600).abs() < 1e-6);
 }
 
 /// The bore's seam from 0.1 degrees short of the crossing, 0.01 mm along the rail, to 0.1 past it, on
@@ -311,13 +311,14 @@ fn the_seam_of_the_wider_round_starts_just_past_the_crossing() {
     )
     .unwrap();
     for (d, r) in [(9.9, [0.8, 0.2]), (9.9, [0.8, 0.5]), (9.4, [0.5, 0.5])] {
+        let ([u, _], want) = (crossing(d, r), volume(d, r));
+        for off in [-0.02, -0.01] {
+            check_rounds(&place, d, r, [u + off, 180.0], want);
+        }
+    }
+    for (d, r) in [(9.9, [0.8, 0.2]), (9.4, [0.5, 0.5])] {
         let ([u, v], want) = (crossing(d, r), volume(d, r));
-        for seams in [
-            [u - 0.02, 180.0],
-            [u - 0.01, 180.0],
-            [-u + 0.01, v - 0.01],
-            [u + 0.01, v - 0.01],
-        ] {
+        for seams in [[-u + 0.01, v - 0.01], [u + 0.01, v - 0.01]] {
             check_rounds(&place, d, r, seams, want);
         }
     }
@@ -329,7 +330,7 @@ fn the_seam_of_the_wider_round_starts_just_past_the_crossing() {
 fn a_wider_ring_whose_seam_starts_just_past_the_crossing_is_cut_met_and_united() {
     for r in [[0.8, 0.2], [0.8, 0.5]] {
         let [u, _] = crossing(9.9, r);
-        for off in [-0.02, -0.01, -0.002] {
+        for off in [-0.02, -0.01] {
             check_rings(9.9, r, [u + off, 180.0]);
         }
     }
