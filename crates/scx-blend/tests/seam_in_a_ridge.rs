@@ -296,3 +296,41 @@ fn a_ring_whose_seam_starts_just_past_the_crossing_is_cut_met_and_united() {
         check_rings(d, r, [180.0, v + off]);
     }
 }
+
+/// The disc's round is the wider, so its seam curves less than the bore's round: past the crossing it
+/// is over that round's rail, never the coincidence deep, and comes back through the rest of the ring. The
+/// reader gave one touch there, off the round, or nothing, for the crossing on it. With the rounds
+/// 0.8 and 0.5 the seam's end is nearer the ring than that touch. The two were also refused with both seams
+/// in the ridge, on a disc that leans and stands far off.
+#[test]
+fn the_seam_of_the_wider_round_starts_just_past_the_crossing() {
+    let place = Frame::new(
+        Point3::new(120.0, -45.0, 33.0),
+        Vec3::new(0.3, -0.5, 0.8),
+        Vec3::new(1.0, 0.2, 0.1),
+    )
+    .unwrap();
+    for (d, r) in [(9.9, [0.8, 0.2]), (9.9, [0.8, 0.5]), (9.4, [0.5, 0.5])] {
+        let ([u, v], want) = (crossing(d, r), volume(d, r));
+        for seams in [
+            [u - 0.02, 180.0],
+            [u - 0.01, 180.0],
+            [-u + 0.01, v - 0.01],
+            [u + 0.01, v - 0.01],
+        ] {
+            check_rounds(&place, d, r, seams, want);
+        }
+    }
+}
+
+/// The same as Booleans, the narrower ring first and last. At 0.02 degrees the seam's end is off the ring
+/// by more than the coincidence and the touch past the rail is not.
+#[test]
+fn a_wider_ring_whose_seam_starts_just_past_the_crossing_is_cut_met_and_united() {
+    for r in [[0.8, 0.2], [0.8, 0.5]] {
+        let [u, _] = crossing(9.9, r);
+        for off in [-0.02, -0.01, -0.002] {
+            check_rings(9.9, r, [u + off, 180.0]);
+        }
+    }
+}
