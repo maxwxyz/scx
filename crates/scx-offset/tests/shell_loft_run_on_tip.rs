@@ -74,7 +74,7 @@ fn cap(b: &Brep, z: f64) -> Vec<FaceId> {
     let caps: Vec<FaceId> = b
         .faces()
         .filter(|f| at(f.surface()))
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     assert_eq!(caps.len(), 1, "caps at {z}");
     caps
@@ -203,8 +203,9 @@ fn open_at_the_top_proved() {
     );
 }
 
-/// Past 2.42536 the walls meet below the open top, and that is no wall round an opening: refused, and not
-/// closed over there. From 2.44643 on the wall folds in the side's own bend.
+/// Past 2.42536 the walls meet below the open top, and that is no wall round an opening: refused as before,
+/// for the run-on that has no more to give, and not closed over there. From 2.44643 on the wall folds in the
+/// side's own bend.
 #[test]
 fn a_wall_that_closes_the_opening_or_folds_is_refused() {
     let b = waisted(LoftRules::as_saved());
@@ -217,7 +218,7 @@ fn a_wall_that_closes_the_opening_or_folds_is_refused() {
     for t in [2.43, 2.446] {
         let made = walled(t).map(|made| vol(&made.body));
         assert!(
-            matches!(made, Err(OffsetError::Unsupported(_))),
+            matches!(made, Err(OffsetError::ContinuationUndefined { .. })),
             "t {t}: {made:?}"
         );
     }

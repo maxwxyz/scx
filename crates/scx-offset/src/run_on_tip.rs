@@ -13,7 +13,8 @@
 //! offset stops short of its own tip too.
 //!
 //! Both are places to stop at and prove nothing: the offset is asked again whether it is defined over what
-//! is left, and a meet that needs more than that doesn't close and is refused as a gap.
+//! is left, and the join is made of that and gated as any other. Where it isn't built, the wall may need
+//! the run-on past the point, and it is refused as it was with the whole of it.
 
 use std::sync::Arc;
 
