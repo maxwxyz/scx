@@ -5374,14 +5374,18 @@ fn rolled_over(ask: &LinkAsk<'_, '_>, x: EdgeId, budget: &mut Budget) -> Result<
 
 /// The stations between `tv` a closed edge alone is tried from where the foot of `ask`'s middle off
 /// `face` is past an edge the face ends at ([`middle_past`]): past a smooth one its quarters
-/// ([`lone_starts`], row `PF8638`), past a sharp convex one all of [`ring_starts`] (issue 3605).
-/// `None` for a round past one that is blended too: that the two cross, and so go together, is read
+/// ([`lone_starts`], row `PF8638`), past a sharp one all of [`ring_starts`] (issue 3605). A concave one
+/// is the foot of what stands on the face, a boss over the rim's blend: from beside it the blend runs
+/// into it, as from any other place of the seam, and is built cut off by it (issue 3841). `None` for a
+/// chamfer asked to cut under that ([`closed::Rims::ends_at_feet`]): it runs on there (row `PF9334`).
+/// Nor where no geometry is promoted: beside a net's wall the blend is built from either start
+/// ([`crate::net_wall`]), and where it is not, the refusal from under the boss names a size that fits.
+/// Nor for a round past an edge that is blended too: that the two cross, and so go together, is read
 /// from the plan by the one of them that is off (#649, [`crate::crease::rims_meet`]); two chamfers
 /// that cross are let through before the plan ([`crate::crease::chamfer_rims_meet`]), wherever they
-/// start. Nor past a concave one, the foot of what stands on the face: the blend runs on under that
-/// (row `PF9334`). Nor for a concave edge, a boss's foot whose blend is wider than the face it stands
-/// on: told off that, it goes first beside other blends (`overflow_first` in [`crate::insert`]). Where
-/// its foot is on the edge to the tolerance the blend only touches that, off the face by a rounding.
+/// start. Nor for a concave edge, a boss's foot whose blend is wider than the face it stands on: told
+/// off that, it goes first beside other blends (`overflow_first` in [`crate::insert`]). Where its foot
+/// is on the edge to the tolerance the blend only touches that, off the face by a rounding.
 ///
 /// # Errors
 ///
@@ -5393,6 +5397,7 @@ fn past_the_end(
     budget: &mut Budget,
 ) -> Result<Option<Vec<f64>>, TraceError> {
     use crate::error::PlanError;
+    use crate::plan::{Bend, Character};
     let Some((foot, x)) = middle_past(ask, face, budget)? else {
         return Ok(None);
     };
@@ -5407,18 +5412,21 @@ fn past_the_end(
     if round && ask.rims.is_asked(x) {
         return Ok(None);
     }
-    let convex = |e: EdgeId, budget: &mut Budget| {
-        match crate::plan::convex(ask.body, e, ask.size.scale().mm(), budget, ask.stop) {
-            Ok(yes) => Ok(yes),
+    let bend = |e: EdgeId, budget: &mut Budget| {
+        match crate::plan::character(ask.body, e, ask.size.scale().mm(), budget, ask.stop) {
+            Ok(Character::Sharp(bend)) => Ok(Some(bend)),
             Err(PlanError::Exhausted(e)) => Err(TraceError::Exhausted(e)),
             Err(PlanError::Stopped) => Err(TraceError::Stopped),
             // (a bend not read is none the face is known to end at)
-            Err(_) => Ok(false),
+            Ok(Character::Smooth) | Err(_) => Ok(None),
         }
     };
-    let ends_there = convex(x, budget)?
-        && (convex(ask.e.at_end(0), budget)?
-            || foot_on_boundary(ask.body, face, foot, ask.tol, budget, ask.stop)?);
+    let ends_there = match bend(x, budget)? {
+        Some(Bend::Convex) => true,
+        Some(Bend::Concave) => ask.rims.promotes() && (round || ask.rims.ends_at_feet()),
+        None => false,
+    } && (bend(ask.e.at_end(0), budget)? == Some(Bend::Convex)
+        || foot_on_boundary(ask.body, face, foot, ask.tol, budget, ask.stop)?);
     Ok(ends_there.then(|| ring_starts(tv)))
 }
 
