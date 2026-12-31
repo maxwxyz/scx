@@ -12,7 +12,7 @@ The round along the slope is a cylinder. It is replaced by the same surface as a
 | 0.8 | builds, 2957.463817 | builds, 2957.463817 | **refused** | **refused** |
 | 1.0 | builds, 2955.935863 | builds, 2955.935863 | **refused** | **refused** |
 
-The refusal is `Rail { cause: KnotLine { t: [0.9514…, 0.9514…] } }` for 1.0 and the same at 0.9695 for 0.8. Those are the places where the ball leaves the front for the round: `x = -r / tan 30`, so -1.7321 and -1.3856.
+The refusal is `Rail` with the cause `KnotLine` at t = 0.9515 for 1.0, and at 0.9695 for 0.8. Those are the places where the ball leaves the front for the round: `x = -r / tan 30`, so -1.7321 and -1.3856.
 
 With `Sample` proofs 0.8 and 1.0 are refused as too large, and 0.4619 is named, although both build on the cylinder.
 
