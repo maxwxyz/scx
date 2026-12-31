@@ -47,7 +47,7 @@ use scx_surface::{
     Contact, CurveSurfaceHit, Cylinder, NetCrossing, Surface, SurfaceError, intersect_curve_apart,
 };
 
-use crate::contact::off_the_section;
+use crate::contact::{off_the_section, part_either_way};
 use crate::crescent;
 use crate::faceface::{LineDip, line_cylinder_roots, net_crossings};
 use crate::removed::leaning;
@@ -242,11 +242,12 @@ pub(crate) fn past_a_rim(
 /// The dip is read as one touch at its deepest, off the face, or as nothing where that is out of the
 /// face's box.
 ///
-/// As in [`past_a_rim`], the walls' section runs out over the rim, so no lens closes about the touch. It
-/// goes through the seam at the one crossing on `fc`. Each such crossing is given with the
-/// parameter of its touch. None is where the touch is not outside `fc`, where not just one of the two
-/// crossings is inside it, where that one is within the reach (`res`) of the touch or of an end of the seam, and
-/// where the section may come within the reach of an end ([`off_the_section`]).
+/// The rings part to either side of each other there ([`part_either_way`]), so their section does not close
+/// round a lens about the touch. It goes through the seam at the one crossing on `fc`, and runs out over
+/// the rim. Each such crossing is given with the parameter of its touch. None is where the touch is not
+/// outside `fc`, where not just one of the two crossings is inside it, where that one is within the
+/// reach (`res`) of the touch or of an end of the seam, and where the section may come within the reach of an end
+/// ([`off_the_section`]).
 ///
 /// # Errors
 ///
@@ -283,10 +284,10 @@ pub(crate) fn seam_past_a_rim(
     };
     let reach = res.zone().mm();
     // An end within the reach of the ring is in the dip's run, and stands for none of its roots here.
-    let mut read = |over: &Extent1d| {
+    let read = |over: &Extent1d, budget: &mut Budget| {
         intersect_curve_apart(curve, over, wall, &whole, res, [true; 2], budget, stop)
     };
-    let hits = read(interval)?;
+    let hits = read(interval, budget)?;
     let near = |p: Point3| move |h: &CurveSurfaceHit| matches!(h, CurveSurfaceHit::Point { point, .. } if point.distance(p) <= reach);
     let mut out = Vec::new();
     for h in &hits {
@@ -309,7 +310,7 @@ pub(crate) fn seam_past_a_rim(
             let Some(side) = Extent1d::new(from, to).filter(|_| from < to) else {
                 continue;
             };
-            let nearest = read(&side)?.into_iter().min_by(|x, y| {
+            let nearest = read(&side, budget)?.into_iter().min_by(|x, y| {
                 let away = |h: &CurveSurfaceHit| match h {
                     CurveSurfaceHit::Point { t, .. } => (t - touch).abs(),
                     CurveSurfaceHit::Overlap { .. } => 0.0,
@@ -333,6 +334,7 @@ pub(crate) fn seam_past_a_rim(
         }
         if let [(h, point)] = inside[..]
             && point.distance(deepest) > reach
+            && part_either_way(own, wall, deepest, budget, stop)
         {
             out.push((touch, h, point));
         }
