@@ -40,7 +40,8 @@
 //!   reach, and more again where the grown rows are not shown to reach it. A run-on that narrows
 //!   can come to a point inside it and lose its normal there, though every meet lies short of
 //!   that: a turned side that draws in to its open end, shelled (#3728). Such a net is
-//!   cut back and asked once more ([`crate::run_on_tip`]); every other goes on as far as before.
+//!   cut back and asked once more ([`crate::run_on_tip`]); every other goes on as far as before,
+//!   and where the join isn't built with it the first refusal stands.
 //! - **Folds on the face.** The fold check reads the face's own box, not the margin (row
 //!   `PF1908`, the pin's `refuse_folding_offset` over the face's `uv_domain`): a base
 //!   continued past its domain may bend tighter there than anywhere on the face (a patch
@@ -213,6 +214,9 @@ pub(crate) struct Ask {
     closes: Option<Closes>,
     /// The implicit offset of `base` over `over`.
     pub(crate) implicit: Surface,
+    /// Why the face was refused with its whole run-on, where `base` is cut back short of the point that
+    /// narrows to ([`crate::run_on_tip`]): what a join that doesn't build with it is refused for.
+    pub(crate) whole: Option<OffsetSurfaceError>,
     /// The body's zone: the join lets a runaway fit be fitted again at its floor (#33805).
     zone: f64,
 }
@@ -1281,13 +1285,15 @@ pub(crate) fn meet_surface(
         let mut defined = |base: &Surface, over: Extent2d| {
             crate::surface::defined_past(base, along, (over, regular), budget, stop)
         };
-        let (base, over) = match (defined(&base, over), s) {
-            (Ok(()), _) => (base, over),
+        let (base, over, whole) = match (defined(&base, over), s) {
+            (Ok(()), _) => (base, over, None),
             // the margin reached the point the run-on narrows to: shorter it is asked once more
             (Err(e), Surface::Nurbs(own)) if straight && loses_normal(&e) => {
-                let (base, over) = short_of_tip(&base, own, along, over).ok_or(e)?;
+                let Some((base, over)) = short_of_tip(&base, own, along, over) else {
+                    return Err(e);
+                };
                 defined(&base, over)?;
-                (base, over)
+                (base, over, Some(e))
             }
             (Err(e), _) => return Err(e),
         };
@@ -1307,6 +1313,7 @@ pub(crate) fn meet_surface(
             owed,
             closes,
             implicit,
+            whole,
             zone,
         }));
     }
