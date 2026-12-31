@@ -15,8 +15,8 @@ Basis: main 812cd4aa24 (Release 0.8.0). Sechs Commits, Quelltext nur in scx-bool
 5. 34812187987b: weniger Nahtlagen im neuen Test, die volle Prüfung brauchte auf einzelnen Körpern zwei bis vier Minuten.
 6. 01386f3117: zwei Meldungen von Clippy im neuen Test.
 
-**Bitte 01386f3117 übertragen, nicht 31656ff1b3.** `cargo xtask lint` ist auf 01386f3117 durchgelaufen (Exit 0). Auf den
-Commits 1 bis 5 ist er wegen der zwei Meldungen rot.
+**Bitte 01386f3117 übertragen, nicht 31656ff1b3.** `cargo xtask lint` ist auf 01386f3117 durchgelaufen (Exit 0). Auf
+Commit 5 war er wegen der zwei Meldungen rot; die beiden Zeilen stehen seit Commit 1 im Test.
 
 Neue Tests: `crates/scx-blend/tests/seam_in_a_ridge.rs` (Volumen dort selbst gerechnet), Einzeltest in
 `crates/scx-boolean/src/tests/corner_cut.rs`. Ohne die Änderung sind auf 812cd4aa24 alle vier geometrischen Tests rot.

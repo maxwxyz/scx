@@ -29,4 +29,7 @@ Auf 3ed24837ea (121e97ea50 ändert nur den einen Test):
 - die Testdateien, die offene Paare der Prüfung festhalten, in elf Crates, kein Fehler: make 419, offset 202, local 76, bodyq 6, taper 77,
   prismatic 5, repair 12, plastic 72, paths 12, step 351, boolean 231. `scx-lab` gehört nicht zum Workspace und lief nicht.
 
-Es läuft noch: die ganze Suite `scx-blend` tests/all, 6158 Tests, bei 1641 ohne Fehler. Das Ergebnis kommt in 649.md.
+- `scx-blend` tests/all, die ganze Suite: 6158 Tests, 6080 bestanden, 0 Fehler, 78 ignoriert (so im Quelltext vermerkt). In Abschnitten
+  gelaufen, `groove_on_host` mit dem geänderten Test auf 121e97ea50.
+
+Damit ist 649 von mir aus fertig, der Kopf bleibt 121e97ea50.
