@@ -211,12 +211,13 @@ pub use extend::{
     ACROSS_STOP, AcrossOffset, ByDistance, Carried, CarryError, ContinueAs, Continuity, Extended,
     ExtendedSides, Held, HoldError, Joint, MARGIN_ANGLE, MARGIN_BASIS, MARGIN_STATIONS, NotCarried,
     Ray, SideGrown, SideMargins, carry_across, continuation_for, distance_is_uniform, extend,
-    extend_as_itself, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_across, extend_offset_by_distance,
-    extend_ruled_by_margin, extend_ruled_past, extend_ruling, extend_ruling_within_over,
-    extend_short_of_itself, extend_sides, extend_sides_over, extend_sides_over_by, extend_to_hold,
-    extend_turned_arc, extended_within, grown_by, grown_by_sides, grown_to_hold,
-    ruled_short_of_crossing, short_of_poles, swept_along_net, turned_arc_along_meridian,
+    extend_as_itself, extend_by_distance, extend_by_distance_at, extend_by_distance_at_paid,
+    extend_by_margin, extend_by_side_margins, extend_offset_across, extend_offset_by_distance,
+    extend_paid, extend_ruled_by_margin, extend_ruled_past, extend_ruling,
+    extend_ruling_within_over, extend_short_of_itself, extend_sides, extend_sides_over,
+    extend_sides_over_by, extend_to_hold, extend_turned_arc, extended_within, grown_by,
+    grown_by_sides, grown_to_hold, ruled_short_of_crossing, short_of_poles, swept_along_net,
+    turned_arc_along_meridian,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, PcurveStart, fit_pcurve,
@@ -259,7 +260,7 @@ pub use meet::{Meet, MeetError, points_meet};
 pub use meet_curvature::meet_curvature;
 pub use net_crossing::{NetCrossing, NetRoot, net_crossing, net_root};
 pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
-pub use normal_past::{NormalPast, Trim};
+pub use normal_past::{NormalPast, PaidTrim, Trim};
 pub use nurbs_hits::{end_reach, net_normal};
 pub use offset::{Collapse, OffsetError};
 pub use on_plane::{net_on_plane, net_on_plane_by};

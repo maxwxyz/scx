@@ -30,6 +30,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`chamfer-a-hair-past-a-wall-leaves-the-wall-standing`](#chamfer-a-hair-past-a-wall-leaves-the-wall-standing): a steep chamfer of a hole's rim that reaches a few 1e-6 past the side of the block goes through that side, which is left whole; at 5e-5 past it some bodies come out 0.004 to 0.02 mm3 wrong.
 - [`chamfer-wider-than-the-short-side-beside-it-too-deep`](#chamfer-wider-than-the-short-side-beside-it-too-deep): one upright edge chamfered by more than the short side next to it is long loses 2 to 3 mm3 too much.
+- [`chamfer-of-two-rounds-seam-too-wide`](#chamfer-of-two-rounds-seam-too-wide): a chamfer of the edge where two rounds of a pocket's floor meet fills about half again too much.
 - [`round-over-a-chamfer-takes-more-beside-another-round`](#round-over-a-chamfer-takes-more-beside-another-round): a round that takes a small chamfer in, made in one step with a round on an edge far from it, takes up to 1.42 mm3 more than it does alone.
 - [`blend-wider-than-a-mouth-cuts-into-the-plate-over-it`](#blend-wider-than-a-mouth-cuts-into-the-plate-over-it): a chamfer or round wider than the chamfered mouth or countersink it ends in cuts up to 0.3 mm3 into a plate that stands over it.
 - [`changing-round-of-a-whole-rim-off-its-balls`](#changing-round-of-a-whole-rim-off-its-balls): a round whose radius changes along a cylinder's whole rim comes out 0.08 to 0.78 mm3 too large.
@@ -118,6 +119,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`variable-round-on-a-line-and-arc-chain-refused`](#variable-round-on-a-line-and-arc-chain-refused): a variable-radius round along a line and two arcs that meet it smoothly is refused.
 - [`shell-touching-its-open-face-builds`](#shell-touching-its-open-face-builds): a shell whose hollow meets the open face only along a line is built, a body that touches itself.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
+- [`shell-thin-wall-under-a-ledge`](#shell-thin-wall-under-a-ledge): a shell's wall under a ledge narrower than it, beside the opening, comes out only as thick as the ledge.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
 - [`strip-beside-a-flush-notch-shelled-refused`](#strip-beside-a-flush-notch-shelled-refused): a closed shell of a block with a notch a hair clear of its side is refused; scx builds it.
 - [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
@@ -238,7 +240,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pole-touch-union-drops-a-ball`](#pole-touch-union-drops-a-ball): two equal balls overlapping by a few resolutions, one touching just off the other's pole, unite to one ball in one order, with a clean check.
 - [`window-round-corners-grown-by-radius-refused`](#window-round-corners-grown-by-radius-refused): a through window's round corners grown by exactly their radius are refused (Status 1001); the grown body has a closed form.
 - [`pin-sphere-box-mixed-corner-not-rolled`](#pin-sphere-box-mixed-corner-not-rolled): a box standing out of a sphere, every edge rounded in one blend, gets corners where its upright rounds meet the junction round that are not rounds of the asked radius (too full everywhere, a sharp V notch where the sphere's seam runs through the corner).
-- [`rail-passing-rail-balloons-the-loft`](#rail-passing-rail-balloons-the-loft): a closed loft on two rails, one rail's shorter way round the sections passing the other's place, balloons to 27 times the sections' size.
+- [`rail-passing-rail-balloons-the-loft`](#rail-passing-rail-balloons-the-loft): a closed loft on two rails, one passing the other's place round the sections, ballooned to 27 times the sections' size; now refused, and with it rails that really run the long way round.
 - [`narrowing-flat-chamfers-refused-by-pick-order`](#narrowing-flat-chamfers-refused-by-pick-order): chamfers of two sizes on both edges of a flat that narrows are built with the narrower pick first and refused with it last.
 - [`thinning-plate-on-two-rails-leans`](#thinning-plate-on-two-rails-leans): a plate that thins along a loft on two rails leans over instead of widening, 6 % of its volume missing; half of it loses all three flat sides.
 - [`loft-on-one-rail-refused-from-its-level-end`](#loft-on-one-rail-refused-from-its-level-end): a shallow dish lofted on one rail is refused given bottom first and built given top first.
@@ -444,7 +446,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-end-on-squarer-wall`](#blend-end-on-squarer-wall): a round under an overhanging block ends on one plane at each end, but not on the same one.
 - [`curved-end-cap-own-face`](#curved-end-cap-own-face): a blend's end cap on a curved end face is a face of its own on the same surface.
 - [`variable-round-law`](#variable-round-law): a variable-radius round differs from the benchmark's closed form by 1.7e-5 to 9.3e-5.
-- [`shell-thin-lip-under-an-opening-refused`](#shell-thin-lip-under-an-opening-refused): a shell wall thicker than a lip under an open side is refused, where scx keeps the lip and says how thin the wall beside it is.
+- [`shell-thin-lip-under-an-opening-refused`](#shell-thin-lip-under-an-opening-refused): a shell wall thicker than a lip under an upright open side was refused, where scx builds the whole wall up to the lip's top.
 - [`extrude-curved-wall-numbering-follows-rounding`](#extrude-curved-wall-numbering-follows-rounding): the pin numbers an extrusion of a profile with arcs or circles by rounding residue in its stitch, so equal holes and the two ends of one slot come out numbered differently.
 - [`zero-offset-refused`](#zero-offset-refused): an offset of zero is an error in solidcore and does nothing in scx.
 - [`resolution-sized-features`](#resolution-sized-features): what happens below the resolution `c`.
@@ -1278,6 +1280,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: refuses 1 as not manifold.
 - Row: none (scx right). Evidence: scx-difftest `t_offset_replay.rs`, `wr657-all-chamfered-shell--1-open-chamfer0-refused`.
 - Seen: pin 6589c047a1.
+
+### `shell-thin-wall-under-a-ledge`
+
+**A shell's wall under a ledge beside the opening is only as thick as the ledge, where the ledge is narrower than the wall.**
+
+- Input: the rig case `shell/616-shell-open-a-rib-side-face-of-a-lid`: a lid of boxes with a 3 mm skirt, a rib's outer side open 0.15 in from the skirt's side, wall 0.5.
+- Truth: the skirt's wall is 0.5 up to the ledge at its top. The volume is 3984.604465599, summed over the grid of the lid's boxes.
+- solidcore: 3983.7295 in the case's older recorded run, less by the missing 0.35 x 0.5 x 5. The record of the pin 1cc827a823 gives 3984.604465598642, the whole wall.
+- scx: up to 0.9.0 the same thin wall. Now the whole one, or `FaceCloses` by the ledge's name (row PF13047).
+- Evidence: `crates/scx-offset/tests/ledge_wall.rs`; the case above in scx-difftest `t_rig.rs`.
+- Seen: the older recorded run of the case. Cured in solidcore by the pin 1cc827a823.
 
 ### `thin-step-shell-cavity-too-big`
 
@@ -2450,16 +2463,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 
 ### `rail-passing-rail-balloons-the-loft`
 
-**solidcore guides each rail of a closed loft round the sections the shorter way on its own; where that way passes another rail's place, the two guided points meet between the sections, the station is scaled without bound there and the loft balloons far outside its sections and rails.**
+**solidcore guided each rail of a closed loft round the sections the shorter way on its own; where that way passes another rail's place, the two guided points meet between the sections, the station is scaled without bound there and the loft balloons far outside its sections and rails. Mended in solidcore #42786, which refuses such rails; it also refuses rails that really run the long way round. scx refuses the first and builds the second.**
 
 - Input: squares of half-side 1 about the z axis at z = 0 and 10 (seam at (-1, -1)); rail A the line (-1, -1, 0)-(1, 0, 10), rail B the line (1, -1, 0)-(1, -1, 10); fit Scale (the reviewer's case on row `PF5446`; also A from (-0.2, -1, 0)). Either rail order, any seam of the far square.
-- Truth: on the square's loop (4 walls) A goes from u = 0 to 1.5 and B stays at 1. A's shorter way, +1.5, passes B at f = 2/3 (z = 6.67), where the two guided points of the plain row coincide while the rails are 0.94 apart: no turn-and-scale carries one point to two, so the stations near there scale without bound. Going the other way (-2.5) keeps the order, and every station is a bounded turn-and-scale of the square (the scx figures below).
-- solidcore (8bab5bcad1, release probe of SolidCraft's `kernel-solidcore::loft_with_rails_joined`): builds 6 faces, volume 753.77, area 3038.1, bounding box x -41.2..12.1, y -21.1..26.2 (A from -0.2: volume 1391.4, x down to -57.0), the same for both rail orders and all four seams.
-- scx: main refuses both (`Shrinks`, span 0: it guides A the shorter way too, and the guided points meet). With `PF5446`'s turns chosen together (A -2.5, B 0) the stations turned throughout give one Full clean solid in either order, volume 15.58400 (A from -1) and 9.96755 (A from -0.2); the stations kept on the side planes x = 1 and y = -1 (PF3014, the pin's #29456) switch to turned part way, so the branch's body is not yet clean (follow-up row asked for in the PF5446 hand-back).
-- Row: none for the pin; scx's kept-plane switch is the PF5446 follow-up.
-- Evidence: scx-make `tests/loft_rails.rs` `two_rails_on_a_square_loft_give_one_solid_in_either_order`; a pin probe through kernel-solidcore `loft_with_rails_joined` (12-18).
-- Since #42786 solidcore refuses by name guide rails that pass each other (run at ad0b97bd24 on two squares of half side 10 at z = 0 and 40, one rail from (-10, -10) to (10, -9), (10, 0) or (10, 5), the other straight up at (10, -10), fit Scale; 6589c047a1 built the first at 32630392.47, not valid). scx builds these, the outline going round the other way: 4783.916169, 6233.589161 and 7248.195606, clean, no hand value. With fit Stretch solidcore refuses all three in both pins; of scx's three the first fails its own check (`CurveShape`).
-- Seen: pin 8bab5bcad1.
+- Truth: a refusal. On the square's loop (4 walls) A goes from u = 0 to 1.5 and B stays at 1, so A passes B at f = 2/3 (z = 6.67), where both guide the corner (1, -1) while the rails are 0.94 apart: no turn-and-scale carries one point to two.
+- solidcore (8bab5bcad1, release probe of SolidCraft's `kernel-solidcore::loft_with_rails_joined`): builds 6 faces, volume 753.77, area 3038.1, bounding box x -41.2..12.1, y -21.1..26.2 (A from -0.2: volume 1391.4, x down to -57.0), the same for both rail orders and all four seams. At ad0b97bd24 it refuses both by name.
+- scx: refuses too (`loft_rails_meet_apart`, row `PF12938`, #3659). From `PF5446` to 0.8.0 it sent A round the other three sides (-2.5) and built 15.58400 and 9.96755 without a word: a prism of 40 shrunk to 0.45 of its size half way up to follow a rail that never runs there. The same for half-side 10, z = 0 and 40, A from (-10, -10) to (10, -9), (10, 0) and (10, 5): 4783.916169, 6233.589161 and 7248.195606 until then, refused now. (6589c047a1 built the first at 32630392.47, not valid.)
+- The other half, still so at ad0b97bd24: rails that do run the long way, or both about half round, are refused as passing. Circles of radius 8 at z = 0 and 30, one rail the helix from 0 by 225 degrees, the other straight up at 270: both lie on the cylinder and never meet, and the loft is the cylinder, 6031.857895. solidcore refuses it (with fit Stretch, "loft walls cross"), and so helices by 175 and 185 from opposite sides. scx builds these.
+- Rails that cross at one point on a cylinder, at ad0b97bd24 with fit Scale: on the same circles the helix from 0 by 135 degrees past the straight rail at 90 gives 1402.122224 and from 0 by 585 past 270 gives 6085.750514, both with a clean check, for 6031.857895. Turned by 30 degrees about the axis the first gives 1398.531908 and the second is refused; with fit Stretch all four are refused ("loft walls"). scx gives the cylinder in all eight.
+- Its rule is also not the same seen in a mirror: squares of side 16 at z = 0 and 30, one rail up a corner, the other up the diagonal beside it from (-8, -8) to (8, 8), are refused; mirrored in x they are built at 3031.276851. scx refuses both (`loft_turn_undecided`): the diagonal is as near the one way round as the other.
+- Row: `PF12938`. Evidence: scx-make `tests/loft_rails_apart.rs`, `tests/loft_rails.rs` `two_rails_passing_on_a_square_loft_are_refused_in_either_order`; a probe of `solidcore_ops::sweep::railed::loft_rails` (12-30).
+- Seen: pins 8bab5bcad1 and ad0b97bd24.
 
 ### `cone-rod-ruling-union-drops-the-rod`
 
@@ -4189,13 +4203,13 @@ Neither answer is wrong, or the two were not asked the same thing.
 
 ### `shell-thin-lip-under-an-opening-refused`
 
-**A shell wall thicker than a lip under an open side is refused; scx keeps the lip and warns that the side wall is thinner there.** Filed as a difference by choice: the whole wall would close the opening, so what is asked does not exist, and one keeps the opening where the other keeps the wall.
+**A shell wall thicker than a lip under an upright open side was refused; scx builds the side wall whole up to the lip's top.**
 
 - Input: a bar 3 x 5 x 20 between two end blocks 3 x 8 x 4, a lip 0.25 wide and 2.4 high along its foot, the side above the lip leaning by the slope `s`; that side open, wall 0.4.
-- Truth: the wall's inset meets the opening at the height 2.4 + 0.15 / s, and the cavity ends at 4.6. So for `s` under 0.15 / 2.2 = 0.0682, none and the other way included, a whole wall leaves no opening. With the lip kept, the side wall is 0.25 - 0.4 s thick at its thinnest (0.25 where `s` is not above 0), and the volume is 177.32 - 18.928 s, by hand.
-- solidcore (pin 0b976da3bc, run at 0.001, 0.05 and 0.066): `FaceCloses`, the largest wall 0.25 / (1 + s). Its rule (#37840) reads the same at no lean, which was not run; an older pin gave 177.32 there.
-- scx: the volumes above, with `ThinBesideOpening` naming the lip's top, the thinnest wall and the largest that is whole. From 0.0682 to about 0.104 both refuse, from there on both end the wall on the opening.
-- Evidence: `crates/scx-offset/tests/lip_under_lean.rs`; research 88, "PF9220 as built".
+- Truth: the side wall is 0.4 thick up to where the side ends: the lip's top, and beside the opening the end blocks' sides. There the cavity ends in a ledge from the wall to the opening. For `s` 0 the volume is 178.832, by hand.
+- solidcore (pin 0b976da3bc, run at 0.001, 0.05 and 0.066): `FaceCloses`, the largest wall 0.25 / (1 + s). Its rule (#37840) reads the same at no lean, which was not run. By the source its later #41960 builds the whole wall where the opening is parallel to the side; that was not run either.
+- scx: 178.832 at no lean. Up to 0.9.0 it gave 177.32 there, the wall only as thick as the lip, with `ThinBesideOpening` (row PF13047). With a lean of up to 0.0682, either way, this bar is refused as solidcore refuses it, for the ledges of the lip and of both end blocks meet; up to 0.9.0 it had the thin wall and the warning. From about 0.104 on both end the wall on the opening. A step whose open riser leans is refused the same way; a leaning rib that stands inside its base is built.
+- Evidence: `crates/scx-offset/tests/lip_under_lean.rs`, `crates/scx-offset/tests/ledge_wall.rs`.
 - Seen: pin 0b976da3bc.
 
 ### `extrude-curved-wall-numbering-follows-rounding`
@@ -11142,3 +11156,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, `boundary_surface` run): 137.415 and 126.877 with the third curves, 131.283 held G1 and 127.996 held G2, with no word. The four lines alone give the flat face of 120: only a loop of sketch curves with nothing inside is made flat.
 - scx: a flat face of 120 in each case; a curve that leaves the loop is refused by name. The curve from (0, 4) was run between lines in solidcore and between cubics on the same points in scx, which refuses it between lines (`PastTolerance`).
 - Row: PF12690. Evidence: scx-surfacing `tests/flat_loops.rs`.
+
+### `chamfer-of-two-rounds-seam-too-wide`
+
+**A chamfer along the edge where two rounds of a pocket's floor meet fills about half again too much.**
+
+- Input: a block 40 x 40 x 20 with a square pocket 20 x 20 x 10; two edges of its floor that meet, rounded 3 in one call; then the edge between the two rounds, from the floor up to the pocket's upright corner, chamfered 1.
+- Truth: 2.045189, integrated without a kernel over the sections square to the edge, the chamfer's two sides 1 along each round's own section, the end flat where the rounds reach the walls. The strip starts with no width at the floor, where the two rounds touch the same plane.
+- solidcore (pin ad0b97bd24, run in the case lab): 3.0, with a clean check. The round of 1 on the same edge is right, 0.413475.
+- scx: 2.045192, and the same from below on a block's top.
+- Row: PF11307. Evidence: scx-blend `tests/mitre_seam_alone.rs`, `the_seam_of_two_rounds_is_chamfered_alone`.
