@@ -18,11 +18,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::{Cylinder, Plane, Sphere, Surface};
+use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
 use super::{pt, unit};
-use crate::contact::{On, passes_beside};
+use crate::contact::{On, off_the_section, passes_beside};
 use crate::faceface::passed_by;
 use crate::points::Point;
 
@@ -416,4 +416,37 @@ fn a_section_that_passes_on_an_unproved_search_owes_it() {
     assert_eq!(curve_passes(&curve, &[end], true), None);
     let (curve, end) = turning(0.9999 * REACH);
     assert_eq!(curve_passes(&curve, &[end], false), None);
+}
+
+/// #3604: two rounds of 0.5 whose rails cross at 17.5 degrees, on the top's plane, and a corner on the
+/// one's rail `e` past the other's, `e^2` over the other. The two cross about `e / 2` from it, at an
+/// angle of `2 e`. That is too flat to be told from a touch by the bends alone, but the corner is off
+/// the section all the same where `e / 2` is more than the coincidence. On a touch and on the section
+/// itself it is not.
+#[test]
+fn a_corner_beside_a_flat_crossing_is_off_the_section() {
+    let mm = Length::from_mm;
+    let turned = |x: f64, major: f64| {
+        let frame = Frame::new(pt([x, 0.0, -0.5]), Vec3::Z, Vec3::X).unwrap();
+        Surface::Torus(Torus::new(frame, mm(major), mm(0.5), Sense::Forward).unwrap())
+    };
+    let (disc, bore) = (turned(0.0, 14.5), turned(9.4, 5.5));
+    let crossing = (9.4_f64 * 9.4 + 14.5 * 14.5 - 5.5 * 5.5) / (2.0 * 9.4);
+    let at = fmath::acos((crossing - 9.4) / 5.5);
+    let read = |e: f64| {
+        // the way round the bore's rail that leaves the disc's by `e`
+        let (s, c) = fmath::sin_cos(at - e / (5.5 * fmath::sin(0.305)));
+        let p = pt([9.4 + 5.5 * c, 5.5 * s, 0.0]);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut ask = |f: fn(&_, &_, _, _, &mut _, &_) -> bool| {
+            f(&bore, &disc, p, (REACH, 0.0), &mut budget, &stop)
+        };
+        (ask(off_the_section), ask(passes_beside))
+    };
+    for e in [4e-3, 3e-3, 1e-3, 1e-4, 4e-5] {
+        assert_eq!(read(e), (true, false), "{e}");
+    }
+    for e in [1e-5, 1e-6, 0.0] {
+        assert_eq!(read(e), (false, false), "{e}");
+    }
 }
