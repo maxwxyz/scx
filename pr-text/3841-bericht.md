@@ -1,6 +1,33 @@
 # Bericht zu scx 3841
 
-**Stand für den Entwurf 3984:** `788221f7b27de8088c8fa5b1674209a91e46b843`
+**Stand für den Entwurf 3984:** `4fbf7bb2178dfd5adcb8f75ffdad116e1b9638c6`
+
+## Roter Test aus der CI: behoben
+
+`wider_than_the_open_end::a_blend_of_a_leaning_pipe_s_rim_wider_than_its_wall`
+
+**Ursache: 3641 zusammen mit main 0.10.0.** Meine Änderung ist nicht beteiligt. Nachgewiesen auf main 40e3be1075 plus 3641
+(dce653dddb) ohne 3841: derselbe Test fällt mit derselben Meldung, die übrigen des Moduls laufen durch.
+
+PF12949 (`past_mouth.rs`, neu in 0.10.0) nahm nur eine Kante, deren Verrundung schon am Start der Spur neben der Stirnfläche liegt
+(`Off`). 3641 legt den Start auf die Fläche, dann verlässt die Spur sie erst unterwegs (`Leaves`). Die Route liest jetzt beides.
+
+**Auch main allein hat den Fehler**, nur an anderen Nähten: das schräge Rohr mit Rundung 4 wird dort bei Naht 1,9 rad abgelehnt und
+bei 0 gebaut. Der neue Test mit fünf Nähten ist auf main 40e3be1075 rot.
+
+Der Erwartungswert ist unverändert, keine Naht wurde gedreht, keine Toleranz geändert.
+
+**Für 3641:** Der Fix gehört dorthin, sobald 3641 auf 0.10.0 gesetzt wird. Fertig als
+`2a78bb16f39f198a8bc51f265a2d82312a34fb3e`: das ist 3641 (dce653dddb), main 40e3be1075 (ae495a301e26832e4aa56fb26c0b3c2b80d361df),
+der Fix (84312ab8a744b93605beb67c5fd45416595fa869) und der Eintrag im Kugeltest, ohne 3841. Derselbe Commit steckt in 3984, beide
+passen also zusammen.
+
+**Ein zweiter Test wurde angepasst**, `sc_d3_ball_rims::a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets`. Er zählt auf, welche
+18 Rundungen ohne Promotion gebaut werden. Eine davon lehnte main mit Namen ab: liegende Kugel, Platte und Kugel als Netz. Der Fix baut
+sie, abgetragen 17.138917576, das ist der Sollwert aus dem Integral im Test. Geändert ist nur die Liste, kein Wert und keine Toleranz.
+
+Prüfungen auf e4e1ce05d9: Lint mit Clippy sauber; `wider_than_the_open_end` und alle Module mit `pipe` oder `rim` im Namen, 677 Tests:
+666 bestanden, 10 ignoriert, rot nur der Kugeltest. Danach wurde nur dessen Liste geändert, das Modul läuft mit 15 von 15 durch.
 
 Vom Claim-Commit f7af496b5d aus, in dieser Reihenfolge:
 
@@ -11,6 +38,10 @@ Vom Claim-Commit f7af496b5d aus, in dieser Reihenfolge:
 | 14b347f5db30e6000426af31faf105083252e02e | Einheitentest dazu |
 | 806302c08462273eb85ce2f3b48301ff009fc392 | Einheitentest der Lückenprüfung bekommt seinen Körper anderswoher |
 | 788221f7b27de8088c8fa5b1674209a91e46b843 | Merge von main 40e3be1075 (0.10.0), ohne Konflikt |
+| 84312ab8a744b93605beb67c5fd45416595fa869 | Fix am offenen Rohrende, auf 3641 mit main |
+| e4e1ce05d915638f9c952a167d147d49ce98c487 | Merge davon, ohne Konflikt |
+| 2a78bb16f39f198a8bc51f265a2d82312a34fb3e | Eintrag im Kugeltest, auf 3641 mit main |
+| 4fbf7bb2178dfd5adcb8f75ffdad116e1b9638c6 | Merge davon, ohne Konflikt |
 
 ## Ergebnis auf Netzen
 
