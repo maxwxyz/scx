@@ -7,7 +7,7 @@ Basis: main 40e3be1075 (0.10.0).
 | `fee9bc4a5b` | die ganze Änderung mit Tests, steht als `b27d327bbb` auf PR 4115 |
 | `e7823ad71a` | eine Zeile für Clippy in einem Einheitstest von `touch.rs`, lässt sich direkt auf `b27d327bbb` setzen (gleicher Baum) |
 
-**Tabelle auf main nachgestellt:** alle Zeilen des Issues stimmen, für Fasen über die neuen Tests und für Runden über eine eigene Messung. Die Volumen sind unabhängig nachgerechnet. Zusätzlich: Dreht man auch die Naht des Auges, ist die Prüfung auf main oft sauber, obwohl der gemeinsame Eckpunkt fehlt.
+**Tabelle auf main nachgestellt:** Für Runden stimmen alle Zeilen (eigene Messung). Für Fasen habe ich 0° und 90° sowie alle Zeilen mit 7,99 und 0,49 auf main bestätigt, die Zeile 180° auf main steht nur im Issue (mit der Änderung ist sie geprüft). Die Volumen sind unabhängig nachgerechnet. Zusätzlich: Dreht man auch die Naht des Auges, ist die Prüfung auf main oft sauber, obwohl der gemeinsame Eckpunkt fehlt.
 
 **Ursache:** `touch::meetings` in `crates/scx-blend/src/touch.rs`. `meet` verfeinert nur das nächste Paar von 32 Stützpunkten je Rand. Welches das ist, hängt von den Nähten ab.
 
