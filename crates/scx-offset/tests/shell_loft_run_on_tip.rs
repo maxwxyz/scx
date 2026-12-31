@@ -74,7 +74,7 @@ fn cap(b: &Brep, z: f64) -> Vec<FaceId> {
     let caps: Vec<FaceId> = b
         .faces()
         .filter(|f| at(f.surface()))
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     assert_eq!(caps.len(), 1, "caps at {z}");
     caps
