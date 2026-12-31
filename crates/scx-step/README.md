@@ -36,11 +36,22 @@ them.
   its file and the matching `ImportedBody::context`. The profile and trims refer to that
   file. The writer resolves them in their own units and writes one `EXTRUDED_FACE_SOLID`
   or `REVOLVED_FACE_SOLID` in millimetres and radians, even for an input given as an area.
-  Ask only for readers that support those entities. The same boundary check applies here.
-  Converting a profile to a face can change rounding or edge order, and does for most profiles
-  in a plane that is turned against the part's axes. When that changes the
-  rebuilt body, or the profile cannot be verified, the ordinary body goes out and
+  Ask only for readers that support those entities. The same boundary check applies here, but for
+  the rounding of a profile that lies in a plane turned against the part's axes: the topology is the
+  same, and each point that fixes a curve or a surface (the ends of a line, the corners of the square
+  about a circle, the poles of a spline) is no farther off than the last digits of the written
+  numbers can move it, never by more than the resolution. Between these points the body is off by no
+  more than they are. Where the rebuilt body differs by more or has other
+  edges or knots, or the profile cannot be verified, the ordinary body goes out and
   `Omitted::Sweep` gives the reason. No sweep is requested by default.
+- For a body made by a tree with operations, or a copy, ask for
+  `WriteOptions::with_tree(part, body, Tree { source, exchange, context })` with the same three
+  values as for a sweep. The operations go out as one `CSG_SOLID` whose tree has a `BOOLEAN_RESULT`
+  for each, a copy as a `SOLID_REPLICA`. A node several operations use is written once. The writer
+  does all operations again and applies the same boundary check, to the bit also where a profile in it
+  is turned, within the limits of the read and the budget of the body. A tree with a solid given by its faces or a swept disc in it, and the copy
+  of a copy, keep their faces: `Omitted::Tree` names the entity. The last request made for a body
+  replaces the others.
 - A face that winds round its surface for more than a whole turn, such as the cylinder of a thread, is
   written in pieces of at most half a turn, and the edges its cuts cross in parts. The body in memory
   is not changed. A reader finds the pieces as faces of their own, and this crate's reader keeps them
@@ -54,8 +65,10 @@ them.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Part 21 references. Give `external::points::Delivery::new` the root key and a map of
-  parsed exchanges. Use `bind_points` for Cartesian points alone or `bind_points_and_directions`
-  when the delivery can also supply directions. Both take a budget and a stop. Keep the
+  parsed exchanges. Use `bind_points` for Cartesian points alone, `bind_points_and_directions`
+  when the delivery can also supply directions, or `bind_placements` when it can also supply an
+  `AXIS2_PLACEMENT_3D` or an `AXIS1_PLACEMENT`, which come with the point and the directions they
+  name in their own file. Each takes a budget and a stop. Keep the
   findings and pass the working exchange to `read` or `import`, which checks each use.
   Points take their units from the representation using them. Direction ratios have no units.
   The application chooses and limits the files. `write::Written::into_point_files` splits
@@ -107,15 +120,82 @@ them.
 A file that names no length or angle unit is refused unless the caller says what to assume. A body
 that cannot be built is reported with its cause, and the rest of the file is still built.
 
-## Writing a no-splice area
+## Saving which body or face was picked
 
-`write::write_composite` writes the no-splice areas of a laminate, which need AP242 edition 4.
-Give the ply's shape a `PlyShape::key` of your own and name it in `NoSpliceArea::target`: the area
-stays with that ply however the plies are ordered, and is never given to another that looks the
-same. The outline and the frame are both in the part's coordinates, in millimetres; that is this
-writer's convention, as the recommended practice names neither. The frame does not move the outline.
-An area without its ply, outline or frame is left out and listed with its cause, or refuses the file
-where the options ask for that. `composite::read` returns the areas of a file with their plies.
+`ImportedBody::number` and `Built::face_numbers()` number the bodies of a file and
+the faces of each body by the file's own lists (`Numbering::File`). The same STEP
+text, read with the same options and numbering rule, gives in every later version
+the same body numbers, and each face the number of its place in the file.
+
+- **Bodies:** the solids and surface models in the order in which the
+  representations, by id, first list them. A surface model has one number for each
+  shell it lists, because its shells may be read as one body or as several.
+- **Faces:** the shells of the solid or model in their order, the faces of each in
+  its order. A face listed again is counted again.
+- A body or face left out keeps its number unused. Faces made one have the lowest
+  of their numbers.
+- The pieces of a split face, and walls the reader adds, come after the file's
+  faces. A piece's number depends on its own face alone, but another version may
+  cut that face otherwise.
+
+Not covered: the faces of a solid given by its construction (`BLOCK`, a swept
+solid, a tree), and the bodies of a file whose topology no representation lists.
+
+The numbers hold for the same file text. In a file that was changed even a listed
+place can be another face, and a number another body: compare the shape there.
+
+To save a pick and find it again:
+
+1. Save `Numbering::code()` of the rule, the body's `source.numbers()` (all of them), and
+   `Built::saved_face(face)`: the face's number and how many faces the file listed.
+   Keep them together: under another rule the same number can be another face.
+   Where a part is placed more than once, save the `Occurrence` too
+   (`Imported::placements(number)`): the way to that placement through the assembly.
+2. Ask `Numbering::from_code(code)` for the rule. `None` is a code this version does
+   not know: refuse the saved numbers there, before anything is read, and don't use
+   another rule. With `Some(rule)`, read the same text under
+   `ReadOptions::numbering_by(rule)`.
+3. Ask `Imported::holding(numbers)` for the body, and compare the whole list. It is
+   the saved one if one body comes back and its `source.numbers()` are all the saved
+   ones and no others. Otherwise the model's shells are now put together in another
+   way, or the body is not read. `Imported::numbered(n)` is not enough: it looks at
+   the first number of each body only.
+4. Ask `Built::find_face(saved)` for the face. `Became::Face` is one face, the one
+   saved. `Split`, `Joined` and `LeftOut` say that it is no longer one face of its
+   own: tell the user, and don't take a neighbour. `healed` says that the
+   import-time heal changed it. `NotComparable` says that the file was changed and
+   lists another count of faces.
+
+`Built::source_faces()` gives the same answer for every face the file lists.
+
+Numbers saved from 0.8.0 are read with `Numbering::V0_8`, which counts what was read.
+Steps 1 to 3 are the same, but that rule has no report: `find_face` gives `None` and
+`source_faces` is empty. Look the saved number up in `Built::face_numbers()`: the face
+at the same place in `body.faces()` is the one. If the number is not in that list, the
+face is not found. Never look it up under `Numbering::File` then: there the same number
+can be another face.
+
+One exception: a body that 0.8.0 could only give as a sheet of some of its faces and that is
+built whole since 0.9.0 is numbered as a whole, so its old numbers can name other faces.
+Compare the shape there.
+
+## Writing instructions for a region of a ply
+
+`write::write_composite` writes the instructions of a laminate for a region of a ply, which need AP242
+edition 4: areas such as a no-splice area, lines such as a guide curve, and points such as a
+strategy point (`InstructionKind` has them all). Give the ply's shape a `PlyShape::key` of your own
+and name it in `Instruction::target`: the instruction stays with that ply however the plies are
+ordered, and is never given to another that looks the same. An area has an outline and a frame, a line
+a curve and a point its point, all in the part's coordinates, in millimetres; that is this
+writer's convention, as the recommended practice names none of them. The frame does not move the
+others. An instruction without its ply or what locates it is left out and listed with its cause, or
+refuses the file where the options ask for that. `Instruction::document` states the id, name and
+version of the document that specifies it.
+
+`composite::read` returns the instructions of a file with their plies. `Instruction::located` tells a
+location that the file doesn't give from one that leads nowhere, and `Instruction::documents` has the
+documents the file names; none is opened. Butt and overlap splices, which also state a gap or an
+overlap, and what a user defines are not read: `Composites::unread` names each.
 
 ## Writing a scan
 
@@ -132,13 +212,16 @@ positive `uncertainty` are in millimetres. Only the part placement moves the poi
 `Written::scans` gives the id of the `SCAN_3D_MODEL` that links the device to its
 dataset. Without a device it gives the dataset id directly.
 
-A `Scan` has one optional scanner. A scan that was read with several
-(`ImportedMesh::scanners`) cannot be written back through this interface without loss.
-The writer never picks one from a list: the caller says which, or sets none.
+For a scan that several devices took, put the others in `more_scanners`. For one of
+several clouds, put the others in `more_clouds`, each a `write::Cloud` with its own
+name, points and channels. Both lists are written in their order into one
+`SCAN_3D_MODEL`. Several clouds need at least one device, since the schema wants one,
+and are refused without. A fault in one of the other clouds names it by its index.
 
 `WriteOptions::with_scans` takes the scans and a total limit. Three points with all
-three channels cost twelve entries, even if the part occurs twice. All files of a
-split export share the limit. The reader's separate ceiling on points still applies.
+three channels cost twelve entries, even if the part occurs twice. All clouds of a
+scan and all files of a split export share the limit. The reader's separate ceiling on
+points still applies.
 AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edition
 1 leaves out the entire scan and reports it, or refuses the write in strict mode or
 if no geometry would remain.

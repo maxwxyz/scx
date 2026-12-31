@@ -71,6 +71,7 @@ use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
 use crate::guard::height_over;
 use crate::imprint::Imprint;
 use crate::plane_strip::{Between, plane_strip_class};
+use crate::seam_strip::BLOCK;
 
 #[cfg(test)]
 mod tests;
@@ -523,7 +524,13 @@ fn classify_pieces(
                 Side::A => pair_accuracy(ops, [(fm, pm), (ft, pt)], budget, stop)?,
                 Side::B => pair_accuracy(ops, [(ft, pt), (fm, pm)], budget, stop)?,
             };
-            let coincidence = ops.coincidence(acc_a, acc_b);
+            // PF12536: a line of a wall that runs along a plane is where the two cross, though the wall comes
+            // back through the plane before it is their coincidence off it: read as near as the line is known.
+            let coincidence =
+                match crate::flat_dip::is_ruling(ops, (side, fm, ft), s, budget, stop)? {
+                    Some(near) => near,
+                    None => ops.coincidence(acc_a, acc_b),
+                };
             let along = Along {
                 curve: &s.curve,
                 span: s.t,
@@ -606,11 +613,14 @@ fn classify_pieces(
             continue;
         };
         stop.check()?;
-        // PF4383: a band between the circles a cone and a ball centred on its axis cross in
+        // PF4383: a band between the circles a cone or a cylinder and a ball centred on its axis cross in
         // takes the class of the material just past it (`crate::band`, the pin's
         // `band_witness`, which `classify_remaining` reads before any point).
         let mut banded = None;
-        for &f in faces {
+        for (i, &f) in faces.iter().enumerate() {
+            if i.is_multiple_of(BLOCK) {
+                stop.check()?;
+            }
             banded = band_class(&mut between, m, &owner, side, f, budget, stop)?;
             if banded.is_some() {
                 break;

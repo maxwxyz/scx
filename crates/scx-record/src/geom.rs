@@ -26,7 +26,12 @@
 //!   `P` is its `w P` over its weight, rounded. A homogeneous record whose points would
 //!   also pass the first test is refused ([`ReadCause::NonCanonical`]), so each value has
 //!   one spelling; a value that passes neither is not written
-//!   ([`WriteCause::MixedRational`]): no constructor or edit builds one.
+//!   ([`WriteCause::MixedRational`]). No constructor builds one, but an edit that maps `P` and
+//!   `w P` each as stored can ([`NurbsCurve::scaled`] by a factor that is no power of two,
+//!   [`NurbsCurve::moved`]), as can one that writes some points anew
+//!   ([`NurbsSurface::with_points`]). Whoever puts such a value in a body gives it its quotients
+//!   back first, the homogeneous points kept, so the curve is the same: `scx_brep`'s transform
+//!   does for the trims it scales.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -410,7 +415,7 @@ fn put_points<S: Sink, const D: usize>(w: &mut S, points: &[[f64; D]]) -> Result
 /// `n` points, grown as they are read: a corrupt count costs no more than the input holds.
 fn take_points<R: Source, const D: usize>(r: &mut R, n: usize) -> Result<Vec<[f64; D]>, ReadError> {
     r.line();
-    let mut out = Vec::with_capacity(n.min(r.remaining()));
+    let mut out = Vec::with_capacity(n.min(crate::wire::ROOM));
     for _ in 0..n {
         out.push(take_n::<D, _>(r)?);
     }
@@ -419,7 +424,7 @@ fn take_points<R: Source, const D: usize>(r: &mut R, n: usize) -> Result<Vec<[f6
 
 fn take_weights<R: Source>(r: &mut R, n: usize) -> Result<Vec<f64>, ReadError> {
     r.line();
-    let mut out = Vec::with_capacity(n.min(r.remaining()));
+    let mut out = Vec::with_capacity(n.min(crate::wire::ROOM));
     for _ in 0..n {
         out.push(r.f64()?);
     }

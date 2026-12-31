@@ -11,7 +11,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -88,7 +88,9 @@ fn mirrored_and_cut(used: &[usize], modes: &[Proofs], scale: f64) {
             .iter()
             .map(|&k| arch(ARCHES[k], if k == 5 { LEAN } else { 0.0 }, scale))
             .collect();
-        let half = loft(&sections, &Loft::new(), cx).unwrap().body;
+        let half = loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body;
         let mut other = half.edit();
         let over = Affine::reflection(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap();
         other.transform(&over, &doc).unwrap();
@@ -130,12 +132,10 @@ fn mirrored_and_cut(used: &[usize], modes: &[Proofs], scale: f64) {
     }
 }
 
-/// Sampled proofs only: the exact ones refuse this join for a foot edge's span that ends 1e-5 past
-/// the edge, with or without the search.
 #[test]
 fn a_mirrored_loft_of_six_sections_is_joined_and_cut_without_a_search_along_its_straight_sides() {
     for scale in [1.0, 0.1] {
-        mirrored_and_cut(&[0, 1, 2, 3, 4, 5], &[Proofs::Sample], scale);
+        mirrored_and_cut(&[0, 1, 2, 3, 4, 5], &[Proofs::Prove, Proofs::Sample], scale);
     }
 }
 

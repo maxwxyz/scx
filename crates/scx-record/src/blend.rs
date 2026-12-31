@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::Length;
-use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
@@ -45,8 +45,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
     ArcLengthMap, Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, LeadIn, Measure,
-    NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SeamVertex, Section,
-    Side, Size, SmoothOrder, SpanClaim, Spine, Support, Undecided,
+    NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SavedFullness,
+    SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, Spine, Support, Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface, SurfaceError};
 
@@ -163,12 +163,17 @@ tags! {
 }
 
 tags! {
-    /// A [`Fullness`] on the wire.
+    /// A [`Fullness`] on the wire. One tag means one section whatever the version, and in a record
+    /// without a header.
     pub(crate) enum FullnessTag: "fullness" {
+        // as scx up to 0.6.0 defined them ([`SavedFullness`]), in every version
         EqualArea = 0, "equal_area";
         Unimodal = 1, "unimodal";
         // the lead-in's length follows (format version 39)
         LeadIn = 2, "lead_in";
+        // held in between their supports (format version 40)
+        EqualAreaHeld = 3, "equal_area_held";
+        UnimodalHeld = 4, "unimodal_held";
     }
 }
 
@@ -238,6 +243,17 @@ impl SideTag {
             | Self::BackLeadsSided
             | Self::FrontLeadsSidedStanding
             | Self::BackLeadsSidedStanding => Written::since(34),
+        }
+    }
+}
+
+impl FullnessTag {
+    /// The versions that wrote this tag.
+    const fn written(self) -> Written {
+        match self {
+            Self::EqualArea | Self::Unimodal => Written::ANY,
+            Self::LeadIn => Written::since(39),
+            Self::EqualAreaHeld | Self::UnimodalHeld => Written::since(40),
         }
     }
 }
@@ -497,16 +513,9 @@ fn take_stand_in<R: Source>(r: &mut R, surface: &Surface) -> Result<StandIn, Rea
         |l: Length| Accuracy::new(l).ok_or_else(|| ReadError::new(at, ReadCause::BadAccuracy));
     let within = accuracy(Length::from_mm(r.f64()?))?;
     let allowed = accuracy(r.resolution().approx())?;
-    StandIn::proved(
-        surface,
-        claimed,
-        over,
-        within,
-        allowed,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .map_err(|e| ReadError::new(at_claim, ReadCause::StandIn(Box::new(e))))
+    let (budget, stop) = r.work();
+    StandIn::proved(surface, claimed, over, within, allowed, budget, stop)
+        .map_err(|e| ReadError::new(at_claim, ReadCause::StandIn(Box::new(e))))
 }
 
 /// Refuses to write a support used where what it stands for was not proved
@@ -862,7 +871,7 @@ fn take_law<R: Source>(r: &mut R, round: LawRound) -> Result<Law, ReadError> {
     let at = r.at();
     let (origin, scale) = (r.f64()?, r.f64()?);
     let n = r.count()?;
-    let mut values = Vec::with_capacity(n);
+    let mut values = Vec::with_capacity(n.min(crate::wire::ROOM));
     for _ in 0..n {
         values.push(r.f64()?);
     }
@@ -891,8 +900,10 @@ impl Record for Section {
                     SmoothOrder::G4 => OrderTag::G4,
                 });
                 match fullness {
-                    Fullness::EqualArea => w.tag(FullnessTag::EqualArea),
-                    Fullness::Unimodal => w.tag(FullnessTag::Unimodal),
+                    Fullness::EqualArea => w.tag(FullnessTag::EqualAreaHeld),
+                    Fullness::Unimodal => w.tag(FullnessTag::UnimodalHeld),
+                    Fullness::Saved(SavedFullness::EqualArea) => w.tag(FullnessTag::EqualArea),
+                    Fullness::Saved(SavedFullness::Unimodal) => w.tag(FullnessTag::Unimodal),
                     Fullness::LeadIn(l) => {
                         w.tag(FullnessTag::LeadIn);
                         w.f64(l.get())?;
@@ -912,37 +923,50 @@ impl Record for Section {
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
-        let kind: SectionTag = r.tag()?;
-        Ok(match kind {
-            SectionTag::Chord => Self::Chord,
-            SectionTag::Circle => Self::Circle,
-            SectionTag::Smooth => {
-                let order = match r.tag()? {
-                    OrderTag::G2 => SmoothOrder::G2,
-                    OrderTag::G3 => SmoothOrder::G3,
-                    OrderTag::G4 => SmoothOrder::G4,
-                };
-                let fullness = match r.tag()? {
-                    FullnessTag::EqualArea => Fullness::EqualArea,
-                    FullnessTag::Unimodal => Fullness::Unimodal,
-                    FullnessTag::LeadIn => {
-                        let at = r.at();
-                        LeadIn::new(r.f64()?)
-                            .map(Fullness::LeadIn)
-                            .map_err(|e| ReadError::new(at, ReadCause::Section(Box::new(e))))?
-                    }
-                };
-                Self::Smooth { order, fullness }
-            }
-            SectionTag::Conic => {
-                let at = r.at();
-                let rho = r.f64()?;
-                Rho::new(rho)
-                    .map(Self::Conic)
-                    .map_err(|e| ReadError::new(at, ReadCause::Section(Box::new(e))))?
-            }
-        })
+        take_section(r, Written::ANY)
     }
+}
+
+/// A [`Section`] of a blend whose supports the versions `supports` wrote. A fullness the header's
+/// version did not write is refused ([`ReadCause::BadTag`]), and one no version wrote beside those
+/// supports too ([`one_writer`]).
+fn take_section<R: Source>(r: &mut R, supports: Written) -> Result<Section, ReadError> {
+    let kind: SectionTag = r.tag()?;
+    Ok(match kind {
+        SectionTag::Chord => Section::Chord,
+        SectionTag::Circle => Section::Circle,
+        SectionTag::Smooth => {
+            let order = match r.tag()? {
+                OrderTag::G2 => SmoothOrder::G2,
+                OrderTag::G3 => SmoothOrder::G3,
+                OrderTag::G4 => SmoothOrder::G4,
+            };
+            let at = r.at();
+            let tag: FullnessTag = r.tag()?;
+            let written = tag.written().check(r, tag, at)?;
+            one_writer(supports, written, FullnessTag::RECORD, at)?;
+            let fullness = match tag {
+                FullnessTag::EqualArea => Fullness::Saved(SavedFullness::EqualArea),
+                FullnessTag::Unimodal => Fullness::Saved(SavedFullness::Unimodal),
+                FullnessTag::EqualAreaHeld => Fullness::EqualArea,
+                FullnessTag::UnimodalHeld => Fullness::Unimodal,
+                FullnessTag::LeadIn => {
+                    let at = r.at();
+                    LeadIn::new(r.f64()?)
+                        .map(Fullness::LeadIn)
+                        .map_err(|e| ReadError::new(at, ReadCause::Section(Box::new(e))))?
+                }
+            };
+            Section::Smooth { order, fullness }
+        }
+        SectionTag::Conic => {
+            let at = r.at();
+            let rho = r.f64()?;
+            Rho::new(rho)
+                .map(Section::Conic)
+                .map_err(|e| ReadError::new(at, ReadCause::Section(Box::new(e))))?
+        }
+    })
 }
 
 /// The two supports, the spine, the size and the section; read back through
@@ -975,7 +999,7 @@ fn take_blend<R: Source>(r: &mut R) -> Result<(Blend, Option<usize>), ReadError>
     let spine = Curve::take(r)?;
     let at = r.at();
     let (size, narrows) = take_size(r, supports)?;
-    let section = Section::take(r)?;
+    let section = take_section(r, supports)?;
     Blend::new([a.support, b.support], spine, size, section)
         .map(|blend| (blend.narrowing_to(narrows), unsided))
         .map_err(|e| ReadError::new(at, ReadCause::Blend(Box::new(e))))
@@ -1365,8 +1389,8 @@ fn take_parts<R: Source>(
 }
 
 /// The blend's face of format versions 1 and 2, which stored no net: the blend, the run, the
-/// tolerance and the fit, then the placing. Its net is built again (no budget: the record
-/// was built once within one). That is the face written where its net was built in one
+/// tolerance and the fit, then the placing. Its net is built again, within the reader's budget
+/// ([`Source::work`]). That is the face written where its net was built in one
 /// certified run; a net sampled, closed at a tangent end, joined or widened reads back as
 /// another one or is refused, which is why version 3 stores it.
 pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
@@ -1394,11 +1418,17 @@ pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, R
             ));
         }
     };
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let net = blend
-        .to_nurbs(along, tolerance, fit, &mut budget, &stop)
-        .map_err(net_refused(at))?;
-    face(net, &place, flip, at)
+    let (budget, stop) = r.work();
+    let net = match blend.to_nurbs(along, tolerance, fit, budget, stop) {
+        Err(e) if e.kind() == ErrorKind::Cancelled => return Err(net_refused(at)(e)),
+        net => net,
+    };
+    // A net the budget ran out in is built all the same, with the spans it left out unproved: not
+    // the face written. One it could not build after that says the budget too, not a damaged record.
+    budget
+        .charge(0)
+        .map_err(|e| net_refused(at)(NetError::Exhausted(e)))?;
+    face(net.map_err(net_refused(at))?, &place, flip, at)
 }
 
 fn face(net: BlendNet, place: &Affine, flip: [bool; 2], at: usize) -> Result<Surface, ReadError> {

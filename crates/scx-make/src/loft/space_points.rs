@@ -282,7 +282,7 @@ pub fn loft_open_space_paired_points(
     point: SectionPoint,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<SectionPoint>>, MakeError> {
-    loft_open_space_paired_points_by(sections, section, point, LoftRules::new(), cx)
+    loft_open_space_paired_points_by(sections, section, point, LoftRules::as_saved(), cx)
 }
 
 /// [`loft_open_space_paired_points`] on the skin [`loft_open_space_by`](super::loft_open_space_by)
@@ -298,6 +298,7 @@ pub fn loft_open_space_paired_points_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<SectionPoint>>, MakeError> {
+    rules.check()?;
     let off = || LoftError::Refused(LoftRefusal::PointOffSection { section });
     let own = sections.get(section).ok_or_else(off)?;
     if !(0.0..=1.0).contains(&point.fraction) {
@@ -306,7 +307,10 @@ pub fn loft_open_space_paired_points_by(
     let own_at = |fraction: f64| drawn_at(own, point.segment, fraction);
     let at = own_at(point.fraction).ok_or_else(off)?;
     let along = heading_at([0.0, 1.0], point.fraction, own_at);
-    let rows = matched(sections, rules, cx)?;
+    let mut budget = cx.budget();
+    let rows = matched(sections, rules, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let rows = rows?;
     let row = rows
         .get(section)
         .ok_or(LoftError::Defect(LoftDefect::Matching))?;

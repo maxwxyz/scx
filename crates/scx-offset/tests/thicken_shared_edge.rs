@@ -28,10 +28,10 @@ use scx_surface::{Cylinder, Surface};
 use crate::blunt_end::with;
 use crate::sc_b11::{frame, mm, polygon, solid_shells, vol, with_cx};
 
-const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+pub const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
 /// The rectangle with a corner at `at` and the sides `u` and `v`, square to each other.
-fn rect(at: [f64; 3], u: [f64; 3], v: [f64; 3]) -> Brep {
+pub fn rect(at: [f64; 3], u: [f64; 3], v: [f64; 3]) -> Brep {
     let [a, b] = [u, v].map(|[x, y, z]| Vec3::new(x, y, z));
     let (l, m, n) = (a.length(), b.length(), a.cross(b));
     with_cx(|cx| {
@@ -45,14 +45,14 @@ fn rect(at: [f64; 3], u: [f64; 3], v: [f64; 3]) -> Brep {
 /// Part of the cylinder of radius `r` about the line at `at` along `axis`, from the angle `a` to
 /// `b` from `x`, `long` along the axis. Whole quarter turns only: the surface's parameter is the
 /// arc's length there, and not quite between them.
-fn arc(at: [f64; 3], axis: [f64; 3], x: [f64; 3], r: f64, [a, b]: [f64; 2], long: f64) -> Brep {
+pub fn arc(at: [f64; 3], axis: [f64; 3], x: [f64; 3], r: f64, [a, b]: [f64; 2], long: f64) -> Brep {
     let on = frame(at, axis, x);
     let s = Surface::Cylinder(Cylinder::new(on, mm(r), Sense::Forward).unwrap());
     let over = Bound::Box(Extent2d::from_bounds(a * r, 0.0, b * r, long).unwrap());
     with_cx(|cx| scx_make::face(&s, &over, cx).unwrap().body)
 }
 
-fn stitched(faces: &[Brep]) -> Brep {
+pub fn stitched(faces: &[Brep]) -> Brep {
     let refs: Vec<&Brep> = faces.iter().collect();
     with_cx(|cx| stitch(&refs, Want::Sheets, cx))
         .unwrap()
@@ -87,14 +87,14 @@ fn tee(high: f64, lean: f64) -> Brep {
     stitched(&all)
 }
 
-fn both(w: f64) -> Thicken {
+pub fn both(w: f64) -> Thicken {
     Thicken::Both {
         out: mm(w),
         inside: mm(w),
     }
 }
 
-fn made(sheet: &Brep, how: Thicken, proofs: Proofs) -> Result<Done<Thickened>, OffsetError> {
+pub fn made(sheet: &Brep, how: Thicken, proofs: Proofs) -> Result<Done<Thickened>, OffsetError> {
     with(proofs, |cx| thicken(sheet, how, Join::Extend, cx))
 }
 
@@ -396,7 +396,8 @@ fn what_is_not_joined_is_refused_naming_the_edge() {
         rect([0.0; 3], y, [20.0 * cos(a), 0.0, 20.0 * sin(a)])
     };
     let three = stitched(&[at(0.0), at(120.0), at(240.0)]);
-    let slants = stitched(&[at(0.0), at(80.0), at(170.0), at(250.0)]);
+    // two pairings into bends, of 60 + 120 and of 90 + 90 degrees
+    let slants = stitched(&[at(0.0), at(60.0), at(150.0), at(270.0)]);
     let sided = tee(20.0, 0.0);
     // a wall through the edge that comes back to it round a square
     let z = [0.0, 0.0, 20.0];
@@ -412,8 +413,9 @@ fn what_is_not_joined_is_refused_naming_the_edge() {
         inside: mm(0.5),
     };
     for (sheet, how, right) in [
-        (&three, both(1.0), SharedWhy::NoneRunsOn),
-        (&slants, both(1.0), SharedWhy::NoneRunsOn),
+        (&three, Thicken::Out(mm(2.0)), SharedWhy::SideNotSaid),
+        (&three, uneven, SharedWhy::SideNotSaid),
+        (&slants, both(1.0), SharedWhy::PairsAlike),
         (&back, both(1.0), SharedWhy::OnItself),
         (&sided, Thicken::Out(mm(2.0)), SharedWhy::SideNotSaid),
         (&sided, Thicken::In(mm(2.0)), SharedWhy::SideNotSaid),
@@ -468,11 +470,11 @@ fn a_film_thinner_than_the_resolution_goes() {
 }
 
 /// `sheet` thickened by 1 to each side on `grant` units, with what a caller's meter reads after it.
-fn granted(sheet: &Brep, grant: u64) -> (Result<Done<Thickened>, OffsetError>, u64) {
+fn granted(sheet: &Brep, how: Thicken, grant: u64) -> (Result<Done<Thickened>, OffsetError>, u64) {
     let (doc, settings) = (Document::default(), Settings::new().with_budget(grant));
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let made = thicken(sheet, both(1.0), Join::Extend, &mut cx);
+    let made = thicken(sheet, how, Join::Extend, &mut cx);
     (made, scratch.charged())
 }
 
@@ -494,12 +496,12 @@ fn a_caller_is_told_the_work_and_a_grant_that_ends_ends_it() {
     let sheet = two_ribs();
     // three strips above and below, the ends and the long sides 4, each rib's sides and top 3
     right(&[("two ribs", two_ribs(), 2400.0 + 2.0 * 1140.0, 16)]);
-    let (whole, told) = granted(&sheet, u64::MAX);
+    let (whole, told) = granted(&sheet, both(1.0), u64::MAX);
     assert!(whole.is_ok() && told > 100, "{told}");
     let mut ended = 0;
     for part in 0..=40 {
         let grant = told * part / 40;
-        let (made, spent) = granted(&sheet, grant);
+        let (made, spent) = granted(&sheet, both(1.0), grant);
         match made {
             Ok(done) => assert_eq!(done.body.faces().len(), 16, "{grant}"),
             // an edge's share that is spent leaves its pairs open
@@ -538,23 +540,25 @@ fn a_part_that_does_not_thicken_names_the_sheets_own_face() {
 #[test]
 fn a_fan_of_many_sheets_ends_with_its_grant() {
     let y = [0.0, 30.0, 0.0];
-    let fan: Vec<Brep> = (0..40)
+    let fan: Vec<Brep> = (0..41)
         .map(|k| {
             let a = (4.0 * f64::from(k)).to_radians();
             rect([0.0; 3], y, [20.0 * cos(a), 0.0, 20.0 * sin(a)])
         })
         .collect();
     let sheet = stitched(&fan);
-    let (made, told) = granted(&sheet, u64::MAX);
+    // which side is asked for once every pair is read
+    let one = Thicken::Out(mm(1.0));
+    let (made, told) = granted(&sheet, one, u64::MAX);
     let refused = |e: &OffsetError, right: SharedWhy| {
         matches!(e, OffsetError::Unsupported(OffsetUnsupported::Sheet(
             SheetWhy::Shared { why, .. })) if *why == right)
     };
-    assert!(refused(&made.unwrap_err(), SharedWhy::NoneRunsOn));
-    // a unit and a proof at the least for each of the 780 pairs
-    assert!(told > 1560, "{told}");
+    assert!(refused(&made.unwrap_err(), SharedWhy::SideNotSaid));
+    // a unit and a proof at the least for each of the 820 pairs
+    assert!(told > 1640, "{told}");
     let grant = told / 2;
-    let (made, spent) = granted(&sheet, grant);
+    let (made, spent) = granted(&sheet, one, grant);
     let e = made.unwrap_err();
     assert!(refused(&e, SharedWhy::Unclear), "{e:?}");
     assert!(spent <= grant + 2, "{grant}: {spent}");
@@ -565,7 +569,7 @@ fn a_fan_of_many_sheets_ends_with_its_grant() {
         let settings = Settings::new().with_budget(told * part / 2);
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         match stitch(&refs, Want::Sheets, &mut cx) {
-            Ok(s) => assert_eq!(s.done.body.faces().len(), 40),
+            Ok(s) => assert_eq!(s.done.body.faces().len(), 41),
             Err(e) => {
                 let ended = matches!(e, scx_stitch::StitchError::Exhausted { .. });
                 assert!(ended, "{part}: {e:?}");
