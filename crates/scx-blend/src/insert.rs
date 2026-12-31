@@ -17136,6 +17136,12 @@ fn finish_plan(
 /// into the result ([`carry_swallowed`], row `PF2798`).
 /// `None` where no ask or every ask is Off: the asks go together, as before.
 ///
+/// A concave chain all round a boss goes first beside convex chains also where its rail leaves the
+/// face it stands on across a sharp edge ([`Overflow::Leaves`], issue 3981). It is Off where its
+/// trace starts past that edge and leaves the face where it starts on it, and which of the two is a
+/// matter of where the boss's seam lies. Together the two bends are refused by the crease trim, which
+/// takes one bend only; feet alone it takes together, as before.
+///
 /// The pin's lead is each ask that overflows alone and in the call of every ask. An Off
 /// chain is read at its edge's middle from its own edge, faces and size (the trace's first
 /// station), so it is off alone exactly where it is off in `plan`: the two are one test
@@ -17261,6 +17267,11 @@ fn overflow_first(
         .filter_map(|&k| plan.chains().get(k))
         .flat_map(|c| c.chain().links().iter().flat_map(|l| l.pieces().iter()))
         .collect();
+    // issue 3981: a foot all round a boss, beside convex chains: off its face or leaving it is a matter
+    // of the boss's seam
+    let round_a_boss = |c: &crate::plan::Planned| {
+        !convex_first && !convex.is_empty() && c.bend() == Bend::Concave && c.chain().is_closed()
+    };
     // an ask goes first when a lead chain that is not carried holds one of its edges
     let lead_of = |i: usize| {
         plan.chains().iter().enumerate().any(|(k, c)| {
@@ -17269,10 +17280,13 @@ fn overflow_first(
                 && ((convex_first && c.bend() != Bend::Concave)
                     || larger.contains(&k)
                     || tie_leads.contains(&k)
-                    || plan
-                        .overflows()
-                        .iter()
-                        .any(|o| matches!(*o, Overflow::Off { chain, .. } if chain == k)))
+                    || plan.overflows().iter().any(|o| match o {
+                        Overflow::Off { chain, .. } => *chain == k,
+                        Overflow::Leaves { chain, leave, .. } => {
+                            *chain == k && !leave.smooth() && round_a_boss(c)
+                        }
+                        _ => false,
+                    }))
         })
     };
     let mut first: Vec<bool> = (0..asks.len()).map(lead_of).collect();
