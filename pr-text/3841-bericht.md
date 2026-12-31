@@ -1,54 +1,29 @@
 # Bericht zu scx 3841
 
-**Stand für den Entwurf 3984:** `46690dc2c14c9b83b573dc00135a92d563e44bf5`
+**Stand für den Entwurf 3984:** `944cfdbb83b71b7c14856dc6e93f6f5352677ebb`
 
-## Roter Test aus der CI: behoben
+Das ist 46690dc2c14c9b83b573dc00135a92d563e44bf5 mit main e12f3222c0bf1e6b365569e8ac7e4baa0a9da7f1.
 
-`wider_than_the_open_end::a_blend_of_a_leaning_pipe_s_rim_wider_than_its_wall`
+## Was der Merge macht
 
-**Ursache: 3641 zusammen mit main 0.10.0.** Meine Änderung ist nicht beteiligt. Nachgewiesen auf main 40e3be1075 plus 3641
-(dce653dddb) ohne 3841: derselbe Test fällt mit derselben Meldung, die übrigen des Moduls laufen durch.
+- **3641 gilt so, wie es gelandet ist.** Alle Konflikte in `insert.rs`, `foot_touches_side.rs` und `rim_middle_over_edge.rs` waren
+  Teile von 3641, dort steht jetzt der Stand von main.
+- **Von 3841 kommen nur die eigenen Teile darauf.** Gegenüber main ändern sich sechs Dateien: `trace.rs`, `closed.rs`, `gap_under.rs`,
+  `plan.rs`, `round_into_wall.rs` und der Test `boss_over_rim_blend.rs`.
+- **`trace.rs` war von Hand zusammenzusetzen.** 3641 nimmt seinen Start auf main nur noch für volle Kreise zwischen Ebene und Zylinder.
+  Der Start neben einem Zapfenfuß gilt weiter auch auf Netzen, sonst wäre 3841 nicht behoben.
+- **Der Fix am offenen Rohrende ist nicht mehr enthalten.** Er war nötig, weil der alte Start von 3641 auch schräge Rohre erfasste. Der
+  gelandete tut das nicht, der rote CI-Test ist ohne den Fix grün.
 
-PF12949 (`past_mouth.rs`, neu in 0.10.0) nahm nur eine Kante, deren Verrundung schon am Start der Spur neben der Stirnfläche liegt
-(`Off`). 3641 legt den Start auf die Fläche, dann verlässt die Spur sie erst unterwegs (`Leaves`). Die Route nimmt jetzt auch das,
-aber erst, wenn kein anderer Weg den Körper baut.
+## Neuer fremder Fehler auf main
 
-**Auch main allein hat den Fehler**, nur an anderen Nähten: das schräge Rohr mit Rundung 4 wird dort bei Naht 1,9 rad abgelehnt und
-bei 0 gebaut. Der neue Test mit fünf Nähten ist auf main 40e3be1075 rot.
+`issue-leaning-pipe-seam.md`: eine Rundung, die breiter ist als die Wand eines schrägen Rohrs, wird je nach Naht gebaut oder abgelehnt.
+Nachgemessen auf main e12f3222c0 (mit 3841 darauf, das diese Stelle nicht berührt) und auf main 40e3be1075. Eine Lösung mit Test liegt
+fertig als 319bb0c48c6ab71929e44d347770e3a65a58c624, allerdings auf dem alten Stand von 3641. Ich beginne das nicht von mir aus.
 
-Der Erwartungswert ist unverändert, keine Naht wurde gedreht, keine Toleranz geändert.
+## Prüfungen auf 944cfdbb83
 
-**Für 3641:** Der Fix gehört dorthin, sobald 3641 auf 0.10.0 gesetzt wird. Fertig als
-`319bb0c48c6ab71929e44d347770e3a65a58c624`: das ist 3641 (dce653dddb), main 40e3be1075 und der Fix, ohne 3841. Lint mit Clippy sauber.
-Derselbe Commit steckt in 3984, beide passen also zusammen.
-
-**Eine erste Fassung war nicht gut genug und ist ersetzt** (4fbf7bb217, 2a78bb16f3, nicht verwenden). Sie fragte die Route zu früh und
-änderte dadurch Körper, die main schon baut: am Rand einer schrägen Bohrung 7.2705985 statt 7.2706200 abgetragen. Kein Test hat das
-gemeldet, nur der Vergleich. Jetzt: 1487 Aufrufe, 1405 gebaut ohne, 1463 mit Fix, keiner verloren, kein Volumen geändert.
-
-**Ein zweiter Test wurde angepasst**, `sc_d3_ball_rims::a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets`. Er zählt auf, welche
-18 Rundungen ohne Promotion gebaut werden. Eine davon lehnte main mit Namen ab: liegende Kugel, Platte und Kugel als Netz. Der Fix baut
-sie, abgetragen 17.138917576, das ist der Sollwert aus dem Integral im Test. Geändert ist nur die Liste, kein Wert und keine Toleranz.
-
-Prüfungen auf dem neuen Kopf: PRUEF9
-
-Vom Claim-Commit f7af496b5d aus, in dieser Reihenfolge:
-
-| Commit | Inhalt |
-| --- | --- |
-| 7b95e762f6edd597da24c791fb0a0d2cfa05a1fd | Merge von 3641 (dce653dddb) |
-| 1dbc2c902369777882be4b596898b9d924b12050 | die Änderung mit Tests |
-| 14b347f5db30e6000426af31faf105083252e02e | Einheitentest dazu |
-| 806302c08462273eb85ce2f3b48301ff009fc392 | Einheitentest der Lückenprüfung bekommt seinen Körper anderswoher |
-| 788221f7b27de8088c8fa5b1674209a91e46b843 | Merge von main 40e3be1075 (0.10.0), ohne Konflikt |
-| 84312ab8a744b93605beb67c5fd45416595fa869 | Fix am offenen Rohrende, auf 3641 mit main |
-| e4e1ce05d915638f9c952a167d147d49ce98c487 | Merge davon, ohne Konflikt |
-| 2a78bb16f39f198a8bc51f265a2d82312a34fb3e | Eintrag im Kugeltest, auf 3641 mit main |
-| 4fbf7bb2178dfd5adcb8f75ffdad116e1b9638c6 | Merge davon, ohne Konflikt |
-| 7be73b028d1f2ccf744fc168e752f13ce4068bb1 | die Route kommt zuletzt, auf 3641 mit main |
-| 4911d3cd62a5859812dea7c487b6de50a7a2ae6a | Merge davon, ohne Konflikt |
-| 319bb0c48c6ab71929e44d347770e3a65a58c624 | Schreibweise nach Clippy, auf 3641 mit main |
-| 46690dc2c14c9b83b573dc00135a92d563e44bf5 | Merge davon, ohne Konflikt |
+PRUEF15
 
 ## Ergebnis auf Netzen
 
@@ -79,9 +54,6 @@ selben Stelle und sind mit behoben.
 3. `issue-rails-touch-on-a-flat.md`: zwei Fasen, die sich in einem Punkt der Fläche berühren, geben einen Körper mit Befund.
 
 ## Offen
-
-- Der Rand einer schrägen Bohrung in einer Scheibe wird je nach Naht von zwei verschiedenen Wegen gebaut. Die Volumen unterscheiden
-  sich um 2e-5 bis 4e-5 mm³ (3e-6 des Abtrags). Vorher wurde er an einem Teil der Nähte abgelehnt.
 
 - Den ganzen Lauf von scx-blend und die Crates, die es benutzen, macht die CI.
 - Die Kommentare unter 3841 konnte ich nicht lesen, nur den Issue-Text.
