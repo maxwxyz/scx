@@ -1,6 +1,6 @@
 # Bericht zu scx 3841
 
-**Stand für den Entwurf 3984:** `4fbf7bb2178dfd5adcb8f75ffdad116e1b9638c6`
+**Stand für den Entwurf 3984:** `46690dc2c14c9b83b573dc00135a92d563e44bf5`
 
 ## Roter Test aus der CI: behoben
 
@@ -10,7 +10,8 @@
 (dce653dddb) ohne 3841: derselbe Test fällt mit derselben Meldung, die übrigen des Moduls laufen durch.
 
 PF12949 (`past_mouth.rs`, neu in 0.10.0) nahm nur eine Kante, deren Verrundung schon am Start der Spur neben der Stirnfläche liegt
-(`Off`). 3641 legt den Start auf die Fläche, dann verlässt die Spur sie erst unterwegs (`Leaves`). Die Route liest jetzt beides.
+(`Off`). 3641 legt den Start auf die Fläche, dann verlässt die Spur sie erst unterwegs (`Leaves`). Die Route nimmt jetzt auch das,
+aber erst, wenn kein anderer Weg den Körper baut.
 
 **Auch main allein hat den Fehler**, nur an anderen Nähten: das schräge Rohr mit Rundung 4 wird dort bei Naht 1,9 rad abgelehnt und
 bei 0 gebaut. Der neue Test mit fünf Nähten ist auf main 40e3be1075 rot.
@@ -18,16 +19,18 @@ bei 0 gebaut. Der neue Test mit fünf Nähten ist auf main 40e3be1075 rot.
 Der Erwartungswert ist unverändert, keine Naht wurde gedreht, keine Toleranz geändert.
 
 **Für 3641:** Der Fix gehört dorthin, sobald 3641 auf 0.10.0 gesetzt wird. Fertig als
-`2a78bb16f39f198a8bc51f265a2d82312a34fb3e`: das ist 3641 (dce653dddb), main 40e3be1075 (ae495a301e26832e4aa56fb26c0b3c2b80d361df),
-der Fix (84312ab8a744b93605beb67c5fd45416595fa869) und der Eintrag im Kugeltest, ohne 3841. Derselbe Commit steckt in 3984, beide
-passen also zusammen.
+`319bb0c48c6ab71929e44d347770e3a65a58c624`: das ist 3641 (dce653dddb), main 40e3be1075 und der Fix, ohne 3841. Lint mit Clippy sauber.
+Derselbe Commit steckt in 3984, beide passen also zusammen.
+
+**Eine erste Fassung war nicht gut genug und ist ersetzt** (4fbf7bb217, 2a78bb16f3, nicht verwenden). Sie fragte die Route zu früh und
+änderte dadurch Körper, die main schon baut: am Rand einer schrägen Bohrung 7.2705985 statt 7.2706200 abgetragen. Kein Test hat das
+gemeldet, nur der Vergleich. Jetzt: 1487 Aufrufe, 1405 gebaut ohne, 1463 mit Fix, keiner verloren, kein Volumen geändert.
 
 **Ein zweiter Test wurde angepasst**, `sc_d3_ball_rims::a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets`. Er zählt auf, welche
 18 Rundungen ohne Promotion gebaut werden. Eine davon lehnte main mit Namen ab: liegende Kugel, Platte und Kugel als Netz. Der Fix baut
 sie, abgetragen 17.138917576, das ist der Sollwert aus dem Integral im Test. Geändert ist nur die Liste, kein Wert und keine Toleranz.
 
-Prüfungen auf e4e1ce05d9: Lint mit Clippy sauber; `wider_than_the_open_end` und alle Module mit `pipe` oder `rim` im Namen, 677 Tests:
-666 bestanden, 10 ignoriert, rot nur der Kugeltest. Danach wurde nur dessen Liste geändert, das Modul läuft mit 15 von 15 durch.
+Prüfungen auf dem neuen Kopf: PRUEF9
 
 Vom Claim-Commit f7af496b5d aus, in dieser Reihenfolge:
 
@@ -42,6 +45,10 @@ Vom Claim-Commit f7af496b5d aus, in dieser Reihenfolge:
 | e4e1ce05d915638f9c952a167d147d49ce98c487 | Merge davon, ohne Konflikt |
 | 2a78bb16f39f198a8bc51f265a2d82312a34fb3e | Eintrag im Kugeltest, auf 3641 mit main |
 | 4fbf7bb2178dfd5adcb8f75ffdad116e1b9638c6 | Merge davon, ohne Konflikt |
+| 7be73b028d1f2ccf744fc168e752f13ce4068bb1 | die Route kommt zuletzt, auf 3641 mit main |
+| 4911d3cd62a5859812dea7c487b6de50a7a2ae6a | Merge davon, ohne Konflikt |
+| 319bb0c48c6ab71929e44d347770e3a65a58c624 | Schreibweise nach Clippy, auf 3641 mit main |
+| 46690dc2c14c9b83b573dc00135a92d563e44bf5 | Merge davon, ohne Konflikt |
 
 ## Ergebnis auf Netzen
 
@@ -72,6 +79,9 @@ selben Stelle und sind mit behoben.
 3. `issue-rails-touch-on-a-flat.md`: zwei Fasen, die sich in einem Punkt der Fläche berühren, geben einen Körper mit Befund.
 
 ## Offen
+
+- Der Rand einer schrägen Bohrung in einer Scheibe wird je nach Naht von zwei verschiedenen Wegen gebaut. Die Volumen unterscheiden
+  sich um 2e-5 bis 4e-5 mm³ (3e-6 des Abtrags). Vorher wurde er an einem Teil der Nähte abgelehnt.
 
 - Den ganzen Lauf von scx-blend und die Crates, die es benutzen, macht die CI.
 - Die Kommentare unter 3841 konnte ich nicht lesen, nur den Issue-Text.
