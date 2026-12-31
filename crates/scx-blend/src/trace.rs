@@ -5278,8 +5278,9 @@ fn ring(joins: [Option<VertexId>; 2]) -> bool {
     matches!(joins, [Some(a), Some(b)] if a == b)
 }
 
-/// The edge of `face` nearest the foot on it of the first station at the middle of `ask`'s edge,
-/// told outside the face ([`TraceError::StartsOutside`]); `None` where that is `ask`'s own edge.
+/// The foot on `face` of the first station at the middle of `ask`'s edge, told outside the face
+/// ([`TraceError::StartsOutside`]), and the edge of the face nearest it; `None` where that is `ask`'s
+/// own edge.
 ///
 /// # Errors
 ///
@@ -5288,12 +5289,12 @@ fn middle_past(
     ask: &LinkAsk<'_, '_>,
     face: FaceId,
     budget: &mut Budget,
-) -> Result<Option<EdgeId>, TraceError> {
+) -> Result<Option<(Point3, EdgeId)>, TraceError> {
     let Some(foot) = middle_foot(ask, face, budget)? else {
         return Ok(None);
     };
     let near = edge_within(ask.body, face, foot, f64::INFINITY, budget, ask.stop)?;
-    Ok(near.filter(|x| !ask.e.covers(*x)))
+    Ok(near.filter(|x| !ask.e.covers(*x)).map(|x| (foot, x)))
 }
 
 /// Whether the foot of `ask`'s middle off `face` is past a smooth edge ([`middle_past`]).
@@ -5307,7 +5308,7 @@ fn off_over_smooth(
     budget: &mut Budget,
 ) -> Result<bool, TraceError> {
     match middle_past(ask, face, budget)? {
-        Some(x) => rolled_over(ask, x, budget),
+        Some((_, x)) => rolled_over(ask, x, budget),
         None => Ok(false),
     }
 }
@@ -5332,7 +5333,9 @@ fn rolled_over(ask: &LinkAsk<'_, '_>, x: EdgeId, budget: &mut Budget) -> Result<
 /// from the plan by the one of them that is off (#649, [`crate::crease::rims_meet`]); two chamfers
 /// that cross are let through before the plan ([`crate::crease::chamfer_rims_meet`]), wherever they
 /// start. Nor past a concave one, the foot of what stands on the face: the blend runs on under that
-/// (row `PF9334`).
+/// (row `PF9334`). Nor for a concave edge, a boss's foot whose blend is wider than the face it stands
+/// on: told off that, it goes first beside other blends (`overflow_first` in [`crate::insert`]). Where
+/// its foot is on the edge to the tolerance the blend only touches that, off the face by a rounding.
 ///
 /// # Errors
 ///
@@ -5344,7 +5347,7 @@ fn past_the_end(
     budget: &mut Budget,
 ) -> Result<Option<Vec<f64>>, TraceError> {
     use crate::error::PlanError;
-    let Some(x) = middle_past(ask, face, budget)? else {
+    let Some((foot, x)) = middle_past(ask, face, budget)? else {
         return Ok(None);
     };
     // the ball rolls over that edge part way round a closed edge (a bore's rim whose blend reaches
@@ -5358,13 +5361,19 @@ fn past_the_end(
     if round && ask.rims.is_asked(x) {
         return Ok(None);
     }
-    match crate::plan::convex(ask.body, x, ask.size.scale().mm(), budget, ask.stop) {
-        Ok(true) => Ok(Some(ring_starts(tv))),
-        Err(PlanError::Exhausted(e)) => Err(TraceError::Exhausted(e)),
-        Err(PlanError::Stopped) => Err(TraceError::Stopped),
-        // (a bend not read is none the face is known to end at)
-        Ok(false) | Err(_) => Ok(None),
-    }
+    let convex = |e: EdgeId, budget: &mut Budget| {
+        match crate::plan::convex(ask.body, e, ask.size.scale().mm(), budget, ask.stop) {
+            Ok(yes) => Ok(yes),
+            Err(PlanError::Exhausted(e)) => Err(TraceError::Exhausted(e)),
+            Err(PlanError::Stopped) => Err(TraceError::Stopped),
+            // (a bend not read is none the face is known to end at)
+            Err(_) => Ok(false),
+        }
+    };
+    let ends_there = convex(x, budget)?
+        && (convex(ask.e.at_end(0), budget)?
+            || foot_on_boundary(ask.body, face, foot, ask.tol, budget, ask.stop)?);
+    Ok(ends_there.then(|| ring_starts(tv)))
 }
 
 /// Row `PF12016`: whether a chamfer held from a lone edge is off a face over a smooth edge at the

@@ -349,6 +349,72 @@ fn a_bar_little_wider_than_its_bore() {
     }
 }
 
+/// The same with the chamfer as wide as the flat is there, or a little to either side of that: the ring
+/// touches the bar's sides, where the rim's middle reads on the flat or off it by a rounding.
+#[test]
+fn a_chamfer_that_touches_the_sides_of_its_bar() {
+    for seam in SEAMS {
+        let (body, rims, sharp) = drilled_bar(12.0, 5.0, [13.0, 1.0], seam);
+        for d in [1.0 - 2e-5, 1.0 - 9e-6, 1.0, 1.0 + 9e-6, 1.0 + 2e-5, 1.01] {
+            let what = format!("{seam} {d}");
+            let asks = [chamfer(&rims[..1], d), chamfer(&rims[1..], 1.0)];
+            for asks in [&asks[..], &asks[..1]] {
+                let out =
+                    run(&body, asks, Proofs::Prove).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let mut taken = off(|r| in_strip(12.0, r), 5.0, d, &[1.0]);
+                if asks.len() > 1 {
+                    taken += off(|r| PI * r * r, 1.0, 1.0, &[]);
+                }
+                // a ring told on the sides from 9e-6 past them lies there
+                let gap = vol(&out) - (sharp - taken);
+                assert!(gap.abs() < 1e-6, "{what}: volume off by {gap:e}");
+            }
+        }
+    }
+}
+
+/// The foot of a boss on such a bar, its chamfer wider than the bar and a hole's rim chamfered with it.
+/// With the boss's seam on either side of the bar the foot is told off the top and goes first, and the
+/// two are built. Anywhere else they may be refused, but by name.
+#[test]
+fn a_boss_s_foot_wider_than_its_bar_beside_a_hole() {
+    for seam in [90.0, 270.0, 0.0, 37.0, 180.0] {
+        let doc = Document::default();
+        let corner = Frame::new(Point3::new(-20.0, -12.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let size = [mm(60.0), mm(24.0), mm(HIGH)];
+        let bar = block(&corner, size, &mut PlainCx::new().cx(&doc)).unwrap();
+        let boss = post(0.0, 10.0, [HIGH, 4.0], seam);
+        let body = boolean(
+            &bar.body,
+            &boss,
+            BooleanOp::Union,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let hole = Hole {
+            x: 20.0,
+            r: 1.0,
+            seam: 0.0,
+        };
+        let (body, rims) = drilled(body, &[hole]);
+        let asks = [
+            chamfer(&[top_rim(&body, 0.0, 10.0)], 2.01),
+            chamfer(&rims, 0.5),
+        ];
+        match run(&body, &asks, Proofs::Prove) {
+            Ok(out) => {
+                let sharp = 60.0 * 24.0 * HIGH + PI * (100.0 * 4.0 - HIGH);
+                let filled = off(|r| in_strip(24.0, r), 10.0, 2.01, &[2.0]);
+                let cut = off(|r| PI * r * r, 1.0, 0.5, &[]);
+                close(vol(&out), sharp + filled - cut, &format!("{seam}"));
+            }
+            Err(InsertError::Unrolled { .. }) if seam != 90.0 && seam != 270.0 => {}
+            Err(e) => panic!("{seam}: {e:?}"),
+        }
+    }
+}
+
 /// A chamfer of eight radii in a narrow bar: the bore's is on the flat for 15 degrees of the turn
 /// on either side, less than the sixteenth it is looked for at. It builds where a station meets
 /// those, and is refused by name where none does, never built as another body.
