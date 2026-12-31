@@ -10,7 +10,7 @@
 
 **Grenze.** Genannt wird eine Größe, die baut, nicht die größte. Im Beispiel baut es bis 1.018, genannt wird 0.4519, wie bei den Nachbarn. Das Issue verlangt die Übereinstimmung mit den Nachbarn.
 
-**3711 (cb12172a28):** im Code konfliktfrei. Die Doku 88 steht im Konflikt, denselben hat main mit 3711 schon ohne diese Änderung. **3984:** Der Zweig enthält erst den leeren Claim-Commit.
+**3711 (cb12172a28):** im Code konfliktfrei, und zusammengemischt laufen die neuen Tests beider Änderungen. Die Doku 88 steht im Konflikt, denselben hat main mit 3711 schon ohne diese Änderung. **3984:** Der Zweig enthält erst den leeren Claim-Commit.
 
 **Nebenfunde, beide auch auf reinem main 40e3be1075:**
 - `issue-round-onto-wider-spline-round.md`: Eine Rundung, die auf eine Spline-Rundung mit etwas Überstand rollt, wird abgelehnt.
