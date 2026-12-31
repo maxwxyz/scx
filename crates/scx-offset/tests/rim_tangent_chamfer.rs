@@ -167,7 +167,8 @@ fn at_its_truth(b: &Brep, truth: f64, creased: bool, what: &str) {
 ///
 /// The offsets were refused before issue 2996: where the chamfer's foot on the top comes to the
 /// round's tangent line two smooth edges cross at a corner of four faces, which comes apart as they
-/// move.
+/// move. At hx 13 the offset in 0.1 is held to the integral of row `PF12044` too
+/// ([`offset_in_at_its_truth`]).
 ///
 /// The truth: every face moved `t` along its normal and extended. The stock, a closed form and a
 /// quadrature over the hole's disc, less what the moved chamfer cuts off it. The chamfer is made
@@ -194,6 +195,9 @@ fn a_rim_chamfer_split_at_its_joints_is_offset_at_its_truth() {
             let made = grown(&body, t).unwrap_or_else(|e| panic!("{what}: {e:?}"));
             assert_eq!(made.faces().len(), body.faces().len(), "{what}");
             at_its_truth(&made, truth, !slight, &what);
+            if (hx, t) == (13.0, -0.1) {
+                offset_in_at_its_truth(&body);
+            }
         }
         if slight {
             shelled_at_its_truth(&body);
@@ -204,6 +208,40 @@ fn a_rim_chamfer_split_at_its_joints_is_offset_at_its_truth() {
             .unwrap_err();
         assert!(refused_by_name(&e), "hx {hx} d {d} shell: {e:?}");
     }
+}
+
+/// The body at hx 13, d 8.1 with every face moved in 0.1, at its truth.
+///
+/// The truth is an integral without a kernel. The unchamfered body moved in, in closed form and a
+/// quadrature over the hole's disc, is 22456.797566. Off it comes the height, over the plan,
+/// between its top and the chamfer's rulings moved in along their normals, 1564.370692. The rib at
+/// each joint, where the pieces turn 2.55 degrees and overlap moved in, is taken once: 0.209462
+/// back on. (The same integral with nothing moved gives the body's D59 truth, 21565.863141.)
+///
+/// The check finds nothing. It may leave open only whether the chamfer's pieces meet anywhere but
+/// at the rib or the joint they share.
+fn offset_in_at_its_truth(body: &Brep) {
+    const TRUTH: f64 = 20_892.636_336;
+    let made = grown(body, -0.1).unwrap();
+    let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+    let chamfer = |f: FaceId| {
+        let s = made.face(f).unwrap().surface();
+        !matches!(s, Surface::Plane(_) | Surface::Cylinder(_))
+    };
+    assert!(
+        report.list.is_empty()
+            && report.class == Class::Solid
+            && (report.undecided.iter()).all(|u| {
+                matches!(*u, Undecided::SsiRefused { a, b, .. } if chamfer(a) && chamfer(b))
+            }),
+        "{report:?}"
+    );
+    let rel = RelAccuracy::new(1e-12).unwrap();
+    let mut budget = Budget::unlimited();
+    let v = volume(&made, rel, &mut Scratch::new(), &mut budget, &Stop::new())
+        .unwrap()
+        .value;
+    assert!((v - TRUTH).abs() < 1e-3, "{v} against {TRUTH}");
 }
 
 /// The body at hx 12, d 1 shelled inward 0.5 with no face open, at its truth.
