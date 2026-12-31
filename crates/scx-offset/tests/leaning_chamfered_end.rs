@@ -23,26 +23,26 @@ use crate::issue_walls::issue_kit::{
     BOTH, Kit, Wrong, edge_at, face_at, mm, polygon, short, volume, world,
 };
 
-const HIGH: f64 = 10.0;
+pub(crate) const HIGH: f64 = 10.0;
 /// The bar's half width, and its length halfway across.
-const HALF: f64 = 12.0;
-const LONG: f64 = 40.0;
-const ROUND: f64 = 3.0;
-const CHAMFER: f64 = 0.6;
+pub(crate) const HALF: f64 = 12.0;
+pub(crate) const LONG: f64 = 40.0;
+pub(crate) const ROUND: f64 = 3.0;
+pub(crate) const CHAMFER: f64 = 0.6;
 /// What a round of radius 1 leaves out of its corner.
-const LEFT_OUT: f64 = 1.0 - PI / 4.0;
+pub(crate) const LEFT_OUT: f64 = 1.0 - PI / 4.0;
 
 /// Which bar: its lean, whether it is the mirror image (chamfered at y = 12, the end leaning as far
 /// away from it), and the corner its outline starts at.
 #[derive(Clone, Copy)]
-struct Bar {
-    lean: f64,
-    mirrored: bool,
-    start: usize,
+pub(crate) struct Bar {
+    pub(crate) lean: f64,
+    pub(crate) mirrored: bool,
+    pub(crate) start: usize,
 }
 
 impl Bar {
-    const fn leaning(lean: f64) -> Self {
+    pub(crate) const fn leaning(lean: f64) -> Self {
         Self {
             lean,
             mirrored: false,
@@ -50,7 +50,7 @@ impl Bar {
         }
     }
 
-    const fn mirror(lean: f64) -> Self {
+    pub(crate) const fn mirror(lean: f64) -> Self {
         Self {
             lean,
             mirrored: true,
@@ -59,7 +59,7 @@ impl Bar {
     }
 
     /// The bar, its end's top edge rounded.
-    fn rounded(self, k: Kit) -> Brep {
+    pub(crate) fn rounded(self, k: Kit) -> Brep {
         let (near, far) = (LONG - self.lean / 2.0, LONG + self.lean / 2.0);
         let mut outline = vec![[0.0, -HALF], [near, -HALF], [far, HALF], [0.0, HALF]];
         if self.mirrored {
@@ -76,32 +76,39 @@ impl Bar {
     }
 
     /// And the edges of one side chamfered: along the top, over the round's end and down the upright.
-    fn chamfered(self, k: Kit) -> Brep {
-        let bar = self.rounded(k);
-        let y = if self.mirrored { HALF } else { -HALF };
-        let side = face_at(&bar, [10.0, y, 5.0]);
-        let edges: Vec<EdgeId> = bar
-            .edges()
-            .filter(|e| {
-                let ends = [e.start(), e.end()].map(scx_brep::Vertex::point);
-                e.fins().any(|f| f.face == side)
-                    && ends.iter().any(|p| p.z > 1e-6)
-                    && ends.iter().any(|p| p.x > 1e-6)
-            })
-            .map(scx_brep::Edge::id)
-            .collect();
-        assert_eq!(edges.len(), 3);
-        let ask = BlendAsk {
-            edges,
-            size: Size::Chamfer(Chamfer::Equal(mm(CHAMFER))),
-            section: Section::Chord,
-        };
-        k.cx(|cx| blend(&bar, &[ask], cx).unwrap().done.body)
+    pub(crate) fn chamfered(self, k: Kit) -> Brep {
+        chamfer_side(
+            k,
+            &self.rounded(k),
+            if self.mirrored { HALF } else { -HALF },
+        )
     }
 }
 
+/// `bar` with the edges of its side at `y` chamfered, but the bottom's and the square end's.
+pub(crate) fn chamfer_side(k: Kit, bar: &Brep, y: f64) -> Brep {
+    let side = face_at(bar, [10.0, y, 5.0]);
+    let edges: Vec<EdgeId> = bar
+        .edges()
+        .filter(|e| {
+            let ends = [e.start(), e.end()].map(scx_brep::Vertex::point);
+            e.fins().any(|f| f.face == side)
+                && ends.iter().any(|p| p.z > 1e-6)
+                && ends.iter().any(|p| p.x > 1e-6)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 3);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(CHAMFER))),
+        section: Section::Chord,
+    };
+    k.cx(|cx| blend(bar, &[ask], cx).unwrap().done.body)
+}
+
 /// `b` hollowed to a wall of `wall`, open at its bottom.
-fn hollow(k: Kit, b: &Brep, wall: f64) -> Result<Brep, String> {
+pub(crate) fn hollow(k: Kit, b: &Brep, wall: f64) -> Result<Brep, String> {
     let bottom = face_at(b, [10.0, 0.0, 0.0]);
     k.cx(|cx| {
         shell(b, &[bottom], mm(-wall), Join::Extend, cx)
@@ -110,9 +117,9 @@ fn hollow(k: Kit, b: &Brep, wall: f64) -> Result<Brep, String> {
     })
 }
 
-/// How far the farthest of the cavity's edges, at both ends and in between, stands from `wall` inside
-/// the faces of `b` but its bottom.
-fn off_the_wall(b: &Brep, shell: &Brep, wall: f64) -> f64 {
+/// How far the farthest of the cavity's edges, at least `edges` of them, at both ends and in between,
+/// stands from `wall` inside the faces of `b` but its bottom.
+pub(crate) fn off_the_wall(b: &Brep, shell: &Brep, wall: f64, edges: usize) -> f64 {
     let bottom = face_at(b, [10.0, 0.0, 0.0]);
     let faces: Vec<FaceId> = b
         .faces()
@@ -139,8 +146,7 @@ fn off_the_wall(b: &Brep, shell: &Brep, wall: f64) -> f64 {
             worst = worst.max((inside(at(s)) - wall).abs());
         }
     }
-    // the cavity's faces are the body's but the bottom: nine, with the corner come apart
-    assert!(seen >= 21, "{seen} edges");
+    assert!(seen >= edges, "{seen} edges");
     worst
 }
 
@@ -179,7 +185,8 @@ fn rows(wall: f64, bars: &[fn(f64) -> Bar]) {
                 let Some(made) = wrong.solid((&what, k), made, (want, 2e-5), Some(faces)) else {
                     continue;
                 };
-                let off = off_the_wall(&body, &made, wall);
+                // the cavity's faces are the body's but the bottom: nine, with the corner come apart
+                let off = off_the_wall(&body, &made, wall, 21);
                 if off > 2e-5 {
                     wrong.say(&what, k, format!("the wall is off by {off:e}"));
                 }
@@ -260,7 +267,7 @@ fn the_corner_comes_apart_by_little_or_much() {
             if let Some(e) = k.unsound(&made, scx_check::Class::Solid) {
                 wrong.say(&what, k, e);
             }
-            let off = off_the_wall(&body, &made, wall);
+            let off = off_the_wall(&body, &made, wall, 21);
             if off > 2e-5 {
                 wrong.say(&what, k, format!("the wall is off by {off:e}"));
             }
@@ -270,7 +277,7 @@ fn the_corner_comes_apart_by_little_or_much() {
 }
 
 /// `f` over `[lo, hi]`, exactly for a cubic.
-fn over(lo: f64, hi: f64, f: impl Fn(f64) -> f64) -> f64 {
+pub(crate) fn over(lo: f64, hi: f64, f: impl Fn(f64) -> f64) -> f64 {
     (hi - lo) / 6.0 * (f(lo) + 4.0 * f(f64::midpoint(lo, hi)) + f(hi))
 }
 
