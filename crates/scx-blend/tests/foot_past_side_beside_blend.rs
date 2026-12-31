@@ -176,6 +176,61 @@ fn a_foot_past_both_sides_is_blended_beside_a_hole_s_rim_wherever_its_seam_lies(
     }
 }
 
+/// The foot and the hole's rim in one ask, of one size.
+#[test]
+fn a_foot_past_the_sides_and_a_hole_s_rim_are_blended_in_one_ask() {
+    for seam in SEAMS {
+        let (b, volume) = plate(12.0, 12.0, seam);
+        let mut edges = circle(&b, 0.0, BOSS, TOP);
+        edges.extend(circle(&b, 30.0, 3.0, TOP));
+        for kind in Kind::BOTH {
+            let want = volume + ring(kind, 2.01, &[12.0, 12.0]) - mouth(kind, 3.0, 2.01);
+            let what = format!("{kind:?}, seam {seam}");
+            built(&what, &b, &[kind.ask(&edges, 2.01)], want);
+        }
+    }
+}
+
+/// A hole so near the plate's end that its rim's blend runs out over that too, the seam of either on the
+/// side its blend runs out over and away from it.
+#[test]
+fn a_foot_and_a_hole_s_rim_are_blended_past_the_sides_both() {
+    let block = block([-30.0, -12.0, 0.0], [80.0, 24.0, TOP]);
+    let volume = 80.0 * 24.0 * TOP + PI * (BOSS * BOSS * 20.0 - 9.0 * TOP);
+    for (seam, of_hole) in [(0.0, 0.0), (0.0, PI), (37.0, 0.0), (37.0, PI)] {
+        let (at, toward) = (
+            Point3::new(45.0, 0.0, -5.0),
+            Vec3::new(fmath::cos(of_hole), fmath::sin(of_hole), 0.0),
+        );
+        let at = Frame::new(at, Vec3::Z, toward).unwrap();
+        let drill = made::cylinder(&at, mm(3.0), mm(40.0), &Document::default());
+        let b = cut(&union(&block, &boss(seam)), &drill.unwrap().body);
+        for kind in Kind::BOTH {
+            // the hole's ring is cut off 5 from its axis
+            let of = |x: f64| {
+                let past = if x > 5.0 {
+                    2.0 * fmath::acos(5.0 / x)
+                } else {
+                    0.0
+                };
+                x * (2.0 * PI - past) * kind.height(2.01, x - 3.0)
+            };
+            let rim = integral(of, 3.0, 5.0) + integral(of, 5.0, 5.01);
+            let want = volume + ring(kind, 2.01, &[12.0, 12.0]) - rim;
+            let asks = [
+                kind.ask(&circle(&b, 0.0, BOSS, TOP), 2.01),
+                kind.ask(&circle(&b, 45.0, 3.0, TOP), 2.01),
+            ];
+            built(
+                &format!("{kind:?}, seams {seam} {of_hole}"),
+                &b,
+                &asks,
+                want,
+            );
+        }
+    }
+}
+
 /// A plate that ends beside the boss on one side only, either one: with the seam on that side, opposite
 /// it and between.
 #[test]
