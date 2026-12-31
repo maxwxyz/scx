@@ -3298,6 +3298,18 @@ record tag 32 (`boundary_continuity`; main's highest was 25). The ledger row is 
 - `network::fit_direction -> scx_make::patch::across::fit_across (partial: one interval, no end derivatives)`
 - `network::network_surface -> scx_make::loft_curves_across (partial: u-curves only; corrections through v-curves not ported)`
 
+**Curves with a kink in their weight** (12-31, scx#3844 by bherbruck, closes scx#3793). An arc of more pieces than one is smooth where they meet, but
+its weight isn't. Where a held loft has such a curve, its curves are brought to one weight (`one_weight`), the derivatives across are fitted without
+the weight, and their products with it are exact (`fields_across`). What holds and what doesn't:
+- *The limit is one of degrees.* Each different weight has its curve's degree, a spline with uneven weights included. All of them together and 3 are at
+  most 31, a curve's own degree (3 at most counts) coming on top where its weight isn't among them. So 14 arcs cut in as many ways are built, and
+  beside one arc a weighted spline up to degree 26 (25 with a line among the curves); past that it is refused (`HeldWeights`).
+- *A spline without weights* of a degree over 26 beside one arc is built as before, with the crease. The full check can miss that crease (scx#3934).
+- *No crease* was seen in the families measured (necks and walls on cylinders, cones, balls and rings, up to 14 weights: 0.02 degrees at most). It isn't
+  proved: joints are read at 31 places across, and the result owes `Owed::BoundaryContinuity` as before.
+- *Position* is proved: only joints of full multiplicity take another curve's place, other knots stay, and each curve as given has a finished bound
+  within the resolution from the surface, or the loft is refused (`PastTolerance`).
+
 **Work counts.** `perf stat -e instructions:u`, one pinned core, main `bc2c45ab` against the branch, two runs each, debug test binaries. `scx-features` `bridge`: every test that ran on main costs about 31k more on the branch, and so does a run of no test at all (635,303 and 634,766 on main, 665,956 and 666,742 on the branch: the harness's start, a larger binary with three more tests); less that start, the G0 lofts move by +0.02% (`curves_in_one_direction_are_skinned` 16,529,054 to 16,563,126) and -0.03% (`two_closed_rims_pair_corner_to_corner_whichever_way_they_run` 16,249,456 to 16,276,862), Coons and Gordon by under 0.1% (`a_grid_of_curves_makes_a_gordon_plane` 3,946,999 to 3,979,017). The held lofts cost 7.0M (G1, two flat sheets) and 8.7M (G1 and G2 on the cylinder) whole tests. `scx-make` `face_nurbs` (untouched code): every test within +-0.01% (`a_nurbs_cylinder_quarter_has_the_closed_form_area` 335,653,101 to 335,652,933).
 
 **Checks.** fmt, clippy `-p` scx-make scx-features scx-num scx-record `--all-targets -D warnings`, full nextest of those four crates,
@@ -179784,6 +179796,22 @@ sampled: none. retries: the draft above. slow-downs: a body with a net near the 
 - sampled: none new; the union's `Owed::EditPairs` on the bevels, as on a torus. retries: none.
 - Tests: `tests/groove_tip_sphere_twin.rs`, `pole_in_band.rs`, `groove_tip/host.rs`.
 
+## PF12745 as built (12-31): how far a round can run on along its spine
+
+Delete Face continues a later round's surface along its spine by the body's size (`continue_blend`). The parameter for that distance is searched, and each ask marched and certified a net over all it adds, on a budget and a stop of its own. Where stations still solve close to the place the round's ball stops at, an ask halved its spans down to their floor, and the deletion was refused after up to 83 s.
+
+- **Paid.** The caller's budget and stop reach the march from `extend_paid`, `extend_by_distance_at_paid`, `extend_sides_over(_by)`, `extend_as_itself`, `extend_offset_by_distance` and `covers_grown`: a unit an edit, one a span asked. A march that runs out ends there (`edited_paid`) and is no net with unproven spans, also where the net is built afresh (across a rail joint, a walled round); whether it ran out is read from the budget's own count.
+- **The first ask** goes the distance at the side's own speed, as the pin's (`ask_at_speed`), not over the source's whole range.
+- **The early end** (`solve`, `RunsOn`). Where an ask cannot be made, the longest that can is searched. Before each is made the round's station at its end is solved, some 30 us, and the speed there read (`speed_past`). Where eight times that speed over the whole bracket is short of the distance, no ask in it reaches, and the refusal is given then. Eight holds for a speed that is `x^(p - 1)`, `x` the parameter left, for every `p` from 1/8; a fold has 1/2. For any other speed it is an estimate. It decides a refusal only, never a surface.
+- **The least step** isn't made first where the side's speed puts it far short of the distance. That speed bounds nothing past the side, so a least step the search comes down to and measures past the distance is refused as `BelowLeastStep` all the same.
+- The pin keeps the spans it has marched between asks (`MarchCache`); not ported: no case is left that needs it.
+- **Measured** against 0.9.0 (6a39924916), both on one machine: a block and a pocket with an upright round and a later round, every deletion of one or two faces.
+  - Uprights of 2, 3, 4 and later rounds of 0.6, 1: 1,374 calls, 134 s for 2,684 s, the longest 2.7 s for 83 s.
+  - Rounds 2, 4 and 16 times as long (upright 3, later round 1): 687 calls, 86 s for 572 s, the longest 1.6 s for 11.6 s. The most units a call charges are 56,757, 60,535 and 60,099: the work doesn't grow with the length.
+  - The same 30 and 10 build, equal to the bit. No call is slower than twice and 50 ms. In 21 refusals the named cause is `extension_weight_vanishes` for `extension_not_exact`.
+- Not paid yet: the callers of `extend` that hold no budget (a single edit each, no search).
+- Tests: `delete_later_round::a_round_that_cannot_run_on_is_refused_for_little`, `mirror::tests` (the early end, that a distance just short of the last ask is still met, a least step past the distance, and a grant or a stop that ends the search at any ask), `net/tests.rs` (`edited_paid`, on kept spans and built afresh).
+
 ## Issue #2623 as built (12-30): a rim's round or chamfer larger than the pull under it
 
 - **The fault.** A plate's top pulled up by drawing it again with its hole and joining it on leaves the hole's wall one face, but each part's cylinder had its own seam. The seam is then one run with a step: up the old wall, along what is left of the old rim, up the new wall. A closed rim's rail was looked for on the piece of the seam that ends on the rim alone, so past the pull it was refused, `blend_rail_at_seam`. Where both seams stand at one angle, or the plate is drawn at its full height, the Boolean leaves one straight seam and every size built.
@@ -180868,7 +180896,7 @@ gaps in those tables, in the newest format only.
 
 **Pin.** `edgeuse_offset`'s `shell_tangent_gap` bridges every wall tangent to an opening, whatever its surface, with a ruled wall (`create_step_wall`); 42 faces, as here.
 
-**Not covered.** A foot round wider than the uprights' (the corner is a patch that meets the opening in one point): refused, `Collapsed`. Smooth (G2) rounds, refused in every shell. Spline copies of the leaning part with geometry promotion off: refused, as with the top open.
+**Not covered.** A foot round wider than the uprights' (PF13178, below). Smooth (G2) rounds, refused in every shell. Spline copies of the leaning part with geometry promotion off: refused, as with the top open.
 
 **Cost.** Upright: 0.3 s against the pin's 3 to 10 s on one loaded host. Leaning, Sample: 30 s against 9 to 32 s, most of it the fold test PF12041 cures. Leaning, Prove: from seconds to 32 minutes on that host, in the sections of the nets the Boolean traces between the body and its cavity, and some are refused there after 15 to 34 minutes (`SsiPair`, `Refuted`) that Sample builds: widening by 2 degrees at a wall of 0.5, narrowing by 2 degrees with a foot of 4. With the top open the wall is written directly and takes seconds.
 
@@ -180966,3 +180994,38 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 - **`decode` and `read_text`** have no limit and read what they read before (D205).
 - **Open:** path sweeps, canals, tapered walls, `BlendNet::from_parts` and `finish` take neither yet. Reading the numbers charges nothing.
 - Tests: scx-record `tests/blend.rs`, `tests/offset.rs`, `tests/corrupt.rs`; ours is `a_standing_support_ends_on_a_spent_budget_and_on_a_stop`. sampled: none. retries: none. slow-downs: a list longer than 1,024 is moved as it grows.
+
+## PF13173 as built (12-31): a flat offset by Transform Face, and the round at its foot (#3891)
+
+- **Was:** `scx_local::move_faces` with `Motion::Offset` never looked for the rounds that go with a flat. A cylinder
+  or torus left behind was found by its tangency and the move refused; one stored as a net was not read as a
+  round, and the body came out with the round in its old place.
+- **Now** (`motion/offset_foot.rs`): an offset of flats that all go one way is that translation. Where every round
+  tangent to them stands in an inside corner, the rounds go along as they do for a translation, plain or on nets.
+- **Refused by name** (`TouchesBlend`), plain or on nets: a round on an outside edge beside the flat, and flats that go
+  different ways. A translation steps off a round on an outside edge; an offset does not.
+- **Nets:** the body is read by `scx_boolean::with_rounds`, so a round about an axis counts too. The look for a
+  translation (`motion/foot.rs`) reads them the same way now: beside a wall it took a torus on a net for no round
+  it could show, and refused.
+- A net proved to be none of the known surfaces is no round for an offset where it stands on an outside edge, as before.
+- `TouchesBlend` names the rounds the refusing stage found; it need not list every round beside the flat.
+- **A short grant:** `MoveUnsupported::TangencyUndecided` still names the edge and `CarryExhausted` the turn of parallel
+  ends, but both are of kind `Exhausted`, as `ClipBudget` is: they are made only where the grant ran out. A tangency that is
+  read and stays undecided is another answer (`Tangency::Undecided`).
+- sampled: none. retries: none. slow-downs: beside a net the whole body is read once more for an offset.
+- Tests: `foot_rounds.rs` (ribs with leaning walls, by the profile's area) and `s_step_rounds.rs` (step, boss and pocket,
+  five ways of storing them).
+
+## PF13178 as built (2026-12-31): a box whose foot round is wider than its upright rounds, shelled open at the foot
+
+**Seen.** A box 60 x 40 x 20, uprights rounded by 3 and the foot by 4, shelled inward with the foot open: refused, `Collapsed`. With the top open it built.
+
+**Cause.** Where the foot's round is wider than an upright's, the corner between two foot rounds is a patch that runs to a point on the opening. That vertex joins four edges and the patch's pole: the opening's two, each a step, and the patch's two with the rounds. `replace::step` closed an end of two or three other edges only as a mitre of two, a split side, or a shell's open ball at a corner of rounds (PF7517), so neither step was made and the pole had no curve to meet.
+
+**Cure.** The ball's corner has the same shape, so `Work::ball_corner` now reads any opening that stays, and a straight step asks it too (`Work::point_corner`). The opening keeps the vertex; the patch's two edges and its pole go to the new one a wall above it (`split_pole`: where the opening has no use of the pole, the pole edge itself moves). The two walls meet along the line between the vertices.
+
+**Checked.** By an integral of what the body's own faces sweep moving in by the wall (`tests/foot_wider_than_uprights.rs`).
+
+**Pin.** Builds it.
+
+**Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
