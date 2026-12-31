@@ -833,8 +833,7 @@ fn march_piece(
     let off_uv = *pick(&before.uv(), swap);
     let round_uv = match cut_between(body, *pick(&run.faces(), swap), at.onto, off_uv) {
         Some(line) => {
-            stop.check()?;
-            let homing = crate::unroll::Homing::of(round.surface(), budget)?;
+            let homing = crate::unroll::Homing::of(round.surface(), budget, stop)?;
             crate::unroll::beside(&homing, inv.foot().at, line)
         }
         None => inv.foot().at,
@@ -1179,11 +1178,7 @@ fn march_piece(
         entry: None,
         past: [false, false],
         grown: None,
-        stretch: if leave == KeptLeave::Returns {
-            super::Stretch::OffAndBack
-        } else {
-            super::Stretch::Edge
-        },
+        stretch: super::Stretch::Edge,
         flat_past: [[None; 2]; 2],
         ring_rail: (ring || leave == KeptLeave::Returns).then_some(swap),
         planned: None,
@@ -1460,7 +1455,14 @@ fn march_piece(
             fold: None,
             rim: tracer.rim,
             on_meeting: tracer.on_meeting,
-            unrolled: tracer.unrolled,
+            // the kept support is the run's, on its copies where that is (row PF12844)
+            unrolled: {
+                let mut on = [None; 2];
+                if let (Some(slot), Some(&was)) = (on.get_mut(keep), run.unrolled.get(keep)) {
+                    *slot = was;
+                }
+                on
+            },
             proofs: tracer.proofs,
             stops: tracer.stops,
             cut: tracer.cut.clone(),
@@ -1905,7 +1907,9 @@ pub(crate) fn pieces_meet(a: &Run, b: &Run, vertex: VertexId, tol: f64) -> bool 
 ///
 /// # Errors
 ///
-/// As [`piece`].
+/// As [`piece`], but for a march that stalls ([`TraceError::Stalled`]): the roll-on over the seam is
+/// then the one that is not built ([`TraceError::RollOn`]), and the size its rail still fits its
+/// faces at is named as for any other.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn to_end(
     body: &Brep,
@@ -1944,9 +1948,16 @@ pub(crate) fn to_end(
         None,
         budget,
         stop,
-    )? {
-        Some(p) if p.whole => Ok(Some(p.run)),
-        _ => Ok(None),
+    ) {
+        Ok(Some(p)) if p.whole => Ok(Some(p.run)),
+        Ok(_) => Ok(None),
+        // #4037: the ball turns back on the face beyond, short of the end, and has no way on
+        Err(TraceError::Stalled { .. }) => Err(TraceError::RollOn {
+            edge: run.lead(),
+            boundary,
+            face: at.onto,
+        }),
+        Err(cause) => Err(cause),
     }
 }
 
