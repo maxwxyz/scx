@@ -5844,6 +5844,31 @@ fn on_face(
             });
         }
     }
+    // #3604: a round's own seam that dips through another round, deepest past that one's rail, crosses
+    // it on its way there ([`crate::rim_crossings::seam_past_a_rim`]).
+    if given.edge(side, e, f).is_none() && by_form.is_none() && !is_read {
+        let crossings = crate::rim_crossings::seam_past_a_rim(
+            (ops.of(side), ed),
+            (fc, &surface, &over),
+            (res, gap),
+            budget,
+            stop,
+        )
+        .map_err(on_surface)?;
+        for (touch, x) in crossings {
+            let CurveSurfaceHit::Point { point: p, .. } = x else {
+                continue;
+            };
+            hits.retain(|h| {
+                !matches!(h, CurveSurfaceHit::Point { t, contact: HitContact::Tangent, .. } if *t == touch)
+            });
+            let read = |h: &CurveSurfaceHit| matches!(h, CurveSurfaceHit::Point { point, .. } if point.distance(p) <= reach);
+            if !hits.iter().any(read) {
+                hits.push(x);
+                in_order(&mut hits);
+            }
+        }
+    }
     // PF3410: a circle edge of a cone or cylinder touching the other across the crescent the
     // pair is one touch over meets it where it meets their generator ([`crate::crescent`]).
     let mut crescent_touches: Vec<(f64, CurveSurfaceHit)> = Vec::new();
