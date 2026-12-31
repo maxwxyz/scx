@@ -17251,8 +17251,8 @@ pub(crate) fn one_run(
 ///   ([`passes_beside`](crate::contact::passes_beside)): the wall crosses the face more than the
 ///   coincidence away and leaves it on the other side, so the edge is close to the face only because
 ///   the section is near, and the section stands for the meeting. Or the edge itself crosses the face at
-///   the other end, and no wall's section comes to that end
-///   ([`off_the_section`](crate::contact::off_the_section)), as stage 2 reads the crossing there.
+///   the other end, no wall's section comes to that end, and the stretch is short against the walls' bends
+///   ([`beside_a_crossing`](crate::contact::beside_a_crossing)): stage 2 has read the crossing there.
 ///
 /// Kept, a union held such a piece as an edge of four faces (`Defect(Build)`: a disc's arc from its
 /// corner, 5e-6 under a leaning face, to where it crosses that face 5e-4 on, the disc's chord
@@ -17302,7 +17302,9 @@ fn drop_loose(
         for (l, at) in stretches.iter().zip(dangling) {
             keep.push(match at {
                 Some((at, other)) => {
-                    let crosses = merged(points, other).is_some_and(|q| crosses_there(l, q));
+                    let crosses = merged(points, other)
+                        .filter(|q| crosses_there(l, q))
+                        .map(|q| q.at);
                     !wall_passes(ops, touched, readings, l, (at, crosses), budget, stop)?
                 }
                 None => true,
@@ -17333,14 +17335,14 @@ fn crosses_there(l: &Lying, q: &Point) -> bool {
 
 /// Whether a wall of the edge of `l` is proved to pass the face it lies on beside `at`, a point
 /// of the edge ([`passes_beside`](crate::contact::passes_beside)), or, where the edge `crosses` the
-/// face at the piece's other end, the section of no wall with the face to come to `at`
-/// ([`off_the_section`](crate::contact::off_the_section)).
+/// face at the piece's other end, every wall to be near it only beside that crossing
+/// ([`beside_a_crossing`](crate::contact::beside_a_crossing)).
 fn wall_passes(
     ops: Operands<'_>,
     touched: &Touched,
     readings: &mut Readings,
     l: &Lying,
-    (at, crosses): (Point3, bool),
+    (at, crosses): (Point3, Option<Point3>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
@@ -17373,10 +17375,12 @@ fn wall_passes(
         crate::contact::passes_beside(w, &other, at, (reach, gap + own), budget, stop)
     });
     Ok(passes
-        || crosses
-            && walls.iter().all(|(w, own)| {
-                crate::contact::off_the_section(w, &other, at, (reach, gap + own), budget, stop)
-            }))
+        || crosses.is_some_and(|q| {
+            walls.iter().all(|(w, own)| {
+                let reads = (reach, gap + own);
+                crate::contact::beside_a_crossing(w, &other, (at, q), reads, budget, stop)
+            })
+        }))
 }
 
 /// The indices in `lying` of an opened mouth's closing arcs beside a lying twin: a piece inside
