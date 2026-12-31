@@ -23,7 +23,11 @@ fertig als 319bb0c48c6ab71929e44d347770e3a65a58c624, allerdings auf dem alten St
 
 ## Prüfungen auf 944cfdbb83
 
-PRUEF15
+- Lint mit Clippy sauber.
+- Module mit `boss`, `foot`, `rim`, `gap`, `pipe`, `overflow` oder `net_wall` im Namen und `round_into_wall`: 1188 Tests, 1177 bestanden,
+  11 ignoriert, keiner rot. Darin `wider_than_the_open_end`, der zuvor rot war.
+- Alle Unit-Tests von scx-blend: 2719 bestanden, keiner rot.
+- Die 480 Aufrufe auf Netzen und die 980 an anderen Formen neu gerechnet: gleiche Ergebnisse wie vor dem Merge.
 
 ## Ergebnis auf Netzen
 
