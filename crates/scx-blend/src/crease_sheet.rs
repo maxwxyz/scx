@@ -1977,6 +1977,7 @@ fn trimmed_in(
             return Ok(None);
         };
         made.push(MadeFace {
+            wedge: None,
             face: f,
             edge,
             chain: s.chain,
