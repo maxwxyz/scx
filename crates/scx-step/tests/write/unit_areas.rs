@@ -39,11 +39,16 @@ const MEASURES: &str = "
 #76=LENGTH_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(90.),#65);
 #77=PLANE_ANGLE_MEASURE_WITH_UNIT(LENGTH_MEASURE(90.),#5);
 #78=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(90.),#5);
-#79=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.),#65);";
+#79=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.),#65);
+#81=MEASURE_WITH_UNIT(LENGTH_MEASURE(25.),#5);
+#82=MEASURE_REPRESENTATION_ITEM('side',LENGTH_MEASURE(12.),#5);
+#83=MEASURE_WITH_UNIT(LENGTH_MEASURE(25.),#63);";
 
 /// The position #43 and the unrelated flatness #46 from the reader tests.
+/// An empty `b` omits the second parameter entirely.
 fn input(area: &str, a: &str, b: &str, zone: &str) -> Read {
-    let extra = format!("{AREA}(.{area}.,{b}){UNIT}({a})");
+    let comma = if b.is_empty() { "" } else { "," };
+    let extra = format!("{AREA}(.{area}.{comma}{b}){UNIT}({a})");
     let text = TEXT
         .replace("LENGTH_MEASURE(0.1)", "LENGTH_MEASURE(0.05)")
         .replace(
@@ -152,6 +157,56 @@ fn skipped(got: &Read, why: Skip, kind: &str) {
     assert_eq!(part.pmi.tolerances[0].kind, ToleranceKind::Flatness);
 }
 
+fn kept(got: &Read, expected: PerUnit) {
+    assert!(got.skipped.is_empty(), "{:?}", got.skipped);
+    assert!(got.partial.is_empty(), "{:?}", got.partial);
+    let part = &got.parts[0];
+    assert_eq!(part.ids.tolerances[0].entity, 43);
+    let t = &part.pmi.tolerances[0];
+    assert_eq!(t.value_mm, 0.05);
+    assert_eq!(t.per_unit, Some(expected));
+    assert_eq!(part.ids.tolerances[1].entity, 46);
+    assert_eq!(part.pmi.tolerances[1].kind, ToleranceKind::Flatness);
+}
+
+#[test]
+fn plain_measures_keep_lengths_when_value_and_unit_agree() {
+    for (a, mm) in [("#81", 25.), ("#82", 12.)] {
+        kept(&input("CIRCULAR", a, "$", PLAIN_ZONE), PerUnit::Circle(mm));
+        kept(&input("SQUARE", a, "$", PLAIN_ZONE), PerUnit::Square(mm));
+    }
+    kept(
+        &input("RECTANGULAR", "#81", "#82", PLAIN_ZONE),
+        PerUnit::Rectangle(25., 12.),
+    );
+    // An angle entity around a length, or a length value in radians.
+    for a in ["#77", "#83"] {
+        skipped(
+            &input("CIRCULAR", a, "$", PLAIN_ZONE),
+            Skip::UnitArea,
+            "CIRCULAR",
+        );
+    }
+}
+
+#[test]
+fn only_a_circle_or_square_can_omit_the_second_size() {
+    for b in ["$", "*", ""] {
+        kept(
+            &input("CIRCULAR", "#6", b, PLAIN_ZONE),
+            PerUnit::Circle(25.),
+        );
+        kept(&input("SQUARE", "#6", b, PLAIN_ZONE), PerUnit::Square(25.));
+        let got = input("RECTANGULAR", "#6", b, PLAIN_ZONE);
+        skipped(&got, Skip::UnitArea, "RECTANGULAR");
+        assert!(got.skipped[0].lost.contains(&Loss::UnitBasis {
+            size_mm: Some(25.),
+            area: Some("RECTANGULAR".to_owned()),
+            second_mm: None,
+        }));
+    }
+}
+
 #[test]
 fn broken_size_pairs_skip_the_tolerance_and_report_its_unit_basis() {
     for (area, a, b) in [
@@ -170,16 +225,14 @@ fn broken_size_pairs_skip_the_tolerance_and_report_its_unit_basis() {
     ] {
         skipped(&input(area, a, b, ORIENTED), Skip::UnitArea, area);
     }
-    // Both used to keep #43 without its area. Preserve the measured losses as well.
-    for (kind, b, second_mm) in [("CIRCULAR", "#7", Some(12.)), ("RECTANGULAR", "$", None)] {
-        let got = input(kind, "#6", b, PLAIN_ZONE);
-        skipped(&got, Skip::UnitArea, kind);
-        assert!(got.skipped[0].lost.contains(&Loss::UnitBasis {
-            size_mm: Some(25.),
-            area: Some(kind.to_owned()),
-            second_mm,
-        }));
-    }
+    // A second size on a circle is a contradiction. Report both lengths.
+    let got = input("CIRCULAR", "#6", "#7", PLAIN_ZONE);
+    skipped(&got, Skip::UnitArea, "CIRCULAR");
+    assert!(got.skipped[0].lost.contains(&Loss::UnitBasis {
+        size_mm: Some(25.),
+        area: Some("CIRCULAR".to_owned()),
+        second_mm: Some(12.),
+    }));
 }
 
 #[test]

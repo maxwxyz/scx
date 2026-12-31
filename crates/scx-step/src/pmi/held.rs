@@ -111,13 +111,19 @@ impl Reader<'_> {
         1 + modifiers + letters.len() / MAX_TEXT
     }
 
-    /// The outer measure type, its typed value and the unit must all agree. The
-    /// value and unit are checked by `measure`, including the conversion to mm or radians.
+    /// `measure` checks the typed value against its unit. Those two suffice for a
+    /// plain length. An explicit length or angle type must agree with them.
     fn area_size(&self, p: &Param) -> Option<UnitSize> {
         let id = p.as_ref_id()?;
         let e = self.find(id)?;
-        let length =
-            e.has("LENGTH_MEASURE_WITH_UNIT") || e.has("POSITIVE_LENGTH_MEASURE_WITH_UNIT");
+        let plain = !e.is_complex()
+            && matches!(
+                e.name(),
+                "MEASURE_WITH_UNIT" | "MEASURE_REPRESENTATION_ITEM"
+            );
+        let length = plain
+            || e.has("LENGTH_MEASURE_WITH_UNIT")
+            || e.has("POSITIVE_LENGTH_MEASURE_WITH_UNIT");
         let angle = e.has("PLANE_ANGLE_MEASURE_WITH_UNIT")
             || e.has("POSITIVE_PLANE_ANGLE_MEASURE_WITH_UNIT");
         let (v, _, angular) = self.measure(id).ok()?;
@@ -139,10 +145,11 @@ impl Reader<'_> {
             return self.size(unit.first()).map(PerUnit::Length);
         };
         let [first] = unit else { return None };
-        let [kind, second] = area else { return None };
-        let second = match second {
-            Param::Unset => None,
-            p => Some(self.area_size(p)?),
+        // Only a circle or square can have no second size, as checked by from_area.
+        let (kind, second) = match area {
+            [kind] | [kind, Param::Unset | Param::Derived] => (kind, None),
+            [kind, p] => (kind, Some(self.area_size(p)?)),
+            _ => return None,
         };
         PerUnit::from_area(kind.as_enum()?, self.area_size(first)?, second)
     }
