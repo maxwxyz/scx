@@ -472,44 +472,78 @@ fn smooth(
     }
 }
 
-/// Beside a curved wall the middle radius can fall to a minimum and then rise again.
-/// Narrow in on the minimum only until a sample lies below the requested radius:
-/// that sample brackets the first crossing from the right. Keep an exact touch too.
-/// Search in `q = w / (2 - w)` as in [`unimodal`], so the long tail of negative
-/// weights and the turn near 1 both fit in (-1, 1).
-fn middle_dip(
+/// For u = 1/(2-w), enclose the middle radius equation and its u derivative.
+/// At t = 1/2 the left share in the plain form has jet (1/2, -m, 0), m = n+1,
+/// and e = -t/(1-w+wt) has jet (-u, -4u(1-u), 16u(1-u)(2u-1)). The right
+/// foot uses 1-t. Differentiating gives the tangent A and acceleration B below.
+/// F = |A|^6 - want² |A × B|² has the sign of the gap wherever regular. It
+/// stays polynomial even at zero speed, which by itself is not a solution.
+fn middle_equation(
+    n: usize,
+    want: f64,
+    [left, right]: &[[Vec3; feet::JETS]; 2],
+    u: Ivl,
+) -> [Ivl; 2] {
+    use scx_num::ring::Ring;
+    type T = tay::Tay<Ivl, 2>;
+    let u = T::of_terms(u, Ivl::from(1.0));
+    let v = T::lift(1.0) - u;
+    let m = (n + 1) as f64;
+    let (mut a, mut b) = (Vec3::splat(T::zero()), Vec3::splat(T::zero()));
+    for (k, (l, r)) in left.iter().zip(right).take(n + 1).enumerate().rev() {
+        let k = k as f64;
+        let (l, r) = (l.map(T::lift), r.map(T::lift));
+        a = (l - r) * (T::lift(2.0 * k) * v - T::lift(m)) - a * u;
+        b = (l + r) * (T::lift(k) * (T::lift(m - k) + T::lift(k + 1.0) * u)) - b * u;
+    }
+    let speed2 = a.dot(a);
+    let cross = a.cross(b * (T::lift(-8.0) * v));
+    (speed2 * speed2 * speed2 - T::lift(want) * T::lift(want) * cross.dot(cross)).c
+}
+
+/// Visit smaller weights first. Only pass a falling bracket to Illinois once
+/// F' excludes a second crossing there. A touch needs no sign change.
+fn middle_bracket(
+    n: usize,
+    radius: Length,
+    jets: &[[Vec3; feet::JETS]; 2],
     gap: &impl Fn(f64) -> Result<f64, SectionError>,
-) -> Result<Option<(f64, f64)>, SectionError> {
-    let mut a = MIDDLE_BOTTOM / (2.0 - MIDDLE_BOTTOM);
-    let mut b = MIDDLE_TOP / (2.0 - MIDDLE_TOP);
-    let mut touch = None;
-    for _ in 0..MIDDLE_STEPS {
-        let third = (b - a) / 3.0;
-        let (p, q) = (a + third, b - third);
-        if !(a < p && p < q && q < b) {
+) -> Result<(f64, f64), SectionError> {
+    let want = radius.mm();
+    let mut pending = vec![Ivl::new(MIDDLE_BOTTOM, MIDDLE_TOP)];
+    // Bound the work on degenerate data. Never jump over an unresolved span.
+    for _ in 0..4096 {
+        let Some(Ivl { lo, hi }) = pending.pop() else {
+            break;
+        };
+        let u = Ivl::from(1.0) / (Ivl::from(2.0) - Ivl::new(lo, hi));
+        let [f, df] = middle_equation(n, want, jets, u);
+        if f.mig() > 0.0 || df.lo > 0.0 {
+            continue;
+        }
+        if df.hi < 0.0 {
+            if gap(lo)? >= 0.0 && gap(hi)? <= 0.0 {
+                return Ok((lo, hi));
+            }
+            continue;
+        }
+        let mid = 2.0 - 1.0 / u.mid();
+        // At the solver's resolution, keep only a touch on the actual curve.
+        if !(lo < mid && mid < hi) || hi - lo <= 1.0e-15 * (1.0 - lo) {
+            let w = 0.5 * (lo + hi);
+            if gap(w)? == 0.0 {
+                return Ok((w, w));
+            }
             break;
         }
-        let (u, v) = (unimodal::weight_of(p), unimodal::weight_of(q));
-        let (fu, fv) = (gap(u)?, gap(v)?);
-        let lower = if fu <= fv {
-            b = q;
-            (u, fu)
-        } else {
-            a = p;
-            (v, fv)
-        };
-        if lower.1 < 0.0 {
-            return Ok(Some(lower));
-        }
-        if lower.1 == 0.0 {
-            touch = Some(lower);
-        }
+        pending.push(Ivl::new(mid, hi));
+        pending.push(Ivl::new(lo, mid));
     }
-    Ok(touch)
+    Err(SectionError::MiddleRadiusUnreachable { radius })
 }
 
 /// The smaller weight giving the middle radius. Between planes the radius falls all
-/// the way to the top weight. Otherwise a point in the dip can serve as the high end.
+/// the way to the top weight, so keep the cheap bracket there.
 /// The Illinois method halves a kept end's value when the same end moves twice.
 fn middle_weight(
     n: usize,
@@ -527,16 +561,23 @@ fn middle_weight(
         let r = middle_radius(&curve).ok_or(unreachable)?;
         Ok(r - want)
     };
-    let mut hi = MIDDLE_TOP;
-    let mut fhi = gap(hi)?;
-    let mut lo = -1.0_f64;
-    let mut flo = gap(lo)?;
-    if fhi > 0.0 && flo > 0.0 {
-        (hi, fhi) = middle_dip(&gap)?.ok_or(unreachable)?;
-        if hi < lo {
-            lo = MIDDLE_BOTTOM;
-            flo = gap(lo)?;
-        }
+    let flat = jets.iter().all(|foot| {
+        foot.iter()
+            .take(n + 1)
+            .skip(2)
+            .all(|c| *c == Vec3::splat(0.0))
+    });
+    let (mut lo, mut hi) = if flat {
+        (-1.0, MIDDLE_TOP)
+    } else {
+        middle_bracket(n, radius, jets, &gap)?
+    };
+    if lo == hi {
+        return Ok(lo);
+    }
+    let (mut flo, mut fhi) = (gap(lo)?, gap(hi)?);
+    if fhi > 0.0 {
+        return Err(unreachable);
     }
     while flo < 0.0 {
         (hi, fhi) = (lo, flo);
