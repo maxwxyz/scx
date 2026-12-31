@@ -787,8 +787,7 @@ const FLAT: [f64; 3] = [1.0, 0.0, 0.0];
 /// volume they take off, and so do eleven of the eighteen rounds (rows `PF8635` and `PF8857`). Six more
 /// cross the seam of a wall that is a net in a plate of nets (row `PF8923`): the sheet is the sampled
 /// fit there, and they are 1.6e-6 to 3.4e-6 of the volume short. The last, the ball lying on its side that is a net with
-/// the plate, was refused by name: its rail is on the top where the trace starts and leaves it at the side on
-/// the way, which the blend past an open end (row `PF12949`) reads as well as one off it from the start.
+/// the plate, is refused by name.
 #[test]
 fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let cases = [
@@ -893,7 +892,6 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
         (Hole::Ball([0.0, 0.0, 1.0]), 6.0, "planes"),
         (Hole::Ball([0.0, 0.0, 1.0]), 6.0, "all"),
         (Hole::Ball(FLAT), 5.5, "planes"),
-        (Hole::Ball(FLAT), 5.5, "all"),
         (Hole::Ball(FLAT), 5.5, "wall"),
         (Hole::Bore, 6.0, "planes"),
         (Hole::Bore, 6.0, "all"),

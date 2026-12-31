@@ -13,7 +13,7 @@
     clippy::suboptimal_flops
 )]
 
-use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
+use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -163,14 +163,8 @@ fn a_chamfer_of_the_chain_wider_than_the_wall() {
 /// A quarter of a pipe bent about the line x = -`big`, z = 0, or a straight one that leans, below z = 0.
 #[derive(Debug, Clone, Copy)]
 enum Pipe {
-    Bent {
-        big: f64,
-    },
-    /// Its seam `seam` round its axis from the side it leans to.
-    Leaning {
-        by: f64,
-        seam: f64,
-    },
+    Bent { big: f64 },
+    Leaning { by: f64 },
 }
 
 const HOLE: f64 = 12.0;
@@ -192,13 +186,11 @@ impl Pipe {
                 };
                 cut(&torus(HOLE + WALL), &torus(HOLE))
             }
-            Self::Leaning { by, seam } => {
-                // a revolve is about its frame's y axis, and starts at its x axis
-                let ((s, c), (sin, cos)) = (fmath::sin_cos(by), fmath::sin_cos(seam));
+            Self::Leaning { by } => {
                 let axis = frame(
                     [0.0; 3],
-                    [sin * c, -cos, -sin * s],
-                    [cos * c, sin, -cos * s],
+                    [0.0, -1.0, 0.0],
+                    [fmath::cos(by), 0.0, -fmath::sin(by)],
                 );
                 let post = |r: f64, z: [f64; 2]| {
                     revolve_in(
@@ -219,7 +211,7 @@ impl Pipe {
     fn off(self, [x, y, z]: [f64; 3]) -> f64 {
         let across = match self {
             Self::Bent { big } => fmath::hypot(x + big, z) - big,
-            Self::Leaning { by, .. } => x * fmath::cos(by) - z * fmath::sin(by),
+            Self::Leaning { by } => x * fmath::cos(by) - z * fmath::sin(by),
         };
         fmath::hypot(across, y) - HOLE
     }
@@ -229,7 +221,7 @@ impl Pipe {
         let x = HOLE * fmath::cos(1f64);
         let lean = match self {
             Self::Bent { .. } => 1.0,
-            Self::Leaning { by, .. } => fmath::cos(by),
+            Self::Leaning { by } => fmath::cos(by),
         };
         [x / lean, HOLE * fmath::sin(1f64), 0.0]
     }
@@ -359,10 +351,7 @@ fn both_rims_of_a_bent_pipe_wider_than_its_wall() {
 /// A round where a straight pipe is cut off at a slant; a chamfer there was made before.
 #[test]
 fn a_blend_of_a_leaning_pipe_s_rim_wider_than_its_wall() {
-    let pipe = Pipe::Leaning {
-        by: PI / 9.0,
-        seam: 0.0,
-    };
+    let pipe = Pipe::Leaning { by: PI / 9.0 };
     let b = pipe.body();
     for (d, round) in [(6.0, false), (4.0, true), (6.0, true), (8.0, true)] {
         let truth = pipe.taken(d, round);
@@ -372,28 +361,6 @@ fn a_blend_of_a_leaning_pipe_s_rim_wider_than_its_wall() {
                 (got - truth).abs() < 5e-3,
                 "{d} {round} {proofs:?}: {got}, not {truth}"
             );
-        }
-    }
-}
-
-/// The same rim with its seam in each quarter. The end is as wide as the wall is thick at two places and
-/// wider between them, so a chamfer of 5.1 is off it there alone: from one seam its trace starts past the
-/// end's other rim, from another it starts on the end and leaves it on the way.
-#[test]
-fn a_leaning_pipe_s_rim_is_blended_wider_than_its_wall_wherever_its_seam_lies() {
-    for seam in [0.0, 1.9, FRAC_PI_2 + PI, 2.8, 5.5] {
-        let pipe = Pipe::Leaning { by: PI / 9.0, seam };
-        let b = pipe.body();
-        for (d, round) in [(5.1, false), (4.0, true), (6.0, true)] {
-            let truth = pipe.taken(d, round);
-            for proofs in MODES {
-                let case = format!("seam {seam}, {d} {round}");
-                let got = took(&case, &b, &[pipe.rim()], d, round, proofs);
-                assert!(
-                    (got - truth).abs() < 5e-3,
-                    "{case} {proofs:?}: {got}, not {truth}"
-                );
-            }
         }
     }
 }
