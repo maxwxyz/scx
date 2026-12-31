@@ -22,7 +22,7 @@ use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
 use super::{pt, unit};
-use crate::contact::{On, off_the_section, passes_beside};
+use crate::contact::{On, beside_a_crossing, off_the_section, passes_beside};
 use crate::faceface::passed_by;
 use crate::points::Point;
 
@@ -449,4 +449,36 @@ fn a_corner_beside_a_flat_crossing_is_off_the_section() {
     for e in [1e-5, 1e-6, 0.0] {
         assert_eq!(read(e), (false, false), "{e}");
     }
+}
+
+/// #3604: the piece of an edge from its end to where it crosses a face is near the face only beside that
+/// crossing for the two rounds, over 1.5e-3. A rod's seam 9e-6 under a flat that rises through it 4.5 mm on is
+/// near it along a film, which is kept.
+#[test]
+fn a_film_along_an_edge_is_not_beside_its_crossing() {
+    let mm = Length::from_mm;
+    let turned = |x: f64, major: f64| {
+        let frame = Frame::new(pt([x, 0.0, -0.5]), Vec3::Z, Vec3::X).unwrap();
+        Surface::Torus(Torus::new(frame, mm(major), mm(0.5), Sense::Forward).unwrap())
+    };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut beside = |wall: &Surface, other: &Surface, p, q| {
+        beside_a_crossing(wall, other, (p, q), (REACH, 0.0), &mut budget, &stop)
+    };
+    let (disc, bore) = (turned(0.0, 14.5), turned(9.4, 5.5));
+    // on the bore's rail 2.88e-3 outside the disc's, and 1.47e-3 on down the bore's round
+    let (s, c) = fmath::sin_cos(27.492_165_f64.to_radians());
+    let on = |x: f64| {
+        let r = 5.5 - x;
+        pt([9.4 + r * c, r * s, (0.25 - x * x).sqrt() - 0.5])
+    };
+    assert!(beside(&bore, &disc, on(0.0), on(1.47e-3)));
+
+    let rise = 2e-6;
+    let along = Vec3::new(1.0, 0.0, rise);
+    let foot = pt([0.0, 0.0, -9e-6]);
+    let frame = Frame::new(foot - Vec3::Z * 3.0, along, Vec3::Z).unwrap();
+    let rod = Surface::Cylinder(Cylinder::new(frame, mm(3.0), Sense::Forward).unwrap());
+    let flat = Surface::Plane(Plane::new(Frame::WORLD));
+    assert!(!beside(&rod, &flat, foot, foot + along * 4.5));
 }
