@@ -19970,30 +19970,29 @@ fn passes(
             // partway is the pin's crease trim of its sheet traced past that face; a plan the
             // trim does not take is refused naming the face that runs out
             Err(e) if leaves_closed_not_line(body, plan, &e) => {
-                match crate::crease_sheet::sheet_trim(
+                if let Some(made) = crate::crease_sheet::sheet_trim(
                     body,
                     asks,
                     opts.reads(cx.settings.proofs),
                     budget,
                     cx,
                 )? {
-                    Some(made) => made,
-                    None => {
-                        let refused = match (left_face(body, plan), e) {
-                            (Some((face, at, onto)), InsertError::Unrolled { overflow, .. }) => {
-                                InsertError::Unrolled {
-                                    overflow,
-                                    why: RollWhy::RunsOff { face, at, onto },
-                                }
+                    made
+                } else {
+                    let refused = match (left_face(body, plan), e) {
+                        (Some((face, at, onto)), InsertError::Unrolled { overflow, .. }) => {
+                            InsertError::Unrolled {
+                                overflow,
+                                why: RollWhy::RunsOff { face, at, onto },
                             }
-                            (_, e) => e,
-                        };
-                        // issue 3605: wider than the flat face it is on, a blend that leaves that on
-                        // the way round is one that is off it from the start, with the rim's seam
-                        // elsewhere
-                        past_the_mouth(body, plan, asks, opts, true, (budget, in_scratch), cx)?
-                            .ok_or(refused)?
-                    }
+                        }
+                        (_, e) => e,
+                    };
+                    // issue 3605: wider than the flat face it is on, a blend that leaves that on
+                    // the way round is one that is off it from the start, with the rim's seam
+                    // elsewhere
+                    past_the_mouth(body, plan, asks, opts, true, (budget, in_scratch), cx)?
+                        .ok_or(refused)?
                 }
             }
             Err(e) => {
