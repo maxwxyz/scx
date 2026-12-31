@@ -19979,7 +19979,7 @@ fn passes(
                 )? {
                     Some(made) => made,
                     None => {
-                        return Err(match (left_face(body, plan), e) {
+                        let refused = match (left_face(body, plan), e) {
                             (Some((face, at, onto)), InsertError::Unrolled { overflow, .. }) => {
                                 InsertError::Unrolled {
                                     overflow,
@@ -19987,7 +19987,12 @@ fn passes(
                                 }
                             }
                             (_, e) => e,
-                        });
+                        };
+                        // issue 3605: wider than the flat face it is on, a blend that leaves that on
+                        // the way round is one that is off it from the start, with the rim's seam
+                        // elsewhere
+                        past_the_mouth(body, plan, asks, opts, true, (budget, in_scratch), cx)?
+                            .ok_or(refused)?
                     }
                 }
             }
@@ -20028,15 +20033,21 @@ fn passes(
                 {
                     return Ok(settled(done, cx, mark));
                 }
+                // issue 3605: as above, of rims the crease refuses otherwise, or of more than one
+                let at_mouth = if leaves(&e) {
+                    past_the_mouth(body, plan, asks, opts, true, (budget, in_scratch), cx)?
+                } else {
+                    None
+                };
                 // the pin's `end_passing_over_end_face` (#19454), once nothing else built the
                 // chain: refused as too large where one of its Ends passes over its end face
-                return Err(match e {
+                at_mouth.ok_or_else(|| match e {
                     InsertError::Geom { chain, cause } if !replanned => InsertError::Geom {
                         chain,
                         cause: crate::geom::passes_over(body, plan, chain, cause, budget, cx.stop),
                     },
                     e => e,
-                });
+                })?
             }
             Ok(made) => made,
         };
@@ -23069,7 +23080,8 @@ fn once_made(
                 ..
             },
         ) => {
-            return past_the_mouth(body, plan, asks, opts, (budget, in_scratch), cx)?.ok_or(e);
+            return past_the_mouth(body, plan, asks, opts, true, (budget, in_scratch), cx)?
+                .ok_or(e);
         }
         read => read?,
     };
@@ -23182,7 +23194,7 @@ fn once_made(
     // blends of the rim of a flat face, wider than that face, beside a wall that is neither flat nor about
     // the edge's axis (row PF12949): the region is neither a prism nor a turned one, so it is read off a
     // body with a wider face; decided from the plan's faces before any corner is judged
-    if let Some(made) = past_the_mouth(body, plan, asks, opts, (budget, in_scratch), cx)? {
+    if let Some(made) = past_the_mouth(body, plan, asks, opts, false, (budget, in_scratch), cx)? {
         return Ok(made);
     }
     // the foot round of a boss on a net, taller than the boss (row PF6388): the rounds on the
@@ -23807,18 +23819,21 @@ fn ruled_through(surface: &Surface, at: Point3, to: Point3, approx: f64) -> bool
 /// row PF12949), where no other route takes them: not a round of one net edge ([`off_curved`]), nor a
 /// chamfer of one closed edge that is no circle, whose sheet [`crate::cone_wall`] traces, nor what the
 /// crease trim reads a section of ([`crate::crease::beyond_refused`], reads only). `None` for any other
-/// plan, and where a step gives nothing. `in_scratch` grows by what of `budget` the steps have noted in the
+/// plan, and where a step gives nothing. With `leaving`, one that leaves its face on the way round a closed
+/// rim is taken as one that is off it: asked where no other route is left. `in_scratch` grows by what of `budget` the steps have noted in the
 /// scratch themselves, whatever comes of them.
 fn past_the_mouth(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    leaving: bool,
     (budget, in_scratch): (&mut Budget, &mut u64),
     cx: &mut Cx<'_>,
 ) -> Result<Option<crate::crease_trim::Creased>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
-    let Some(on) = crate::past_mouth::read(body, plan, asks, opts, tol, budget, cx.stop)? else {
+    let on = crate::past_mouth::read(body, plan, asks, opts, leaving, tol, budget, cx.stop)?;
+    let Some(on) = on else {
         return Ok(None);
     };
     let Some(first) = on.overflow() else {

@@ -22,8 +22,8 @@
 //! changes at the wall's own thickness.
 //!
 //! **What it takes** ([`read`]) is read from the plan before anything is made: convex chains alone, each on
-//! one flat face that a blend of the plan is off, or leaves on its way round a closed rim, one of the edges
-//! there no line, and its wall neither flat nor about the edge's axis. Several mouths are cut one after the other. A choice that names an edge or a
+//! one flat face that a blend of the plan is off, or leaves on its way round a closed rim where no other route
+//! builds that, one of the edges there no line, and its wall neither flat nor about the edge's axis. Several mouths are cut one after the other. A choice that names an edge or a
 //! vertex of the part (a setback, an end) is not carried to the block, so such a blend is left as it was.
 //!
 //! **What may be cut.** Only the mouth, the picked edges' own walls and the faces on the loops of the mouth that
@@ -123,16 +123,18 @@ impl Mouths {
 }
 
 /// The blends of `plan`, where they are this module's (module docs, "What it takes"); `None` for any
-/// other plan.
+/// other plan. One that leaves its face on the way round a closed rim is taken with `leaving` alone.
 ///
 /// # Errors
 ///
 /// A spent budget and a stop.
+#[allow(clippy::too_many_arguments)] // the blend's own, and what it takes
 pub(crate) fn read(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    leaving: bool,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -144,7 +146,7 @@ pub(crate) fn read(
             Overflow::Off { face, .. } => face,
             // all round a rim the rail is off the face from the start or leaves it on the way by where
             // the trace starts, the rim's seam (issue 3605)
-            Overflow::Leaves { chain, run, leave } if !leave.smooth() => {
+            Overflow::Leaves { chain, run, leave } if leaving && !leave.smooth() => {
                 let closed = plan.chains().get(chain).filter(|c| c.chain().is_closed());
                 let run = closed.and_then(|c| c.trace()?.runs().get(run));
                 let Some(face) = run.and_then(|r| r.faces().get(leave.rail()).copied()) else {
