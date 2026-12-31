@@ -68,11 +68,14 @@ mod view;
 pub use body::{FaceNode, FaceTree};
 pub use boundary::{PaidRegion, UvSide};
 pub use brep::Brep;
+pub use cells::knot_point;
 pub use changes::{
     Carry, Changes, Coincidence, EntityChanges, KeptIndex, LineageError, Merge, Operand, Origin,
     Origins, Split, Touch, Tracked, carry,
 };
-pub use check::{edge_too_short, least_pole_reach};
+pub use check::{
+    edge_too_short, edge_within, ends_rounding, farthest, least_pole_reach, shortest_edge,
+};
 pub use cross_proof::{CrossProof, CrossWhy, OperandFace};
 pub use document::Document;
 pub use draft::{

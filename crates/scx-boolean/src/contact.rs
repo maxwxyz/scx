@@ -1286,6 +1286,7 @@ pub(crate) struct Touched(
     OwnCrossings,
     Clear,
     SeamMemo,
+    crate::fitted_touch::TouchMemo,
 );
 
 /// Each plane pair's rims ([`crate::geom::rims`]) once read, by the pair's face of `a` and of
@@ -1345,6 +1346,11 @@ impl Touched {
             Side::A => rims,
             Side::B => rims.swapped(),
         }
+    }
+
+    /// The lines the pairs read for a fitted rim touch along ([`crate::fitted_touch`]).
+    pub(crate) const fn touch_lines(&self) -> &crate::fitted_touch::TouchMemo {
+        &self.5
     }
 
     /// Where the surfaces of `faces`, of `a` and of `b`, go on over their seams ([`OverSeams`]).
@@ -1558,6 +1564,12 @@ pub(crate) fn interferences(
     let rails = given.rails(ops, sampling.proofs, budget, stop)?;
     let mut found = Found::default();
     let mut readings = Readings::promoting(sampling.promotes);
+    for (held, faces) in crate::flat_dip::seams(ops, &touched, pairs, &mut readings, budget, stop)?
+    {
+        budget.charge(1)?;
+        stop.check()?;
+        touched.2.hold(held, faces);
+    }
     for (side, v, f) in net_corners(ops, pairs, &mut readings, budget, stop)? {
         touched.2.part(side, v, f);
     }
@@ -4005,38 +4017,90 @@ pub(crate) fn passes_beside(
     budget: &mut Budget,
     stop: &Stop,
 ) -> bool {
-    let mut foot = |s: &Surface| {
-        if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
-            return None;
-        }
-        let f = s.invert(p, None, None, budget, stop).ok()?.into_foot();
-        let n = s.normal(f.at, [Approach::Above; 2])?;
-        Some((f.point, *n))
-    };
-    let (Some((q, nw)), Some((at, no))) = (foot(wall), foot(other)) else {
-        return false;
-    };
-    // The readings' bound, the point's own distance from its wall, and the rounding of its
-    // coordinates.
-    let slack = read + p.distance(q) + rounding_of_copies(size_of(&[p])).mm();
-    let h = (p - at).dot(no).abs();
-    let sin = nw.cross(no).length();
-    if h <= slack || h > reach + slack || sin <= 0.0 {
-        return false;
+    Beside::of(wall, other, p, read, budget, stop).is_some_and(|b| {
+        b.h <= reach + b.slack
+            && b.off_the_section(reach)
+            && b.bends(2.0 * reach / b.sin)
+                .is_some_and(|bent| b.h.max(reach) + bent + b.slack < 2.0 * reach)
+    })
+}
+
+/// Whether the section of the surfaces `wall`, which holds the edge's end `p`, and `other`, within
+/// `reach` of `p`, is proved to come nowhere within `reach` of `p`. As [`passes_beside`]'s last point,
+/// and as conservative; whether the two cross at all is not asked. That is the caller's to know, who has
+/// the edge's own crossing of `other` farther on.
+// perf: two closed-form feet.
+pub(crate) fn off_the_section(
+    wall: &Surface,
+    other: &Surface,
+    p: Point3,
+    (reach, read): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    Beside::of(wall, other, p, read, budget, stop).is_some_and(|b| b.off_the_section(reach))
+}
+
+/// How two surfaces stand to each other beside a point of the first ([`passes_beside`]).
+struct Beside<'s> {
+    /// The two surfaces, each with the point's foot on it.
+    of: [(&'s Surface, Point3); 2],
+    /// The point's height over the second.
+    h: f64,
+    /// What is not known of the height: the readings' bound, the point's own distance from the first and
+    /// the rounding of its coordinates.
+    slack: f64,
+    /// The sine of the angle between the two normals.
+    sin: f64,
+}
+
+impl<'s> Beside<'s> {
+    /// `None` for a NURBS or procedural surface, and where a foot or a normal is not found.
+    fn of(
+        wall: &'s Surface,
+        other: &'s Surface,
+        p: Point3,
+        read: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Self> {
+        let mut foot = |s: &Surface| {
+            if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
+                return None;
+            }
+            let f = s.invert(p, None, None, budget, stop).ok()?.into_foot();
+            let n = s.normal(f.at, [Approach::Above; 2])?;
+            Some((f.point, *n))
+        };
+        let ((q, nw), (at, no)) = (foot(wall)?, foot(other)?);
+        Some(Self {
+            of: [(wall, q), (other, at)],
+            h: (p - at).dot(no).abs(),
+            slack: read + p.distance(q) + rounding_of_copies(size_of(&[p])).mm(),
+            sin: nw.cross(no).length(),
+        })
     }
-    // The most the two bends are worth over a step `u`; `None` where not bounded.
-    let bends = |u: f64| {
-        let far = 1.3 * u;
-        let of = |s: &Surface, o: Point3, x: f64| {
+
+    /// The most the two bends are worth over a step `u`; `None` where not bounded.
+    fn bends(&self, u: f64) -> Option<f64> {
+        let of = |(s, o): (&Surface, Point3), x: f64| {
             let k = bend_bound(s, o, 2.0 * x)?;
             let y = k * x;
             (y <= 0.5).then_some(k * x * x / 2.0 * (1.0 + y * y))
         };
-        Some(of(wall, q, u)? + of(other, at, far)?)
-    };
-    // A chord of `reach` is a tangent step of at most as much.
-    let clear = bends(reach).is_some_and(|b| h > sin * reach + b + slack);
-    clear && bends(2.0 * reach / sin).is_some_and(|b| h.max(reach) + b + slack < 2.0 * reach)
+        let [wall, other] = self.of;
+        Some(of(wall, u)? + of(other, 1.3 * u)?)
+    }
+
+    /// Whether the two are not tangent at the point, and the tilt and the bends within `reach` of it close
+    /// less than its height.
+    fn off_the_section(&self, reach: f64) -> bool {
+        // A chord of `reach` is a tangent step of at most as much.
+        self.sin > 0.0
+            && self
+                .bends(reach)
+                .is_some_and(|b| self.h > self.sin * reach + b + self.slack)
+    }
 }
 
 /// PF2882: the greatest curvature of the analytic surface `s` within `span` of its point
@@ -5222,15 +5286,21 @@ fn on_face(
         // hit of its own: the section of the two crosses the edge there and never reaches the corner.
         // The corner's own hit stays. A line against a plane has its root already, and a NURBS curve
         // keeps it beside its end (PF1085).
-        // perf: per end hit of a conic edge, or of a straight one on a curved face, two closed-form feet per wall (a NURBS wall read
-        // once more); a second read only where a wall passes.
+        // Where the angle is too small for that proof against the bends, the edge's own root says that
+        // the two cross, and it is enough that no wall's section with the face comes to the corner
+        // (`off_the_section`): the seam of a bore's round that starts 7e-6 over the round of the disc's
+        // rim, the two 5e-3 radians apart, and goes through it 1.3e-3 on. The run then holds that one
+        // root and no turn, so past it the edge leaves the coincidence.
+        // perf: per end hit of a conic edge, or of a straight one on a curved face, four closed-form feet per wall (a NURBS wall read
+        // once more); a second read only where a wall passes or its section stays off.
         else if !matches!(
             (curve, &*surface),
             (Curve::Line(_), Surface::Plane(_)) | (Curve::Nurbs(_), _)
         ) {
-            let mut past = [false; 2];
-            for (slot, (t, v)) in past
+            let (mut past, mut off) = ([false; 2], [false; 2]);
+            for ((slot, off), (t, v)) in past
                 .iter_mut()
+                .zip(&mut off)
                 .zip([(interval.min(), v0), (interval.max(), v1)])
             {
                 let Some(p) = at(t)
@@ -5239,6 +5309,7 @@ fn on_face(
                 else {
                     continue;
                 };
+                let mut none_comes = true;
                 for wall in ed.fins().filter_map(|fin| ops.of(side).face(fin.face)) {
                     let own = Readings::default()
                         .of(ops, side, wall, budget, stop)?
@@ -5246,13 +5317,20 @@ fn on_face(
                     let (own, own_gap) = own
                         .as_ref()
                         .map_or_else(|| (wall.surface(), 0.0), |(s, g)| (s, *g));
-                    if passes_beside(own, &surface, p, (reach, gap + own_gap), budget, stop) {
+                    let reads = (reach, gap + own_gap);
+                    if passes_beside(own, &surface, p, reads, budget, stop) {
                         *slot = true;
                         break;
                     }
+                    none_comes =
+                        none_comes && off_the_section(own, &surface, p, reads, budget, stop);
                 }
+                *off = !*slot && none_comes;
             }
-            if past.contains(&true) {
+            for (apart, crossing) in [(past, false), (off, true)] {
+                if !apart.contains(&true) {
+                    continue;
+                }
                 let ends: Vec<Point3> = hits
                     .iter()
                     .filter_map(|h| match h {
@@ -5261,12 +5339,13 @@ fn on_face(
                     })
                     .collect();
                 let more = intersect_curve_apart(
-                    curve, interval, &surface, &over, res, past, budget, stop,
+                    curve, interval, &surface, &over, res, apart, budget, stop,
                 )
                 .map_err(on_surface)?;
                 hits.extend(more.into_iter().filter(|h| {
-                    matches!(h, CurveSurfaceHit::Point { point, .. }
-                        if ends.iter().all(|q| q.distance(*point) > reach))
+                    matches!(h, CurveSurfaceHit::Point { point, contact, .. }
+                        if (!crossing || *contact == HitContact::Crossing)
+                            && ends.iter().all(|q| q.distance(*point) > reach))
                 }));
                 let place = |h: &CurveSurfaceHit| match h {
                     CurveSurfaceHit::Point { t, .. } => *t,
@@ -5459,6 +5538,55 @@ fn on_face(
                 contact: HitContact::Crossing,
             })
         }));
+    }
+    // PF12536: a rim whose wall runs along the plane and crosses it in lines meets it on those lines, though it
+    // stands past the plane between them by no more than the reach ([`crate::flat_dip`]).
+    // perf: the rim is read once; each touch of it passes its zeros, and each crossing given the hits read.
+    let touch = |h: &CurveSurfaceHit| {
+        matches!(
+            h,
+            CurveSurfaceHit::Point {
+                contact: HitContact::Tangent,
+                ..
+            }
+        )
+    };
+    let own = &mut Readings::default();
+    if let Surface::Plane(p) = fc.surface()
+        && hits.iter().any(touch)
+        && let Some(rim) = crate::flat_dip::Rim::of(ops, (side, ed), fc, own, budget, stop)?
+    {
+        let (mut met, mut kept) = (Vec::new(), Vec::with_capacity(hits.len()));
+        for h in hits {
+            let places = match h {
+                CurveSurfaceHit::Point {
+                    t,
+                    contact: HitContact::Tangent,
+                    ..
+                } => rim.crossings(t, reach, own, budget, stop)?,
+                _ => None,
+            };
+            match places {
+                Some(ts) => met.extend(ts.into_iter().filter(|x| x.crosses).map(|x| x.t)),
+                None => kept.push(h),
+            }
+        }
+        hits = kept;
+        // a crossing read already is that line's, kept as it is
+        for t in met {
+            budget.charge(hits.len() as u64)?;
+            stop.check()?;
+            let at = curve.point(t);
+            let read = |h: &CurveSurfaceHit| matches!(h, CurveSurfaceHit::Point { point, .. } if point.distance(at) <= reach);
+            if !hits.iter().any(read) {
+                hits.push(CurveSurfaceHit::Point {
+                    t,
+                    uv: p.invert(at, Some(&over)).foot().at,
+                    point: at,
+                    contact: HitContact::Crossing,
+                });
+            }
+        }
     }
     // PF2234: a line edge proved to cross a sphere twice, its crossings farther apart than the
     // reach (the closed-form roots), is inside the ball between them. The intersector reads a
@@ -5714,6 +5842,31 @@ fn on_face(
                 point,
                 contact: HitContact::Crossing,
             });
+        }
+    }
+    // #3604: a round's own seam that dips through another round, deepest past that one's rail, crosses
+    // it on its way there ([`crate::rim_crossings::seam_past_a_rim`]).
+    if given.edge(side, e, f).is_none() && by_form.is_none() && !is_read {
+        let crossings = crate::rim_crossings::seam_past_a_rim(
+            (ops.of(side), ed),
+            (fc, &surface, &over),
+            (res, gap),
+            budget,
+            stop,
+        )
+        .map_err(on_surface)?;
+        for (touch, x) in crossings {
+            let CurveSurfaceHit::Point { point: p, .. } = x else {
+                continue;
+            };
+            hits.retain(|h| {
+                !matches!(h, CurveSurfaceHit::Point { t, contact: HitContact::Tangent, .. } if *t == touch)
+            });
+            let read = |h: &CurveSurfaceHit| matches!(h, CurveSurfaceHit::Point { point, .. } if point.distance(p) <= reach);
+            if !hits.iter().any(read) {
+                hits.push(x);
+                in_order(&mut hits);
+            }
         }
     }
     // PF3410: a circle edge of a cone or cylinder touching the other across the crescent the
