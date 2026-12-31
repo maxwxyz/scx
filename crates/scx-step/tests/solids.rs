@@ -28,6 +28,8 @@ mod half_spaces;
 mod numbers;
 #[path = "solids/operations.rs"]
 mod operations;
+#[path = "solids/placements.rs"]
+mod placements;
 #[path = "solids/points.rs"]
 mod points;
 #[path = "solids/primitives.rs"]
@@ -38,6 +40,8 @@ mod source;
 mod straight_tubes;
 #[path = "solids/swept.rs"]
 mod swept;
+#[path = "solids/tree_export.rs"]
+mod tree_export;
 #[path = "solids/trees.rs"]
 mod trees;
 
@@ -471,6 +475,9 @@ fn holds_in(kind: &str, row: &Row) {
                     Solid::Extruded { .. } | Solid::Revolved { .. }
                 ) {
                     swept::writing::never_another_body(&ex, &got, &what);
+                }
+                if matches!(source.solid, Solid::Boolean { .. } | Solid::Replica { .. }) {
+                    tree_export::never_another_body(&ex, &got, &what);
                 }
                 if !whole {
                     comes_back(&b.body, row.faces, &format!("{what}, written"));
