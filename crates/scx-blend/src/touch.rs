@@ -2498,7 +2498,7 @@ mod tests {
             let (s, t) = (Sampled::of([0; 3], a), Sampled::of([1, 0, 0], b));
             let first = judge_all(&s, &t, Some((&plane, &homing)), [REACH; 2]).unwrap();
             let more = |m: &Meeting| further(&s, &t, m, [REACH; 2]);
-            let more = first.as_ref().map(more).unwrap_or_default();
+            let more = first.as_ref().map_or_default(more);
             let all = first.into_iter().chain(more);
             all.inspect(|m| assert!(2.0 * m.gap <= REACH, "{m:?}"))
                 .map(|m| m.point)
