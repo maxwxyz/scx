@@ -605,6 +605,7 @@ mod round_past_loft_joint;
 mod round_past_narrowed_end;
 mod round_past_opening;
 mod round_tangency;
+mod round_turns_back;
 mod rounded_foot_volume;
 mod rounds_a_hair_apart;
 mod rounds_off_a_seam_or_knot;
