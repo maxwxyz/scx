@@ -8,6 +8,7 @@
 //! the gap over the area the two features share. The rows still open are named where they are.
 #![allow(
     clippy::disallowed_methods, // the closed forms are the tests' own reference, not kernel arithmetic
+    clippy::panic,
     clippy::unwrap_used
 )]
 
@@ -15,7 +16,7 @@ use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -138,95 +139,177 @@ fn fault(made: &Result<Brep, String>, want: f64, slack: f64) -> Option<String> {
     (off > 1e-12 * want + slack).then(|| format!("{v} against {want}, off {off:e}"))
 }
 
-/// #2667: the second fold crosses the upright prism's edge at (0, 8). The first
-/// crosses the wall beside it, one resolution inside. Neither end of the strip may
-/// disappear. The issue leaves the extrusion spans open. Here both caps of the
-/// folded prism stand clear of the upright one.
-#[test]
-fn a_strip_between_two_folds_survives_the_intersection() {
+/// `points` in the x and y of `frame`, swept along its z from `lo` to `hi`.
+fn prism(points: &[[f64; 2]], frame: Frame, lo: f64, hi: f64) -> Brep {
     let doc = scx_brep::Document::default();
-    let prism = |points: &[[f64; 2]], frame: Frame, lo, hi| {
-        let points = points.iter().map(|&[x, y]| Point2::new(x, y));
-        let edges = points
-            .clone()
-            .zip(points.cycle().skip(1))
-            .map(|(a, b)| Segment::line(a, b))
-            .collect();
-        let region = Region::new(edges, vec![], doc.resolution()).unwrap();
-        extrude(
-            &region,
-            &frame,
-            Span::new(Length::from_mm(lo), Length::from_mm(hi)),
-            &doc,
-        )
-        .unwrap()
-        .body
-    };
-    for turn in Turn::all() {
-        let frame = turn.at([0.0; 3]);
-        let side = Frame::new(frame.origin(), -*frame.y(), *frame.x()).unwrap();
-        let a = prism(
-            &[[-12., 0.], [10., 0.], [10., 5.], [0., 8.], [-12., 8.]],
-            frame,
-            0.,
-            20.,
-        );
-        for (left, right, w) in [
-            (-14., 12., ZONE),
-            (-12., 10., ZONE),
-            (-14., 12., 10. * ZONE),
-        ] {
-            let top = 10. + 0.2 * w;
-            let b = prism(
-                &[
-                    [left, -2.],
-                    [right, -2.],
-                    [right, top + 0.4 * right],
-                    [0., top],
-                    [-w, 10.],
-                    [left, 10.],
-                ],
-                side,
-                -10.,
-                2.,
-            );
-            // A is 8 wide up to x = 0, then 8 - 0.3x. Its area is 96 + 65.
-            // Above height 10 the ramp on [-w, 0] adds 8 * w * (0.2w) / 2.
-            // On [0, 10] the lift is 0.2w over area 65 plus the integral of
-            // 0.4x (8 - 0.3x), which is 120.
-            let want = 1730. + 13. * w + 0.8 * w * w;
-            for (p, q) in [(&a, &b), (&b, &a)] {
-                let made =
-                    boolean(p, q, BooleanOp::Intersect, &mut PlainCx::new().cx(&doc)).unwrap();
+    let points = points.iter().map(|&[x, y]| Point2::new(x, y));
+    let edges = points
+        .clone()
+        .zip(points.cycle().skip(1))
+        .map(|(a, b)| Segment::line(a, b))
+        .collect();
+    let region = Region::new(edges, vec![], doc.resolution()).unwrap();
+    let span = Span::new(Length::from_mm(lo), Length::from_mm(hi));
+    extrude(&region, &frame, span, &doc).unwrap().body
+}
+
+/// The prism with two folds, `turned` degrees about the upright line through (0, 8) of `turn`. Seen
+/// along its folds it is flat at the height 10 from `left` to `-w`, climbs by 0.2 to its second fold,
+/// which crosses that line, and by 0.4 from there to `right`. Along them it runs from -2 to 10.
+fn folded(turn: &Turn, turned: f64, [left, right]: [f64; 2], w: f64) -> Brep {
+    let frame = turn.at([0.0; 3]);
+    let (s, c) = turned.to_radians().sin_cos();
+    let (x, y) = (
+        *frame.x() * c + *frame.y() * s,
+        *frame.y() * c - *frame.x() * s,
+    );
+    let origin = frame.to_world(Point3::new(0.0, 8.0, 0.0)) - y * 8.0;
+    let top = 10. + 0.2 * w;
+    let outline = [
+        [left, -2.],
+        [right, -2.],
+        [right, top + 0.4 * right],
+        [0., top],
+        [-w, 10.],
+        [left, 10.],
+    ];
+    prism(&outline, Frame::new(origin, -y, x).unwrap(), -10., 2.)
+}
+
+fn exact_volume(body: &Brep) -> f64 {
+    scx_mass::volume(
+        body,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// What `a` and `b` share is `want`, with nothing removed, and the strip with these `corners` is one
+/// of its nine faces. What they are together and what is left of either follows from it. Both ways
+/// round, with proofs and by samples.
+fn keeps_the_strip([a, b]: [&Brep; 2], want: f64, corners: [Point3; 4], what: &str) {
+    let doc = scx_brep::Document::default();
+    let (va, vb) = (exact_volume(a), exact_volume(b));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (p, q, vp) in [(a, b, va), (b, a, vb)] {
+            for (op, want) in [
+                (BooleanOp::Intersect, want),
+                (BooleanOp::Subtract, vp - want),
+                (BooleanOp::Union, va + vb - want),
+            ] {
+                let what = format!("{what}, {op:?}, {proofs:?}");
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = boolean(p, q, op, &mut cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 let body = &made.body;
                 let check =
                     scx_check::check(body, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
                         .unwrap();
-                assert!(check.is_proved(), "{check:?}");
-                assert_eq!(check.class, scx_check::Class::Solid);
-                assert_eq!(body.faces().len(), 9);
-                assert!(body.removed().is_empty() && made.report.raised.is_empty());
-                let corners = [(-w, 0., 10.), (-w, 8., 10.), (0., 0., top), (0., 8., top)]
-                    .map(|(x, y, z)| frame.to_world(Point3::new(x, y, z)));
-                let strips = body.faces().filter(|face| {
-                    face.uses().count() == 4
-                        && corners.iter().all(|&corner| {
-                            face.uses()
-                                .any(|u| u.start().point().distance(corner) < 1e-10)
-                        })
-                });
-                assert_eq!(strips.count(), 1);
-                let v = scx_mass::volume(
-                    body,
-                    RelAccuracy::new(1e-12).unwrap(),
-                    &mut scx_brep::op::Scratch::new(),
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
-                )
-                .unwrap()
-                .value;
-                assert!((v - want).abs() < 1e-11, "{v} against {want}");
+                assert!(check.is_proved(), "{what}: {check:?}");
+                assert_eq!(check.class, scx_check::Class::Solid, "{what}");
+                assert!(
+                    body.removed().is_empty() && made.report.raised.is_empty(),
+                    "{what}"
+                );
+                if op == BooleanOp::Intersect {
+                    assert_eq!(body.faces().len(), 9, "{what}");
+                    let strips = body.faces().filter(|face| {
+                        face.uses().count() == 4
+                            && corners.iter().all(|&corner| {
+                                face.uses()
+                                    .any(|u| u.start().point().distance(corner) < 1e-10)
+                            })
+                    });
+                    assert_eq!(strips.count(), 1, "{what}");
+                }
+                // The ramp's own wedge, 0.8 w^2, is 8e-11 at the resolution.
+                let v = exact_volume(body);
+                assert!((v - want).abs() < 2e-11, "{what}: {v} against {want}");
             }
+        }
+    }
+}
+
+/// #2667: the second fold crosses the upright prism's edge at (0, 8). The first
+/// crosses the wall beside it, one resolution inside. Neither end of the strip may
+/// disappear. The issue leaves the extrusion spans open. Here both caps of the
+/// folded prism stand clear of the upright one.
+///
+/// Turned about that edge the folds run at a slant to the wall. The first one's place nearest the
+/// edge is then not where it pierces the wall.
+#[test]
+fn a_strip_between_two_folds_survives_the_intersection() {
+    let outline = [[-12., 0.], [10., 0.], [10., 5.], [0., 8.], [-12., 8.]];
+    for turn in Turn::all() {
+        let frame = turn.at([0.0; 3]);
+        let a = prism(&outline, frame, 0., 20.);
+        for (lids, w, turned) in [
+            ([-14., 12.], ZONE, 0.),
+            ([-12., 10.], ZONE, 0.),
+            ([-14., 12.], 10. * ZONE, 0.),
+            ([-14., 12.], ZONE, 1.),
+            ([-14., 12.], ZONE, -1.),
+            ([-14., 12.], 10. * ZONE, 1.),
+        ] {
+            let b = folded(&turn, turned, lids, w);
+            // With `m` the distance from the second fold, the top is
+            //     10 + 0.2 (m + w) past the first fold and 0.2 m more past the second.
+            // A is 8 wide up to x = 0, then 8 - 0.3x. Its area is 96 + 65. The fold through (0, 8)
+            // reaches y = 0 at x = 8t, t the turn's tangent, and so takes the triangle
+            // (0, 0), (8t, 0), (0, 8) of 32t from the 65:
+            //     past = 65 - 32t.
+            // Over the 65, x and y sum to 300 and 215, over the triangle to 256t^2/3 and 256t/3.
+            // m = c x + s (y - 8) = c (x + t (y - 8)) then sums over what is past the fold to
+            //     moment = c (300 - 256t^2/3 + t (215 - 256t/3 - 8 (65 - 32t)))
+            //            = c (300 - 305t + 256t^2/3).
+            // The strip is as long as the fold in A, 8 / c, and m + w sums to w^2 / 2 across it.
+            let (s, c) = f64::to_radians(turned).sin_cos();
+            let t = s / c;
+            let past = 65. - 32. * t;
+            let moment = c * (300. - 305. * t + 256. * t * t / 3.);
+            let want = 1610. + 0.4 * moment + 0.2 * (w * past + 4. * w * w / c);
+            let (far, top) = (8. * t, 10. + 0.2 * w);
+            let corners = [
+                (-w / c, 8., 10.),
+                (far - w / c, 0., 10.),
+                (0., 8., top),
+                (far, 0., top),
+            ]
+            .map(|(x, y, z)| frame.to_world(Point3::new(x, y, z)));
+            let what = format!("lids {lids:?}, {w}, turned {turned}");
+            keeps_the_strip([&a, &b], want, corners, &what);
+        }
+    }
+}
+
+/// The same with the upright prism the other way round: the folds stand square to one wall of the
+/// edge and pierce the other, at a slant of 0.3. The plane of the first wall goes on past the edge and
+/// the fold crosses it there too, as near the edge as in the wall it pierces.
+#[test]
+fn a_strip_beside_the_wall_its_folds_are_square_to_survives() {
+    let outline = [[-10., 0.], [12., 0.], [12., 8.], [0., 8.], [-10., 5.]];
+    for turn in Turn::all() {
+        let frame = turn.at([0.0; 3]);
+        let a = prism(&outline, frame, 0., 20.);
+        for w in [ZONE, 10. * ZONE] {
+            let b = folded(&turn, 0., [-14., 14.], w);
+            // Past x = 0, A is 12 by 8: its area is 96 and its x sum to 576. Before it, A is 8 + 0.3x
+            // wide, and x + w sums over the strip to 4w^2 - 0.05w^3.
+            let want = 1610. + 0.4 * 576. + 0.2 * (96. * w + 4. * w * w - 0.05 * w * w * w);
+            let top = 10. + 0.2 * w;
+            let corners = [
+                (-w, 8. - 0.3 * w, 10.),
+                (-w, 0., 10.),
+                (0., 8., top),
+                (0., 0., top),
+            ]
+            .map(|(x, y, z)| frame.to_world(Point3::new(x, y, z)));
+            keeps_the_strip([&a, &b], want, corners, &format!("{w}"));
         }
     }
 }

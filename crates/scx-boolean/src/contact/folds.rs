@@ -38,36 +38,59 @@ fn direction(edge: Edge<'_>) -> Option<Vec3> {
     Some(*line.direction().normalized()?)
 }
 
-/// The wall of `edge` pierced squarely by `fold` at its own point.
+/// Where `line`, the edge `fold` is on, pierces a wall of `edge`: the wall's member there and the
+/// fold's. The fold may run at a slant to the wall, so its place nearest the edge is not where it
+/// pierces: it goes on from there along itself until it is in the wall's plane.
+///
+/// `None` where it meets no wall of `edge` inside both, where it ends within `reach` of that place, or
+/// where the slant leaves the place no better known than a sixteenth of `reach`.
 fn pierced(
     body: &Brep,
     edge: Edge<'_>,
-    fold: Member,
-    along: Vec3,
-    rounding: f64,
-) -> Option<Member> {
+    (fold, line): (Member, Edge<'_>),
+    (reach, rounding): (f64, f64),
+) -> Option<[Member; 2]> {
+    let On::Edge { t, .. } = fold.on else {
+        return None;
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Line(run),
+        interval,
+    } = line.shape()
+    else {
+        return None;
+    };
+    let (speed, along) = (run.direction().length(), direction(line)?);
     for fin in edge.fins() {
         let wall = body.face(fin.face)?;
         let Surface::Plane(plane) = wall.surface() else {
             continue;
         };
         let frame = plane.frame();
-        if wall.accuracy().is_some()
-            || along.cross(*frame.z()).length() > rounding_of_copies(1.0).mm()
-        {
+        let slant = along.dot(*frame.z());
+        if wall.accuracy().is_some() || slant.abs() * reach < 16.0 * rounding {
             continue;
         }
-        let d = fold.point - frame.origin();
+        let on = (frame.origin() - fold.point).dot(*frame.z()) / slant;
+        let t = t + on / speed;
+        if (t - interval.min()).min(interval.max() - t) * speed <= reach {
+            continue;
+        }
+        let at = fold.point + along * on;
+        let d = at - frame.origin();
         let uv = Point2::new(d.dot(*frame.x()), d.dot(*frame.y()));
-        let point = plane.point(uv);
-        if point.distance(fold.point) <= rounding && wall.contains_uv(uv) == Some(UvSide::Inside) {
-            return Some(Member {
-                on: On::Face {
-                    face: wall.id(),
-                    uv,
+        if wall.contains_uv(uv) == Some(UvSide::Inside) {
+            let (face, edge) = (wall.id(), line.id());
+            return Some([
+                Member {
+                    on: On::Face { face, uv },
+                    point: plane.point(uv),
                 },
-                point,
-            });
+                Member {
+                    on: On::Edge { edge, t },
+                    point: run.point(t),
+                },
+            ]);
         }
     }
     None
@@ -168,13 +191,18 @@ pub(super) fn separate(
         if (p.point - q.point).dot(n).abs() < limit.mm() * n.length() {
             continue;
         }
-        for (side, edge, pair, along) in [(Side::A, e, [p, q], v), (Side::B, g, [q, p], u)] {
+        for (side, edge, pair, line) in [(Side::A, e, [p, q], g), (Side::B, g, [q, p], e)] {
             budget.charge(1)?;
             let [_, fold] = pair;
-            let Some(wall) = pierced(ops.of(side), edge, fold, along, rounding) else {
+            let Some([wall, fold]) = pierced(ops.of(side), edge, (fold, line), (c.reach, rounding))
+            else {
                 continue;
             };
             scanned.pass(found.contacts.len(), budget)?;
+            let into = match wall.on {
+                On::Face { face, .. } => Some(face),
+                _ => None,
+            };
             if let Some(face) = found
                 .contacts
                 .iter()
@@ -184,6 +212,7 @@ pub(super) fn separate(
                     side,
                     edge: edge.id(),
                     face,
+                    into,
                     reach: c.reach,
                 });
                 changes.push((i, Contact::of(side, wall, fold, c.reach, false)));

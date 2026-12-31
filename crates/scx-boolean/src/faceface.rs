@@ -570,8 +570,8 @@ struct Index {
     /// ([`Span::read`]).
     lain: BTreeMap<(Side, EdgeId, FaceId), Vec<(Extent1d, f64)>>,
     /// Stage 2's seams on neither wall ([`crate::contact::Apart`]), by seam and wall, with the
-    /// distance each was decided at.
-    apart: BTreeMap<(Side, EdgeId, FaceId), f64>,
+    /// distance each was decided at and the one wall of the edge it goes on into, where there is one.
+    apart: BTreeMap<(Side, EdgeId, FaceId), (f64, Option<FaceId>)>,
     /// The seams apart from the other side's walls, as stage 2 decided them (PF6253).
     crossings: OwnCrossings,
     /// The points where a line of a closed crevice's mouth ends ([`FaceFace::crevices`]), with the
@@ -754,7 +754,7 @@ impl Index {
             lain,
             apart: apart
                 .iter()
-                .map(|a| ((a.side, a.edge, a.face), a.reach))
+                .map(|a| ((a.side, a.edge, a.face), (a.reach, a.into)))
                 .collect(),
             crossings: touched.apart().clone(),
         };
@@ -12243,17 +12243,21 @@ fn sections(
     // past the seam on both sides (a ball's seam in a strip one zone wide each side of it:
     // each wall's circle passes the zone from the seam over its half beside it, every sample
     // on the seam's coincidence). Only at a distance within the one stage 2 decided at, and
-    // not where it holds a span of the edge there (a stated fact).
+    // not where it holds a span of the edge there (a stated fact). A strip that crosses the edge at a
+    // fold goes on into one of its walls ([`crate::contact::Apart::into`], #2667): the piece is a
+    // section of that wall, and off the other one, whose plane alone goes on there.
     for (_, verdict) in &mut judged {
         if let Verdict::Along(s, e) | Verdict::Turns(s, e, _) = *verdict
             && let Some(o) = of.iter().find(|o| o.side == s.other())
             && let key = (s, e, o.face.id())
-            && ix.apart.get(&key).is_some_and(|&at| reach <= at)
+            && let Some(&(at, into)) = ix.apart.get(&key)
+            && reach <= at
             && spans
                 .binary_search_by_key(&key, |x| (x.side, x.edge, x.face))
                 .is_err()
         {
-            *verdict = Verdict::Keep;
+            let off = into.is_some_and(|w| of.iter().any(|o| o.side == s && o.face.id() != w));
+            *verdict = if off { Verdict::Drop } else { Verdict::Keep };
         }
     }
     // PF6397: a piece kept inside a cap, though all of it lies in the lens of the cap's own wall

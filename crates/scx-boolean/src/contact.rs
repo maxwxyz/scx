@@ -632,6 +632,9 @@ pub(crate) struct Apart {
     pub(crate) edge: EdgeId,
     /// The wall, of the other side.
     pub(crate) face: FaceId,
+    /// The one wall of the edge that `face` goes on into, where it crosses the edge at a fold: beside
+    /// the edge's other wall it is outside. `None` for a seam, which has one wall.
+    pub(crate) into: Option<FaceId>,
     /// The distance it was decided at.
     pub(crate) reach: f64,
 }
@@ -5372,6 +5375,7 @@ fn on_face(
         side,
         edge: e,
         face: f,
+        into: None,
         reach,
     });
     if apart.is_some() {
