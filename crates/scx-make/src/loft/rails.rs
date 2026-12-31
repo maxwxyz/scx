@@ -188,7 +188,7 @@ fn along(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let stop = cx.stop;
     let res = cx.doc.resolution().zone().mm();
-    lay_in(&mut plan, rails, tolerance, res, budget, stop)?;
+    lay_in(&mut plan, rails, fit, tolerance, res, budget, stop)?;
     plan.owe(cx);
     let made = laid_along(&mut plan, rails, crossed, fit, tolerance, cx, budget);
     let Some(rows) = &plan.rows else {
@@ -234,6 +234,7 @@ fn laid_along(
 fn lay_in(
     plan: &mut Plan,
     rails: &[NurbsCurve<3>],
+    fit: RailFit,
     tolerance: Accuracy,
     res: f64,
     budget: &mut Budget,
@@ -256,6 +257,9 @@ fn lay_in(
     }
     let planes: Vec<Option<Vec3>> = normals.into_iter().map(Some).collect();
     let found = Along {
+        mitre_chords: plan.rules.mitre_chords
+            && fit == RailFit::Scale
+            && plan.ends.iter().all(LoftEnd::is_free),
         rail,
         met: &met,
         planes: &planes,
@@ -1026,6 +1030,8 @@ pub(super) struct Anchor {
 /// The rails and the plain loft: [`Guides`] for [`loft_rails`] and
 /// [`loft_rails_space`](super::loft_rails_space).
 pub(super) struct Railed<'a> {
+    /// See [`Parts::winding`].
+    winding: Option<[f64; 2]>,
     /// The rules the loft is made by.
     rules: LoftRules,
     rails: &'a [NurbsCurve<3>],
@@ -1085,6 +1091,9 @@ pub(super) type Lay<'l> = dyn Fn(&CompatibleCurves<3>, &Rolled) -> Result<At, Lo
 
 /// What a [`Railed`] is made of, past its anchors.
 pub(super) struct Parts<'a> {
+    /// How far the one rail winds around a circular tube on each straight
+    /// leg of a mitre, in radians. A station then follows the chord.
+    pub(super) winding: Option<[f64; 2]>,
     pub(super) rails: &'a [NurbsCurve<3>],
     pub(super) crossed: Vec<Rail>,
     pub(super) plain: NurbsSurface<3>,
@@ -1323,6 +1332,9 @@ impl<'a> Railed<'a> {
             |curves: &CompatibleCurves<3>, rolled: &Rolled| plan.unrolled(curves, rolled, stop);
         Self::of(
             Parts {
+                // Outlines already pair the points on the two circles.
+                // With the mitre in place their straight spans follow the chords.
+                winding: None,
                 drawn,
                 corners,
                 turned: plan.turned.clone(),
@@ -1360,6 +1372,7 @@ impl<'a> Railed<'a> {
         stop: &Stop,
     ) -> Result<Self, LoftError> {
         let Parts {
+            winding,
             rails,
             crossed,
             plain,
@@ -1458,6 +1471,7 @@ impl<'a> Railed<'a> {
             });
         }
         let mut railed = Self {
+            winding,
             rules,
             spans,
             rolled,
@@ -1855,7 +1869,14 @@ impl<'a> Railed<'a> {
             } else {
                 a0.u + f * (a1.u - a0.u)
             };
-            let anchor = point_at(&row, u)?;
+            let anchor = if self.winding.is_some() {
+                // Place the plane through the chord point. The crossing
+                // still checks the rail and the nudges are applied below.
+                let a = a0.on - a0.nudge;
+                a + (a1.on - a1.nudge - a) * f
+            } else {
+                point_at(&row, u)?
+            };
             let between = (a0.t, a1.t);
             let met = match r {
                 Ok(spans) => crossing_between(spans, anchor, normal, self.res, between, each),
@@ -2034,6 +2055,7 @@ impl<'a> Railed<'a> {
         let (middle, dir) = self.middle(&p.row, p.v, span)?;
         let mut kept = false;
         let map = match *pairs.as_slice() {
+            [(from, to)] if self.winding.is_some() => self.on_chord(span, f, middle, from, to)?,
             // nothing to turn or size about: the station moves with the rail
             [(from, to)] if self.centred => Affine {
                 from,
@@ -2054,6 +2076,37 @@ impl<'a> Railed<'a> {
             .map(|x| map.apply(x))
             .collect();
         Ok((with_points(&p.row, &moved)?, kept))
+    }
+
+    /// Seen along the leg, a station is a turn and scale to the chord.
+    /// Along the leg its height above the rail comes from the same point
+    /// at the mitre. There a transverse displacement y needs a height h
+    /// with n · (y + h dir) = 0. Take the station's share of that h,
+    /// measured from the square end, which has no slope (#3975).
+    fn on_chord(
+        &self,
+        span: usize,
+        f: f64,
+        middle: Point3,
+        from: Point3,
+        to: Point3,
+    ) -> Result<Affine, LoftError> {
+        let ([a, n, b], [rail]) = (self.normals.as_slice(), self.anchors.as_slice()) else {
+            return Err(LoftError::Defect(LoftDefect::Matching));
+        };
+        let joint = rail.get(1).ok_or(LoftError::Defect(LoftDefect::Matching))?;
+        let (dir, share) = if span == 0 { (*a, f) } else { (*b, 1.0 - f) };
+        let seen = dir.dot(*n);
+        if seen <= 0.0 {
+            return Err(LoftError::Refused(LoftRefusal::TurnsWithin { span }));
+        }
+        let flat = |x: Vec3| x - dir * x.dot(dir);
+        let map = |p| turn_map(&[(from, p)], middle, dir, self.fit, self.size, span);
+        let mut m = map(to)?.m;
+        for (x, y) in m.iter_mut().zip(map(joint.on)?.m) {
+            *x = flat(*x) - dir * (share * flat(y).dot(*n) / seen);
+        }
+        Ok(Affine { from, to, m })
     }
 
     /// The plain loft's middle at `v` and the unit direction a station there turns about: the
@@ -2290,6 +2343,13 @@ impl Guides for Railed<'_> {
     }
 
     fn wide(&self, span: usize, f: f64) -> bool {
+        // The chord can be on the skin before the opposite wall is
+        // close. Bound the angular step there as on a rolled bend.
+        if let Some(angles) = self.winding
+            && let Some(&angle) = angles.get(span)
+        {
+            return super::rolled::wide_turn(f * angle, self.within, self.size);
+        }
         self.rolled
             .as_ref()
             .is_some_and(|r| r.wide(span, f, self.within, self.size))

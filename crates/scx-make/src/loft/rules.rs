@@ -22,7 +22,8 @@ const SAME_LENGTH: f64 = 1e-9;
 /// The wall alone between two whole circles ([`loft_uncapped`](super::loft_uncapped)) is the one
 /// place where a rule changes how a wall is written and not its shape: with [`Self::curve_spacing`] or
 /// [`Self::cubic_ends`], or with no rule at all, it is a cone, and with [`Self::steady_halves`] or another
-/// older rule alone a spline, as those lofts were written before.
+/// older rule alone a spline, as those lofts were written before. [`Self::mitre_chords`]
+/// has no bearing on this choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(clippy::struct_excessive_bools)] // each a rule of its own, asked for alone
@@ -110,17 +111,31 @@ pub struct LoftRules {
     /// Changes nothing where a lower degree than 3 is asked for, and nothing in
     /// [`loft`](super::loft), whose ends always leave so.
     pub cubic_ends: bool,
+    /// Whether a station takes the same share of a rail's chord and of the
+    /// slope of a pipe's mitre. **A new loft should ask for it.**
+    ///
+    /// For two equal circles and one scaling rail winding along two straight
+    /// legs. The mitre bisects the legs of the pipe. An [outline](super::loft_rails)
+    /// already follows the chords between matched points. With [curves](super::loft_rails_space_by)
+    /// the intermediate stations follow them too. Otherwise the plane of a
+    /// station can meet the rail too far along it and shift the whole section.
+    ///
+    /// This changes nothing about finding a corner. It leaves open sections,
+    /// other rails, lofts without a mitre and [the earlier spacing](Self::weighted_spacing)
+    /// alone. A saved loft without this rule keeps its former mitre and stations.
+    pub mitre_chords: bool,
 }
 
 impl LoftRules {
     /// The rules for a loft that is made for the first time: [`Self::steady_halves`],
-    /// [`Self::curve_spacing`] and [`Self::cubic_ends`].
+    /// [`Self::curve_spacing`], [`Self::cubic_ends`] and [`Self::mitre_chords`].
     #[must_use]
     pub const fn for_new_loft() -> Self {
         Self::as_saved()
             .with_steady_halves(true)
             .with_curve_spacing(true)
             .with_cubic_ends(true)
+            .with_mitre_chords(true)
     }
 
     /// None asked for: the rules of a loft that was made before and has none stored with it.
@@ -136,6 +151,7 @@ impl LoftRules {
             leaning_stations: false,
             curve_spacing: false,
             cubic_ends: false,
+            mitre_chords: false,
         }
     }
 
@@ -196,6 +212,15 @@ impl LoftRules {
     #[must_use]
     pub const fn with_cubic_ends(self, cubic_ends: bool) -> Self {
         Self { cubic_ends, ..self }
+    }
+
+    /// With [`Self::mitre_chords`] as given.
+    #[must_use]
+    pub const fn with_mitre_chords(self, mitre_chords: bool) -> Self {
+        Self {
+            mitre_chords,
+            ..self
+        }
     }
 
     /// Which of `lengths` is the longest one, the last of equal ones, equal as
