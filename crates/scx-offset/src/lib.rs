@@ -67,6 +67,7 @@ mod reach;
 mod read_nets;
 mod regions;
 mod revolved;
+mod ring_step;
 mod room;
 mod round;
 mod round_end;

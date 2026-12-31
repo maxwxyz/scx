@@ -4547,7 +4547,7 @@ struct Parted {
 }
 
 /// The straight edge from `p` to `q`.
-fn straight(
+pub(crate) fn straight(
     draft: &mut Draft,
     [p, q]: [Point3; 2],
     ends: [VertexId; 2],
