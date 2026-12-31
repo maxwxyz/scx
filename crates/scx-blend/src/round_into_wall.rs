@@ -7808,16 +7808,20 @@ mod tests {
                 made.unwrap().body
             };
             let (outer, bore) = (of(8.0, cx), of(5.0, cx));
-            let made = scx_boolean::boolean(&outer, &bore, BooleanOp::Subtract, cx);
+            let made = scx_boolean::boolean(&outer, &bore, scx_boolean::BooleanOp::Subtract, cx);
             made.unwrap().body
         };
         let nets = scx_bodyq::nurbs_twin(&tube, &[]).unwrap().body;
         // (the twin's flats are put on their planes before the route reads a rim)
-        let flats: Vec<_> = (nets.faces().map(|f| f.id()))
+        let flats: Vec<_> = (nets.faces().map(scx_brep::Face::id))
             .filter_map(|f| {
                 let mut free = Budget::unlimited();
                 let read = crate::flat::read_as(&nets, f, 1e-9, &mut free, &Stop::new());
-                Some((f, read.unwrap().filter(|s| matches!(s, Surface::Plane(_)))?))
+                Some((
+                    f,
+                    read.unwrap()
+                        .filter(|s| matches!(s, scx_surface::Surface::Plane(_)))?,
+                ))
             })
             .collect();
         let mut plain = PlainCx::new();
@@ -7826,15 +7830,15 @@ mod tests {
         for (b, promotes) in [(&tube, true), (&nets.0, true), (&nets.0, false)] {
             for e in b.edges().filter(|e| faces_of(b, e.id()).len() == 2) {
                 let edge = e.id();
-                let ask = BlendAsk {
+                let ask = crate::BlendAsk {
                     edges: vec![edge],
-                    size: Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
-                    section: Section::Chord,
+                    size: crate::Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
+                    section: scx_surface::blend::Section::Chord,
                 };
                 let rim = Rim::of(b, edge, &ask, promotes);
-                let on_nets = faces_of(b, edge)
-                    .iter()
-                    .any(|&f| matches!(b.face(f).unwrap().surface(), Surface::Nurbs(_)));
+                let on_nets = faces_of(b, edge).iter().any(|&f| {
+                    matches!(b.face(f).unwrap().surface(), scx_surface::Surface::Nurbs(_))
+                });
                 assert_eq!(rim.is_some(), promotes || !on_nets, "{edge:?}");
                 let Some(rim) = rim else { continue };
                 rims += 1;
