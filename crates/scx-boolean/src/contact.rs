@@ -4041,6 +4041,30 @@ pub(crate) fn off_the_section(
     Beside::of(wall, other, p, read, budget, stop).is_some_and(|b| b.off_the_section(reach))
 }
 
+/// Whether an edge of `wall` is close to `other` from its end `p` to where it crosses it, at `q`, only
+/// because the two cross there: the section of the two comes nowhere within `reach` of `p`
+/// ([`off_the_section`]), and from `p` to `q` they bend by less than twice `reach`. The two are nearly tangent
+/// there, as two rounds beside the place their rails cross at (#3604), and part as they bend. A stretch that is long
+/// against the bends is a film between the two that thins out to `q` (a rod that rises through a
+/// block's top over 5 mm, its seam 9e-6 under it at the end), and is not asked away here.
+// perf: two closed-form feet.
+pub(crate) fn beside_a_crossing(
+    wall: &Surface,
+    other: &Surface,
+    (p, q): (Point3, Point3),
+    (reach, read): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    Beside::of(wall, other, p, read, budget, stop).is_some_and(|b| {
+        let along = p.distance(q);
+        let bent: Option<f64> = (b.of.iter())
+            .map(|(s, o)| Some(bend_bound(s, *o, 2.0 * along)? * along * along / 2.0))
+            .sum();
+        b.off_the_section(reach) && bent.is_some_and(|x| x < 2.0 * reach)
+    })
+}
+
 /// How two surfaces stand to each other beside a point of the first ([`passes_beside`]).
 struct Beside<'s> {
     /// The two surfaces, each with the point's foot on it.
