@@ -52,10 +52,6 @@
 //! nearest samples are an end both share and the rails come near again past it, the search
 //! refines each other local nearest sample too (row `PF785`), so a touch inside two rails that
 //! share an end is found and splits them, as the pin's every `curve_contacts` point does.
-//! The nearest samples may lie away from the touch, by where each rail starts: two whole circles
-//! that touch are nearest at the samples that fall beside each other. Where they hold no meeting,
-//! the samples' distances to the other rail itself give the places to look at ([`own_lows`],
-//! #4103), so a touch is found wherever the seams lie.
 //!
 //! **Crossing.** A pair that comes within the reach is judged over its whole overlap, not at
 //! the one meeting ([`crosses`]): the signed offset of one rail across the other, in the
@@ -1831,115 +1827,29 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, reach: f64) -> (Option<Me
         if !returns(a, b, near, k, reach) {
             return (None, false);
         }
-        // perf: one search per sample near the other rail and one per place, for a pair that
-        // shares an end and comes near again past it (row PF785); such pairs are judged by
-        // `crosses` anyway
-        return (own_lows(a, b, near, Some(k), reach).0, true);
+        // perf: one refinement per other nearest sample of a pair that shares an end and
+        // comes near again past it (row PF785); such pairs are judged by `crosses` anyway
+        let window = a.spacing + b.spacing + reach;
+        let mut lows: Vec<(f64, usize, usize)> = near
+            .to
+            .iter()
+            .enumerate()
+            .filter(|&(i, &(d, _))| {
+                let at = |j: Option<usize>| {
+                    j.and_then(|j| near.to.get(j))
+                        .map_or(f64::INFINITY, |x| x.0)
+                };
+                i != k && d <= window && d <= at(i.checked_sub(1)) && d <= at(i.checked_add(1))
+            })
+            .map(|(i, &(d, l))| (d, i, l))
+            .collect();
+        lows.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let found = lows
+            .into_iter()
+            .find_map(|(_, i, l)| refine(a, b, i, l, reach).0);
+        return (found, true);
     }
-    // the two nearest samples may lie away from the touch: beside it the rails part by less than
-    // the samples of the two are out of step, and that depends on where each rail starts. So where
-    // they hold no meeting, the places where the one rail itself comes nearest the other are read
-    // (#4103), and the answer is the same wherever a closed rail's seam lies
-    // perf: the same searches, for a pair that is not proved apart and whose nearest samples hold
-    // no meeting
-    let first = refine(a, b, k, l, reach);
-    if first.0.is_some() || first.1 {
-        return first;
-    }
-    own_lows(a, b, near, None, reach)
-}
-
-/// The meeting of `a` and `b` at the places where `a` comes nearest `b`, the nearest first, and
-/// whether the pair is to be judged across. The places are read off the distance from `a`'s
-/// samples to the rail `b` and not to its samples, whose steps along `b` would hide a touch
-/// (#4103). `but` is a sample of `a` whose place is known.
-fn own_lows(
-    a: &Sampled<'_>,
-    b: &Sampled<'_>,
-    near: &Near,
-    but: Option<usize>,
-    reach: f64,
-) -> (Option<Meeting>, bool) {
-    let window = a.spacing + b.spacing + reach;
-    // the nearest sample is looked for at each point: where `a` is sampled wider than `b`, the
-    // foot leaves the samples next to the one nearest `a`'s own sample
-    let foot = |p: Point3| {
-        let mut l = (f64::INFINITY, 0);
-        for (k, q) in b.points.iter().enumerate() {
-            let d = (*q - p).length();
-            if d < l.0 {
-                l = (d, k);
-            }
-        }
-        nearest_about(b, bracket(b, l.1), across_seam(b, l.1, reach), p)
-    };
-    let off: Vec<f64> = (a.points.iter().zip(&near.to))
-        .map(|(&p, &(d, _))| {
-            if d <= window {
-                foot(p).1
-            } else {
-                f64::INFINITY
-            }
-        })
-        .collect();
-    let at = |j: Option<usize>| j.and_then(|j| off.get(j)).map_or(f64::INFINITY, |&d| d);
-    let mut lows: Vec<(f64, usize)> = (off.iter().enumerate())
-        .filter(|&(i, &d)| {
-            Some(i) != but && d <= window && d <= at(i.checked_sub(1)) && d <= at(i.checked_add(1))
-        })
-        .map(|(i, &d)| (d, i))
-        .collect();
-    lows.sort_by(|x, y| x.0.total_cmp(&y.0));
-    let mut judged = false;
-    for (_, i) in lows {
-        let (lo, hi) = bracket(a, i);
-        let (ta, d) = golden(lo, hi, STEPS, |t| foot(a.curve.point(t)).1);
-        if d <= reach {
-            judged = true;
-            let met = met_about(a, b, ta, foot, reach);
-            if met.is_some() {
-                return (met, true);
-            }
-        }
-    }
-    (None, judged)
-}
-
-/// The parameters of the samples either side of `s`'s sample `k`.
-fn bracket(s: &Sampled<'_>, k: usize) -> (f64, f64) {
-    let lo = param(s.over, k.saturating_sub(1));
-    let hi = param(s.over, (k + 1).min(SAMPLES - 1));
-    (lo, hi)
-}
-
-/// The other side of the seam of a closed rail whose nearest sample `l` is at or next to it: it is
-/// near too (next to it, for the run about the touch, [`run_middle`]).
-fn across_seam(b: &Sampled<'_>, l: usize, reach: f64) -> Option<(f64, f64)> {
-    let closed = (b.curve.point(b.over.min()) - b.curve.point(b.over.max())).length() <= reach;
-    match l {
-        0 | 1 if closed => Some(bracket(b, SAMPLES - 1)),
-        _ if closed && l >= SAMPLES - 2 => Some(bracket(b, 0)),
-        _ => None,
-    }
-}
-
-/// The nearest point on `b` to `p`, searched over `near` and `across` ([`across_seam`]): its
-/// parameter and its distance.
-fn nearest_about(
-    b: &Sampled<'_>,
-    near: (f64, f64),
-    across: Option<(f64, f64)>,
-    p: Point3,
-) -> (f64, f64) {
-    let dist = |u: f64| (b.curve.point(u) - p).length();
-    let one = golden(near.0, near.1, STEPS, dist);
-    match across {
-        Some((lo, hi)) => {
-            let two = golden(lo, hi, STEPS, dist);
-            if two.1 < one.1 { two } else { one }
-        }
-        None => one,
-    }
+    refine(a, b, k, l, reach)
 }
 
 /// The meeting of `a` and `b` refined from `a`'s sample `k` and `b`'s nearest sample `l`
@@ -1951,8 +1861,31 @@ fn refine(
     l: usize,
     reach: f64,
 ) -> (Option<Meeting>, bool) {
-    let across = across_seam(b, l, reach);
-    let nearest = |near: (f64, f64), p: Point3| nearest_about(b, near, across, p);
+    let bracket = |s: &Sampled<'_>, k: usize| {
+        let lo = param(s.over, k.saturating_sub(1));
+        let hi = param(s.over, (k + 1).min(SAMPLES - 1));
+        (lo, hi)
+    };
+    // a closed rail's nearest sample at or next to its seam: the other side of the seam is
+    // near too (next to it, for the run about the touch, [`run_middle`])
+    let closed = (b.curve.point(b.over.min()) - b.curve.point(b.over.max())).length() <= reach;
+    let across = match l {
+        0 | 1 if closed => Some(bracket(b, SAMPLES - 1)),
+        _ if closed && l >= SAMPLES - 2 => Some(bracket(b, 0)),
+        _ => None,
+    };
+    // the nearest point on `b` to `p`, searched over `near` (and across a closed rail's seam)
+    let nearest = |near: (f64, f64), p: Point3| {
+        let dist = |u: f64| (b.curve.point(u) - p).length();
+        let one = golden(near.0, near.1, STEPS, dist);
+        match across {
+            Some((lo, hi)) => {
+                let two = golden(lo, hi, STEPS, dist);
+                if two.1 < one.1 { two } else { one }
+            }
+            None => one,
+        }
+    };
     let (mut near, mut ta, mut d) = {
         let near = bracket(b, l);
         let (alo, ahi) = bracket(a, k);
@@ -1993,24 +1926,14 @@ fn refine(
             return (None, false);
         }
     }
-    (met_about(a, b, ta, |p| nearest(near, p), reach), true)
-}
-
-/// The meeting of `a` and `b` about the nearest point of `a`, at `ta`, `on_b` giving the parameter
-/// and the distance of the nearest point of `b`. `None` where the two run together there, or meet
-/// at an end of both.
-fn met_about(
-    a: &Sampled<'_>,
-    b: &Sampled<'_>,
-    ta: f64,
-    on_b: impl Fn(Point3) -> (f64, f64),
-    reach: f64,
-) -> Option<Meeting> {
+    let on_b = |p: Point3| nearest(near, p);
     let gap = |t: f64| on_b(a.curve.point(t)).1;
     // a stretch where the rails run together is not a point: they lie within the reach a
     // quarter sample on from the middle of the run about the nearest point
     let step = a.over.length() / ((SAMPLES - 1) as f64) / 4.0;
-    let ta = run_middle(a, ta, step, reach, gap)?;
+    let Some(ta) = run_middle(a, ta, step, reach, gap) else {
+        return (None, true);
+    };
     let pa = a.curve.point(ta);
     let (tb, _) = on_b(pa);
     let pb = b.curve.point(tb);
@@ -2021,7 +1944,7 @@ fn met_about(
     };
     let (ea, eb) = (end(a, pa), end(b, pb));
     if ea.is_some() && eb.is_some() {
-        return None;
+        return (None, true);
     }
     let at = |s: &Sampled<'_>, t: f64, end: Option<usize>| RailAt {
         chain: s.chain,
@@ -2030,14 +1953,15 @@ fn met_about(
         t,
         end,
     };
-    Some(Meeting {
+    let met = Meeting {
         a: at(a, ta, ea),
         b: at(b, tb, eb),
         point: pa + (pb - pa) * 0.5,
         gap: 0.5 * (pb - pa).length(),
         proved: false,
         along: false,
-    })
+    };
+    (Some(met), true)
 }
 
 /// The point of `c` over `over` nearest `q`, of every kind of curve ([`Curve::invert_within`]).
