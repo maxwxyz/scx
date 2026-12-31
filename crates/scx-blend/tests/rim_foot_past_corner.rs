@@ -358,6 +358,33 @@ fn a_large_rims_foot_changes_in_a_short_last_piece() {
     }
 }
 
+/// The round's cut on the side starts at a tangent to the side's edge along the block's round and may
+/// meet that edge again a hair past the corner, 1.05e-5 at these sizes. The sheet is sewn in whether it
+/// does or not.
+#[test]
+fn a_rims_cut_on_the_side_keeps_its_own_corner() {
+    let (of, big, r, a, h) = (Of::Hole, 8.0, 6.74, 7.07, -3.72);
+    let rim = Rim { of, big, r, a, h };
+    for seam in [60.0, 195.0] {
+        let (body, ring) = part(rim, seam);
+        for (size, truth) in [
+            (1.2719, 4.938_183),
+            (1.424, 6.238_138),
+            (1.6355, 8.318_443),
+            (1.647_25, 8.443_527),
+        ] {
+            let section = Section::Circle;
+            let out = blended(&body, ring.clone(), (size, section), Proofs::Prove)
+                .unwrap_or_else(|e| panic!("{size}, seam at {seam}: {e:?}"));
+            let got = moved(of, &body, &out);
+            assert!(
+                (got - truth).abs() < 3e-6,
+                "{size}, seam at {seam}: {got}, not {truth}"
+            );
+        }
+    }
+}
+
 /// The hole's or boss's seam within the rim near either end of it, in its middle, and off the body.
 #[test]
 fn a_rims_foot_changes_wherever_the_seam_is() {

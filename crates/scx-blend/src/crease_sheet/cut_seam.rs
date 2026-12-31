@@ -21,16 +21,21 @@
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_check::{Finding, Undecided};
+use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
 use super::{Inside, Lies, START, sheet_of, trimmed_in};
 use crate::balance::Share;
 use crate::chain::Link;
 use crate::crease_trim::{Creased, Cut, end_face_plane};
+use crate::geom::{GeomError, on_surfaces};
+use crate::own_splits::one_point_set;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_face};
 use crate::trace::{Chord, Run, SeamSection};
 use crate::{BlendAsk, InsertError, Plan, Trace, TraceError};
@@ -114,8 +119,38 @@ fn ends<'a>(
     })
 }
 
+/// Whether a face of the end's run goes on over a smooth edge into the end face at the chain's end:
+/// the foot goes on along that face from there, and it cuts no section.
+fn goes_on(
+    body: &Brep,
+    end: &End<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let size = end.run.blend().size().length().mm();
+    let faces: Vec<FaceId> = (end.run.pieces().faces(body))
+        .chain(end.run.faces())
+        .collect();
+    for e in body.vertex(end.vertex).iter().flat_map(|v| v.edges()) {
+        cx.stop.check()?;
+        budget.charge(1)?;
+        let own = e.fins().any(|f| faces.contains(&f.face));
+        if !own || e.fins().all(|f| f.face != end.face) {
+            continue;
+        }
+        match crate::sides(body, e.id(), size, budget, cx.stop) {
+            Err(TraceError::Smooth { .. }) => return Ok(true),
+            Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(TraceError::Stopped) => return Err(InsertError::Stopped),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a smooth edge of a face the end's run lies on ends on the end face near the chain's end,
-/// where the foot could cross its line.
+/// where the foot could cross its line. An edge that splits one surface is none: the support is the
+/// same on both sides of it.
 // perf: the end is marched only beside such an edge
 fn beside_a_seam(
     body: &Brep,
@@ -142,6 +177,11 @@ fn beside_a_seam(
         .chain(end.run.faces())
         .chain(planned.rolled().iter().flat_map(Run::faces))
         .collect();
+    let splits = |e: EdgeId| {
+        let mut fins = body.edge(e)?.fins();
+        let (a, b) = (body.face(fins.next()?.face)?, body.face(fins.next()?.face)?);
+        one_point_set(a, b, a.surface(), b.surface())
+    };
     let mut read: Vec<EdgeId> = Vec::new();
     for f in faces {
         for lp in body.face(f).into_iter().flat_map(scx_brep::Face::loops) {
@@ -152,7 +192,7 @@ fn beside_a_seam(
                 }
                 read.push(e);
                 match crate::sides(body, e, size, budget, cx.stop) {
-                    Err(TraceError::Smooth { .. }) => return Ok(true),
+                    Err(TraceError::Smooth { .. }) if splits(e).is_none() => return Ok(true),
                     Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                     Err(TraceError::Stopped) => return Err(InsertError::Stopped),
                     _ => {}
@@ -191,9 +231,9 @@ enum Parting {
 /// A blend that keeps its support past a change of it differs from the one that changes it. The two
 /// supports touch along the seam, so they part from each other with the square of the way past it: a
 /// change just inside the end face leaves no place where they are told apart, and the blend run on
-/// over one of them is right. Read over the sections marched from the change on: how far the
-/// changed foot is from the support left, less where only the part of the section by the other foot
-/// is inside, against the approximation.
+/// over one of them is right. Read over the sections marched from the change on: how far the foot of
+/// the blend that keeps its support is from the support it should have changed to, less where only
+/// the part of the section by the other foot is inside, against the approximation.
 ///
 /// [`Parting::Told`] where the pieces are not known.
 ///
@@ -265,20 +305,34 @@ fn parting(
         } else {
             continue;
         };
+        let mut seed = [Point2::new(0.0, 0.0); 2];
+        for ((s, q), uv) in left.blend.supports().iter().zip(at.feet).zip(&mut seed) {
+            let Ok(on) = s.surface().invert(q, None, None, budget, cx.stop) else {
+                return Ok(Parting::Told);
+            };
+            *uv = on.foot().at;
+        }
         // the section before: the root of how far the supports are apart, and the feet's depths. The
         // change is the first: a rim so long that the next section is past the end face has no other
         let mut before = [0.0, changed, other];
         let mut apart_there = false;
-        for &(_, [u, v]) in &next.met {
-            budget.charge(1)?;
+        for &(t, [u, v]) in &next.met {
+            budget.charge(2)?;
             cx.stop.check()?;
-            let (u, v) = if first { (u, v) } else { (v, u) };
-            let foot = now.surface().point(u);
-            let Ok(on) = (was.surface()).invert(foot, None, None, budget, cx.stop) else {
+            // the section on the support left, or where it has none the one on the support changed to
+            let ([foot, held], onto) = if let Ok(s) = left.blend.station_from(t, seed) {
+                seed = s.uv();
+                let [a, b] = s.feet();
+                (if first { [a, b] } else { [b, a] }, now)
+            } else {
+                let (u, v) = if first { (u, v) } else { (v, u) };
+                ([now.surface().point(u), kept.surface().point(v)], was)
+            };
+            let Ok(on) = (onto.surface()).invert(foot, None, None, budget, cx.stop) else {
                 return Ok(Parting::Told);
             };
             let x1 = on.foot().point.distance(foot).sqrt();
-            let (y1, z1) = (depth(foot), depth(kept.surface().point(v)));
+            let (y1, z1) = (depth(foot), depth(held));
             let [x0, y0, z0] = before;
             for k in 0..=BETWEEN {
                 let w = k as f64 / BETWEEN as f64;
@@ -380,6 +434,159 @@ fn past(
         }
     }
     Ok(None)
+}
+
+/// The longest piece of an end face's edge, in zones, that the end face's cut runs on over
+/// ([`to_corners`]): every point of it is within a zone of one of its ends, which are on the cut.
+const PIECE: f64 = 2.0;
+
+/// A short piece of an edge between the corner a cut starts at and where the cut meets that edge
+/// again, and the cut to run on over it.
+struct Short {
+    piece: EdgeId,
+    cut: EdgeId,
+    /// The corner, and the vertex at the second meet.
+    ends: [VertexId; 2],
+    /// Whether the cut's lower end is the one at the second meet.
+    low: bool,
+    /// The cut's parameter at the corner.
+    to: f64,
+}
+
+/// `open`, the body less what the blend takes, with each cut on an end face of `ends` run on to its
+/// corner. A round leaves its supports at a tangent, so its cut runs along the end face's edge there,
+/// closer to it than either is made. The two may meet again a hair past the corner. The edge's piece
+/// between the two meets is then left on the end face, and no edge of `inside` is beside it. Where it is
+/// no longer than [`PIECE`] zones it is taken out. The cut is one curve and holds its own corner.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(super) fn to_corners(
+    inside: &Inside,
+    open: Brep,
+    ends: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Brep, InsertError> {
+    let of = |b: &Brep, e: EdgeId| match b.edge(e)?.shape() {
+        EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+        EdgeShape::Collapsed => None,
+    };
+    let on = inside.on().iter().filter(|(_, lies)| match lies {
+        Lies::On(faces) => faces.iter().any(|f| ends.contains(f)),
+        _ => false,
+    });
+    let cuts: Vec<(Curve, Extent1d)> = on.filter_map(|(e, _)| of(inside.body(), *e)).collect();
+    let zone = cx.doc.resolution().zone().mm();
+    let tol = cx.doc.resolution().approx().mm();
+    let mut budget = cx.budget();
+    let mut found: Vec<Short> = Vec::new();
+    for e in open.edges() {
+        cx.stop.check()?;
+        budget.charge(1)?;
+        let Some((curve, over)) = of(&open, e.id()) else {
+            continue;
+        };
+        let [p, m, q] = [over.min(), over.mid(), over.max()].map(|t| curve.point(t));
+        if e.fins().len() != 1 || p.distance(m) + m.distance(q) > PIECE * zone {
+            continue;
+        }
+        let [a, b] = e.ends();
+        for [corner, meet] in [[a, b], [b, a]] {
+            let (Some(at), Some(v)) = (open.vertex(corner), open.vertex(meet)) else {
+                continue;
+            };
+            let mut others = v.edges().filter(|x| x.id() != e.id());
+            let (Some(x), None) = (others.next(), others.next()) else {
+                continue;
+            };
+            let Some((curve, over)) = of(&open, x.id()).filter(|_| x.fins().len() == 1) else {
+                continue;
+            };
+            let [lower, upper] = x.ends();
+            let low = lower == meet;
+            let whole = cuts.iter().filter(|(c, _)| *c == curve).find_map(|(_, w)| {
+                let to = if low { w.min() } else { w.max() };
+                let on = if low {
+                    to < over.min()
+                } else {
+                    over.max() < to
+                };
+                (on && curve.point(to).distance(at.point()) <= zone).then_some(to)
+            });
+            if let Some(to) = whole.filter(|_| lower != upper) {
+                found.push(Short {
+                    piece: e.id(),
+                    cut: x.id(),
+                    ends: [corner, meet],
+                    low,
+                    to,
+                });
+                break;
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok(open);
+    }
+    let mut draft = open.edit();
+    for s in &found {
+        let [corner, meet] = s.ends;
+        let Some((x, face)) =
+            (draft.edge(s.cut)).and_then(|x| Some((x.geometry().clone(), x.fins().next()?.face)))
+        else {
+            return Ok(open);
+        };
+        let EdgeShape::Curve { curve, interval } = x.shape else {
+            return Ok(open);
+        };
+        let over = if s.low {
+            Extent1d::new(s.to, interval.max())
+        } else {
+            Extent1d::new(interval.min(), s.to)
+        };
+        let image = open.face(face).and_then(|f| {
+            let u = f.uses().find(|u| u.record().edge == s.cut)?;
+            match &u.record().geom {
+                UseGeom::Pcurve { curve, .. } => Some((f.surface(), curve.clone())),
+                UseGeom::Point(_) => None,
+            }
+        });
+        let (Some(over), Some((surface, image))) = (over, image) else {
+            return Ok(open);
+        };
+        let on = [(surface, &image)];
+        let bound = match on_surfaces(&on, &curve, over, tol, &mut budget, cx.stop) {
+            Ok(Some(b)) => b,
+            Err(GeomError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(GeomError::Stopped) => return Err(InsertError::Stopped),
+            Ok(None) | Err(_) => return Ok(open),
+        };
+        let written = draft.edit_face(face, |rec| {
+            for l in &mut rec.loops {
+                l.uses.retain(|u| u.edge != s.piece);
+                for u in l.uses.iter_mut().filter(|u| u.edge == s.cut) {
+                    u.geom = UseGeom::Pcurve {
+                        curve: image.clone(),
+                        interval: over,
+                    };
+                    u.bound = Some(Arc::clone(&bound));
+                }
+            }
+        });
+        let Some(x) = draft.edge_mut(s.cut).filter(|_| written.is_some()) else {
+            return Ok(open);
+        };
+        x.shape = EdgeShape::Curve {
+            curve,
+            interval: over,
+        };
+        x.ends = x.ends.map(|v| if v == meet { corner } else { v });
+        if draft.remove_edge(s.piece).is_none() || draft.remove_vertex(meet).is_none() {
+            return Ok(open);
+        }
+    }
+    Ok(draft.finish(cx.doc).map_or(open, |(b, _)| b))
 }
 
 /// One edge of a flat piece: the edge as the piece writes it, and its two ends.
@@ -522,7 +729,7 @@ pub(crate) fn parted_end(
             continue;
         };
         for end in ends(body, plan, planned, trace).iter().flatten() {
-            if !beside_a_seam(body, end, planned, budget, cx)? {
+            if !beside_a_seam(body, end, planned, budget, cx)? || goes_on(body, end, budget, cx)? {
                 continue;
             }
             let Some(out) = past(body, end, budget, cx)? else {
@@ -592,7 +799,9 @@ pub(crate) fn cut_seam(
     let mut to = [None; 2];
     for (slot, end) in to.iter_mut().zip(ends(body, &rolled, planned, trace)) {
         let Some(end) = end else { continue };
-        *slot = past(body, &end, budget, cx)?.map(|p| p.to);
+        if !goes_on(body, &end, budget, cx)? {
+            *slot = past(body, &end, budget, cx)?.map(|p| p.to);
+        }
     }
     let Some(sheet) = sheet_of(body, &rolled, to, budget, cx)? else {
         return Err(refused);
