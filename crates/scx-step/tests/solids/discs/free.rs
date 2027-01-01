@@ -234,18 +234,26 @@ fn wall(
     let s = f.surface();
     // The centres of the circles at its two ends.
     let ends = || {
-        let mut ends: Vec<Point3> = Vec::new();
+        let mut ends: Vec<(Point3, f64)> = Vec::new();
         for u in f.uses() {
-            if let EdgeShape::Curve { curve, .. } = u.edge().shape()
+            if let EdgeShape::Curve { curve, interval } = u.edge().shape()
                 && let Curve::Circle(c) = curve
                 && [Some(outer), inner].contains(&Some(c.radius().mm()))
             {
-                ends.push(c.frame().origin());
+                // Both arcs of a split joint still make up exactly one rim.
+                let centre = c.frame().origin();
+                if let Some((_, turn)) = ends.iter_mut().find(|(p, _)| *p == centre) {
+                    *turn += interval.length();
+                } else {
+                    ends.push((centre, interval.length()));
+                }
             }
         }
-        let &[a, b] = &ends[..] else {
+        let &[(a, first), (b, last)] = &ends[..] else {
             panic!("{what}: {ends:?}")
         };
+        near(first, TAU, TAU, what);
+        near(last, TAU, TAU, what);
         [a, b]
     };
     let parts = [0.0, 0.17, 0.5, 0.83, 1.0];
@@ -703,17 +711,29 @@ fn a_ring_along_a_parabola_as_such() {
 /// it asks for one that holds with all controls off by half the zone.
 pub(super) const PROVED: f64 = 0.02;
 
-/// That `text` is refused for its wall.
-pub(super) fn no_wall(text: &str, what: &str) {
+/// The run whose wall was not proved free of folds, with the tightest bend found on it.
+/// Returns the parameter of that bend.
+pub(super) fn fold_undecided(text: &str, expected: f64, what: &str) -> f64 {
     let why = why_not(text);
-    let wall = matches!(
-        why,
-        BuildError::Directrix {
-            cause: DirectrixFault::Wall,
-            ..
-        }
+    let BuildError::Directrix {
+        cause: cause @ DirectrixFault::FoldUndecided { bend, parameter },
+        ..
+    } = why
+    else {
+        panic!("{what}: {why:?}")
+    };
+    assert_eq!(cause.kind(), ErrorKind::Refused);
+    assert_eq!(cause.name(), "step_directrix_fold_undecided");
+    let message = cause.to_string();
+    assert!(message.contains("could not rule out a fold at the tightest sampled bend"));
+    assert!(message.contains(&format!("radius {bend} mm at parameter {parameter}")));
+    let zone = Document::default().resolution().zone().mm();
+    assert!(
+        (bend - expected).abs() <= 0.25 * zone,
+        "{what}: {why:?}, expected {expected}"
     );
-    assert!(wall, "{what}: {why:?}");
+    assert!(parameter.is_finite(), "{what}: {why:?}");
+    parameter
 }
 
 /// A ring may be as wide outside as a disc: nearly up to the tightest bend. One closer to it than a wall
@@ -767,7 +787,7 @@ fn a_ring_up_to_its_tightest_bend() {
                 continue;
             }
             if short > zone {
-                no_wall(&text, &what);
+                fold_undecided(&text, bend, &what);
                 continue;
             }
             let why = why_not(&text);
@@ -1146,7 +1166,7 @@ fn a_spline_up_to_its_tightest_bend() {
             .check(0, false);
             // What the test finds is off by far less than a tenth of the zone.
             let radii = (most - 1.2 * zone, inner);
-            no_wall(&along(spline, span, radii, PLAIN, Unit::Mm), what);
+            fold_undecided(&along(spline, span, radii, PLAIN, Unit::Mm), most, what);
             let radii = (most - 0.8 * zone, inner);
             let why = why_not(&along(spline, span, radii, PLAIN, Unit::Mm));
             let BuildError::Directrix {
@@ -1200,8 +1220,20 @@ fn a_seam_anywhere_round_the_ring() {
         let (end, _) = path.world(6.0);
         let inside = (corner.midpoint(end) - centre).normalized().unwrap();
         seams.push((on - centre).normalized().unwrap().dot(inside.as_vec()));
-        let radii = (bend - 1.1 * zone, Some(1.0));
-        no_wall(&along(&bow, [2.0, 6.0], radii, place, Unit::Mm), &what);
+        // At five thousandths the proof still depends on the seam.
+        let radii = (bend - 0.005, Some(1.0));
+        let text = along(&bow, [2.0, 6.0], radii, place, Unit::Mm);
+        if k == 0 {
+            tube(&text, &path, radii, faces, &what);
+        } else if k == 1 {
+            fold_undecided(&text, bend, &what);
+        }
+        for short in [0.002, 1.1 * zone] {
+            let radii = (bend - short, Some(1.0));
+            let text = along(&bow, [2.0, 6.0], radii, place, Unit::Mm);
+            let at = fold_undecided(&text, bend, &what);
+            assert!((at - middle).abs() < 1e-6, "{what}: {at}");
+        }
     }
     let least = |to: f64| {
         let off = seams.iter().map(|s| (s - to).abs());
@@ -1355,7 +1387,7 @@ fn a_part_of_an_ellipse_up_to_its_tightest_bend() {
                     continue;
                 }
                 if short > 1.0 {
-                    no_wall(&text, &what);
+                    fold_undecided(&text, bend * unit.mm(), &what);
                     continue;
                 }
                 let why = why_not(&text);

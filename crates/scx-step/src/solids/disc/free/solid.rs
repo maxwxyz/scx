@@ -18,6 +18,7 @@ use scx_make::{
     BodyKind, Defect, MakeError, SplineBody, SplineEdge, SplineFace, SplinePcurve, spline_body,
 };
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -56,13 +57,18 @@ pub(super) fn of(tubes: &[Vec<Wall>], closed: bool, cx: &Cx<'_>) -> Result<Brep,
             Sense::Reversed
         };
         let mut joints = Vec::with_capacity(walls.len() + 1);
+        let mut closing = walls.last().filter(|_| closed).map(|w| &w.ends[1]);
         for wall in walls {
-            joints.push(circle(&mut body, &wall.ends[0], wall.radius)?);
+            let start = &wall.ends[0];
+            let other = closing.take().filter(|end| {
+                (end.seam - start.seam).length() * wall.radius > cx.doc.resolution().zone().mm()
+            });
+            joints.push(circle(&mut body, start, wall.radius, other)?);
         }
         if closed {
             joints.extend(joints.first().copied());
         } else if let Some(wall) = walls.last() {
-            joints.push(circle(&mut body, &wall.ends[1], wall.radius)?);
+            joints.push(circle(&mut body, &wall.ends[1], wall.radius, None)?);
         }
         for (wall, ends) in walls.iter().zip(joints.windows(2)) {
             if let &[start, end] = ends {
@@ -83,29 +89,58 @@ pub(super) fn of(tubes: &[Vec<Wall>], closed: bool, cx: &Cx<'_>) -> Result<Brep,
     Ok(spline_body(&body, cx)?.body)
 }
 
-/// The circle of `radius` about `section`, which starts at its seam and goes round the way that the
-/// path does: its place among the edges, which is that of its one point among the points.
-fn circle(body: &mut SplineBody, section: &Section, radius: f64) -> Result<Rim, MakeError> {
+/// The circle at a joint. If the preceding seam meets it at `other`, split it there.
+/// The following wall starts at the first point and goes round both arcs forwards.
+/// The preceding wall ends at the second point and goes round both backwards in the same order.
+fn circle(
+    body: &mut SplineBody,
+    section: &Section,
+    radius: f64,
+    other: Option<&Section>,
+) -> Result<Rim, MakeError> {
     let point = body.points.len();
     body.points.push(seam_of(section, radius));
     let frame = Frame::new(section.centre.to_point(), section.faces, section.seam)
         .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
     let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward).map_err(curve)?;
-    let edge = body.edges.len();
-    body.edges.push(SplineEdge {
-        curve: Curve::Circle(circle),
-        interval: interval([0.0, TAU])?,
-        ends: [point; 2],
-        accuracy: None,
-    });
-    Ok(Rim { edge, point })
+    let mut arc = |span, ends| {
+        let edge = body.edges.len();
+        body.edges.push(SplineEdge {
+            curve: Curve::Circle(circle),
+            interval: interval(span)?,
+            ends,
+            accuracy: None,
+        });
+        Ok::<_, MakeError>(edge)
+    };
+    if let Some(end) = other {
+        let [x, y] = [frame.x(), frame.y()].map(|v| end.seam.dot(v.as_vec()));
+        let angle = fmath::atan2(y, x).rem_euclid(TAU);
+        let into = body.points.len();
+        body.points.push(circle.point(angle));
+        Ok(Rim {
+            point,
+            into,
+            edge: arc([0.0, angle], [point, into])?,
+            rest: Some(arc([angle, TAU], [into, point])?),
+        })
+    } else {
+        Ok(Rim {
+            point,
+            into: point,
+            edge: arc([0.0, TAU], [point; 2])?,
+            rest: None,
+        })
+    }
 }
 
-/// A circle between two faces, and the one vertex on it.
+/// A circle between two faces. The seam into it and the one out of it usually share one point.
 #[derive(Clone, Copy)]
 struct Rim {
-    edge: usize,
     point: usize,
+    into: usize,
+    edge: usize,
+    rest: Option<usize>,
 }
 
 /// A wall as it is laid out: its surface, its seam from one end to the other, and on a fitted one the
@@ -149,9 +184,10 @@ fn lay(wall: &Wall) -> Result<Laid, MakeError> {
             let way = (last.centre - first.centre).normalized().ok_or_else(flat)?;
             let frame = Frame::new(first.centre.to_point(), way.as_vec(), first.seam);
             let frame = frame.ok_or_else(flat)?;
-            let [from, to] = wall.ends.each_ref().map(|end| seam_of(end, wall.radius));
-            let long = from.distance(to);
-            let seam = Line::new(from, (to - from) / long).map_err(curve)?;
+            // A generator of the cylinder, even where the joint is rounded.
+            let from = first.centre + frame.x().as_vec() * wall.radius;
+            let long = (last.centre - first.centre).length();
+            let seam = Line::new(from.to_point(), frame.z().as_vec()).map_err(curve)?;
             Ok(Laid {
                 surface: Surface::Cylinder(
                     Cylinder::new(frame, radius, Sense::Forward).map_err(bad)?,
@@ -201,27 +237,29 @@ fn side(
     body.edges.push(SplineEdge {
         curve: laid.seam,
         interval: along,
-        ends: [start.point, end.point],
+        ends: [start.point, end.into],
         accuracy: None,
     });
     let round = interval([0.0, TAU])?;
-    let uses = [
-        (start.edge, up, round),
-        (seam, up, along),
-        (end.edge, down, round),
-        (seam, down, along),
-    ];
-    let pcurve = |((edge, sense, interval), pcurve)| SplinePcurve {
+    let mut boundary = vec![(start.edge, up)];
+    boundary.extend(start.rest.map(|e| (e, up)));
+    boundary.push((seam, up));
+    boundary.push((end.edge, down));
+    boundary.extend(end.rest.map(|e| (e, down)));
+    boundary.push((seam, down));
+    // Only fitted walls state their own pcurves. Their rims are whole circles.
+    let pcurve = |(&(edge, sense), pcurve)| SplinePcurve {
         edge,
         sense,
         pcurve,
-        interval,
+        interval: if edge == seam { along } else { round },
     };
+    let pcurves = boundary.iter().zip(laid.lines).map(pcurve).collect();
     Ok(SplineFace {
         surface: laid.surface,
         front,
-        loops: vec![uses.map(|(edge, sense, _)| (edge, sense)).into()],
-        pcurves: uses.into_iter().zip(laid.lines).map(pcurve).collect(),
+        loops: vec![boundary],
+        pcurves,
     })
 }
 

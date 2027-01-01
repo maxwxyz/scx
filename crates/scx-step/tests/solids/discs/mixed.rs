@@ -3,13 +3,13 @@
 //! and more, and along splines with uneven weights. Each path is known here by its own formulas, and what
 //! is built is held against these.
 
-use scx_brep::Face;
+use scx_brep::{EdgeShape, Face, UseGeom};
 use scx_make::{FrameError, MakeError, Refusal};
 use scx_num::fmath;
 use scx_surface::Surface;
 
 use super::free::{
-    Faces, PROVED, Path, Spline, along, lies, no_wall, one_span, spans, tells_its_work, tube,
+    Faces, PROVED, Path, Spline, along, fold_undecided, lies, one_span, spans, tells_its_work, tube,
 };
 use super::*;
 
@@ -269,9 +269,153 @@ fn two_halves_of_an_ellipse_and_two_lines() {
     track.check(0, [2.75, 0.25], (3.0, None), [3, 1, 0]);
 }
 
+/// Five right angles, each rounded to radius 10. The last straight goes along X from 10 to 50.
+/// Transport round these bends turns a radius by about 22.6 degrees.
+fn five_corners() -> (Chain, Spline) {
+    let corners = [
+        [0.0; 3],
+        [60.0, 0.0, 0.0],
+        [60.0, 60.0, 0.0],
+        [60.0, 60.0, 40.0],
+        [0.0, 60.0, 40.0],
+    ]
+    .map(Vec3::from);
+    let at = |i: usize| corners[i % 5];
+    let way = |i: usize| (at(i + 1) - at(i)).normalized().unwrap().as_vec();
+    let before = |i: usize| at(i) - way(i - 1) * 10.0;
+    let mut parts = Vec::new();
+    let mut points = vec![before(1).to_array()];
+    let mut weights = vec![1.0];
+    for i in 1..=5 {
+        let start = before(i).to_array();
+        let end = at(i) + way(i) * 10.0;
+        let next = before(i + 1);
+        let arc = bend(
+            start,
+            way(i - 1).to_array(),
+            way(i).to_array(),
+            10.0,
+            FRAC_PI_2,
+        );
+        let line = if i == 5 {
+            let third = ((next - end) / 3.0).to_array();
+            joins(end.to_array(), third, next.to_array(), third)
+        } else {
+            Part::Line(end.to_array(), next.to_array())
+        };
+        parts.extend([(arc, true), (line, true)]);
+        // The same quarter circle and line as two spans of a rational quadratic.
+        points.extend([at(i), end, (end + next) * 0.5, next].map(|p| p.to_array()));
+        weights.extend([0.5_f64.sqrt(), 1.0, 1.0, 1.0]);
+    }
+    let chain = Chain {
+        what: "five corners",
+        parts,
+        closed: true,
+    };
+    let knots: Vec<_> = (0..=10)
+        .map(|i| (f64::from(i), if i == 0 || i == 10 { 3 } else { 2 }))
+        .collect();
+    (chain, weighted(spans(2, &points, &knots), &weights))
+}
+
+fn check_five_corners(one_spline: bool, place: Place, hole: Option<f64>) {
+    let (mut chain, spline) = five_corners();
+    if !one_spline && hole.is_some() {
+        // Close on a torus as well as on a cylinder.
+        chain.parts.rotate_left(1);
+    }
+    let radii = (3.0, hole);
+    let sides = 1 + usize::from(hole.is_some());
+    let span = [0.0, 10.0];
+    let text = if one_spline {
+        along(&spline, span, radii, place, Unit::Mm)
+    } else {
+        chain.text(span, radii, place, Unit::Mm)
+    };
+    let path = Path {
+        at: &|t| chain.at(t),
+        stops: &(0..=10).map(f64::from).collect::<Vec<_>>(),
+        closed: true,
+        place,
+        unit: Unit::Mm,
+    };
+    let body = tube(
+        &text,
+        &path,
+        radii,
+        Faces {
+            walls: 10 * sides,
+            caps: 0,
+        },
+        chain.what,
+    );
+    // Carrying Y round five right angles gives (0, 12/13, -5/13). The two seams cut
+    // off this angle on the closing circle, whatever the first seam's direction.
+    let turn = atan2(5.0, 12.0);
+    let mut splits = 0;
+    let mut cylinders = 0;
+    for face in body.faces() {
+        match face.surface() {
+            Surface::Cylinder(_) => cylinders += 1,
+            Surface::Torus(_) => (),
+            _ => panic!("expected an exact wall"),
+        }
+        let mut seams = 0;
+        for u in face.uses() {
+            let edge = u.edge();
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                panic!("missing edge curve")
+            };
+            if edge.uses_on(|f| f.id() == face.id()).count() == 2 {
+                seams += 1;
+            } else if interval.length() < PI {
+                near(interval.length(), turn, turn, "the short arc between seams");
+                splits += 1;
+            }
+            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                panic!("missing pcurve")
+            };
+            // A chord can meet the wall at both ends and miss it in the middle.
+            for k in 0..=8 {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 8.0;
+                let gap = curve.point(t).distance(face.surface().point(pc.point(t)));
+                assert!(gap < 1e-9, "{gap} mm on {:?}", face.id());
+            }
+        }
+        assert_eq!(seams, 2);
+    }
+    assert_eq!(cylinders, 5 * sides);
+    assert_eq!(splits, 2 * sides); // One short arc per tube, on two faces.
+}
+
+#[test]
+fn five_corners_with_a_straight_cubic() {
+    check_five_corners(false, PLAIN, None);
+    check_five_corners(false, TURNED, Some(1.0));
+}
+
+#[test]
+fn five_corners_in_one_spline() {
+    check_five_corners(true, PLAIN, None);
+    check_five_corners(true, TURNED, Some(1.0));
+}
+
+/// With one corner drawn as a cubic, its fitted wall takes up the whole turn.
+#[test]
+fn five_corners_with_one_fitted_bend() {
+    let (mut chain, _) = five_corners();
+    chain.parts[0].0 = joins(
+        [50.0, 0.0, 0.0],
+        [5.5, 0.0, 0.0],
+        [60.0, 10.0, 0.0],
+        [0.0, 5.5, 0.0],
+    );
+    chain.check(0, [0.0, 10.0], (3.0, None), [10, 5, 4]);
+}
+
 /// A path round six edges of a cube, whose corners are rounded by arcs and by cubics in turn. It does not
-/// stay in a plane, so what is carried along it comes back turned: the fitted walls make up for that, and
-/// the others are cut along lines and arcs.
+/// stay in a plane, but the six bends bring the seam back to its starting direction.
 #[test]
 fn round_a_cube_and_back() {
     let corners = [
@@ -696,7 +840,7 @@ fn the_tightest_of_several_bends() {
             near(told, first, first, "the bend");
         }
         if least > 3.5 {
-            no_wall(&text(least - 1.1 * zone), "next to the bend");
+            fold_undecided(&text(least - 1.1 * zone), least, "next to the bend");
         }
     }
 }

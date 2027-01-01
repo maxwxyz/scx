@@ -6,8 +6,8 @@
 //! smooth to the second derivative, with the exact speed at the ends and where two pieces of the path
 //! meet, where only the first is. All rows of the net are sums of these three. So the wall runs in the
 //! path's own parameter, and its sections are the images of one circle. Each run of the path has one
-//! wall. On a closed path the radii come back turned by some angle,
-//! unless it is flat: they are turned back by it evenly on the way.
+//! wall. On a closed path the radii can come back turned. Fitted walls share the turn back.
+//! With only exact walls the two seams can meet the closing circle at different points.
 //!
 //! **Held against the tube** ([`off`]) on the whole of each piece between two stations, at the same
 //! parameter of the path and the same place round the circle. Each control across is compared with
@@ -34,10 +34,11 @@ use scx_nurbs::fit::{self, End};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::bezier::{Hb, Patch, patches};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, Regularity};
-use scx_surface::nurbs_health;
+use scx_surface::{Flaw, nurbs_health};
 
 use super::clear::Cell;
 use crate::curves::directrix::way::{Exact, Piece, Run, Way, is_positive, over, unit};
+use crate::import::DirectrixFault;
 
 /// The most stations of a wall, and the most for each that it begins with where that is more: a long path
 /// has as many more. What they cost in all is up to the budget.
@@ -91,8 +92,8 @@ pub(super) struct Wall {
 }
 
 /// The walls of the tube of `radius` along `way`, one for each run, which are proved to be off by no
-/// more than `aim`, or where that takes too many stations by no more than `most`. Else the run that one
-/// is not proved for. `spend` is asked for each control before it is made and once more before it is held
+/// more than `aim`, or where that takes too many stations by no more than `most`. Else which run failed
+/// and why. `spend` is asked for each control before it is made and once more before it is held
 /// against the tube.
 ///
 /// # Errors
@@ -104,7 +105,7 @@ pub(super) fn fit<E>(
     radius: f64,
     [aim, most]: [f64; 2],
     spend: &mut impl FnMut(usize) -> Result<(), E>,
-) -> Result<Result<Vec<Wall>, usize>, E> {
+) -> Result<Result<Vec<Wall>, (usize, DirectrixFault)>, E> {
     let aim = aim.min(most);
     let is_free: Vec<bool> = way
         .runs
@@ -123,7 +124,7 @@ pub(super) fn fit<E>(
     let mut stations: Vec<Vec<f64>> = of_runs.map(begin).collect();
     let begins = stations.iter().map(Vec::len).sum::<usize>();
     let most_stations = MOST[0].max(MOST[1] * begins);
-    let mut kept = Err(0);
+    let mut kept = Err((0, DirectrixFault::Wall));
     for _ in 0..ROUNDS {
         let count = ROUND.len() * stations.iter().map(Vec::len).sum::<usize>();
         spend(count)?;
@@ -139,32 +140,33 @@ pub(super) fn fit<E>(
         {
             if let Some((exact, by)) = run.exact(radius) {
                 let Some(wall) = exactly(run, exact, by, sections, radius) else {
-                    return Ok(kept.map_err(|_: usize| at));
+                    return Ok(kept.map_err(|_| (at, DirectrixFault::Wall)));
                 };
                 if wall.by.is_nan() || wall.by > most {
-                    sound = sound.and(Err(at));
+                    sound = sound.and(Err((at, DirectrixFault::Wall)));
                 }
                 walls.push(wall);
                 continue;
             }
             let Some((surface, seam)) = through(stations, sections, radius) else {
-                return Ok(kept.map_err(|_: usize| at));
+                return Ok(kept.map_err(|_| (at, DirectrixFault::Wall)));
             };
             let Some(offs) = off(&surface, run, stations, radius) else {
-                return Ok(kept.map_err(|_: usize| at));
+                return Ok(kept.map_err(|_| (at, DirectrixFault::Wall)));
             };
             let by = offs.iter().map(|off| off.by).fold(0.0, f64::max);
             let forward = offs.iter().all(|off| off.forward);
-            let tightest = stations.iter().map(|t| run.bend(*t)).fold(0.0, f64::max) * radius;
             let around = way.closed && way.runs.len() == 1;
-            if !(by <= most && forward && is_sound(&surface, tightest, around)) {
-                sound = sound.and(Err(at));
+            if !(by <= most && forward) {
+                sound = sound.and(Err((at, DirectrixFault::Wall)));
+            } else if let Err(why) = unfolded(&surface, run, stations, radius, around) {
+                sound = sound.and(Err((at, why)));
             }
             if !(by <= aim && forward) {
                 more.push((at, refined(stations, &offs, aim)));
             }
             let &[first, .., last] = sections.0.as_slice() else {
-                return Ok(kept.map_err(|_: usize| at));
+                return Ok(kept.map_err(|_| (at, DirectrixFault::Wall)));
             };
             let wall = Wall {
                 shape: Shape::Net {
@@ -180,7 +182,7 @@ pub(super) fn fit<E>(
         }
         match sound {
             Ok(()) => kept = Ok(walls),
-            Err(at) => kept = kept.map_err(|_| at),
+            Err(why) => kept = kept.map_err(|_| why),
         }
         if more.is_empty() {
             break;
@@ -198,14 +200,26 @@ pub(super) fn fit<E>(
     Ok(kept)
 }
 
-/// Whether the check of a body finds no flaw in the wall `surface`, wherever round it the seam is; for
-/// `tightest` the radius of the tube is to that of the path's tightest bend, and `around` is whether it
-/// closes along the path.
-///
 /// The controls between two quarters of a circle are √2 as far out as the wall. Where that is past the
 /// centre of a bend their row turns back, and the check asks for a proof that the wall does not. Whether
 /// one of them is there is up to the seam, so the proof is asked for wherever one could be.
-fn is_sound(surface: &NurbsSurface<3>, tightest: f64, around: bool) -> bool {
+///
+/// # Errors
+///
+/// [`DirectrixFault::FoldUndecided`] if the proof fails. The bend locates the tightest station
+/// of the run, not a fold (none is known).
+fn unfolded(
+    surface: &NurbsSurface<3>,
+    run: &Run,
+    stations: &[f64],
+    radius: f64,
+    around: bool,
+) -> Result<(), DirectrixFault> {
+    let (parameter, curvature) = stations.iter().fold((0.0, 0.0), |best, &t| {
+        let bend = run.bend(t);
+        if bend > best.1 { (t, bend) } else { best }
+    });
+    let short = curvature * radius * std::f64::consts::SQRT_2 < 1.0;
     let proved = || {
         let closes = [ParamAxis::U, ParamAxis::V];
         let closes = closes.get(..1 + usize::from(around)).unwrap_or_default();
@@ -213,8 +227,16 @@ fn is_sound(surface: &NurbsSurface<3>, tightest: f64, around: bool) -> bool {
             .certify_unfolded(closes, 0.5 * ZONE_DEFAULT, &Stop::new())
             .is_ok_and(|known| known == Regularity::Regular)
     };
-    let short = tightest * std::f64::consts::SQRT_2 < 1.0;
-    nurbs_health(surface).is_healthy() && (short || proved())
+    match nurbs_health(surface).flaws.as_slice() {
+        [] if short || proved() => Ok(()),
+        // A control row can turn back. The health check keeps that flag when the
+        // same proof cannot clear it, even if the surface itself never turns back.
+        [] | [Flaw::Folds] if !short => Err(DirectrixFault::FoldUndecided {
+            bend: curvature.recip(),
+            parameter,
+        }),
+        _ => Err(DirectrixFault::Wall),
+    }
 }
 
 /// The wall of `radius` along `run`, which is `exact` but for `by` (mm), between its two `sections`: the
@@ -433,7 +455,7 @@ fn sections(way: &Way, stations: &[Vec<f64>], is_free: &[bool]) -> Option<Vec<Se
 }
 
 /// Turns the seams of `all`, evenly in the parameter of each run that `is_free` and as much on each, so
-/// that the last one is the first; and makes the last section the first. How much they turn on such a run,
+/// that the last one is the first where there is such a run. How much they turn on one,
 /// in radians. On a line or an arc they do not turn: its wall is cut along a line or an arc.
 fn closed(all: &mut [Vec<Section>], stations: &[Vec<f64>], is_free: &[bool]) -> Option<f64> {
     let first = *all.first()?.first()?;
@@ -441,6 +463,16 @@ fn closed(all: &mut [Vec<Section>], stations: &[Vec<f64>], is_free: &[bool]) -> 
     let other = first.faces.cross(first.seam);
     let ahead = fmath::atan2(last.seam.dot(other), last.seam.dot(first.seam));
     let count = is_free.iter().filter(|is_free| **is_free).count();
+    if count == 0 {
+        // Keep the transported seam on the closing circle. Neither a cylinder nor a torus
+        // can take up the turn along its straight or circular seam.
+        let (s, c) = fmath::sin_cos(ahead);
+        *all.last_mut()?.last_mut()? = Section {
+            seam: first.seam * c + other * s,
+            ..first
+        };
+        return Some(0.0);
+    }
     let turn = -ahead / f64::from(u32::try_from(count).ok()?);
     let mut before = 0.0;
     for ((sections, stations), is_free) in all.iter_mut().zip(stations).zip(is_free) {

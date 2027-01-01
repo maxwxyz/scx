@@ -34,7 +34,7 @@ use crate::import::{BuildError, DirectrixFault, Note};
 ///
 /// [`BuildError::Directrix`] at the curve where the disc reaches the centre of a bend
 /// ([`DirectrixFault::Tight`]), the path has a corner ([`DirectrixFault::Corner`]) or a wall is not
-/// proved near enough ([`DirectrixFault::Wall`]);
+/// proved near enough ([`DirectrixFault::Wall`]) or free of folds ([`DirectrixFault::FoldUndecided`]);
 /// [`BuildError::Solid`] where a run starts more than the zone from the end of the one before, or the
 /// path is not proved to keep clear of itself;
 /// [`BuildError::Exhausted`] past `work` and [`BuildError::Cancelled`] once the stop is set.
@@ -92,7 +92,7 @@ pub(super) fn tube(
     for radius in std::iter::once(radius).chain(inner) {
         let mut spend = |n| super::charge(n, stop, work);
         let made = wall::fit(&way, &cells, radius, [0.1 * zone, most], &mut spend)?;
-        tubes.push(made.map_err(|at| fault(at, DirectrixFault::Wall))?);
+        tubes.push(made.map_err(|(at, cause)| fault(at, cause))?);
     }
     let by = tubes.iter().flatten().map(|w| w.by).fold(0.0, f64::max);
     let body = cx

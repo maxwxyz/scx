@@ -695,6 +695,13 @@ pub enum DirectrixFault {
     /// The disc reaches the minimum radius of curvature (mm) of a smooth path, or goes past
     /// the centre of an arc (up to it in half a turn or more).
     Tight(f64),
+    /// The wall passed the distance bound, but freedom from folds was not proved.
+    FoldUndecided {
+        /// Smallest radius of curvature (mm) found at the stations of this run.
+        bend: f64,
+        /// Parameter of the run at that station.
+        parameter: f64,
+    },
     /// The swept wall could not be bounded within the allowed distance.
     Wall,
     /// The parameters that the disc is swept between are not all on it, or are more than a whole
@@ -711,9 +718,12 @@ impl DirectrixFault {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Kind => ErrorKind::Unsupported,
-            Self::Corner(_) | Self::Tight(_) | Self::Wall | Self::Outside | Self::Unsure => {
-                ErrorKind::Refused
-            }
+            Self::Corner(_)
+            | Self::Tight(_)
+            | Self::FoldUndecided { .. }
+            | Self::Wall
+            | Self::Outside
+            | Self::Unsure => ErrorKind::Refused,
         }
     }
 
@@ -724,6 +734,7 @@ impl DirectrixFault {
             Self::Kind => "step_directrix_kind",
             Self::Corner(_) => "step_directrix_corner",
             Self::Tight(_) => "step_directrix_tight",
+            Self::FoldUndecided { .. } => "step_directrix_fold_undecided",
             Self::Wall => "step_directrix_wall",
             Self::Outside => "step_directrix_outside",
             Self::Unsure => "step_directrix_unsure",
@@ -747,6 +758,10 @@ impl fmt::Display for DirectrixFault {
                     "the disc reaches or exceeds the path’s radius of curvature of {radius} mm"
                 )
             }
+            Self::FoldUndecided { bend, parameter } => write!(
+                f,
+                "could not rule out a fold at the tightest sampled bend (radius {bend} mm at parameter {parameter})"
+            ),
             Self::Wall => f.write_str(
                 "the distance to the true swept wall could not be bounded within tolerance",
             ),
