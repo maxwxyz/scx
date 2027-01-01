@@ -1407,6 +1407,10 @@ pub enum WarningKind {
     /// end `end`, on the plane of the level top the edge ends on, though beside the edge the top comes to rise
     /// within the blend's width (row `PF12983`, Brett D209). What it has not reached stays as it was: `left`.
     /// Said once each end.
+    ///
+    /// The plane may lean: at the foot of a wall that runs on past the end of its plate, over an underside that
+    /// rises from there by more than 10 degrees, it is that of the plate's end face (row `PF13257`). `face` is the
+    /// underside, and `by` is `None` where the end face isn't square to the edge.
     BlendStoppedUnderRise {
         /// The end of the edge, a vertex of the body given.
         end: VertexId,
@@ -1921,6 +1925,15 @@ pub enum WarningKind {
         needs: Mm,
         /// The flat's width.
         has: Mm,
+    },
+    /// A round of an upright edge and the short edge at its top, where a rim's rounds meet, was asked with
+    /// a ball too large to roll along the short edge (row `PF13349`): the upright was rounded first and
+    /// the rim's round goes about the new corner. The entity is the face made there.
+    RimBallTooLarge {
+        /// The radius asked.
+        asked: Mm,
+        /// The largest radius that rolls there, itself included; 0 where none does.
+        fits: Mm,
     },
     /// A blend was asked to run on past the ends of its edges, and none of them has a choice: each
     /// runs out of the part there already, or has no end (row `PF7967`, Brett D166). The body is
