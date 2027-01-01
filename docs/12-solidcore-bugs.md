@@ -4441,6 +4441,7 @@ A ring slid by just the width of its hole is another (row PF7805): a ring of rad
 - Input: walls 20 x 10 and 15 x 6, upright on one line at a right angle, sewn at 1e-5, thickened by 1 with `symmetric`.
 - Truth: 290 mm^3. The walls are 200 and 90, and what they share inside the bend is as much as the corner outside it adds.
 - solidcore (pin ad0b97bd24, `solidcore_ops::offset::thicken`, every fix on, with and without certifying): `Ok`, 87.000000 mm^3, less than the lower wall alone. With the lower wall's foot rising by 3 it is 64.525 of 267.508333. Two walls 10 high are right, 350. To one side it is right: 284 and 296, and 261.533333 and 273.533333 with the slanted foot.
+- A ring of four walls round a square of 20, 6 high, the top of one rising to 10 at one end, is 354 half to each side, for 519.991667. To one side it is right.
 - Why: not traced.
 - scx: 290 and 267.508333. Tests: `crates/scx-offset/tests/thicken_walls_on_a_line.rs`, `uneven_bends.rs` (row PF12895).
 
@@ -11291,3 +11292,33 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (ad0b97bd24, own probe, every fix on): takes 0.670820 and its check says valid, but there is no vertex at that point at 1, nor at 2 where it would be (16.809, 0.5, 8.5). At 0.5, where the line crosses the notch's side at the edge, there is one. `find_step_wall_crossing` asks only the notch's edge at the picked edge's end; at 1 and above the line crosses the next one, so the ceiling and the flat end lie over each other (the last by reading).
 - scx (PF13504): the same fault up to 0.10.0, found by its full check; now the ceiling is followed to the edge the line crosses.
 - Row: PF13504. Evidence: scx-blend `tests/step_face_in_cap.rs`.
+
+### `wall-moved-past-the-groove-beside-it-loses-its-crest`
+
+**A wall moved out by more than the groove between it and the flat end is deep is met past the crest behind the groove, which is gone without a word.**
+
+- Input: the cubic Bezier curve (9, 0), (11, 0.25), (12, -5), (16, 9) as radius and height, closed to the axis and turned once; the wall offset by 0.5. The same with (11, 1) as the second point, the wall by 0.12.
+- Truth: the crest, 0.76 deep, stands out beyond the flat before the move and nothing takes it off. The moved wall has no meeting with the flat left near its edge, so there is no body of the same faces.
+- solidcore (pin ad0b97bd24, run): 6419.122 from 6070.701 and 6056.675 from 5989.850, both without the crest and found valid. In between (0.01 to 0.1 with the first curve, 0.5 with the second) it refuses, `ReachUncertified`.
+- scx (issue 4144): refused by name, `MeetingEnded`. Up to the groove's depth both are right. The flat moved in by 0.5 instead cuts the part off flat, crest and all (5718.620), in both kernels, and that is right (scx issue 3743).
+- Row: PF13422. Evidence: scx-offset `tests/crest_beside_groove.rs`.
+
+### `step-shallow-cone-read-as-cylinder`
+
+**A STEP file that states a coarse accuracy gets its shallow cones back as cylinders.**
+
+- Input: a pin along z, radius 4.5 at the bottom, half angle 0.02 degrees, 18 long, in a file that states 0.01; the same at 0.12 degrees and at 0.5 degrees (radius 3, 2 long), stated 0.05, and at 0.001 degrees (radius 6, 12 long), stated 0.001.
+- Truth: 1146.7101424, 1154.7305812, 56.8783010 and 1357.2154010, by the frustum's formula.
+- solidcore (pin ad0b97bd24, run): 1145.1105222, 1145.1105222, 56.5486678 and 1357.1680264, no failure: the cylinder of the radius at the bottom. With the sides written as rational splines all four are right, and so are the cones at a stated 1e-5.
+- scx (PF13423, issue 4145): the cone in all four, right at every stated accuracy from 1e-5 to 0.1. A surface is read as another kind only within the resolution.
+- Evidence: scx-step `tests/stated_accuracy.rs`.
+
+### `strip-the-resolution-wide-beside-a-hole-lost`
+
+**A cut, a common part or a join beside a hole's wall exactly 0.00001 off takes the strip between them with it.**
+
+- Input: a plate 60 x 60 x 4 with a square hole whose near wall is at x = 10.00001; a block from x = 0 to 10, 10 wide, on the plate or let 2 into it, joined, cut out or met with it. The hole reaches past the block on both sides, is as wide, or narrower.
+- Truth: the strip, 0.00001 wide, stays (the rule of docs/09): joined or let in 15 faces, 36 edges, 24 vertices, the common part 200.
+- solidcore (pin ad0b97bd24, `boolean` run at the origin and 4 m out, every fix on): the cut 2 deep loses the strip over the whole hole (volume 2.0e-4 short, 8.0e-5 beside a hole 4 wide; 14, 12 or 16 faces for 15) and so does the cut through (4.0e-4 and 1.6e-4 short); plate met with block has as much too much as the cut lacks, block met with plate is right. The joins keep the volume, but for one order beside a hole as wide, with one or two edges or a face too many or an edge and two vertices too few. At 1.0001 of the resolution it is right in all of them.
+- scx: right in all of these, in either order, turned and on nets (PF13230, #3964).
+- Evidence: crates/scx-boolean/tests/strip_beside_a_hole.rs.
