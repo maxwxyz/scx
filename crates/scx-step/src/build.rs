@@ -16,7 +16,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find::Sets;
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Event};
 use scx_brep::{
     Brep, Document, EdgeId, Entity, FaceId, FaceSide, FinishCause, Located, Locus, ShellId,
     StructureCause, VertexId,
@@ -392,7 +392,10 @@ fn without_idle_voids(
 /// # Errors
 ///
 /// As [`build`]; [`BuildError::Stitch`] where the stitch refuses or cannot close a solid. A
-/// build that ends with `cx.stop` set is not closed: its result stands.
+/// build that ends with `cx.stop` set is not closed: its result stands, but for an open surface model,
+/// which was still to be sewn. An open surface model whose sewing is refused is no error
+/// ([`Note::NotSewn`]), but one whose sewing is stopped or has no work left is:
+/// [`BuildError::Cancelled`] and [`BuildError::Exhausted`].
 pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
     let made = on_one_budget(cx, |cx, work| closing(ex, body, cx, work))?;
     let opts = ReadOptions::default().closing_gaps();
@@ -410,17 +413,34 @@ fn closing(
         return constructed(ex, body, closing, cx, work);
     }
     let first = built(ex, body, cx, work);
-    // A stopped build is not built again (the pin's `read_with`, #25377).
+    let to_sew = |b: &Built| body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty();
+    // A stopped build is not built again (the pin's `read_with`, #25377). A sheet left to be sewn
+    // is not what was asked for, and nothing in it would say so.
     if cx.stop.is_set() {
-        return first;
+        return first.and_then(|b| {
+            if to_sew(&b) {
+                Err(BuildError::Cancelled)
+            } else {
+                Ok(b)
+            }
+        });
     }
     match first {
         Err(BuildError::Unfinished { .. } | BuildError::NotOrientable { .. }) => {
             close(ex, body, cx, work).map_err(|e| e.why)
         }
-        Ok(mut b) if body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty() => {
-            let mark = cx.scratch.owed_mark();
+        Ok(mut b) if to_sew(&b) => {
+            let (mark, before) = (cx.scratch.owed_mark(), cx.scratch.overruns());
             match close(ex, body, cx, work) {
+                // A sewing that was stopped or had no work left is no sewing that failed, whatever
+                // the step that met it names.
+                Err(_) if cx.stop.is_set() => Err(BuildError::Cancelled),
+                Err(_) if cx.scratch.overruns() > before || work.charge(0).is_err() => {
+                    Err(nested::exhausted(cx))
+                }
+                Err(e) if matches!(e.why.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
+                    Err(e.why)
+                }
                 // The sheet as the file wrote it stands where its faces, each built alone,
                 // cannot be sewn (a face smaller than the allowance it is built alone at):
                 // the pin's `surface_part` reads an open shell's faces as the one sheet the
@@ -429,7 +449,7 @@ fn closing(
                 // [`Owed::PinRetry`] and recorded on the sheet (the refused sewing's own
                 // notes are dropped with it); here the sheet was already built first, so
                 // nothing is built again. The sheet says why ([`Built::unsewn`]).
-                Err(e) if !cx.stop.is_set() && e.why.kind() != ErrorKind::Cancelled => {
+                Err(e) => {
                     drop(cx.scratch.take_owed(mark));
                     cx.scratch.owe(Owed::PinRetry, None);
                     let _warnings = scx_brep::op::settle(&mut b.body, cx.scratch, mark);
@@ -440,12 +460,15 @@ fn closing(
                     b.unsewn = Some(Box::new(e.why));
                     Ok(b)
                 }
-                closed => closed.map_err(|e| e.why),
+                Ok(sewn) => Ok(sewn),
             }
         }
         r => r,
     }
 }
+
+/// The phase in which the faces of a body, built each alone, are sewn.
+const SEWING: &str = "closing.sewing";
 
 /// Why the gaps of a body could not be closed.
 struct NotClosed {
@@ -494,6 +517,7 @@ fn close(
     });
     let zone = cx.doc.resolution().zone().mm();
     let join = reach.fold(join, f64::min).max(zone);
+    cx.trace.event(Event::Phase(SEWING));
     let faces = parts.faces.clone();
     let (sewn, mut parts, report) =
         sew_on(&exploded, parts, body.kind, join, cx, work).map_err(|why| {

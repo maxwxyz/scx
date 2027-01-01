@@ -374,11 +374,14 @@ pub enum StitchDefect {
         cause: Box<StitchDefect>,
     },
     /// The sheets put together failed at a face, edge or vertex of the result. The caller never
-    /// sees that result, so the sheet's entity it stands for is named.
+    /// sees that result, so what is named is the entity it stands for in what the caller gave.
     Joined {
-        /// The sheet.
+        /// The sheet that holds `at`, counted from 0: by its place in the list given to
+        /// [`stitch`](crate::stitch) and [`stitch_within`](crate::stitch_within). Of one body given to
+        /// [`sew`](crate::sew) and [`sew_within`](crate::sew_within) it is the connected piece, by the
+        /// lowest face of each, as in [`Sewn::pieces`](crate::Sewn::pieces).
         operand: Operand,
-        /// The sheet's entity.
+        /// The entity, by its id in that sheet as it was given; of a sew, by its id in the body given.
         at: Entity,
         /// The cause, its ids those of the result: it marks nothing, as in [`Self::Sheet`].
         cause: Box<StitchDefect>,

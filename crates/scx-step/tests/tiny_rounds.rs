@@ -71,11 +71,11 @@ fn faces_smaller_than_the_allowance_read_closing_gaps() {
     let (got, want) = (sheet_area(&b), truth());
     assert!((got - want).abs() <= 1e-3 * want, "area {got} vs {want}");
     assert!(retried, "the sewing's fallback is noted PinRetry");
-    // Why, and the ball's face, refused alone.
+    // Why, and the ball's face, refused alone: each side of it, a quarter of a circle, is 0.079 mm long.
     assert!(
         matches!(
             b.unsewn.as_deref(),
-            Some(BuildError::Pcurve { face: 77, .. })
+            Some(BuildError::Degenerate { edge: 54 })
         ),
         "{:?}",
         b.unsewn

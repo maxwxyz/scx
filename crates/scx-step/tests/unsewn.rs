@@ -16,9 +16,11 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use core::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -344,5 +346,161 @@ fn a_face_refused_by_its_edge_is_named() {
         assert_eq!(left_as_written(&b, 2), Some(strip));
         let why = b.unsewn.unwrap();
         assert!(matches!(*why, BuildError::Degenerate { .. }), "{why:?}");
+    }
+}
+
+/// The four squares of [`a_sheet_whose_sewing_is_refused_says_why_and_at_which_face`] that can't be
+/// told apart, and a half ball that is sewn; each with whether its sewing is refused.
+fn refused_and_sewn() -> [(String, bool); 2] {
+    let mut f = File::default();
+    let faces = [
+        [[0.002, 0.003], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+        [[-10.0, 0.0], [-0.004, -0.003], [0.0, 10.0], [-10.0, 10.0]],
+        [[-10.0, -10.0], [0.0, -10.0], [-0.002, 0.001], [-10.0, 0.0]],
+        [[0.0, -10.0], [10.0, -10.0], [10.0, 0.0], [0.003, -0.004]],
+    ]
+    .map(|s| flat(&mut f, &s));
+    let sewn = half_ball(5e-4, 0.7, 2.0, false);
+    [(f.of(&faces, false), true), (sewn, false)]
+}
+
+fn told(b: &Built) -> bool {
+    b.unsewn.is_some() || b.notes.iter().any(|n| matches!(n, Note::NotSewn { .. }))
+}
+
+/// A budget that ran out is no sewing that failed: on none is a body told not sewn, whether it is
+/// sewn or refused with work enough. It is the import's own error, [`BuildError::Exhausted`].
+#[test]
+fn a_spent_budget_is_an_error_of_its_own() {
+    let opts = ReadOptions::default().closing_gaps();
+    for (text, refused) in refused_and_sewn() {
+        let ex = parse(&text).unwrap().exchange;
+        // The file on `limit` units: its body, or why it has none, and the work charged.
+        let on = |limit: u64, opts: &ReadOptions| {
+            let (doc, stop) = (Document::default(), Stop::new());
+            let settings = Settings::new().with_budget(limit);
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut r = import(&ex, opts, &mut cx).unwrap();
+            assert_eq!(r.built.len() + r.unbuilt.len(), 1);
+            let made = r.built.pop().ok_or_else(|| r.unbuilt.remove(0).why);
+            (made, scratch.charged())
+        };
+        let (whole, work) = on(u64::MAX, &opts);
+        let whole = whole.unwrap();
+        assert_eq!(told(&whole), refused);
+        // A body is the whole one, or its check ended with the budget and says what it left undecided.
+        let all_the_same = |b: &Built| {
+            let shape = |b: &Built| format!("{:?} {:?} {:?}", b.kind, b.body, b.notes);
+            shape(b) == shape(&whole)
+                && (b.findings.list == whole.findings.list || !b.findings.undecided.is_empty())
+        };
+        // What the sheet as written takes: past it the budget ends in the sewing.
+        let (_, written) = on(u64::MAX, &ReadOptions::default());
+        assert!(written < work, "{written} {work}");
+
+        let step = (work / 400).max(1);
+        let mut in_sewing = 0;
+        for limit in (0..work).step_by(usize::try_from(step).unwrap()) {
+            match on(limit, &opts).0 {
+                Err(why) => {
+                    // Before the sewing the step that ran out may name where it was.
+                    assert_eq!(
+                        why.kind(),
+                        ErrorKind::Exhausted,
+                        "{limit} of {work}: {why:?}"
+                    );
+                    if limit > written {
+                        let own = matches!(why, BuildError::Exhausted(e) if e.limit == limit);
+                        assert!(own, "{limit} of {work}: {why:?}");
+                        in_sewing += 1;
+                    }
+                }
+                Ok(b) => assert!(all_the_same(&b), "{limit} of {work}"),
+            }
+        }
+        assert!(in_sewing > 10, "{in_sewing}");
+
+        // Where the faces of a refused body are asked for as surfaces, they say the same of it.
+        let keeping = opts.keeping_refused_as_surfaces();
+        for limit in (written + 1..work).step_by(usize::try_from(step).unwrap()) {
+            let why = match on(limit, &keeping).0 {
+                Ok(b) if b.surfaces.is_none() => {
+                    assert!(all_the_same(&b), "{limit} of {work}");
+                    continue;
+                }
+                Ok(b) => {
+                    assert!(!told(&b), "{limit} of {work}: {:?}", b.notes);
+                    b.surfaces.unwrap().refused
+                }
+                Err(why) => why,
+            };
+            assert!(
+                matches!(why, BuildError::Exhausted(_)),
+                "{limit} of {work}: {why:?}"
+            );
+        }
+    }
+}
+
+/// Sets `stop` when the faces, each built alone, are about to be sewn.
+struct StopAtSewing<'a> {
+    stop: &'a Stop,
+    said: AtomicUsize,
+}
+
+impl Trace for StopAtSewing<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("closing.sewing") {
+            self.said.fetch_add(1, Ordering::Relaxed);
+            self.stop.set();
+        }
+    }
+}
+
+/// A stop by the caller is no sewing that failed either, whether it comes as the sewing begins or
+/// at any time: it is the import's own error, [`BuildError::Cancelled`].
+#[test]
+fn a_stop_is_an_error_of_its_own() {
+    for opts in [
+        ReadOptions::default().closing_gaps(),
+        (ReadOptions::default().closing_gaps()).keeping_refused_as_surfaces(),
+    ] {
+        for (text, refused) in refused_and_sewn() {
+            let ex = parse(&text).unwrap().exchange;
+            let on = |stop: &Stop, trace: &dyn Trace| {
+                let (doc, settings) = (Document::default(), Settings::new());
+                let mut scratch = Scratch::default();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, trace);
+                let mut r = import(&ex, &opts, &mut cx).unwrap();
+                assert_eq!(r.built.len() + r.unbuilt.len(), 1);
+                r.built.pop().ok_or_else(|| r.unbuilt.remove(0).why)
+            };
+            let stop = Stop::new();
+            let trace = StopAtSewing {
+                stop: &stop,
+                said: 0.into(),
+            };
+            let why = on(&stop, &trace).unwrap_err();
+            assert_eq!(trace.said.into_inner(), 1);
+            assert!(matches!(why, BuildError::Cancelled), "{why:?}");
+
+            for wait in 0..100 {
+                let stop = Stop::new();
+                let made = std::thread::scope(|s| {
+                    s.spawn(|| {
+                        std::thread::sleep(Duration::from_micros(30 * wait));
+                        stop.set();
+                    });
+                    on(&stop, &NoTrace)
+                });
+                match made {
+                    Ok(b) => assert_eq!(told(&b), refused, "{wait}"),
+                    Err(why) => {
+                        assert!(matches!(why, BuildError::Cancelled), "{wait}: {why:?}");
+                    }
+                }
+            }
+        }
     }
 }
