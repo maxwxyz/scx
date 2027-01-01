@@ -1,0 +1,182 @@
+{
+ "zufall_d0.0005_0": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28515.321,
+  "tol": 0.001084416429191011
+ },
+ "zufall_d0.0005_1": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28514.979,
+  "tol": 0.0009558764578844246
+ },
+ "zufall_d0.0005_2": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28515.3,
+  "tol": 0.0011891310600859412
+ },
+ "zufall_d0.0005_3": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28515.157,
+  "tol": 0.001020090256382302
+ },
+ "zufall_d0.0005_4": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28515.588,
+  "tol": 0.0008238221758166963
+ },
+ "zufall_d0.001_0": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28515.167,
+  "tol": 0.0021459836230683597
+ },
+ "zufall_d0.001_1": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28515.527,
+  "tol": 0.001926943259727393
+ },
+ "zufall_d0.001_2": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28514.429,
+  "tol": 0.0012818177439132775
+ },
+ "zufall_d0.001_3": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28515.684,
+  "tol": 0.0019468403654771661
+ },
+ "zufall_d0.001_4": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28515.571,
+  "tol": 0.002247358213819429
+ },
+ "zufall_d0.002_0": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28516.913,
+  "tol": 0.0036600345342190184
+ },
+ "zufall_d0.002_1": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28514.078,
+  "tol": 0.0031854750979227967
+ },
+ "zufall_d0.002_2": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28516.698,
+  "tol": 0.004231075078976328
+ },
+ "zufall_d0.002_3": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28517.516,
+  "tol": 0.004266069258871675
+ },
+ "zufall_d0.002_4": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28517.797,
+  "tol": 0.002557858724649662
+ },
+ "zufall_d0.004_0": {
+  "type": "Solid",
+  "valid": false,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 30754.139,
+  "tol": 0.006436056532894105
+ },
+ "zufall_d0.004_1": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28518.266,
+  "tol": 0.00947410512775496
+ },
+ "zufall_d0.004_2": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28516.828,
+  "tol": 0.009073318381382176
+ },
+ "zufall_d0.004_3": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28512.134,
+  "tol": 0.00978598280913224
+ },
+ "zufall_d0.004_4": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28521.161,
+  "tol": 0.008992768776607894
+ }
+}

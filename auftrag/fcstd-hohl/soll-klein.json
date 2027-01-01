@@ -1,0 +1,191 @@
+{
+ "klein_v_00_wie_es_ist": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 47547.611,
+  "tol": 1e-07
+ },
+ "klein_v_01_ohne_pcurves": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 47547.611,
+  "tol": 1e-07
+ },
+ "klein_v_02_flaeche_0_fehlt": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 6,
+  "vol": 39863.618,
+  "tol": 1e-07
+ },
+ "klein_v_03_flaechenmodell_1_schale": {
+  "type": "Shell",
+  "valid": true,
+  "closed": true,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47547.611,
+  "tol": 1e-07
+ },
+ "klein_v_04_flaechenmodell_je_flaeche": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47547.611,
+  "tol": 1e-07
+ },
+ "klein_v_05_je_flaeche_eigene_kanten": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47547.611,
+  "tol": 1e-07
+ },
+ "klein_v_06_solid_eigene_kanten": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47547.611,
+  "tol": 1e-07
+ },
+ "klein_v_07_eigene_kanten_versatz_0.0005": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47547.701,
+  "tol": 0.0009310272464447705
+ },
+ "klein_v_07_eigene_kanten_versatz_0.001": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47547.79,
+  "tol": 0.0018624013898860213
+ },
+ "klein_v_07_eigene_kanten_versatz_0.002": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47547.969,
+  "tol": 0.003724628940668175
+ },
+ "klein_v_07_eigene_kanten_versatz_0.003": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47548.148,
+  "tol": 0.005587030287166854
+ },
+ "klein_v_07_eigene_kanten_versatz_0.004": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47548.327,
+  "tol": 0.007450069060544278
+ },
+ "klein_v_08_solid_versatz_0.0005": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 47547.961,
+  "tol": 0.0008500361434226133
+ },
+ "klein_v_08_solid_versatz_0.001": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 47548.311,
+  "tol": 0.0017006465783346227
+ },
+ "klein_v_08_solid_versatz_0.002": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 47549.013,
+  "tol": 0.0034012931566613884
+ },
+ "klein_v_08_solid_versatz_0.003": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 47549.713,
+  "tol": 0.005101939734993971
+ },
+ "klein_v_08_solid_versatz_0.004": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 47550.413,
+  "tol": 0.006803404851433114
+ },
+ "klein_v_09_ohne_outer": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 47547.611,
+  "tol": 1e-07
+ },
+ "klein_v_10_eine_flaeche_verkehrt": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 47547.611,
+  "tol": 1e-07
+ },
+ "klein_v_11_zwei_offene_schalen": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47547.611,
+  "tol": 1e-07
+ },
+ "klein_v_12_closed_im_flaechenmodell": {
+  "type": "Shell",
+  "valid": true,
+  "closed": true,
+  "solids": 0,
+  "faces": 7,
+  "vol": 47547.611,
+  "tol": 1e-07
+ }
+}

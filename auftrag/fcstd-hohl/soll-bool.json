@@ -1,0 +1,65 @@
+{
+ "1_part_kuppel0_rund0": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 31,
+  "vol": 151214.3,
+  "tol": 9.758861244842938e-05
+ },
+ "1_part_kuppel0_rund1": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 47,
+  "vol": 147175.115,
+  "tol": 9.758861245094153e-05
+ },
+ "1_part_kuppel1_rund0": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 33,
+  "vol": 153023.857,
+  "tol": 9.971943216147974e-05
+ },
+ "1_part_kuppel1_rund1": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 50,
+  "vol": 149015.655,
+  "tol": 9.971943216399189e-05
+ },
+ "2_import_dann_bohrung_v_00": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127798.702,
+  "tol": 1e-07
+ },
+ "2_import_dann_bohrung_v_08_versatz_0.001_2": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 84,
+  "vol": 127796.225,
+  "tol": 0.0020183538211823644
+ },
+ "2_import_dann_bohrung_v_08_versatz_0.004_2": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 84,
+  "vol": 127791.01,
+  "tol": 0.008076481192876541
+ }
+}

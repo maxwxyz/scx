@@ -1,0 +1,272 @@
+{
+ "01_gehaeuse_solid": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 139,
+  "vol": 149352.408,
+  "tol": 0.0001
+ },
+ "01_gehaeuse_wie_boolean": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 139,
+  "vol": 149352.408,
+  "tol": 0.0001
+ },
+ "01_gehaeuse_shell": {
+  "type": "Shell",
+  "valid": true,
+  "closed": true,
+  "solids": 0,
+  "faces": 139,
+  "vol": 149352.408,
+  "tol": 0.0001
+ },
+ "01_gehaeuse_flaechen": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 139,
+  "vol": 149352.408,
+  "tol": 0.0001
+ },
+ "01_gehaeuse_genaeht": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 139,
+  "vol": 149352.408,
+  "tol": 0.0001
+ },
+ "01_gehaeuse_gespiegelt": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 139,
+  "vol": 149352.408,
+  "tol": 0.0001
+ },
+ "01_gehaeuse_gedreht": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 139,
+  "vol": 149352.408,
+  "tol": 0.0001
+ },
+ "02_gehaeuse_ohne_rundungen_solid": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 59,
+  "vol": 149902.907,
+  "tol": 1.5000000397205464e-07
+ },
+ "02_gehaeuse_ohne_rundungen_wie_boolean": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 59,
+  "vol": 149902.907,
+  "tol": 1.5000000397205464e-07
+ },
+ "02_gehaeuse_ohne_rundungen_shell": {
+  "type": "Shell",
+  "valid": true,
+  "closed": true,
+  "solids": 0,
+  "faces": 59,
+  "vol": 149902.907,
+  "tol": 1.5000000397205464e-07
+ },
+ "02_gehaeuse_ohne_rundungen_flaechen": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 59,
+  "vol": 149902.907,
+  "tol": 1.5000000397205464e-07
+ },
+ "02_gehaeuse_ohne_rundungen_genaeht": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 59,
+  "vol": 149902.907,
+  "tol": 1.5000000397205464e-07
+ },
+ "02_gehaeuse_ohne_rundungen_gespiegelt": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 59,
+  "vol": 149902.907,
+  "tol": 1.5000000397205464e-07
+ },
+ "02_gehaeuse_ohne_rundungen_gedreht": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 59,
+  "vol": 149902.907,
+  "tol": 1.5000000397205464e-07
+ },
+ "03_gehaeuse_ohne_kuppel_solid": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 119,
+  "vol": 147427.13,
+  "tol": 0.0001
+ },
+ "03_gehaeuse_ohne_kuppel_wie_boolean": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 119,
+  "vol": 147427.13,
+  "tol": 0.0001
+ },
+ "03_gehaeuse_ohne_kuppel_shell": {
+  "type": "Shell",
+  "valid": true,
+  "closed": true,
+  "solids": 0,
+  "faces": 119,
+  "vol": 147427.13,
+  "tol": 0.0001
+ },
+ "03_gehaeuse_ohne_kuppel_flaechen": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 119,
+  "vol": 147427.13,
+  "tol": 0.0001
+ },
+ "03_gehaeuse_ohne_kuppel_genaeht": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 119,
+  "vol": 147427.13,
+  "tol": 0.0001
+ },
+ "03_gehaeuse_ohne_kuppel_gespiegelt": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 119,
+  "vol": 147427.13,
+  "tol": 0.0001
+ },
+ "03_gehaeuse_ohne_kuppel_gedreht": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 119,
+  "vol": 147427.13,
+  "tol": 0.0001
+ },
+ "04_deckel_solid": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 24,
+  "vol": 90174.461,
+  "tol": 1.223536204286997e-07
+ },
+ "04_deckel_wie_boolean": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 24,
+  "vol": 90174.461,
+  "tol": 1.223536204286997e-07
+ },
+ "04_deckel_shell": {
+  "type": "Shell",
+  "valid": true,
+  "closed": true,
+  "solids": 0,
+  "faces": 24,
+  "vol": 90174.461,
+  "tol": 1.223536204286997e-07
+ },
+ "04_deckel_flaechen": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 24,
+  "vol": 90174.461,
+  "tol": 1.223536204286997e-07
+ },
+ "04_deckel_genaeht": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 24,
+  "vol": 90174.461,
+  "tol": 1.2837181022230642e-07
+ },
+ "04_deckel_gespiegelt": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 24,
+  "vol": 90174.461,
+  "tol": 1.223536204286997e-07
+ },
+ "04_deckel_gedreht": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 24,
+  "vol": 90174.461,
+  "tol": 1.223536204286997e-07
+ },
+ "05_zwei_koerper": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 2,
+  "faces": 83,
+  "vol": 240077.368,
+  "tol": 1.5000000397205464e-07
+ },
+ "06_platte_kugel": {
+  "type": "Compound",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 7,
+  "vol": 28515.516,
+  "tol": 1.0000000794410928e-07
+ }
+}

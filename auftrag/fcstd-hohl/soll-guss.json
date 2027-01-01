@@ -1,0 +1,164 @@
+{
+ "guss_v_00": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127911.8,
+  "tol": 1e-07
+ },
+ "guss_v_01_ohne_pcurves": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127911.8,
+  "tol": 1e-07
+ },
+ "guss_v_05_eigene_kanten": {
+  "type": "Compound",
+  "valid": true,
+  "closed": false,
+  "solids": 0,
+  "faces": 83,
+  "vol": 127911.8,
+  "tol": 1e-07
+ },
+ "guss_v_08_versatz_0.0005_1": {
+  "type": "Solid",
+  "valid": false,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127914.07,
+  "tol": 0.0011597349994769597
+ },
+ "guss_v_08_versatz_0.0005_2": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127910.555,
+  "tol": 0.0010091769105911822
+ },
+ "guss_v_08_versatz_0.0005_3": {
+  "type": "Solid",
+  "valid": false,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127913.655,
+  "tol": 0.0011396228585585126
+ },
+ "guss_v_08_versatz_0.001_1": {
+  "type": "Solid",
+  "valid": false,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127916.328,
+  "tol": 0.0023193833395753196
+ },
+ "guss_v_08_versatz_0.001_2": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127909.311,
+  "tol": 0.0020183538211823644
+ },
+ "guss_v_08_versatz_0.001_3": {
+  "type": "Solid",
+  "valid": false,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127915.515,
+  "tol": 0.0022780564167525002
+ },
+ "guss_v_08_versatz_0.002_1": {
+  "type": "Solid",
+  "valid": false,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127920.862,
+  "tol": 0.004638853123758716
+ },
+ "guss_v_08_versatz_0.002_2": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127906.827,
+  "tol": 0.004038392330764649
+ },
+ "guss_v_08_versatz_0.002_3": {
+  "type": "Solid",
+  "valid": false,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127919.218,
+  "tol": 0.004558105873635077
+ },
+ "guss_v_08_versatz_0.004_1": {
+  "type": "Solid",
+  "valid": false,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127927.542,
+  "tol": 0.009276294691845089
+ },
+ "guss_v_08_versatz_0.004_2": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127904.05,
+  "tol": 0.008076481192876541
+ },
+ "guss_v_08_versatz_0.004_3": {
+  "type": "Solid",
+  "valid": false,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127931.318,
+  "tol": 0.009115407704438267
+ },
+ "guss_v_12_closed": {
+  "type": "Shell",
+  "valid": true,
+  "closed": true,
+  "solids": 0,
+  "faces": 83,
+  "vol": 127911.8,
+  "tol": 1e-07
+ },
+ "guss_v_20_gerundet_3": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127912.583,
+  "tol": 0.0003534410389683011
+ },
+ "guss_v_20_gerundet_4": {
+  "type": "Solid",
+  "valid": true,
+  "closed": true,
+  "solids": 1,
+  "faces": 83,
+  "vol": 127911.65,
+  "tol": 4.9376478123751694e-05
+ }
+}
