@@ -113,6 +113,8 @@ use crate::{Bend, BlendAsk, GeomError, InsertError, MadeBlend, MadeFace, PlanErr
 
 mod corner;
 mod even_rail;
+mod leaning;
+pub(crate) use leaning::at_top;
 mod spent_wall;
 
 use even_rail::{EvenRail, Rail};
@@ -237,6 +239,10 @@ pub struct CreaseSheet {
 enum EndBy {
     /// The end face's plane continued (the pin's `bound_open_fillet_ends` by the end face).
     Face(FaceId),
+    /// The plane alone cuts the sheet, within its face. A rail that rolls onto
+    /// a cylinder meets the cut at a tangent. Cutting a second time with the
+    /// trimmed face can leave a short extra cut between the two readings.
+    InFace(FaceId),
     /// The chain's section through its end vertex, square to its edge there, where the
     /// edge runs on tangentially into an edge not asked (the plan's
     /// [`EndKind::AtSmooth`](crate::EndKind::AtSmooth); the pin's WR-674 section end,
@@ -478,11 +484,15 @@ impl CreaseSheet {
         }
         // the faces that hold a rail cut nothing: the sheet meets them only along it
         let mut held: Vec<FaceId> = self.faces.iter().flat_map(|f| f.faces).collect();
+        held.extend(self.ends.iter().filter_map(|(by, _)| match *by {
+            EndBy::InFace(g) => Some(g),
+            _ => None,
+        }));
+        held.sort_unstable();
+        held.dedup();
         // at a section end the faces at its vertex cut nothing either: the edge runs on
         // into theirs tangentially, so the sheet only touches them at the section, which
         // bounds it there (the pin's cut at an open end drops a touching section)
-        held.sort_unstable();
-        held.dedup();
         let mut at_sections = Vec::new();
         for &(by, cut) in &self.ends {
             if let EndBy::Section(v) = by {
@@ -540,7 +550,7 @@ impl CreaseSheet {
         let mut ends: Vec<Surface> = Vec::with_capacity(self.ends.len());
         for &(by, c) in &self.ends {
             match by {
-                EndBy::Face(g) => {
+                EndBy::Face(g) | EndBy::InFace(g) => {
                     let Some(f) = body.face(g) else {
                         return Ok(None);
                     };
@@ -811,6 +821,10 @@ impl CreaseSheet {
             // a wall's cut lies on that face, an end plane's alone past its face (where the
             // two make one cut, the end face is the wall: on it)
             match (end, cut.is_empty()) {
+                (Some(EndBy::InFace(g)), true) => {
+                    on.push((e.id(), Lies::On(vec![g])));
+                    continue;
+                }
                 (Some(EndBy::Face(g)), true) => {
                     // At a crossed corner each tool stands for the face only
                     // inside its trim. Outside, the cut is still past the face.
@@ -900,7 +914,7 @@ impl CreaseSheet {
                             at.iter().all(|&q| (q - c.at).dot(c.normal).abs() <= reach)
                         })
                         .filter_map(|&(by, _)| match by {
-                            EndBy::Face(g) => Some(g),
+                            EndBy::Face(g) | EndBy::InFace(g) => Some(g),
                             EndBy::Section(_) => None,
                         }),
                 );
