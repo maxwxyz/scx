@@ -720,7 +720,8 @@ mod tests {
             Note::VoidNotInside { .. }
             | Note::VoidsNotPlaced { .. }
             | Note::VoidsNotApart { .. }
-            | Note::VoidsNotHeld { .. } => Since::Told,
+            | Note::VoidsNotHeld { .. }
+            | Note::NotSewn { .. } => Since::Told,
             Note::LocalRefinementLost { .. }
             | Note::CurveRefinementLost { .. }
             | Note::TurnedFace { .. }

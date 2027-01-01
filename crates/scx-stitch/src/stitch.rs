@@ -570,7 +570,7 @@ fn pass(
     b.copy(budget, cx.stop)?;
     let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised);
     *read = b.bodies.take();
-    let edges = edges?;
+    let edges = edges.map_err(|e| b.of_sheets(e))?;
     if read.is_some() && want == Want::Solid {
         return Ok(None);
     }
@@ -671,12 +671,15 @@ fn pass(
         _ => false,
     };
     let (mut body, changes) = if orient {
-        b.solid(&edges.left, cx, budget)?
+        let made = b.solid(&edges.left, cx, budget);
+        made.map_err(|e| b.of_sheets(e))?
     } else {
         b.face_one_way(*cx.doc, budget, cx.stop)?;
         std::mem::replace(&mut b.draft, Draft::new())
             .finish(cx.doc)
-            .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?
+            .map_err(|u| {
+                b.of_sheets(StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))
+            })?
     };
     let changes = match first_changes {
         Some(c) => c.then(changes, &body, |o| o),

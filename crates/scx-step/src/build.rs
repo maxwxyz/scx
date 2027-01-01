@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_base::union_find::Sets;
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Document, EdgeId, Entity, FaceId, FaceSide, FinishCause, ShellId, StructureCause,
-    VertexId,
+    Brep, Document, EdgeId, Entity, FaceId, FaceSide, FinishCause, Located, Locus, ShellId,
+    StructureCause, VertexId,
 };
 use scx_check::{Finding, Findings, Scope, Undecided};
 use scx_curve::{Curve, Line};
@@ -35,7 +35,7 @@ use scx_nurbs::Approach;
 use scx_p21::part42::geom as file;
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, P21Error};
-use scx_stitch::open_edges;
+use scx_stitch::{StitchDefect, StitchError, open_edges};
 use scx_surface::{Crossing, Surface};
 
 use crate::assemble::{
@@ -82,7 +82,7 @@ mod whole_rims;
 use ellipsoid::{Ellipsoid, Ruled};
 use voids::Voids;
 
-type Result<T> = core::result::Result<T, BuildError>;
+type Result<T, E = BuildError> = core::result::Result<T, E>;
 
 /// A loop's uses, in order, and the caller's key of each use's edge.
 type KeyedUses = (Vec<(EdgeId, Sense)>, Vec<u64>);
@@ -414,7 +414,7 @@ fn closing(
     }
     match first {
         Err(BuildError::Unfinished { .. } | BuildError::NotOrientable { .. }) => {
-            close(ex, body, cx, work)
+            close(ex, body, cx, work).map_err(|e| e.why)
         }
         Ok(mut b) if body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty() => {
             let mark = cx.scratch.owed_mark();
@@ -426,22 +426,45 @@ fn closing(
                 // read after a failed sewing is the pin's own retry (PF2316, RD86), noted
                 // [`Owed::PinRetry`] and recorded on the sheet (the refused sewing's own
                 // notes are dropped with it); here the sheet was already built first, so
-                // nothing is built again.
-                Err(e) if !cx.stop.is_set() && e.kind() != ErrorKind::Cancelled => {
+                // nothing is built again. The sheet says why ([`Built::unsewn`]).
+                Err(e) if !cx.stop.is_set() && e.why.kind() != ErrorKind::Cancelled => {
                     drop(cx.scratch.take_owed(mark));
                     cx.scratch.owe(Owed::PinRetry, None);
                     let _warnings = scx_brep::op::settle(&mut b.body, cx.scratch, mark);
+                    b.notes.push(Note::NotSewn {
+                        body: body.entity,
+                        face: e.face,
+                    });
+                    b.unsewn = Some(Box::new(e.why));
                     Ok(b)
                 }
-                closed => closed,
+                closed => closed.map_err(|e| e.why),
             }
         }
         r => r,
     }
 }
 
+/// Why the gaps of a body could not be closed.
+struct NotClosed {
+    why: BuildError,
+    /// The file's face `why` is at, where it names one.
+    face: Option<u64>,
+}
+
+impl From<BuildError> for NotClosed {
+    fn from(why: BuildError) -> Self {
+        Self { why, face: None }
+    }
+}
+
 /// The body as one sheet per face, sewn at its allowance, on what is left of `work`.
-fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
+fn close(
+    ex: &Exchange,
+    body: &ImportedBody,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<Built, NotClosed> {
     let join = allowance_of(*cx.doc, body);
     let mut left = None;
     if has_voids(body) {
@@ -454,12 +477,54 @@ fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
         .as_ref()
         .map_or((body, &[][..]), |l| (&l.body, l.notes.as_slice()));
     let sheets = exploded(body, |_| true);
-    let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work)?;
-    let (sewn, mut parts, report) = sew_on(&exploded, parts, body.kind, join, cx, work)?;
+    let named = |why: BuildError| NotClosed {
+        face: face_at(&why, ex, body),
+        why,
+    };
+    let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work).map_err(named)?;
+    let faces = parts.faces.clone();
+    let (sewn, mut parts, report) =
+        sew_on(&exploded, parts, body.kind, join, cx, work).map_err(|why| {
+            let at = match &why {
+                BuildError::Stitch(e) => sheet_at(e, &exploded),
+                _ => None,
+            };
+            let face = at.and_then(|at| faces.iter().find(|(_, f)| *f == at));
+            NotClosed {
+                face: face.map(|&(entity, _)| entity),
+                why,
+            }
+        })?;
     parts.notes.splice(0..0, idle.iter().copied());
     parts.notes.extend(voids_not_held(body));
     parts.read_since_0_8 |= left.as_ref().is_some_and(|l| l.repeated);
-    finished(ex, body, sewn, parts, Some(report), cx, work)
+    finished(ex, body, sewn, parts, Some(report), cx, work).map_err(named)
+}
+
+/// The face of `exploded`, whose faces have edges and vertices of their own, that the refused
+/// sewing `why` is at: the first it names, else the one with the first edge or vertex it names.
+/// `None` where it names an entity of the sewn body alone, which was not given out.
+fn sheet_at(why: &StitchError, exploded: &Brep) -> Option<FaceId> {
+    if let StitchError::Defect(StitchDefect::Finish(_) | StitchDefect::Pcurve { .. }) = why {
+        return None;
+    }
+    let at = why.loci();
+    let of = |is: fn(&Entity) -> bool| {
+        at.iter().find_map(|l| match l {
+            Locus::Entity(e) if is(e) => Some(*e),
+            _ => None,
+        })
+    };
+    match of(|e| matches!(e, Entity::Face(_))).or_else(|| of(|_| true))? {
+        Entity::Face(f) => Some(f),
+        Entity::Edge(e) => exploded.edge(e)?.fins().next().map(|f| f.face),
+        Entity::Vertex(v) => (exploded.edges())
+            .find(|e| e.start().id() == v || e.end().id() == v)?
+            .fins()
+            .next()
+            .map(|f| f.face),
+        _ => None,
+    }
 }
 
 /// That the voids of `body`, a solid closed by its gaps, were not asked whether they are voids of it;
@@ -821,6 +886,35 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
     by(&|f| f.entity == e).or_else(|| by(&|f| f.surface == e))
 }
 
+/// The face of `body` a refusal is at: the one it names ([`named_face`]), else the first with the
+/// edge it names.
+fn face_at(why: &BuildError, ex: &Exchange, body: &ImportedBody) -> Option<u64> {
+    let entity = match *why {
+        BuildError::Unfitted { face, .. } => return Some(face),
+        BuildError::Curveless { edge, .. } | BuildError::Degenerate { edge } => edge,
+        BuildError::Undecided { entity, .. }
+        | BuildError::Gap { entity, .. }
+        | BuildError::GapPastBody { entity, .. } => entity,
+        _ => return named_face(why, body),
+    };
+    if faces_of(body).any(|f| f.entity == entity) {
+        return Some(entity);
+    }
+    let mut at = None;
+    let mut loops = BTreeSet::new();
+    each_edge_loop(
+        ex,
+        body,
+        |_, l| loops.insert(l),
+        |face, uses| {
+            if at.is_none() && uses.iter().any(|&(edge, _)| edge == entity) {
+                at = Some(face);
+            }
+        },
+    );
+    at
+}
+
 /// What a body planned as `planned` was built as: a surface model whose shells all close
 /// ([`ShellRole::Model`](crate::ShellRole)) is a solid, every face of it between material and
 /// the outside (rows PF3605 and PF3606); one with a face without material on either side (a
@@ -1078,6 +1172,7 @@ fn finished(
         vertices: parts.vertices,
         stitch,
         surfaces: None,
+        unsewn: None,
         unused_numbers: parts.unused_numbers,
         read_since_0_8: parts.read_since_0_8 || beside_polygons,
         met_nesting_limit: parts.met_nesting_limit,

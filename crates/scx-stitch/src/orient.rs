@@ -617,6 +617,17 @@ impl Build<'_> {
             .unwrap_or((Operand::from_raw(0), e))
     }
 
+    /// `e`, an error of the sheets put together, at the sheet's entity where it names one of the
+    /// draft ([`StitchError::of_result`]).
+    pub(crate) fn of_sheets(&self, e: StitchError) -> StitchError {
+        e.of_result(&|at| match at {
+            Entity::Face(f) => Some(self.name_face(f)).map(|(o, f)| (o, Entity::Face(f))),
+            Entity::Edge(e) => Some(self.name_edge(e)).map(|(o, e)| (o, Entity::Edge(e))),
+            Entity::Vertex(v) => Some(self.name_vertex(v)).map(|(o, v)| (o, Entity::Vertex(v))),
+            Entity::Shell(_) | Entity::Region(_) => None,
+        })
+    }
+
     /// The sheet and sheet face a draft face stands for.
     pub(crate) fn name_face(&self, f: FaceId) -> (Operand, FaceId) {
         self.face_name
