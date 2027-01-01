@@ -13,7 +13,7 @@
 //! from one of its walls a round takes `r - sqrt(r^2 - (r - s)^2)` off the wall `y = 20`, a chamfer
 //! `r - s`, `s` being `x` for the upright edge and `(w - z tan(a) - x) cos(a)` for the leaning
 //! one, and where both reach the section loses the larger of the two. The sections for a foot
-//! that rolls on instead are given with the test below (#3696).
+//! that rolls on instead are given with the two tests below (#3696).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -139,13 +139,58 @@ fn the_setback_follows_the_wall_through_the_cut() {
         (6.47, 2_732.914_321_867_243, 2_734.116_577_466_195),
         (6.5, 2_732.069_051_687_226, 2_733.302_355_804_190),
     ] {
-        check_orders(20.0, radius, 5.0, volume, reverse);
+        check_orders(20.0, radius, 5.0, true, volume, reverse);
     }
 }
 
-fn check_orders(w: f64, big: f64, r: f64, volume: f64, reverse: f64) {
+/// For a ball rolling on the upright cylinder the centre is
+/// (R - D sin a, 20 - R + D cos a, w - R - sqrt(2) r + D sin a), D = R - r.
+/// Slice parallel to the leaning plane at inward distance s. Each ball gives a disk of radius
+/// p = sqrt(s (2r-s)). In that plane the centres have coordinates (sqrt(2) D sin a, R - D cos a)
+/// along the edge from the change and in depth from y = 20. Add the outward unit normal times p
+/// to get their envelope. Integrate the depth above the old wall along the edge and over s, stopping
+/// at the top or at contact with the cylinder (s = r + r sin a / sqrt(2)). In reverse the larger
+/// ball cannot roll in the smaller round. The two trim one another as in the module docs.
+#[test]
+fn the_ball_rolls_on_the_earlier_round_until_the_top_cuts_it() {
+    for (w, big, r, volume, reverse) in [
+        (22.5, 8.0, 5.0, 3_286.137_425_782_256, 3_286.832_505_281_283),
+        (21.0, 6.0, 4.5, 3_061.184_787_432_243, 3_061.290_903_277_308),
+        (22.2, 6.0, 5.0, 3_286.845_172_017_330, 3_286.870_893_928_868),
+        (24.0, 8.0, 5.0, 3_586.763_165_046_007, 3_586.783_146_341_620),
+        // The last 0.0711 of height at w = 25 costs only 0.000000384 mm³.
+        // Hold the original volume within the same tolerance as the other rows.
+        (25.0, 8.0, 5.0, 3_786.781_617_645_607, 3_786.781_617_645_607),
+    ] {
+        check_orders(w, big, r, false, volume, reverse);
+    }
+}
+
+/// The contact on the flat wall reaches the top at w = 10 + R + sqrt(2) r.
+/// On the wide side each round just removes its own quarter-circle waste.
+/// On the narrow side use the envelope above, even for a change within a zone.
+#[test]
+fn the_first_contact_at_the_top_keeps_a_solid() {
+    let at = 18.0 + 5.0 * 2.0_f64.sqrt();
+    for (w, volume, reverse) in [
+        (at - 0.04, 3_792.995_179_953_530, 3_792.995_179_992_059),
+        (at, 3_800.995_179_989_086, 3_800.995_179_989_086),
+        (at + 0.04, 3_808.995_179_989_086, 3_808.995_179_989_086),
+    ] {
+        check_orders(w, 8.0, 5.0, false, volume, reverse);
+    }
+    let w = at - 0.01;
+    let [up, lean] = picks(w, 45.0);
+    let first = blended(&leaning(w, 45.0), &[up], 8.0, false, Proofs::Sample);
+    is(
+        "a roll within a zone",
+        &blended(&first, &[lean], 5.0, false, Proofs::Sample),
+        3_798.995_179_988_947,
+    );
+}
+
+fn check_orders(w: f64, big: f64, r: f64, chamfer: bool, volume: f64, reverse: f64) {
     let proofs = Proofs::Sample;
-    let chamfer = true;
     let [up, lean] = picks(w, 45.0);
     let sharp = leaning(w, 45.0);
     let what = format!("w {w} R {big} r {r} chamfer {chamfer}");

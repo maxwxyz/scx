@@ -4,10 +4,13 @@
 //! one already above it. Find the crossing on the wall itself: the plane of the top must
 //! cut *both* pieces of the sheet, even when the sharp edge stops short of the crossing.
 
+use std::sync::Arc;
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -27,12 +30,14 @@ struct Change {
 }
 
 /// Take only a single convex line between square planes and a cylinder standing
-/// square to the end face. Nothing changes when the whole joining section
+/// square to the end face. Nothing changes for a ball that cannot roll in that
+/// cylinder (the two rounds trim each other), or when the whole joining section
 /// lies inside the body (the usual roll-on).
 fn change(
     body: &Brep,
     run: &crate::Run,
     r: f64,
+    ball: bool,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Change>, InsertError> {
@@ -126,7 +131,8 @@ fn change(
                     continue;
                 }
 
-                if !crate::crease::tangent_along(cy, ends, n, tol) {
+                let radius = cy.radius().mm();
+                if !crate::crease::tangent_along(cy, ends, n, tol) || (ball && radius <= r + tol) {
                     continue;
                 }
                 let [z0, z1] = ends.map(|p| (at - p).dot(up));
@@ -150,10 +156,22 @@ fn change(
                     continue;
                 }
                 let cross = t + dt;
-                // Run the tool clear of the cut by the tangent length for a zone of sag.
-                let extra = (2.0 * r * cx.doc.resolution().zone().mm())
-                    .sqrt()
-                    .min(r / 2.0);
+                // The centre progresses at the rate of the line in the inclined plane.
+                // A ball on the cylinder cannot move more than R-r across the wall.
+                let sideways = (rate - up * rise).length();
+                let zone = cx.doc.resolution().zone().mm();
+                let extra = if ball {
+                    let room = (radius - r) * rise.abs() / sideways - h;
+                    if room <= tol || within_zone(radius, r, h, sideways, rise.abs(), zone) {
+                        continue;
+                    }
+                    // Continue by the height of the roll to put the cut halfway
+                    // along the tool, or halfway to the limit of the centres.
+                    h.min(room / 2.0)
+                } else {
+                    // Run the tool clear of the cut by the tangent length for a zone of sag.
+                    (2.0 * r * zone).sqrt().min(r / 2.0)
+                };
                 let past = cross + (h + extra) / rise;
                 let (flat, round) = if last {
                     ([a - r / rise, cross], [cross, past])
@@ -190,8 +208,10 @@ pub(crate) fn at_top(
     let Some(ask) = asks.get(planned.ask()) else {
         return Ok(None);
     };
-    let (Size::Chamfer(Chamfer::Equal(d)), Section::Chord) = (&ask.size, ask.section) else {
-        return Ok(None);
+    let (r, ball) = match (&ask.size, ask.section) {
+        (Size::Radius(r), Section::Circle) => (r.mm(), true),
+        (Size::Chamfer(Chamfer::Equal(d)), Section::Chord) => (d.mm(), false),
+        _ => return Ok(None),
     };
     let [link] = planned.chain().links() else {
         return Ok(None);
@@ -203,7 +223,7 @@ pub(crate) fn at_top(
         return Ok(None);
     };
     let [run] = trace.runs() else { return Ok(None) };
-    let Some(c) = change(body, run, d.mm(), budget, cx)? else {
+    let Some(c) = change(body, run, r, ball, budget, cx)? else {
         return Ok(None);
     };
     let [f0, f1] = run.faces();
@@ -251,4 +271,61 @@ pub(crate) fn at_top(
     super::trimmed_in(body, &sheet, (Share::One, budget), cx)?
         .map(Some)
         .ok_or_else(refused)
+}
+
+/// A circular section can be one rational quadratic on the first piece and two on the
+/// next, where the arc widens. Subdividing the single arc at its middle gives weights
+/// [1, w², w²] on the first half, where w is the middle weight of a half arc. To use
+/// [1, w, 1] there requires the parameter w t / (1 - t + w t). Mirror it on the other
+/// half. In reverse use 1/w. As with the affine map, prove the gap on the whole section.
+pub(super) fn arc_map(
+    a: &Curve,
+    b: &Curve,
+    over: Extent1d,
+    u: f64,
+    from: f64,
+    dir: f64,
+) -> Option<Curve2> {
+    let (Curve::Nurbs(a), Curve::Nurbs(b)) = (a, b) else {
+        return None;
+    };
+    let w = match (a.weights()?, b.weights()?) {
+        ([_, _, _], [_, w, _, _, _]) => *w,
+        ([_, w, _, _, _], [_, _, _]) => 1.0 / *w,
+        _ => return None,
+    };
+    let (lo, hi) = (over.min(), over.max());
+    let mid = lo.midpoint(hi);
+    let knots = scx_nurbs::KnotVector::new(1, vec![lo, lo, mid, hi, hi]).ok()?;
+    let points = [lo, mid, hi].map(|t| [u, from + t * dir]);
+    let map = scx_nurbs::NurbsCurve::new(knots, points.to_vec(), Some(vec![1.0, w, 1.0])).ok()?;
+    Some(Curve2::Nurbs(Arc::new(map)))
+}
+
+/// Keep the usual trim where the entire change is within a zone, instead of
+/// cutting out a sliver coincident with the wall. Bound the depth difference
+/// on each horizontal line. k is how far the straight contact has gone past
+/// the seam, t distance from the seam in the same direction. Write D = R - r.
+/// With s and c the sine and cosine of the lean from vertical, only
+/// -k c²/s² <= t <= R k/D changes. Try the ball whose centre is
+/// x = D (s² t + c² k)/(D + r s²) past the seam. Its depth is the sum of
+/// two sags, at x on D and at length (t-x, (k-x)c/s) on r.
+/// Replacing each sag by its quadratic term gives an excess over the straight
+/// cut of (s² t + c² k)²/(2(D+r s²)), increasing up to the crossing of the
+/// two old quadratics. Past it the excess over the cylinder decreases to zero.
+/// Both sag arguments divided by their radii are at most m (check the two
+/// ends), so 1 - sqrt(1-u²) <= (u² + u⁴)/2 bounds the remainder. The bound
+/// increases with k, so it suffices to take k at the top.
+fn within_zone(big: f64, r: f64, h: f64, across: f64, rise: f64, zone: f64) -> bool {
+    let d = big - r;
+    let length = scx_num::fmath::hypot(across, rise);
+    let (s, c) = (across / length, rise / length);
+    let k = h * s / c;
+    let m = (k / d).max(k * c / (r * s * s));
+    if m >= 1.0 {
+        return false;
+    }
+    let t = k * c * big.sqrt() / (r.sqrt() + c * big.sqrt());
+    let q = s * s * t + c * c * k;
+    q * q / (d + r * s * s) + big * m * m * m * m <= 2.0 * zone
 }

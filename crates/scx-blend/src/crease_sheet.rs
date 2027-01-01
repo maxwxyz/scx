@@ -624,21 +624,39 @@ impl CreaseSheet {
                 continue;
             }
             cx.rest_on_nets(body);
-            let class =
-                match scx_bodyq::classify_point_under(body, p, cx.settings.proofs, budget, cx.stop)
-                {
-                    Ok(c) => c,
+            // On a very short roll the middle of the piece can still be
+            // within coincidence of the wall. Try the other interior points
+            // of this same bounded piece. Never decide from a boundary point.
+            let mut others = None;
+            let mut point = p;
+            let region = loop {
+                match scx_bodyq::classify_point_under(
+                    body,
+                    point,
+                    cx.settings.proofs,
+                    budget,
+                    cx.stop,
+                ) {
+                    Ok(PointClass::In(r)) => break r,
+                    Ok(PointClass::On(_))
+                        if self.ends.iter().any(|(e, _)| matches!(e, EndBy::InFace(_))) => {}
                     Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
                         return Err(Exhausted { limit }.into());
                     }
                     Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
-                    Err(_) => return Ok(None),
+                    _ => return Ok(None),
+                }
+                if others.is_none() {
+                    let points = f.record().inner_uvs_by(|cost| budget.charge(cost))?;
+                    others = Some(points.into_iter().skip(1));
+                }
+                let Some(uv) = others.as_mut().and_then(Iterator::next) else {
+                    return Ok(None);
                 };
-            match class {
-                PointClass::In(r) if body.region(r).is_some_and(scx_brep::Region::is_solid) => {}
-                PointClass::In(_) => gone.push(f.id()),
-                // on the boundary (or a class not known here): not decided
-                _ => return Ok(None),
+                point = f.surface().point(uv);
+            };
+            if !body.region(region).is_some_and(scx_brep::Region::is_solid) {
+                gone.push(f.id());
             }
         }
         // each kept piece with the sheet face it is of: a face cut keeps its id among its
@@ -2979,7 +2997,7 @@ fn written(
             && (k < n || closed)
             && let Some(q) = placed.get(user)
         {
-            let Surface::Procedural(_) = &q.surface else {
+            let Surface::Procedural(next) = &q.surface else {
                 return Ok(None);
             };
             let uq = q.u[0];
@@ -2994,7 +3012,20 @@ fn written(
             } else {
                 (q1 + scale * over.min(), -scale)
             };
-            let Some(pcurve) = line(Point2::new(uq, from), Vec2::new(0.0, dir)) else {
+            let mapped = if p.edge == q.edge
+                && p.blend.section() == scx_surface::blend::Section::Circle
+                && let Curve::Nurbs(a) = &curve
+                && a.knot_vector().degree() == 2
+                && next.net().knot_vector(ParamAxis::V).degree() == 2
+                && a.knot_vector().knots().len()
+                    != next.net().knot_vector(ParamAxis::V).knots().len()
+            {
+                section(q, 0).and_then(|b| leaning::arc_map(&curve, &b, over, uq, from, dir))
+            } else {
+                None
+            };
+            let Some(pcurve) = mapped.or_else(|| line(Point2::new(uq, from), Vec2::new(0.0, dir)))
+            else {
                 return Ok(None);
             };
             // the edge proved within the tolerance of the later piece's net there
