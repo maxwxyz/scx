@@ -2329,8 +2329,8 @@ fn lens(
 enum Side {
     /// The run's end, by the rail's parameter (a closed rail's carried over its seam).
     End(f64),
-    /// The run reaches the end of an open rail.
-    Open,
+    /// The run reaches the end of an open rail, at this parameter.
+    Open(f64),
     /// Still within the reach two quarter samples on: the rails run together.
     Along,
 }
@@ -2349,7 +2349,9 @@ enum Side {
 /// quarter of one), each end found by bisection within two quarter samples of `ta`. With `to_b`,
 /// the way from the rail to the other one, a longer run is a touch too where the two part from its
 /// middle as two arcs do ([`parts`], #4103): two circles of nearly one radius, one in the other,
-/// or a straight rail and a flat arc's.
+/// or a straight rail and a flat arc's. Such a run may reach an end of an open rail, or both, and
+/// `ta` is kept then. Two rails side by side over their whole length reach both as well: a strip
+/// between them that is narrower than the reach is no touch.
 // perf: up to 2 x HALVE + 2 more distances to the other rail per meeting found (PF575); with
 // `to_b` up to 2 more per half sample of the rail
 fn run_middle(
@@ -2396,7 +2398,7 @@ fn run_middle(
                 None => {
                     let end = if sign < 0.0 { lo } else { hi };
                     if gap(end) <= reach {
-                        return Side::Open;
+                        return Side::Open(end);
                     }
                     outer = Some(end);
                     break;
@@ -2416,25 +2418,29 @@ fn run_middle(
         }
         Side::End(0.5 * (inner + outer))
     };
+    let middle = |first: f64, last: f64| {
+        let mid = on(0.5 * (first + last))?;
+        let seam = a.curve.point(lo);
+        if closed && (a.curve.point(mid) - seam).length() <= reach {
+            return Some(if ta - lo <= hi - ta { lo } else { hi });
+        }
+        Some(mid)
+    };
+    let touch = |first: f64, last: f64| {
+        to_b.is_some_and(|to_b| parts(|t| on(t).map(to_b), first, last, reach))
+    };
     match (side(-1.0), side(1.0)) {
         (Side::Along, _) | (_, Side::Along) => None,
-        (Side::End(first), Side::End(last)) => {
-            if last - first >= 2.0 * step
-                && !to_b.is_some_and(|to_b| parts(|t| on(t).map(to_b), first, last, reach))
-            {
-                return None;
-            }
-            let mid = on(0.5 * (first + last))?;
-            let seam = a.curve.point(lo);
-            if closed && (a.curve.point(mid) - seam).length() <= reach {
-                return Some(if ta - lo <= hi - ta { lo } else { hi });
-            }
-            Some(mid)
+        (Side::End(first), Side::End(last)) => (last - first < 2.0 * step || touch(first, last))
+            .then(|| middle(first, last))
+            .flatten(),
+        (Side::End(end), Side::Open(open)) | (Side::Open(open), Side::End(end)) => {
+            ((end - ta).abs() < step || touch(end.min(open), end.max(open))).then_some(ta)
         }
-        (Side::End(end), Side::Open) | (Side::Open, Side::End(end)) => {
-            ((end - ta).abs() < step).then_some(ta)
+        // without `to_b` the whole rail is within half a sample of `ta` on both sides
+        (Side::Open(first), Side::Open(last)) => {
+            (to_b.is_none() || touch(first, last)).then_some(ta)
         }
-        (Side::Open, Side::Open) => Some(ta),
     }
 }
 
@@ -2627,6 +2633,30 @@ mod tests {
             let bent = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
             let beside = rail(Curve::Nurbs(std::sync::Arc::new(bent)), 0.0, 3.0);
             assert_eq!(places(&straight, &beside), [[]; 2], "{off}");
+        }
+    }
+
+    /// Two rails within the reach of each other over their whole length: side by side, or leaning,
+    /// they bound a strip and have no touch. Where one is bent, they touch at the top of its bend,
+    /// also where the whole bend is within the reach.
+    #[test]
+    fn a_strip_along_the_whole_rails_is_no_touch_and_a_bend_is() {
+        let straight = line(p(0.0, 0.0), p(40.0, 0.0));
+        for [from, to] in [[0.0; 2], [1e-5; 2], [2e-5; 2], [3.9e-5; 2], [1e-5, 3e-5]] {
+            let beside = line(p(0.0, from), p(40.0, to));
+            assert_eq!(places(&straight, &beside), [[]; 2], "{from} {to}");
+        }
+        for high in [3e-5, 1e-3, 0.5] {
+            // the parabola `high (1 - x / 20)^2`
+            let points = [[0.0, high], [20.0, -high], [40.0, high]];
+            let points = points.map(|[x, y]| [x, y, 0.0]).to_vec();
+            let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let bent = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            let bent = rail(Curve::Nurbs(std::sync::Arc::new(bent)), 0.0, 1.0);
+            for got in places(&straight, &bent) {
+                assert_eq!(got.len(), 1, "{high}: {got:?}");
+                assert!(got[0].distance(p(20.0, 0.0)) < 1e-2, "{high}: {got:?}");
+            }
         }
     }
 

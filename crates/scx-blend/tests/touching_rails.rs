@@ -29,7 +29,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_testkit::bodies::made::{Region, Segment};
 
 fn mm(x: f64) -> Length {
@@ -365,20 +365,25 @@ fn flat_touch(half: f64, big: f64) -> (Brep, usize) {
     }])
 }
 
-/// The volume of [`flat_touch`]'s body, by Simpson's rule: the plate less its pocket, the boss,
-/// and what the two rounds fill in.
+/// The integral of `f` over `[lo, hi]` by Simpson's rule.
+fn simpson(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
+    const N: u32 = 2000;
+    let step = (hi - lo) / f64::from(N);
+    let inner: f64 = (1..N)
+        .map(|i| f64::from(2 + 2 * (i % 2)) * f(lo + step * f64::from(i)))
+        .sum();
+    (f(lo) + f(hi) + inner) * step / 3.0
+}
+
+/// How far an arc of radius `big` lies behind its crest at `y` from it.
+fn sag(big: f64, y: f64) -> f64 {
+    y * y / (big + (big * big - y * y).sqrt())
+}
+
+/// The volume of [`flat_touch`]'s body: the plate less its pocket, the boss, and what the two
+/// rounds fill in.
 fn flat_volume(half: f64, big: f64) -> f64 {
-    let simpson = |f: &dyn Fn(f64) -> f64, lo: f64, hi: f64| {
-        const N: u32 = 2000;
-        let step = (hi - lo) / f64::from(N);
-        let inner: f64 = (1..N)
-            .map(|i| f64::from(2 + 2 * (i % 2)) * f(lo + step * f64::from(i)))
-            .sum();
-        (f(lo) + f(hi) + inner) * step / 3.0
-    };
-    // how far the arc lies behind its crest
-    let sag = |y: f64| y * y / (big + (big * big - y * y).sqrt());
-    let boss = 26.0 * half - simpson(&sag, -half, half);
+    let boss = 26.0 * half - simpson(|y| sag(big, y), -half, half);
     // the foot's round is 1 - cos t high at big + 1 - sin t from the arc's axis, and is cut by
     // the boss's sides at y = -half and half
     let foot = |t: f64| {
@@ -389,7 +394,7 @@ fn flat_volume(half: f64, big: f64) -> f64 {
     90.0 * 90.0 * 8.0 - 40.0 * 40.0 * 5.0
         + 5.0 * boss
         + 40.0 * (1.0 - PI / 4.0)
-        + simpson(&foot, 0.0, PI / 2.0)
+        + simpson(foot, 0.0, PI / 2.0)
 }
 
 /// What a body owes but for the band test's samples (rows PF1970, PF7569), which are not these
@@ -445,6 +450,112 @@ fn a_touch_away_from_the_nearest_samples_is_found() {
 fn a_touch_of_a_flatter_arc_is_found() {
     found_flat_touch(10.0, 5_000.0);
     found_flat_touch(10.0, 500_000.0);
+}
+
+/// A bar 40 long and 30 high whose top is 20 wide, its two long top edges rounded in one call. One
+/// side is straight or, of radius `big`, bent in by an arc, narrowest at the middle; `turn` is the
+/// segment its outline starts at, which sets the order of the two rails. Its flats on top, each
+/// with its corners, and its volume less the one it is to have.
+fn rounded_bar(big: Option<f64>, turn: usize, r: f64, section: Section) -> (Vec<Vec<Point3>>, f64) {
+    // how much wider than in the middle the top is at `y`
+    let wider = |y: f64| big.map_or(0.0, |big| sag(big, y - 20.0));
+    let at = Point2::new;
+    let [from, to] = [0.0, 40.0].map(|y| at(20.0 + wider(y), y));
+    let side = match big {
+        Some(big) => Segment::Arc {
+            centre: at(20.0 + big, 20.0),
+            start: from,
+            end: to,
+            sense: Sense::Reversed,
+        },
+        None => Segment::line(from, to),
+    };
+    let mut segs = vec![
+        Segment::line(at(0.0, 0.0), from),
+        side,
+        Segment::line(to, at(0.0, 40.0)),
+        Segment::line(at(0.0, 40.0), at(0.0, 0.0)),
+    ];
+    segs.rotate_left(turn);
+    let region = Region::new(segs, vec![], Document::default().resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(30.0));
+    let bar = with_cx(|cx| scx_make::extrude(&region, &Frame::WORLD, span, cx));
+    let bar = bar.unwrap().body;
+    // not its two short ones, along which x changes
+    let edges = edges_where(&bar, |p| {
+        (p.z - 30.0).abs() < 1e-9 && (p.x < 0.1 || p.x > 19.9)
+    });
+    assert_eq!(edges.len(), 2);
+    let asks: Vec<BlendAsk> = edges
+        .into_iter()
+        .map(|e| BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(r)),
+            section,
+        })
+        .collect();
+    let done = with_cx(|cx| blend_with(&bar, &asks, &BlendOptions::default(), cx));
+    let b = done.unwrap().done.body;
+    let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+    assert!(
+        report.list.is_empty(),
+        "{big:?} {r} {section:?}: {report:?}"
+    );
+    // a round is r (1 - cos t) deep at r (1 - sin t) in from its side
+    let off = |t: f64| {
+        let (s, c) = fmath::sin_cos(t);
+        let long = big.map_or(40.0, |big| {
+            let far = big + r * (1.0 - s);
+            2.0 * far * fmath::asin(20.0 / far)
+        });
+        r * (1.0 - c) * r * c * (40.0 + long)
+    };
+    let want = 30.0 * (800.0 + simpson(wider, 0.0, 40.0)) - simpson(off, 0.0, PI / 2.0);
+    let flats = b.faces().filter_map(|f| {
+        let at: Vec<Point3> = f.uses().map(|u| u.start().point()).collect();
+        at.iter().all(|p| (p.z - 30.0).abs() < 1e-6).then_some(at)
+    });
+    (flats.collect(), vol(&b) - want)
+}
+
+/// Two rails that touch at one point, and two that lie side by side over their whole length. Beside
+/// a side of radius 50000 the two rounds of half the width touch in the middle: two flats that
+/// share one vertex there. Beside a straight one they leave a strip, 2e-5 wide at 9.99999 and 6e-6
+/// at 9.999997. It is no touch: it stays one flat with no vertex between its ends, or it goes,
+/// always for the circle and for the G2 round within the resolution (row `PF7192`).
+#[test]
+fn a_touch_splits_the_flat_and_a_strip_stays_whole_or_goes() {
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let middle = Point3::new(10.0, 20.0, 30.0);
+    for turn in [0, 3] {
+        for section in [Section::Circle, g2] {
+            let (flats, off) = rounded_bar(Some(50_000.0), turn, 10.0, section);
+            let case = format!("touch, {turn}, {section:?}: {flats:?}");
+            let touch = |f: &Vec<Point3>| f.iter().filter(|p| p.distance(middle) < 1e-5).count();
+            assert_eq!(
+                flats.iter().map(touch).collect::<Vec<_>>(),
+                [1, 1],
+                "{case}"
+            );
+            assert!(off.abs() < 1e-5, "{case}: off by {off}");
+        }
+        for (r, section, stays) in [
+            (9.999_99, g2, true),
+            (9.999_997, g2, false),
+            (9.999_99, Section::Circle, false),
+            (9.999_997, Section::Circle, false),
+        ] {
+            let (flats, off) = rounded_bar(None, turn, r, section);
+            let case = format!("strip, {turn}, {r}, {section:?}: {flats:?}");
+            assert_eq!(flats.len(), usize::from(stays), "{case}");
+            let between = |p: &Point3| 0.1 < p.y && p.y < 39.9;
+            assert!(!flats.iter().flatten().any(between), "{case}");
+            assert!(off.abs() < 1e-5, "{case}: off by {off}");
+        }
+    }
 }
 
 /// A side that leans away from the wall by 0.0005 a mm, with a crest 0.01 high and 0.6 wide on it.
