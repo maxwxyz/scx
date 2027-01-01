@@ -115,7 +115,7 @@ use scx_surface::{
 use crate::crossing::Crossed;
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::s_joint::Opening;
-use crate::seams::ball::{Lifted, Unlaid};
+use crate::seams::ball::{self, Lifted, Unlaid};
 
 mod across;
 mod beside;
@@ -175,6 +175,7 @@ pub(crate) mod left_corner;
 mod moved_corner;
 mod nodes;
 mod odd_corner;
+mod one_ball;
 mod one_visit;
 mod oval;
 #[cfg(test)]
@@ -196,6 +197,7 @@ mod touch;
 mod touch_corner;
 mod turned;
 mod turned_arc;
+mod turned_back;
 #[cfg(test)]
 mod turned_over_tests;
 use ends_short::OnRun;
@@ -253,6 +255,14 @@ pub enum GapCause {
         /// The edge.
         edge: EdgeId,
     },
+    /// The edge no longer meets the face across its end near that end: its own meeting with the
+    /// face has ended, and those left are past the place where the edge turns back.
+    MeetingEnded {
+        /// The edge.
+        edge: EdgeId,
+        /// The face across its end.
+        face: FaceId,
+    },
     /// The new surfaces round the vertex have no point in common for it.
     NoPoint {
         /// The vertex.
@@ -282,6 +292,7 @@ impl scx_brep::Located for GapCause {
             Self::FaceCloses { face } => face.loci(),
             Self::NoPoint { vertex } | Self::NearTouch { vertex } => vertex.loci(),
             Self::OffSurface { vertex, face } => [vertex.loci(), face.loci()].concat(),
+            Self::MeetingEnded { edge, face } => [edge.loci(), face.loci()].concat(),
         }
     }
 }
@@ -411,7 +422,8 @@ pub enum ReplaceUnsupported {
         vertex: VertexId,
     },
     /// A closed edge whose new curve is a traced section with no period that does not close
-    /// on the edge's vertex (a seam cut it short).
+    /// on the edge's vertex (a seam cut it short), or that is one loop with another edge's (the two
+    /// edges became one).
     ClosedTraced {
         /// The edge.
         edge: EdgeId,
@@ -836,6 +848,8 @@ pub fn replace_faces_walled(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
     let fits = Fit::read(fits, cx.settings.proofs);
+    let mut moves = Moves::new(alongs);
+    moves.inset = matches!(offsetting, Offsetting::Body { inset: true, .. });
     let opening = match offsetting {
         Offsetting::Faces => (BTreeSet::new(), false, Pinches::Part, reaches, walls),
         Offsetting::Body { open, inset } => (
@@ -850,7 +864,7 @@ pub fn replace_faces_walled(
         body,
         with,
         (given, images),
-        (records, fits, definitions, Moves::new(alongs)),
+        (records, fits, definitions, moves),
         (Finish::Crossing, Stage::Final),
         opening,
         cx,
@@ -2157,17 +2171,21 @@ fn replace_once(
     let mut faces = plan.faces;
     // the balls with a rim through a pole, whose pcurves are fitted
     let mut through = BTreeSet::new();
+    let mut loose = BTreeSet::new();
     for (&g, ball) in &balls {
-        let laying =
-            crate::seams::ball::read(&draft, &[g], &ball.own, res).map_err(|why| match why {
-                Unlaid::PoleOnRim(edge) => ReplaceUnsupported::Collapsed { edge },
-                Unlaid::Rims => ReplaceUnsupported::Seam { face: g },
-            })?;
-        let fits = crate::seams::ball::write(&mut draft, g, &ball.own, laying, res);
-        if fits.map_err(LocalError::Defect)? {
+        let (own, stop) = (&ball.own, cx.stop);
+        let laying = ball::read(&draft, &[g], own, res, budget, stop).map_err(|why| match why {
+            Unlaid::PoleOnRim(edge) => ReplaceUnsupported::Collapsed { edge }.into(),
+            Unlaid::Rims => ReplaceUnsupported::Seam { face: g }.into(),
+            Unlaid::Unread(e) => e,
+        })?;
+        let laid = ball::write(&mut draft, g, own, laying, res, budget, stop)?;
+        loose.extend(laid.loose);
+        if laid.fits {
             through.insert(g);
         }
     }
+    ball::drop_loose(&mut draft, loose, budget, cx.stop)?;
     let mut capping = Vec::new();
     // The faces of a step and beside it, whose pcurves are fitted where they are not exact.
     let mut stepped = BTreeSet::new();
@@ -3329,6 +3347,10 @@ pub(crate) struct Work<'a, 'b> {
     /// Why a curve at the corner being placed gives no place, though it meets the corner's other
     /// face ([`same_sense`]).
     pub(crate) unplaced: Option<GapCause>,
+    /// How far the vertex being placed may go along its curved edges, and the edge whose meeting has
+    /// ended where every place found lies farther ([`turned_back`]).
+    pub(crate) legs: Vec<turned_back::Leg<'a>>,
+    pub(crate) ended: Option<GapCause>,
     /// The edges at the corner being placed whose section was taken beside another without being
     /// told from it ([`same_sense`]).
     pub(crate) doubted: BTreeSet<EdgeId>,
@@ -3475,22 +3497,17 @@ fn equal_rounds(was: [&scx_surface::Cylinder; 2], now: [&scx_surface::Cylinder; 
     kept && one_radius(was) && one_radius(now)
 }
 
-/// Which of the two ellipses two equal cylinders meet in the old edge, `old` over `run`, lies
-/// along, where both run through its ends (row PF7485); `foot(k, p)` is the distance of `p`
-/// from the whole of ellipse `k`, `None` where it was not found. `None` where a foot is missing,
-/// or the two readings are within `tol` of each other: neither is taken unread.
+/// Which of the two conics two walls that touch one ball meet in the old edge, `old` over `run`,
+/// lies along, where both run through its ends (rows PF7485, PF12092); `foot(k, p)` is the distance
+/// from the whole of conic `k` of the place the walls' scaling takes `p` to ([`one_ball`]), `None`
+/// where it was not found. `None` where a foot is missing, or the two readings are within `tol` of
+/// each other: neither is taken unread.
 ///
-/// The cylinders keep their frames and have one radius before and one after ([`equal_rounds`]).
-/// The centre and the two planes follow from the axes alone, so the ellipses before and after
-/// have one centre and lie in the same two planes, square to each other, that meet in the line
-/// through the centre square to both axes; the ellipses cross on it, at their short axes' ends.
-/// A point of the old edge stands over that line in the plane of the other ellipse, so the
-/// other's nearest point to it is a crossing. The crossing is on its own ellipse too, and is
-/// nearest there only to a point on the normal at it, the line itself. So each point of the old
-/// edge off the line is nearer its own ellipse, whatever the radii, and one on it is as near
-/// both: any station tells the two apart or says nothing, whatever its parameter. Several are
-/// read because one may stand on the line: the middle, all the pin's `mate_edges` compares, does
-/// on a closed edge that starts at a crossing.
+/// The conics after are those before, scaled about the ball's centre, and lie in two planes that
+/// meet in the line through the two crossings. So a place of the old edge, scaled, is on its own
+/// conic to rounding, and off the other one unless it is a crossing: any station tells the two apart
+/// or says nothing, whatever its parameter. Several are read because one may be a crossing: the
+/// middle, all the pin's `mate_edges` compares, is on a closed edge that starts at one.
 ///
 /// The three stations are samples that select; they prove nothing of the result.
 fn nearer_ellipse(
@@ -4094,6 +4111,8 @@ impl<'a, 'b> Work<'a, 'b> {
             rounds: BTreeMap::new(),
             noded: Vec::new(),
             unplaced: None,
+            legs: Vec::new(),
+            ended: None,
             doubted: BTreeSet::new(),
             barred: same_sense::Barred::default(),
             turns: BTreeMap::new(),
@@ -4541,9 +4560,11 @@ impl Work<'_, '_> {
         Ok(Some((o > 0.0) == (n > 0.0)))
     }
 
-    /// Whether `e` is a seam or pole edge laid again on its ball ([`Self::balls`]).
-    fn lifts(&self, e: EdgeId) -> bool {
-        self.balls.values().any(|b| b.own.contains(&e))
+    /// Whether `e` is a seam or pole edge laid again on its ball ([`Self::balls`]): asked of the balls
+    /// it bounds alone.
+    pub(crate) fn lifts(&self, e: EdgeId) -> bool {
+        let mut on = self.body.edge(e).into_iter().flat_map(scx_brep::Edge::fins);
+        on.any(|f| self.balls.get(&f.face).is_some_and(|b| b.own.contains(&e)))
     }
 
     /// The edge's two faces, the same face twice for a seam.
@@ -4567,20 +4588,14 @@ impl Work<'_, '_> {
         Ok(fins)
     }
 
-    /// Whether `faces` are two whose cylinders are replaced as [`equal_rounds`] asks.
-    fn on_equal_rounds(&self, faces: &[FaceId]) -> Result<bool, LocalError> {
-        let &[a, b] = faces else { return Ok(false) };
+    /// How the two walls of `faces` are scaled where they touch one ball before and after
+    /// ([`one_ball`]).
+    fn on_one_ball(&self, faces: &[FaceId]) -> Result<Option<one_ball::Scaled>, LocalError> {
+        let &[a, b] = faces else { return Ok(None) };
         let was = |f: FaceId| self.body.face(f).ok_or_else(|| absent(f.into()));
         let was = [was(a)?.surface(), was(b)?.surface()];
         let now = [self.surface_of(a)?, self.surface_of(b)?];
-        let (
-            [Surface::Cylinder(was_a), Surface::Cylinder(was_b)],
-            [Surface::Cylinder(now_a), Surface::Cylinder(now_b)],
-        ) = (was, now)
-        else {
-            return Ok(false);
-        };
-        Ok(equal_rounds([was_a, was_b], [now_a, now_b]))
+        Ok(one_ball::Scaled::of(was, now, self.tol))
     }
 
     fn plan(&mut self) -> Result<Plan, LocalError> {
@@ -4646,17 +4661,21 @@ impl Work<'_, '_> {
         // A kept ball whose rims move about another axis than its own has its seam laid again
         // when they are placed: the seam it had places nothing.
         let zone = self.res.zone().mm();
+        // each face is read once, whether its seam is taken up or not
+        let mut read: BTreeSet<FaceId> = BTreeSet::new();
         for f in touched
             .iter()
             .filter_map(|&e| body.edge(e))
             .flat_map(scx_brep::Edge::fins)
         {
-            if !self.new.contains_key(&f.face)
-                && let Some(face) = body.face(f.face)
-                && !self.balls.contains_key(&f.face)
-                && let Some(own) =
-                    crate::seams::ball::lifted(body, face, |g| self.new.get(&g), zone)
-            {
+            if self.new.contains_key(&f.face) || !read.insert(f.face) {
+                continue;
+            }
+            let Some(face) = body.face(f.face) else {
+                continue;
+            };
+            let new = |g| self.new.get(&g);
+            if let Some(own) = ball::lifted(body, face, new, zone, self.budget, self.stop)? {
                 self.balls.insert(f.face, own);
             }
         }
@@ -6897,6 +6916,8 @@ impl Work<'_, '_> {
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         self.unplaced = None;
+        self.ended = None;
+        self.legs = self.legs(v, &faces)?;
         self.barred = same_sense::Barred::default();
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
         // tangent meet's are) only when no candidate crosses, since its root is as wide as
@@ -7035,8 +7056,14 @@ impl Work<'_, '_> {
         }
         let all: Vec<FaceId> = faces.iter().copied().collect();
         // a touch places the vertex only where no candidate may cross: one undecided may
+        self.legs.clear();
+        let ended = self.ended.take();
         let p = match found.or(past).or_else(|| touch.filter(|_| !undecided)) {
             Some(p) => p,
+            None if ended.is_some() => {
+                let why = ended.unwrap_or(GapCause::NoPoint { vertex: v });
+                return Err(gap(all, why).into());
+            }
             None if undecided => return Err(ReplaceUnsupported::Undecided { vertex: v }.into()),
             // A vertex partway along one section, with no curve to cross it: its nearest
             // point there. The lone vertex of a closed edge, on a traced section that closes
@@ -7485,6 +7512,10 @@ impl Work<'_, '_> {
         let Some(mut hits) = self.crossings(c, s, from.0, corners)? else {
             return Ok(None);
         };
+        // Of a place past the end of an edge's way along the face none is the corner ([`turned_back`]).
+        if from.2.is_some() {
+            self.keep_before_the_end(&mut hits)?;
+        }
         // Of the places the curve passes the surface at the way it did at the old corner: another is
         // where it comes out of the surface again ([`same_sense`]).
         let mut crossed = false;
@@ -8312,6 +8343,60 @@ impl Work<'_, '_> {
         Ok(false)
     }
 
+    /// Whether another edge between the two `faces` of the closed edge `e` ends on `whole`, a loop of
+    /// their section, once its vertices are where `vertices` puts them: the two edges became one (a
+    /// leaning plane moved up till it clears the low side of a ring it cut in two circles, the outer one
+    /// in pieces where the ring's seam crosses it), and the loop is not `e`'s alone. A vertex of `e` is
+    /// passed over. Both faces are walked side by side, as far as the one with fewer edges goes: a unit
+    /// a step, and for each place one more and what its search on `whole` costs. No place is asked
+    /// twice, so the searches are not kept ([`Feet`] would be read from its start for each). At a
+    /// capped vertex each edge ends in a place of its own.
+    fn also_on(
+        &mut self,
+        e: EdgeId,
+        faces: &[FaceId],
+        whole: &Curve,
+        vertices: &dyn Placed,
+    ) -> Result<bool, LocalError> {
+        let &[a, b] = faces else {
+            return Ok(false);
+        };
+        let body = self.body;
+        let face = |f: FaceId| body.face(f).ok_or_else(|| absent(f.into()));
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let own = edge.ends();
+        // the vertex, with the edge where it is capped
+        let mut seen: BTreeSet<(VertexId, Option<EdgeId>)> = BTreeSet::new();
+        for (u, w) in face(a)?.uses().zip(face(b)?.uses()) {
+            shared_corner::pay(self.budget, self.stop)?;
+            for (edge, across) in [(u.edge(), b), (w.edge(), a)] {
+                if edge.id() == e || !edge.fins().any(|n| n.face == across) {
+                    continue;
+                }
+                for v in edge.ends() {
+                    let ends = self.sampled.as_ref().map(|s| &s.ends);
+                    let capped = ends.and_then(|ends| ends.get(&(edge.id(), v)).copied());
+                    if own.contains(&v) || !seen.insert((v, capped.map(|_| edge.id()))) {
+                        continue;
+                    }
+                    let at = capped
+                        .or_else(|| vertices.place(v))
+                        .or_else(|| Some(body.vertex(v)?.point()))
+                        .ok_or_else(|| absent(v.into()))?;
+                    shared_corner::pay(self.budget, self.stop)?;
+                    match whole.invert_within(at, None, self.budget, self.stop) {
+                        Ok(i) if i.foot().distance <= self.tol => return Ok(true),
+                        Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
+                            return Err(e.into());
+                        }
+                        Ok(_) | Err(_) => {}
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// The new curve and interval of edge `e`.
     pub(crate) fn edge(
         &mut self,
@@ -8400,7 +8485,7 @@ impl Work<'_, '_> {
                     Riding::section_reach(self.riding.get(&v), &faces, own, self.tol)
                 });
                 let tol = self.tol;
-                let equal_rounds = self.on_equal_rounds(&faces)?;
+                let one_ball = self.on_one_ball(&faces)?;
                 let through = ps.try_pick(e, |all| {
                     let mut fits = |pc: &IntersectionCurve, r: [f64; 2]| {
                         let mut feet = [0.0; 2];
@@ -8422,21 +8507,27 @@ impl Work<'_, '_> {
                     else {
                         return Ok(None);
                     };
-                    if !equal_rounds {
+                    let Some(scaled) = one_ball else {
                         return Ok(Some(first.curve.clone()));
-                    }
-                    // Two equal cylinders meet in two ellipses, which cross at a bend's seam
-                    // (row PF7485): where both run through the ends, the one the old edge lies
-                    // along. The section comes cut at the crossings, so an ellipse has several
-                    // pieces, which may run either way; it is told by its plane, the other's
-                    // being square to it. It is read whole: its run is met at the ends below.
+                    };
+                    // Two walls that touch one ball meet in two conics, which cross at a bend's
+                    // seam (row PF7485) and where a round's radius changes its slope (row
+                    // PF12092): where both run through the ends, the one the old edge lies
+                    // along. The section comes cut at the crossings, so a conic has several
+                    // pieces, which may run either way; it is told by its plane, which the
+                    // other's cuts. It is read whole: its run is met at the ends below.
                     let mut two: Vec<(&Curve, Vec3)> = Vec::new();
                     for pc in ps.certified() {
-                        let Curve::Ellipse(round) = &pc.curve else {
-                            continue;
+                        let frame = match &pc.curve {
+                            Curve::Circle(c) => c.frame(),
+                            Curve::Ellipse(c) => c.frame(),
+                            Curve::Parabola(c) => c.frame(),
+                            Curve::Hyperbola(c) => c.frame(),
+                            _ => continue,
                         };
-                        let n = round.frame().z().as_vec();
-                        if two.iter().all(|(_, m)| m.dot(n).abs() < 0.5) && fits(pc, [tol, tol])? {
+                        let n = frame.z().as_vec();
+                        let other = |m: Vec3| m.cross(n).length() > 64.0 * f64::EPSILON;
+                        if two.iter().all(|&(_, m)| other(m)) && fits(pc, [tol, tol])? {
                             two.push((&pc.curve, n));
                         }
                     }
@@ -8447,7 +8538,8 @@ impl Work<'_, '_> {
                         let Some((c, _)) = two.get(k) else {
                             return Ok(None);
                         };
-                        let foot = self.feet.nearest(c, p, self.budget, self.stop)?;
+                        let at = scaled.place(p);
+                        let foot = self.feet.nearest(c, at, self.budget, self.stop)?;
                         Ok(foot.map(|f| f.distance))
                     })?;
                     match nearer.and_then(|k| two.get(k)) {
@@ -8463,6 +8555,13 @@ impl Work<'_, '_> {
                     Some(pc) if !closed && sure.len() > 1 => {
                         self.other_arc_nearer(sure, &pc.curve, [p0, p1], old.point(old_ivl.mid()))?
                     }
+                    // A closed edge's section that a surface's seam cuts (a leaning plane's across a
+                    // ring's outer equator, issue 2828) is the loop joined from its pieces. Where the
+                    // section branches, the first piece that goes on is taken: nothing here tells the
+                    // ways apart.
+                    Some(pc) if closed && sure.len() > 1 && !shut(&pc.curve, self.tol) => self
+                        .across_joint(sure, [p0, p1])?
+                        .filter(|(joint, _)| shut(joint, self.tol)),
                     _ => None,
                 };
                 let found = if let Some((joint, dev)) = other {
@@ -8521,6 +8620,13 @@ impl Work<'_, '_> {
                     }
                     return Err(gap(faces, GapCause::NoCurve { edge: e }).into());
                 };
+                if closed
+                    && matches!(curve, Curve::Nurbs(_))
+                    && shut(&curve, self.tol)
+                    && self.also_on(e, &faces, &curve, vertices)?
+                {
+                    return Err(ReplaceUnsupported::ClosedTraced { edge: e }.into());
+                }
                 // A tangent meet's piece is its edge's curve as a crossing's is: its vertices
                 // were placed by a crossing where one was found (`vertex`).
                 (curve, true)
@@ -8889,6 +8995,11 @@ pub(crate) fn closure(c: &Curve, tol: f64) -> Option<Extent1d> {
         ParamDomain::Bounded(d) if c.point(d.min()).distance(c.point(d.max())) <= tol => Some(d),
         _ => None,
     }
+}
+
+/// Whether `c` comes back to where it starts, by its period or on a point.
+fn shut(c: &Curve, tol: f64) -> bool {
+    c.domain().period().is_some() || closure(c, tol).is_some()
 }
 
 /// How many section tolerances apart the end of one piece of a section and an end of another

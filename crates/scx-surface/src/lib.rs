@@ -257,7 +257,7 @@ pub use iso::IsoCurve;
 pub use kept_side::{KeptSide, Leaving, NoSide};
 pub use match_side::{MatchSideError, match_side};
 pub use meet::{Meet, MeetError, points_meet};
-pub use meet_curvature::meet_curvature;
+pub use meet_curvature::{meet_curvature, meet_curvature_on};
 pub use net_crossing::{NetCrossing, NetRoot, net_crossing, net_root};
 pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use normal_past::{NormalPast, PaidTrim, Trim};
@@ -308,7 +308,7 @@ pub use stand_in::{StandIn, StandInError};
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets, principal_mean_and_gap};
 pub use swept_quadric::{
     Crossing, RevolvedHalf, Swept, SweptCurve, SweptError, axis_offset, conic_centre, extruded,
-    parameter_of, revolved, revolved_halves,
+    parameter_of, revolved, revolved_apart, revolved_halves,
 };
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use to_nurbs::restricted_from;

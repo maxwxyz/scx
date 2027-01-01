@@ -1407,6 +1407,10 @@ pub enum WarningKind {
     /// end `end`, on the plane of the level top the edge ends on, though beside the edge the top comes to rise
     /// within the blend's width (row `PF12983`, Brett D209). What it has not reached stays as it was: `left`.
     /// Said once each end.
+    ///
+    /// The plane may lean: at the foot of a wall that runs on past the end of its plate, over an underside that
+    /// rises from there by more than 10 degrees, it is that of the plate's end face (row `PF13257`). `face` is the
+    /// underside, and `by` is `None` where the end face isn't square to the edge.
     BlendStoppedUnderRise {
         /// The end of the edge, a vertex of the body given.
         end: VertexId,
@@ -1922,6 +1926,15 @@ pub enum WarningKind {
         /// The flat's width.
         has: Mm,
     },
+    /// A round of an upright edge and the short edge at its top, where a rim's rounds meet, was asked with
+    /// a ball too large to roll along the short edge (row `PF13349`): the upright was rounded first and
+    /// the rim's round goes about the new corner. The entity is the face made there.
+    RimBallTooLarge {
+        /// The radius asked.
+        asked: Mm,
+        /// The largest radius that rolls there, itself included; 0 where none does.
+        fits: Mm,
+    },
     /// A blend was asked to run on past the ends of its edges, and none of them has a choice: each
     /// runs out of the part there already, or has no end (row `PF7967`, Brett D166). The body is
     /// the one it would be without asking. The entity is the first picked edge by id, an id of the
@@ -2093,16 +2106,17 @@ pub enum NotHonoured {
         /// The vertex of the end.
         vertex: VertexId,
     },
-    /// The pick (a round that ends at `vertex` on the tangent plane of the face there,
-    /// `SurfaceExtension::Tangent`) and the picked edge past its other end `joint`: that plane still stands
-    /// in the round at `joint`, and ends nothing past it. The rule before D166 has it so, and takes more
-    /// than the same edge without the turn; a round asked to stop at its ends carries the plane on (#3729).
+    /// The pick (a blend that ends flat at `vertex`: a round on the tangent plane of the face there,
+    /// `SurfaceExtension::Tangent`, or a chamfer at a level nose) and the picked edge past its other end
+    /// `joint`: that plane still stands in the blend at `joint`, and ends nothing past it. The rule before
+    /// D166 has it so, and takes more than the same edge without the turn; a blend asked to stop at its
+    /// ends carries the plane on (#3729).
     EndPlaneDropped {
-        /// The vertex the round ends at on the plane.
+        /// The vertex the blend ends at on the plane.
         vertex: VertexId,
         /// The vertex past which the plane is dropped.
         joint: VertexId,
-        /// How far behind the plane the round's section reaches there.
+        /// How far behind the plane the blend's section reaches there.
         by: Mm,
     },
     /// As [`Self::EndFollowsFace`], but whether the round follows the face or that face was

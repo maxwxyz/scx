@@ -215,11 +215,13 @@ const CONTRACTION: f64 = 0.15;
 /// overestimates the rails' own curving: past a few hundred, the span series' enclosures
 /// are wrapping, not shape (on `14755-round-between-cone-and-plane-chamfers` the fourth
 /// coefficient over a span reads about 1e9 times its value at a point), and the march and
-/// the net take thousands of knots where the rails ask for tens. The fillets corpus's
-/// first knots fall in two groups with an empty band between them: up to 325, and from 454
-/// on (454 the cone-and-plane round above, 544 one on an edge 87 long; the far-centred
-/// crown reads 505 to 829). The bound sits near the middle of that band, so no case lies
-/// close to it on either side (row `PF100`).
+/// the net take thousands of knots where the rails ask for tens. The bound was set in a band
+/// that no first knot of the fillets corpus fell in (row `PF100`); later cases fill it, from
+/// 380 and 391 on, so it is a choice of cost, and both traces are right on either side of it.
+///
+/// The rails' own step is read from an enclosure of their fourth coefficient, so a tighter
+/// one raises the ratio with no change of the box test's step: three rounds beside a cylinder
+/// went over the bound with that support's normal (row `PF9430`).
 const CONTRACTED: f64 = 390.0;
 
 /// The share of its step at the first section whose chord is not clear that a march past it may
@@ -233,6 +235,16 @@ const CLOSING: f64 = 1.0 / 1024.0;
 /// that spin at about a millisecond a span. The longest leg the corpus completes takes about
 /// 29,500 spans (research 80, the `BL18b` as built section), under half of this.
 const MAX_SPANS: usize = 65_536;
+
+/// The spans after which a certified leg first asks whether it creeps toward a point its ball's path
+/// turns back at ([`Tracer::creeps_to_turn`]). It asks again each time it has twice as many: a leg
+/// that ends there has taken at most twice the spans it had when that first showed, and one that
+/// does not has asked at most eleven times.
+const FIRST_TURN_READ: usize = 64;
+
+/// The most knots a read of the path ahead takes ([`Tracer::turn_ahead`]). To a turn it takes about
+/// one for each halving of the way left, 30 to 60.
+const TURN_KNOTS: usize = 512;
 
 /// How a rail ends at one end of its run.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -13225,8 +13237,16 @@ fn samples_from_end(
     Ok(true)
 }
 
+/// The part of a link's length down to which a step longer than the link is cut where no box is
+/// proved over it ([`Tracer::aimed`], row PF12088).
+const LINK_PARTS: f64 = 0.0625;
+
 /// The most Newton steps [`rails_cross`] takes.
 const CROSS_STEPS: usize = 32;
+
+/// The most a step of [`rails_cross_within`] is halved: past the digits of a parameter it moves
+/// nothing.
+const CROSS_HALVINGS: usize = 64;
 
 /// Where the exact rails of runs `a` and `b` (each with its edge's end at their turn) cross
 /// on the one support they share (row PF2811): the spine parameters `[ta, tb]` whose
@@ -13242,7 +13262,24 @@ const CROSS_STEPS: usize = 32;
 /// [`Exhausted`] where the budget runs out.
 pub(crate) fn rails_cross(
     body: &Brep,
+    ends: [(&Run, usize); 2],
+    budget: &mut Budget,
+) -> Result<Option<[f64; 2]>, Exhausted> {
+    rails_cross_within(body, ends, 0.0, budget)
+}
+
+/// [`rails_cross`] with the feet held to `room` beside their rounding: two rails that cross at a
+/// ten-thousandth of a radian, each solved to its station's residual, never meet to the rounding of
+/// a point (row PF12088). The crossing is then off by up to `room` over the angle between them, so
+/// it only tests on which side of it something lies, proving nothing, and makes no net's station.
+///
+/// # Errors
+///
+/// [`Exhausted`] where the budget runs out.
+pub(crate) fn rails_cross_within(
+    body: &Brep,
     [(a, ea), (b, eb)]: [(&Run, usize); 2],
+    room: f64,
     budget: &mut Budget,
 ) -> Result<Option<[f64; 2]>, Exhausted> {
     let shared: Vec<FaceId> = a
@@ -13290,7 +13327,7 @@ pub(crate) fn rails_cross(
             return Ok(None);
         };
         let r = pa - pb;
-        if r.length() <= ROUNDING_FEET * (1.0 + pa.to_vec().length()) {
+        if r.length() <= ROUNDING_FEET * (1.0 + pa.to_vec().length()) + room {
             return Ok(Some([ta, tb]));
         }
         let slope = |run: &Run, i: usize, t: f64| -> Option<Vec3> {
@@ -13308,9 +13345,19 @@ pub(crate) fn rails_cross(
         if !(det > 0.0) {
             return Ok(None);
         }
-        ta += (ga * bb - gb * ab) / det;
-        tb += (aa * gb - ab * ga) / det;
+        let (mut da, mut db) = ((ga * bb - gb * ab) / det, (aa * gb - ab * ga) / det);
         let inside = |t: f64, [lo, hi]: [f64; 2]| t > lo && t < hi;
+        // where the rails start almost along each other a step may pass their crossing by far:
+        // halved until it stays in both runs
+        if room > 0.0 {
+            for _ in 0..CROSS_HALVINGS {
+                if inside(ta + da, sa) && inside(tb + db, sb) {
+                    break;
+                }
+                (da, db) = (0.5 * da, 0.5 * db);
+            }
+        }
+        (ta, tb) = (ta + da, tb + db);
         if !(inside(ta, sa) && inside(tb, sb)) {
             return Ok(None);
         }
@@ -15791,8 +15838,30 @@ impl<'a> Tracer<'a> {
     ///
     /// The march then caps it by the previous span ([`grow`]). A span the test still refuses
     /// is a typed error; it is not retried smaller.
-    fn step(&self, k: &RailKnot) -> f64 {
-        self.own_step(k).min(CONTRACTION / k.rate())
+    ///
+    /// Where the third holds the step over [`CONTRACTED`] times under the others (at most the
+    /// edge's own length, as [`Tracer::contracted`] reads it at the first knot), the rate is read
+    /// again over a shorter span ([`Blend::rate_shorter`], #2399): the knot's span is of one length
+    /// whatever the spine's parameter measures, and over a seventh of an edge the test says nothing
+    /// of a short step. The march crept there, in steps that fell to 1e-12, and stalled where the
+    /// ball had only run past the edge's end. A step so found that is still too long is shortened
+    /// as any is ([`Tracer::knot_aimed`]). Each test is paid before it is made.
+    fn step(&self, k: &RailKnot, budget: &mut Budget, stop: &Stop) -> Result<f64, TraceError> {
+        let own = self.own_step(k);
+        let step = CONTRACTION / k.rate();
+        let far = own.min((self.edge_t[1] - self.edge_t[0]).abs());
+        // perf: up to sixteen box tests a knot, only where a march would take hundreds of steps
+        // for one
+        let step = if CONTRACTED * step < far {
+            let pay = || -> Result<(), TraceError> {
+                stop.check()?;
+                Ok(budget.charge(1)?)
+            };
+            CONTRACTION / self.blend.rate_shorter(k, pay)?
+        } else {
+            step
+        };
+        Ok(own.min(step))
     }
 
     /// The step the rails' own shape asks at `k`: the Hermite remainder at [`AIM`] of the
@@ -15873,7 +15942,8 @@ impl<'a> Tracer<'a> {
         if self.blend.exact().is_some() {
             return false;
         }
-        let step = self.step(k0);
+        // where the box test holds this one far under the rails' own, the caller has answered
+        let step = self.own_step(k0).min(CONTRACTION / k0.rate());
         let (x, dx) = (k0.x(), k0.velocity());
         let at = |v: [f64; 4], i: usize| v.get(i).copied().unwrap_or(0.0);
         self.blend.supports().iter().enumerate().any(|(j, s)| {
@@ -16145,6 +16215,12 @@ impl<'a> Tracer<'a> {
             back += at.abs() * speed * step;
         }
         back <= self.tol
+    }
+
+    /// Whether the run's own edge is shorter than a step of `h`, in the spine's parameter.
+    fn shorter_than(&self, h: f64) -> bool {
+        let [a, b] = self.edge_t;
+        b - a < h
     }
 
     fn inside_edge(&self, t: f64) -> bool {
@@ -16874,7 +16950,7 @@ impl<'a> Tracer<'a> {
         let own = Own::new(self.body, &self.edge, stop)?;
         let open = [true, true];
         let whole = (t_end - k0.t()).abs();
-        let mut s = self.step(k0).min(whole);
+        let mut s = self.step(k0, budget, stop)?.min(whole);
         for _ in 0..SAMPLED_HALVINGS {
             stop.check()?;
             let piece = if s >= whole {
@@ -17154,6 +17230,8 @@ impl<'a> Tracer<'a> {
         let mut creeps = false;
         // whether the span before strayed (row PF9744, [`Tracer::strays`])
         let mut strayed = false;
+        // the spans at which the leg next asks whether the path ahead turns back
+        let mut turn_read = FIRST_TURN_READ;
         // the step's cap while a knot line refuses it, and how often it has been halved
         let mut shorter: Option<(f64, u32)> = None;
         // the knot a step was refused from and the parameter it was refused at, which no later
@@ -17237,7 +17315,7 @@ impl<'a> Tracer<'a> {
                 }
             }
             let rem = (limit - cur.t()).abs();
-            let mut h = here.step(&cur);
+            let mut h = here.step(&cur, budget, stop)?;
             if let Some(last) = h_prev {
                 h = h.min(grow(AIM * here.tol, last));
             }
@@ -17278,6 +17356,18 @@ impl<'a> Tracer<'a> {
                 && h < CLOSING * *open_step.get_or_insert(h)
             {
                 return Err(*e);
+            }
+            if leg.spans.len() >= turn_read {
+                turn_read = 2 * leg.spans.len();
+                if let Some([t, step]) =
+                    here.creeps_to_turn(&cur, &leg, open, [limit, dir], budget, stop)?
+                {
+                    return Err(TraceError::Stalled {
+                        edge: here.edge.named(),
+                        t,
+                        step,
+                    });
+                }
             }
             if leg.spans.len() >= MAX_SPANS || creeps {
                 // a rail has already left its face toward an end the plan settles by its
@@ -17722,7 +17812,8 @@ impl<'a> Tracer<'a> {
             if !here.inside_edge(knot.t())
                 && here.past.contains(&true)
                 && knot.rate_knot_line().is_none()
-                && here.step(&knot) * (MAX_SPANS.saturating_sub(leg.spans.len() + 1) as f64)
+                && here.step(&knot, budget, stop)?
+                    * (MAX_SPANS.saturating_sub(leg.spans.len() + 1) as f64)
                     < (limit - knot.t()).abs()
             {
                 creeps = true;
@@ -18522,6 +18613,115 @@ impl<'a> Tracer<'a> {
             .any(|((s, a), b)| s.surface().point(a).distance(s.surface().point(b)) > self.tol)
     }
 
+    /// Where a certified leg inside the edge, come to `cur` along `dir`, creeps toward a point short
+    /// of `limit` at which the ball's path turns back ([`Self::turn_ahead`]), so that it would go on to
+    /// [`MAX_SPANS`] and end as [`TraceError::Stalled`]: the parameter there and the step refused. `None`
+    /// for any other leg, which goes on. The path is read at samples, so that the leg would end so is
+    /// not proved: what is refused here could at worst have been built, never the other way round.
+    ///
+    /// The path is read only where the spans the cap still allows, each as long as the next, fall
+    /// short of the limit. That alone does not say the leg creeps: a leg that slows down beside such a
+    /// point and passes it takes longer spans again. Nor is it asked of a leg whose stall the plan
+    /// settles, a rail having left its face ([`Leg::stall`]), or that keeps the spans it traced
+    /// ([`Stretch::PastEnd`]): those are cut by where they end.
+    fn creeps_to_turn(
+        &self,
+        cur: &RailKnot,
+        leg: &Leg,
+        open: [bool; 2],
+        [limit, dir]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[f64; 2]>, TraceError> {
+        let settled = (self.settles || self.runs_out.get(usize::from(dir > 0.0)) == Some(&true))
+            && leg.exits.iter().any(Option::is_some);
+        let more = MAX_SPANS.saturating_sub(leg.spans.len()) as f64;
+        if self.sampled()
+            || settled
+            || !matches!(self.stretch, Stretch::Edge)
+            || !self.inside_edge(cur.t())
+            || self.vanishes(dir).is_some()
+            || self.blend.size().from_edge()
+            || cur.rate_knot_line().is_some()
+            || self.step(cur, budget, stop)? * more >= (limit - cur.t()).abs()
+        {
+            return Ok(None);
+        }
+        let turn = self.turn_ahead(cur, open, [limit, dir], budget, stop)?;
+        #[cfg(test)]
+        tests::turns::read(turn.is_some());
+        Ok(turn)
+    }
+
+    /// Where the ball's path from `from` along `dir` turns back short of `limit`, no rail of `open`
+    /// having left its face before: the last parameter with a station on it, and the step past it
+    /// that has none, over which no foot moves by more than the tolerance. `None` where the path goes
+    /// on to the limit, where a rail leaves its face, and where the read does not say.
+    ///
+    /// The path is read at samples, which come as near to such a point in tens of steps as the
+    /// certified march does in tens of thousands: its box test shortens each step as the sections'
+    /// system turns singular. They passed the near misses that march passed in the cases tried, which
+    /// is no proof that they pass each. The read decides no body: a leg it ends is refused, as the
+    /// cap would refuse it.
+    fn turn_ahead(
+        &self,
+        from: &RailKnot,
+        open: [bool; 2],
+        [limit, dir]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[f64; 2]>, TraceError> {
+        // the march's own notes of feet held and wedges unproved are not the read's
+        let ahead = Tracer {
+            sampled: Some(Owed::TraceContraction),
+            blend: self.blend.clone(),
+            sides: self.sides.clone(),
+            held: Arc::default(),
+            ..*self
+        };
+        let mut cur = *from;
+        let mut h = (limit - cur.t()).abs();
+        // whether the last step refused had no station, and not a knot line in its way
+        let mut none = false;
+        for _ in 0..TURN_KNOTS {
+            stop.check().map_err(|_| TraceError::Stopped)?;
+            if !ahead.farther_than_tol(&cur, dir * h) {
+                return Ok(none.then_some([cur.t(), h]));
+            }
+            let left = (limit - cur.t()).abs();
+            let t1 = if h >= left { limit } else { cur.t() + dir * h };
+            let (knot, span) = match ahead.knot_from(&cur, t1, false, budget) {
+                Ok(next) => next,
+                Err(err @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(err),
+                Err(err) => {
+                    none = matches!(err, TraceError::Station { .. });
+                    h *= 0.5;
+                    continue;
+                }
+            };
+            if ahead.folds(&knot) {
+                return Ok(None);
+            }
+            for (j, open) in open.into_iter().enumerate() {
+                if !open {
+                    continue;
+                }
+                match ahead.exit_tracked(j, &cur, &knot, &span, dir, budget, stop) {
+                    Ok((None, track)) if track.held.is_none() => {}
+                    Err(err @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(err),
+                    // the rail leaves its face there, or may
+                    _ => return Ok(None),
+                }
+            }
+            if knot.t() == limit {
+                return Ok(None);
+            }
+            h = (2.0 * (knot.t() - cur.t()).abs()).min((limit - knot.t()).abs());
+            cur = knot;
+        }
+        Ok(None)
+    }
+
     /// Whether `span`, from `cur` to `knot`, is one of a march that creeps ([`holds_down`]).
     fn strays(&self, cur: &RailKnot, knot: &RailKnot, span: &RailSpan) -> bool {
         holds_down(self.tol, reach(cur, knot), worst(span))
@@ -18837,6 +19037,13 @@ impl<'a> Tracer<'a> {
                         cause: RailError::NoSeries { past, .. },
                         ..
                     }) if *past || first => 0.5,
+                    // a link shorter than the least step (row PF12088): refused from its middle,
+                    // that step says nothing of where the link's rails run out, which may be past
+                    // its end by a part of its own length
+                    Err(TraceError::Rail {
+                        cause: RailError::NoBox { .. },
+                        ..
+                    }) if self.shorter_than(least) && self.shorter_than(h / LINK_PARTS) => 0.5,
                     // no proof at this length: a wider span kept stands, being proved
                     Err(
                         TraceError::Station {
@@ -20690,6 +20897,8 @@ mod tests {
         assert!(grow(AIM * tol, last(3.61e-6)) < 1.2e-10);
         assert!(grow(AIM * tol, last(4e-12)) >= 2e-10);
     }
+
+    pub(super) mod turns;
 
     /// The marches begun past a first station accepted, counted for the one test that asks
     /// ([`march_begins`]).

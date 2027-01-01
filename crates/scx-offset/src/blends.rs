@@ -89,7 +89,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{Law, Section, Size};
-use scx_surface::{BlendSurface, Definition, Surface, one_sweep, same_surface};
+use scx_surface::{
+    BlendSurface, Definition, RecognizeKinds, Surface, SurfaceError, one_sweep, recognize_kinds,
+    same_surface,
+};
 
 use self::cuts::Meet;
 use crate::error::{
@@ -485,7 +488,12 @@ fn found_each(
                 let read = sampled(body, f, &asked, cx)?;
                 if moves == Moves::Turned
                     && let Some((supports, ..)) = &read
-                    && ends_on_a_blend(body, f, *supports)
+                    && cx.metered(&mut balance, |cx| {
+                        let (mut budget, stop) = (cx.budget(), cx.stop);
+                        let ends = ends_on_a_blend(body, f, *supports, (&mut budget, stop));
+                        cx.scratch.note_charged(budget.used());
+                        ends
+                    })?
                 {
                     return Err(unsupported(f, BlendWhy::Chain));
                 }
@@ -2952,18 +2960,67 @@ fn sampled(
 /// Whether the net round `f` ends on a face that may be a second blend: a stored one, or a cone,
 /// a torus or a net, which one can be written as. What stands on a net is not read as a blend
 /// (`turn::stop` reads those on a cylinder), and left in place while its round comes off it is
-/// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138).
-fn ends_on_a_blend(body: &Brep, f: FaceId, supports: [FaceId; 2]) -> bool {
-    body.face(f)
-        .into_iter()
-        .flat_map(|x| x.uses().flat_map(|u| u.edge().fins()))
-        .filter(|n| n.face != f && !supports.contains(&n.face))
-        .filter_map(|n| body.face(n.face))
-        .any(|g| match g.surface() {
-            Surface::Cone(_) | Surface::Torus(_) | Surface::Nurbs(_) => true,
-            Surface::Procedural(p) => matches!(p.definition(), Definition::Blend(_)),
+/// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138). A net that is a plane all over is
+/// none, as a plane is none: a plate's top on an exact spline copy (issue 3968).
+///
+/// perf: the plane's certificate for each net across the round's ends.
+///
+/// # Errors
+///
+/// The budget's end and a stop; a net the certificate can't be built for.
+fn ends_on_a_blend(
+    body: &Brep,
+    f: FaceId,
+    supports: [FaceId; 2],
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    let mut ends: BTreeSet<FaceId> = BTreeSet::new();
+    for u in face.uses() {
+        for n in u.edge().fins() {
+            feet::pay((&mut *budget, stop))?;
+            ends.insert(n.face);
+        }
+    }
+    for g in ends {
+        if g == f || supports.contains(&g) {
+            continue;
+        }
+        let blend = match body.face(g).map(scx_brep::Face::surface) {
+            Some(Surface::Cone(_) | Surface::Torus(_)) => true,
+            Some(s @ Surface::Nurbs(n)) => {
+                feet::pay((&mut *budget, stop))?;
+                !is_a_plane((s, n.domain()), body.resolution(), (&mut *budget, stop))?
+            }
+            Some(Surface::Procedural(p)) => matches!(p.definition(), Definition::Blend(_)),
             _ => false,
-        })
+        };
+        if blend {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the net `s` is proved a plane over its domain `over`, within the resolution.
+///
+/// # Errors
+///
+/// The budget's end and a stop.
+fn is_a_plane(
+    (s, over): (&Surface, Extent2d),
+    res: Resolution,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
+    let (within, kind) = (res.zone_accuracy(), RecognizeKinds::Plane);
+    match recognize_kinds(s, &over, within, kind, budget, stop) {
+        Ok(read) => Ok(read.is_some()),
+        Err(SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),
+        Err(SurfaceError::Stopped) => Err(OffsetError::Stopped),
+        Err(e) => Err(OffsetError::Local(e.into())),
+    }
 }
 
 /// The pin's offset rail tangency, degrees (`offset_faces::TANGENCY_TOL_DEG`).
@@ -4230,7 +4287,10 @@ fn rebuild<K>(
                 .filter(|o| o.supports.iter().all(|s| c.supports.contains(s)))
                 .map(|o| o.face)
                 .collect();
-            edges = own_piece(&was, &moved, (c, &rivals), &edges).ok_or_else(no_edge)?;
+            edges = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+                own_piece(&was, &moved, (c, &rivals), &edges, (budget, stop))
+            })?
+            .ok_or_else(no_edge)?;
         }
         // An edge the input already had beside neither the blend nor its supports' meet (a
         // sharp edge the move ran a support's edge on into: a tread raised flush with the top
@@ -4305,7 +4365,9 @@ fn rebuild<K>(
         let ids: Vec<FaceId> = peers.iter().map(|o| o.face).collect();
         if ids.len() > 1 {
             for o in peers {
-                let own = own_piece(&was, &moved, (o, &ids), &edges);
+                let own = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+                    own_piece(&was, &moved, (o, &ids), &edges, (budget, stop))
+                })?;
                 for e in own.into_iter().flatten() {
                     owners.insert(e, vec![o.face]);
                 }
@@ -5330,15 +5392,22 @@ fn own_stretch<K>(
 /// and the move keep, or for a round nothing caps the one the seams that ended at it end on
 /// ([`ended`]). `None` unless exactly one round, `c`, matches that piece. The other rounds
 /// must each match one piece, but two of them may match the same one.
+///
+/// # Errors
+///
+/// Stopped or exhausted, in [`ended::Ended::among`].
 fn own_piece(
     was: &Stood<'_>,
     moved: &Brep,
     (c, rivals): (&Carried, &[FaceId]),
     edges: &[EdgeId],
-) -> Option<Vec<EdgeId>> {
-    let mut pieces = end_to_end(moved, edges)?;
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Vec<EdgeId>>, OffsetError> {
+    let Some(mut pieces) = end_to_end(moved, edges) else {
+        return Ok(None);
+    };
     if pieces.len() != rivals.len() {
-        return None;
+        return Ok(None);
     }
     let ends: Vec<BTreeSet<FaceId>> = pieces
         .iter()
@@ -5349,7 +5418,9 @@ fn own_piece(
                 .collect()
         })
         .collect();
-    let by_seam = was.ended.among(pieces.iter().map(|(of, _)| of.as_slice()));
+    let by_seam = was
+        .ended
+        .among(pieces.iter().map(|(of, _)| of.as_slice()), (budget, stop))?;
     let left = |round: FaceId| -> Option<usize> {
         let caps: BTreeSet<FaceId> = was
             .body
@@ -5365,11 +5436,13 @@ fn own_piece(
             (0..ends.len()).filter(|&i| ends.get(i).is_some_and(|faces| caps.is_subset(faces)));
         on.next().filter(|_| on.next().is_none())
     };
-    let mine = left(c.face)?;
+    let Some(mine) = left(c.face) else {
+        return Ok(None);
+    };
     let paired = rivals
         .iter()
         .all(|&r| left(r).is_some_and(|i| (i == mine) == (r == c.face)));
-    paired.then(|| pieces.swap_remove(mine).0)
+    Ok(paired.then(|| pieces.swap_remove(mine).0))
 }
 
 #[cfg(test)]
