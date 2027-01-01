@@ -14595,6 +14595,24 @@ fn grow(aim: f64, Last { took, asked, bound }: Last) -> f64 {
     }
 }
 
+/// Cap the next step from this knot at half the length actually tried. A step
+/// with no length yet (the rate probe met a line) starts from its given cap.
+fn halve_at_line(
+    shorter: &mut Option<(f64, u32)>,
+    h: f64,
+    tried: f64,
+    refused: TraceError,
+) -> Result<(), TraceError> {
+    let halved = shorter.map_or(0, |(_, n)| n);
+    let h = if tried > 0.0 { h.min(tried) } else { h };
+    if halved < JOINT_HALVINGS && h > 0.0 {
+        *shorter = Some((0.5 * h, halved + 1));
+        Ok(())
+    } else {
+        Err(refused)
+    }
+}
+
 /// Whether half the step from `from` to `to` ends strictly between the two as the numbers are
 /// rounded: between neighbours it is one of them again, the refused end as well as the start.
 fn halves(from: f64, to: f64) -> bool {
@@ -14648,6 +14666,8 @@ enum Sampled<'a> {
     /// It crosses one, but the span to the crossing passes the tolerance: the step ends
     /// here, before the line.
     Before(f64),
+    /// The two pieces did not give a crossing over this step.
+    Unlocated(TraceError),
     /// It crossed one: the tracer on the far piece.
     Crossed(Box<Tracer<'a>>),
 }
@@ -17532,7 +17552,21 @@ impl<'a> Tracer<'a> {
                     budget,
                     stop,
                 )? {
+                    // The far polynomial need not give a station back at this
+                    // step's start (#4426: halfway along a long straight). As for
+                    // a certified joint, approach on the near piece in shorter
+                    // steps. Each asks about the line again, with its own end.
+                    Sampled::Unlocated(err) => {
+                        if !halves(cur.t(), t1) {
+                            return Err(err);
+                        }
+                        halve_at_line(&mut shorter, h, (t1 - cur.t()).abs(), err)?;
+                        seen = None;
+                        aimed = None;
+                        continue;
+                    }
                     Sampled::Crossed(far) => {
+                        shorter = None;
                         held = [None, None];
                         last = None;
                         line_end = None;
@@ -18167,10 +18201,7 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, TraceError> {
-        let halved = shorter.map_or(0, |(_, n)| n);
-        let tried = (t1 - cur.t()).abs();
-        let h = if tried > 0.0 { h.min(tried) } else { h };
-        match self.joint(
+        if let Some(far) = self.joint(
             cur,
             leg,
             h_prev,
@@ -18181,20 +18212,16 @@ impl<'a> Tracer<'a> {
             budget,
             stop,
         )? {
-            Some(far) => {
-                *shorter = None;
-                Ok(far)
-            }
-            None if halved < JOINT_HALVINGS && h > 0.0 => {
-                *shorter = Some((0.5 * h, halved + 1));
-                Ok(Tracer {
-                    blend: self.blend.clone(),
-                    sides: self.sides.clone(),
-                    held: Arc::clone(&self.held),
-                    ..*self
-                })
-            }
-            None => Err(refused),
+            *shorter = None;
+            Ok(far)
+        } else {
+            halve_at_line(shorter, h, (t1 - cur.t()).abs(), refused)?;
+            Ok(Tracer {
+                blend: self.blend.clone(),
+                sides: self.sides.clone(),
+                held: Arc::clone(&self.held),
+                ..*self
+            })
         }
     }
 
@@ -18294,12 +18321,14 @@ impl<'a> Tracer<'a> {
             let ends = [b.t().min(cur.t()), b.t().max(cur.t())];
             leg.spans.last().is_some_and(|s| s.t() == ends)
         });
-        let Some(joint) = self
+        let joint = match self
             .blend
             .rail_joint_sampled(line, cur, back, t1, seen, self.tol)
-            .map_err(rail)?
-        else {
-            return Ok(Sampled::Uncrossed);
+        {
+            Ok(Some(joint)) => joint,
+            Ok(None) => return Ok(Sampled::Uncrossed),
+            Err(e @ RailError::KnotLine { .. }) => return Ok(Sampled::Unlocated(rail(e))),
+            Err(e) => return Err(rail(e)),
         };
         // The near piece's station at the joint and the far piece's, where they are two
         // balls: in a valley (the far piece's foot past the line at `cur` already; one ball at
