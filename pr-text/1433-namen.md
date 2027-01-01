@@ -26,9 +26,9 @@ Three variants of `Note` (`#[non_exhaustive]`, each `Copy` as the others):
 
 `edge` and `with` are the two `EDGE_CURVE`s.
 
-**`Note::ClosedNotSolid { body: u64, face: Option<u64> Faces of a surface model close once their gaps are closed, and bound no solid: they enclose no volume, cross each other or hold another sheet, or one set of them lies in another and doesn't face as its hollow would. The body is the sheet of all its faces, joined. Its area and its faces can be used, its volume can't: a caller who needs a solid has to take out or turn the faces round `face` in the program that wrote the file. Where faces close as the file writes them and are a solid, they stay one, and the body is what it is without its gaps closed.
+**`Note::ClosedNotSolid { body: u64, face: Option<u64> }`**
 
-> Faces of a surface model close once their gaps are closed, and bound no solid: they enclose no volume, cross each other or hold another sheet, or one set of them lies in another and doesn't face as its hollow would. The body is the sheet of all its faces, joined.
+> Faces of a surface model close once their gaps are closed, and bound no solid: they enclose no volume, cross each other or hold another sheet, or one set of them lies in another and doesn't face as its hollow would. The body is the sheet of all its faces, joined. Its area and its faces can be used, its volume can't: a caller who needs a solid has to take out or turn the faces round `face` in the program that wrote the file. Where faces close as the file writes them and are a solid, they stay one, and the body is what it is without its gaps closed.
 
 `face` is a face where that was found, `None` where none is named.
 
