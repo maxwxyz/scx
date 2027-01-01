@@ -76,18 +76,23 @@ fn blended(b: &Brep, asks: &[BlendAsk], proofs: Proofs) -> Result<Brep, InsertEr
 /// One solid and no fault under the full check. The round of a net is a procedural surface, and
 /// whether two such faces cross the check does not decide: it says so, touch or no touch.
 fn clean(case: &str, net: bool, b: &Brep) {
-    if !net {
-        return sound(case, b);
+    if net {
+        clean_net(case, b, |_| false);
+    } else {
+        sound(case, b);
     }
+}
+
+/// [`clean`] for a body on nets, that leaves open nothing else but what `also` takes.
+fn clean_net(case: &str, b: &Brep, also: impl Fn(&SsiError) -> bool) {
     let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
-    let procedural = |u: &Undecided| {
-        let cause = SsiError::Procedural { operand: 1 };
-        matches!(u, Undecided::SsiRefused { cause: c, .. } if *c == cause)
+    let procedural = SsiError::Procedural { operand: 1 };
+    let open = |u: &Undecided| match u {
+        Undecided::SsiRefused { cause, .. } => *cause == procedural || also(cause),
+        _ => false,
     };
     assert!(
-        found.list.is_empty()
-            && found.class == Class::Solid
-            && found.undecided.iter().all(procedural),
+        found.list.is_empty() && found.class == Class::Solid && found.undecided.iter().all(open),
         "{case}: {found:?}"
     );
 }
@@ -504,6 +509,60 @@ fn a_small_foot_that_touches_a_wide_rim_shares_a_vertex() {
                 let got = vol(&m);
                 assert!(rel(got, want) < 1e-9, "{case}: {got}, not {want}");
                 meets_at(&case, &m, 24.0, &[[40.0, 0.0]]);
+            }
+        }
+    }
+}
+
+/// A foot nearly as wide as the rim it lies in: the two part so slowly that they are within a
+/// vertex's reach of each other for longer than half the step between the rim's samples. They
+/// touch at one point all the same, and the rest of the flat is a thin crescent.
+#[test]
+fn a_foot_nearly_as_wide_as_its_rim_shares_a_vertex() {
+    for short in [0.03, 0.01] {
+        for ([bar, boss], net) in [
+            ([0.0, 0.0], false),
+            ([90.0, 0.0], false),
+            ([180.0, 0.0], false),
+            ([0.0, 180.0], false),
+            ([37.0, 211.0], false),
+            ([180.0, 180.0], false),
+            ([90.0, 0.0], true),
+        ] {
+            let r = 3.5 - short;
+            let b = union(
+                &rod([0.0; 3], 12.0, 24.0, bar),
+                &rod([-short, 0.0, 21.0], r, 6.0, boss),
+            );
+            let b = if net {
+                scx_bodyq::nurbs_twin(&b, &[]).unwrap().body
+            } else {
+                b
+            };
+            for round in [false, true] {
+                let asks = [
+                    ask(round, rim(&b, [0.0, 24.0], 12.0), 8.0),
+                    ask(round, rim(&b, [-short, 24.0], r), 0.5),
+                ];
+                let case = format!("{short}, seams {bar}, {boss}, net {net}, round {round}");
+                let m = blended(&b, &asks, Proofs::default()).unwrap();
+                // rounds on nets lie so near each other about the touch that the check does not
+                // resolve there whether they cross, and says so
+                let touch = Point3::new(-4.0, 0.0, 24.0);
+                let beside = |e: &SsiError| match e {
+                    SsiError::Unresolved { at, .. } => at.distance(touch) < 0.01,
+                    _ => false,
+                };
+                if net && round {
+                    clean_net(&case, &m, beside);
+                } else {
+                    clean(&case, net, &m);
+                }
+                let want = PI * (144.0 * 24.0 + 3.0 * r * r) - ring(round, 12.0, 8.0, -1.0)
+                    + ring(round, r, 0.5, 1.0);
+                let got = vol(&m);
+                assert!(rel(got, want) < 1e-7, "{case}: {got}, not {want}");
+                meets_at(&case, &m, 24.0, &[[-4.0, 0.0]]);
             }
         }
     }

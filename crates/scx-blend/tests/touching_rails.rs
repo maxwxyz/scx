@@ -30,7 +30,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
-use scx_testkit::bodies::made::{self, Region, Segment, Span};
+use scx_testkit::bodies::made::{Region, Segment};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -307,36 +307,25 @@ fn a_boss_round_overlapping_the_floor_round_by_under_the_pins_tolerance_shares_o
     }
 }
 
-/// A plate's 40 x 40 pocket with a boss whose side towards the wall at x = 20 is an arc of
-/// radius 500, its crest at x = 18 and its ends at y = `-half` and `half`. The wall's foot and
-/// the arc's are each rounded 1, so the two rails touch at (19, 0, 3) and lie within a
-/// vertex's reach of each other for too long a stretch to prove it the only place. What the
-/// finished body owes, and how many warnings the report has.
-fn flat_touch(half: f64) -> (Vec<(Owed, Option<Point3>)>, usize) {
-    let (r, big) = (1.0, 500.0_f64);
+/// A plate's 40 x 40 pocket with a boss whose side towards the wall at x = 20 is `side`, one
+/// curve going up in y, its nearest point to the wall at x = 18. The wall's foot and the side's
+/// are each rounded 1, so the wall's rail is at x = 19 and the side's touches it there. The
+/// finished body, and how many warnings the report has.
+fn beside_a_wall(side: &[Segment]) -> (Brep, usize) {
+    let r = 1.0;
     let plate = boxed([-45.0, -45.0, 0.0], [90.0, 90.0, 8.0]);
     let pocket = boxed([-20.0, -20.0, 3.0], [40.0, 40.0, 8.0]);
-    let x = 18.0 - big + (big * big - half * half).sqrt();
-    let c = [(x, -half), (x, half), (5.0, half), (5.0, -half)].map(|(x, y)| Point2::new(x, y));
-    let side = Segment::Arc {
-        centre: Point2::new(18.0 - big, 0.0),
-        start: c[0],
-        end: c[1],
-        sense: Sense::Forward,
-    };
-    let segs = vec![
-        side,
-        Segment::line(c[1], c[2]),
-        Segment::line(c[2], c[3]),
-        Segment::line(c[3], c[0]),
-    ];
-    let doc = Document::default();
-    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let span = Span::new(mm(2.0), mm(8.0));
-    let boss = made::extrude(&region, &Frame::WORLD, span, &doc)
-        .unwrap()
-        .body;
+    let (from, to) = (side[0].start(), side[side.len() - 1].end());
+    let [near, far] = [from.y, to.y].map(|y| Point2::new(5.0, y));
+    let mut segs = side.to_vec();
+    segs.extend([(to, far), (far, near), (near, from)].map(|(a, b)| Segment::line(a, b)));
+    let joins: Vec<bool> = (0..segs.len()).map(|i| 0 < i && i < side.len()).collect();
+    let region = Region::new(segs, vec![], Document::default().resolution()).unwrap();
+    let span = scx_make::Span::new(mm(2.0), mm(8.0));
     let body = with_cx(|cx| {
+        let boss = scx_make::extrude_joined(&region, &[joins], &Frame::WORLD, span, cx)
+            .unwrap()
+            .body;
         let p = boolean(&plate, &pocket, BooleanOp::Subtract, cx)
             .unwrap()
             .body;
@@ -358,41 +347,143 @@ fn flat_touch(half: f64) -> (Vec<(Owed, Option<Point3>)>, usize) {
     let done = with_cx(|cx| blend_with(&body, &asks, &BlendOptions::default(), cx))
         .unwrap()
         .done;
-    (owed(&done.body), done.report.warnings.len())
+    (done.body, done.report.warnings.len())
+}
+
+/// [`beside_a_wall`] with an arc of radius `big`, its crest at y = 0 and its ends at y = `-half`
+/// and `half`. The arc's rail is of radius `big + 1` about (18 - `big`, 0), so it lies about
+/// `y^2 / (2 big + 2)` short of the wall's rail at x = 19: the two touch at (19, 0, 3) and nowhere
+/// else, and lie within a vertex's reach of each other for too long a stretch to prove it the only
+/// place.
+fn flat_touch(half: f64, big: f64) -> (Brep, usize) {
+    let x = 18.0 - big + (big * big - half * half).sqrt();
+    beside_a_wall(&[Segment::Arc {
+        centre: Point2::new(18.0 - big, 0.0),
+        start: Point2::new(x, -half),
+        end: Point2::new(x, half),
+        sense: Sense::Forward,
+    }])
+}
+
+/// The volume of [`flat_touch`]'s body, by Simpson's rule: the plate less its pocket, the boss,
+/// and what the two rounds fill in.
+fn flat_volume(half: f64, big: f64) -> f64 {
+    let simpson = |f: &dyn Fn(f64) -> f64, lo: f64, hi: f64| {
+        const N: u32 = 2000;
+        let step = (hi - lo) / f64::from(N);
+        let inner: f64 = (1..N)
+            .map(|i| f64::from(2 + 2 * (i % 2)) * f(lo + step * f64::from(i)))
+            .sum();
+        (f(lo) + f(hi) + inner) * step / 3.0
+    };
+    // how far the arc lies behind its crest
+    let sag = |y: f64| y * y / (big + (big * big - y * y).sqrt());
+    let boss = 26.0 * half - simpson(&sag, -half, half);
+    // the foot's round is 1 - cos t high at big + 1 - sin t from the arc's axis, and is cut by
+    // the boss's sides at y = -half and half
+    let foot = |t: f64| {
+        let (s, c) = fmath::sin_cos(t);
+        let far = big + 1.0 - s;
+        (1.0 - c) * c * 2.0 * far * fmath::asin(half / far)
+    };
+    90.0 * 90.0 * 8.0 - 40.0 * 40.0 * 5.0
+        + 5.0 * boss
+        + 40.0 * (1.0 - PI / 4.0)
+        + simpson(&foot, 0.0, PI / 2.0)
+}
+
+/// What a body owes but for the band test's samples (rows PF1970, PF7569), which are not these
+/// tests'.
+fn owed_past_bands(b: &Brep, warnings: usize) -> Vec<(Owed, Option<Point3>)> {
+    let all = owed(b);
+    // one warning for each thing owed
+    assert_eq!(warnings, all.len());
+    all.into_iter().filter(|o| o.0 != Owed::RailBand).collect()
+}
+
+/// The body of [`flat_touch`] whose touch is found: the two rounds and the floor share one vertex
+/// there, which owes that it is not proved the only meeting, and the rest is sound.
+fn found_flat_touch(half: f64, big: f64) {
+    let (b, warnings) = flat_touch(half, big);
+    // the full round's run-out is decided up front (row PF1204): no retry is owed
+    let owed = owed_past_bands(&b, warnings);
+    let [(Owed::RailMeetings, Some(p))] = owed[..] else {
+        panic!("{owed:?}");
+    };
+    let touch = Point3::new(19.0, 0.0, 3.0);
+    assert!((p - touch).length() <= 1e-6, "{p:?}");
+    // the floor's boundary is one loop through the touch, as each round's is
+    let at = faces_at(&b, touch, 1e-6);
+    assert!(at.len() == 3 && at.iter().all(|f| f.1 == 1), "{at:?}");
+    let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{report:?}"
+    );
+    let (v, e) = (vol(&b), flat_volume(half, big));
+    assert!((v - e).abs() / e < 1e-9, "{v} vs {e}");
 }
 
 #[test]
 fn a_touch_too_flat_to_prove_is_owed_by_the_finished_body() {
-    let (all, warnings) = flat_touch(18.0);
-    // one warning for each thing owed
-    assert_eq!(warnings, all.len());
-    // the rails meet at the touch, so the band test reads them at samples (row PF1970): they
-    // may owe RailBand
-    let owed: Vec<_> = all.into_iter().filter(|o| o.0 != Owed::RailBand).collect();
-    // the full round's run-out is decided up front (row PF1204): no retry is owed
-    let [(Owed::RailMeetings, Some(p))] = owed[..] else {
-        panic!("{owed:?}");
-    };
-    assert!((p - Point3::new(19.0, 0.0, 3.0)).length() <= 1e-4, "{p:?}");
+    found_flat_touch(18.0, 500.0);
 }
 
-/// The rails' nearest samples are away from the touch here, so the search misses it (as it did
-/// before row `PF853`; a pair's one search is row `PF785`'s). The rails stay whole, and the
-/// finished body owes their meetings at the first vertex of each, which is in the result.
+/// The rails' nearest samples lie at y = 1.9 and 1.6 here, on either side, and the touch at
+/// y = 0 is not beside them. The first search misses it, and until #4103 the rails stayed whole:
+/// the floor had two loops that touch (`LoopNotNested`), and the body owed the rails' meetings.
+/// The search by the distance to the rail itself finds the touch.
+#[test]
+fn a_touch_away_from_the_nearest_samples_is_found() {
+    found_flat_touch(10.0, 500.0);
+}
+
+/// Flatter arcs: the rails lie within the reach of each other for 1.3 mm about the touch, and for
+/// 13 mm, more than half a step between the wall rail's samples (0.65 mm). They part from the
+/// touch as before, so it is no stretch they run together over (#4103).
+#[test]
+fn a_touch_of_a_flatter_arc_is_found() {
+    found_flat_touch(10.0, 5_000.0);
+    found_flat_touch(10.0, 500_000.0);
+}
+
+/// A side that leans away from the wall by 0.0005 a mm, with a crest 0.01 high and 0.6 wide on it.
+/// The crest touches, 0.00075 below y = 0, and lies between two samples of the wall's rail, at
+/// y = -0.65 and 0.65. No sample lies nearer the side than the ones beside it there, so the search
+/// misses the touch. The rails stay whole, and the finished body owes their meetings at the first
+/// vertex of each, which is in the result. The full check does not see the touch either: what the
+/// body owes is all that tells of it.
 #[test]
 fn a_touch_the_search_misses_is_owed_by_the_finished_body() {
-    let (all, warnings) = flat_touch(10.0);
-    // one warning for each thing owed
-    assert_eq!(warnings, all.len());
-    // the band test's samples, owed at the same vertices (rows PF1970, PF7569), are not this
-    // test's
-    let owed: Vec<_> = all.into_iter().filter(|o| o.0 != Owed::RailBand).collect();
+    let (lean, wide, off) = (0.0005, 0.3, 0.0025);
+    // the crest is `high (1 - u^2)^3` over `u = y / wide`, a curve of degree 6 that goes on from
+    // the straight parts with their slope and curvature; its slope is `lean` at `u = -off`, and
+    // the side is `short` of x = 18 at y = 0 but for the crest, so that it is at 18 there
+    let flat = 1.0 - off * off;
+    let high = lean * wide / (6.0 * off * flat * flat);
+    let short = high * flat * flat * flat + lean * off * wide;
+    let at = |y: f64, up: f64| Point2::new(18.0 - short - lean * y + up, y);
+    let crest: Vec<Point2> = (-3..=3)
+        .map(|i| {
+            at(
+                wide * f64::from(i) / 3.0,
+                if i == 0 { 3.2 * high } else { 0.0 },
+            )
+        })
+        .collect();
+    let (b, warnings) = beside_a_wall(&[
+        Segment::line(at(-10.0, 0.0), at(-wide, 0.0)),
+        Segment::bezier(&crest).unwrap(),
+        Segment::line(at(wide, 0.0), at(10.0, 0.0)),
+    ]);
+    let owed = owed_past_bands(&b, warnings);
     assert_eq!(owed.len(), 2, "{owed:?}");
     for (o, p) in &owed {
         let p = p.unwrap();
         assert_eq!(*o, Owed::RailMeetings);
+        // an end of its rail, not the touch
         assert!(
-            (p.z - 3.0).abs() < 1e-9 && (p.x - 19.0).abs() < 0.2,
+            (p.z - 3.0).abs() < 1e-9 && (p.x - 19.0).abs() < 0.2 && p.y.abs() > 9.0,
             "{p:?}"
         );
     }

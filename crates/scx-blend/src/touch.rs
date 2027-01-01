@@ -56,7 +56,9 @@
 //! The nearest samples may lie away from the touch, by where each rail starts: two whole circles
 //! that touch are nearest at the samples that fall beside each other. Where this search finds no
 //! meeting, the samples' distances to the other rail itself give the places to look at
-//! ([`elsewhere`], #4103), so a touch is found wherever the seams lie.
+//! ([`elsewhere`], #4103), so a touch is found wherever the seams lie. That search also takes a
+//! touch of rails that part so slowly that they lie within the reach for a long run, as two
+//! circles of nearly one radius do ([`parts`]).
 //!
 //! **Crossing.** A pair that comes within the reach is judged over its whole overlap, not at
 //! the one meeting ([`crosses`]): the signed offset of one rail across the other, in the
@@ -1620,8 +1622,8 @@ fn centred(a: &Sampled<'_>, b: &Sampled<'_>, met: Meeting, [vertex, reach]: [f64
         return met;
     }
     let foot = |p: Point3| foot_on(b, p, reach);
-    met_about(a, b, met.a.t, foot, reach)
-        .filter(|m| m.one_vertex(vertex) && (m.point - met.point).length() > vertex)
+    met_on_run(a, b, met.a.t, foot, [vertex, reach])
+        .filter(|m| (m.point - met.point).length() > vertex)
         .unwrap_or(met)
 }
 
@@ -2025,7 +2027,23 @@ fn met_beside(
     if d > reach {
         return None;
     }
-    met_about(a, b, ta, foot, reach).filter(|m| m.one_vertex(vertex))
+    met_on_run(a, b, ta, foot, [vertex, reach])
+}
+
+/// The meeting of `a` and `b` about the nearest point of `a`, at `ta`, where the two can be split at
+/// one vertex ([`Meeting::one_vertex`]), over a run of any length ([`met_about`]). Over a long run
+/// they are to be within `vertex` of each other at its middle: the two crossings of a deeper
+/// overlap are looked for within half a sample ([`lens`]), and may lie further apart there.
+fn met_on_run(
+    a: &Sampled<'_>,
+    b: &Sampled<'_>,
+    ta: f64,
+    foot: impl Fn(Point3) -> (f64, f64) + Copy,
+    [vertex, reach]: [f64; 2],
+) -> Option<Meeting> {
+    met_about(a, b, ta, foot, reach, false)
+        .filter(|m| m.one_vertex(vertex))
+        .or_else(|| met_about(a, b, ta, foot, reach, true).filter(|m| 2.0 * m.gap <= vertex))
 }
 
 /// The nearest point of `b` to `p`, about `b`'s sample nearest it: its parameter and its distance.
@@ -2136,24 +2154,33 @@ fn refine(
             return (None, false);
         }
     }
-    (met_about(a, b, ta, |p| nearest(near, p), reach), true)
+    (
+        met_about(a, b, ta, |p| nearest(near, p), reach, false),
+        true,
+    )
 }
 
 /// The meeting of `a` and `b` about the nearest point of `a`, at `ta`, `on_b` giving the parameter
 /// and the distance of the nearest point of `b`. `None` where the two run together there, or meet
-/// at an end of both.
+/// at an end of both. `flat` takes a touch over a longer run too ([`run_middle`]).
 fn met_about(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
     ta: f64,
     on_b: impl Fn(Point3) -> (f64, f64),
     reach: f64,
+    flat: bool,
 ) -> Option<Meeting> {
     let gap = |t: f64| on_b(a.curve.point(t)).1;
     // a stretch where the rails run together is not a point: they lie within the reach a
     // quarter sample on from the middle of the run about the nearest point
     let step = a.over.length() / ((SAMPLES - 1) as f64) / 4.0;
-    let ta = run_middle(a, ta, step, reach, gap)?;
+    let to_b = |t: f64| {
+        let p = a.curve.point(t);
+        b.curve.point(on_b(p).0) - p
+    };
+    let to_b: Option<&dyn Fn(f64) -> Vec3> = if flat { Some(&to_b) } else { None };
+    let ta = run_middle(a, ta, step, reach, gap, to_b)?;
     let pa = a.curve.point(ta);
     let (tb, _) = on_b(pa);
     let pb = b.curve.point(tb);
@@ -2319,14 +2346,19 @@ enum Side {
 /// that end), `ta` is kept and the other side alone is judged.
 ///
 /// `None` where the rails run together: the run is longer than half a sample (`step` a
-/// quarter of one), each end found by bisection within two quarter samples of `ta`.
-// perf: up to 2 x HALVE + 2 more distances to the other rail per meeting found (PF575)
+/// quarter of one), each end found by bisection within two quarter samples of `ta`. With `to_b`,
+/// the way from the rail to the other one, a longer run is a touch too where the two part from its
+/// middle as two arcs do ([`parts`], #4103): two circles of nearly one radius, one in the other,
+/// or a straight rail and a flat arc's.
+// perf: up to 2 x HALVE + 2 more distances to the other rail per meeting found (PF575); with
+// `to_b` up to 2 more per half sample of the rail
 fn run_middle(
     a: &Sampled<'_>,
     ta: f64,
     step: f64,
     reach: f64,
     gap: impl Fn(f64) -> f64,
+    to_b: Option<&dyn Fn(f64) -> Vec3>,
 ) -> Option<f64> {
     let (lo, hi) = (a.over.min(), a.over.max());
     let closed = (a.curve.point(lo) - a.curve.point(hi)).length() <= reach;
@@ -2343,20 +2375,37 @@ fn run_middle(
         }
     };
     let within = |t: f64| on(t).is_some_and(|u| gap(u) <= reach);
+    // how many half samples a run may reach on each side
+    let halves = if to_b.is_some() {
+        2 * (SAMPLES as u32 - 1)
+    } else {
+        1
+    };
     let side = |sign: f64| {
-        let far = ta + sign * 2.0 * step;
-        let outer = match on(far) {
-            Some(_) if within(far) => return Side::Along,
-            Some(_) => far,
-            None => {
-                let end = if sign < 0.0 { lo } else { hi };
-                if gap(end) <= reach {
-                    return Side::Open;
+        // the last point found within the reach, and the first one past it
+        let mut inner = ta;
+        let mut outer = None;
+        for k in 1..=halves {
+            let far = ta + sign * 2.0 * step * f64::from(k);
+            match on(far) {
+                Some(_) if within(far) => inner = far,
+                Some(_) => {
+                    outer = Some(far);
+                    break;
                 }
-                end
+                None => {
+                    let end = if sign < 0.0 { lo } else { hi };
+                    if gap(end) <= reach {
+                        return Side::Open;
+                    }
+                    outer = Some(end);
+                    break;
+                }
             }
+        }
+        let Some(mut outer) = outer else {
+            return Side::Along;
         };
-        let (mut inner, mut outer) = (ta, outer);
         for _ in 0..HALVE {
             let mid = 0.5 * (inner + outer);
             if within(mid) {
@@ -2370,7 +2419,9 @@ fn run_middle(
     match (side(-1.0), side(1.0)) {
         (Side::Along, _) | (_, Side::Along) => None,
         (Side::End(first), Side::End(last)) => {
-            if last - first >= 2.0 * step {
+            if last - first >= 2.0 * step
+                && !to_b.is_some_and(|to_b| parts(|t| on(t).map(to_b), first, last, reach))
+            {
                 return None;
             }
             let mid = on(0.5 * (first + last))?;
@@ -2385,6 +2436,20 @@ fn run_middle(
         }
         (Side::Open, Side::Open) => Some(ta),
     }
+}
+
+/// Whether two rails part from the middle of the run `first..last`, over which they lie within
+/// `reach` of each other, as two arcs that touch do. The way `to_b` from one to the other then grows
+/// with the square of the distance from the touch: half way to both ends of the run it differs from
+/// the way at the middle by a quarter of what it does at the ends, `reach` or more. Rails that run
+/// together over a stretch, or side by side, keep the way they have.
+fn parts(to_b: impl Fn(f64) -> Option<Vec3>, first: f64, last: f64, reach: f64) -> bool {
+    let (mid, quarter) = (0.5 * (first + last), 0.25 * (last - first));
+    let (Some(p), Some(m), Some(q)) = (to_b(mid - quarter), to_b(mid), to_b(mid + quarter)) else {
+        return false;
+    };
+    // the two differences together, half of `reach` for two arcs
+    (p - m * 2.0 + q).length() >= 0.25 * reach
 }
 
 #[cfg(test)]
@@ -2507,8 +2572,9 @@ mod tests {
     }
 
     /// #4103: two whole circles that touch have their one meeting at the touch, wherever either
-    /// starts: from inside, from outside, and where one is sampled three times as wide as the other
-    /// or forty times. Where both start there it is an end of both, and a hundredth apart they have
+    /// starts: from inside, from outside, where one is sampled three times as wide as the other or
+    /// forty times, and where the radii are so near that the two lie within the reach of each other for
+    /// longer than half a sample. Where both start there it is an end of both, and a hundredth apart they have
     /// none.
     #[test]
     fn whole_circles_touch_wherever_either_starts() {
@@ -2527,6 +2593,8 @@ mod tests {
             (4.0, [10.0, 6.0], 1.0, 4.0),
             (12.0, [-8.0, 4.0], 1.0, -12.0),
             (40.0, [39.0, 1.0], -1.0, 40.0),
+            (4.0, [-0.03, 3.97], 1.0, -4.0),
+            (4.0, [-0.01, 3.99], 1.0, -4.0),
         ] {
             let at = p(at, 0.0);
             for i in 0..24 {
@@ -2544,6 +2612,21 @@ mod tests {
                     assert_eq!(places(&a, &clear), [[]; 2], "{r} {s}: {i} {j}");
                 }
             }
+        }
+    }
+
+    /// Rails that lie on each other for a stretch, or side by side within the reach, do not touch at
+    /// a point, however far they part past it: no vertex in the middle of the stretch.
+    #[test]
+    fn rails_that_run_together_for_a_stretch_have_no_touch() {
+        let straight = line(p(0.0, 0.0), p(40.0, 0.0));
+        for off in [0.0, 1e-5] {
+            let points = [[0.0, 0.5], [10.0, off], [30.0, off], [40.0, 0.5]];
+            let points = points.map(|[x, y]| [x, y, 0.0]).to_vec();
+            let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+            let bent = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            let beside = rail(Curve::Nurbs(std::sync::Arc::new(bent)), 0.0, 3.0);
+            assert_eq!(places(&straight, &beside), [[]; 2], "{off}");
         }
     }
 
