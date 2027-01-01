@@ -1336,6 +1336,19 @@ pub enum Note {
         /// Its two `VERTEX_POINT`s, as the file lists them (the same twice where it lists one).
         vertices: [u64; 2],
     },
+    /// With gaps closed: two vertices of a face within the allowance of each other cut a closed curve
+    /// into two pieces, and which of them is no edge is not proved (one at most twice as long as the
+    /// two are apart, and the other not). Made one, an edge between them would be the whole curve, so
+    /// they stay two, and their edges stay as the file trims them.
+    EndsKeptApart {
+        /// The first `EDGE_CURVE` between them, by entity number.
+        edge: u64,
+        /// Its two `VERTEX_POINT`s, the lower entity number first.
+        vertices: [u64; 2],
+        /// How far apart they are (mm). The faces are sewn at no more than half of it, so a gap
+        /// wider than that stays open.
+        apart: f64,
+    },
     /// The edge's certified length is no more than the accuracy its certified gap from its
     /// faces records (row PF2030): it is no edge at that accuracy (a body's finish refuses an
     /// edge no longer than its reach), so, as [`Note::EdgeCollapsed`] at the zone, its two
@@ -1621,11 +1634,13 @@ pub enum Note {
         left_out: usize,
     },
     /// The gaps of an open surface model could not be closed: it is the sheet as the file wrote it,
-    /// its faces not joined. [`Built::unsewn`] holds why.
+    /// its faces not joined. [`Built::unsewn`] holds why. A sewing that was stopped or whose budget
+    /// ran out is never told so: the body is refused, as [`BuildError::Cancelled`] or
+    /// [`BuildError::Exhausted`].
     NotSewn {
         /// The body.
         body: u64,
-        /// The face the refusal is at; `None` where it names none, as for a budget that ran out.
+        /// The face the refusal is at; `None` where it names none.
         face: Option<u64>,
     },
     /// A raise past `MAX_ACCURACY_RATIO` of the resolution: made, but the entity is
@@ -1777,7 +1792,7 @@ pub struct Built {
     /// Why the gaps of an open surface model could not be closed
     /// ([`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps)): the body is the sheet as the
     /// file wrote it, with a [`Note::NotSewn`] that names the face. `None` where they were closed, and
-    /// where that wasn't asked.
+    /// where that wasn't asked. Never a stop or a budget that ran out: those refuse the body.
     pub unsewn: Option<Box<BuildError>>,
     /// The face before each one whose number is unused ([`Self::face_numbers`]), `None` for the
     /// first of the body: in the order of the ids.

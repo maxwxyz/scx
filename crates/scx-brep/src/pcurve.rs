@@ -1079,12 +1079,13 @@ impl Draft {
         };
         for (lp, i) in seam_pair(&surface, &mut written, &near) {
             // A pole's edge has no curve to stand off from: turned along the pole's line, its use
-            // is the pole still.
+            // is the pole still. One that runs between two vertices is no pole: it lacks a curve,
+            // and is refused below.
             let edge = written.get(lp).and_then(|l| l.uses.get(i)).map(|u| u.edge);
-            let shape = edge
-                .and_then(|e| self.edge(e))
-                .and_then(super::view::Edge::shape);
-            if matches!(shape, Some(EdgeShape::Collapsed)) {
+            if edge.and_then(|e| self.edge(e)).is_some_and(|e| {
+                matches!(e.shape(), Some(EdgeShape::Collapsed))
+                    && (e.start().zip(e.end())).is_some_and(|(a, b)| a.id() == b.id())
+            }) {
                 continue;
             }
             if let Some(f) = flags.get_mut(lp).and_then(|f| f.get_mut(i)) {

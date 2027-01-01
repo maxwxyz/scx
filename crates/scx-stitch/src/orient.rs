@@ -618,13 +618,41 @@ impl Build<'_> {
     }
 
     /// `e`, an error of the sheets put together, at the sheet's entity where it names one of the
-    /// draft ([`StitchError::of_result`]).
+    /// draft ([`StitchError::of_result`]). What no sheet has is passed over.
     pub(crate) fn of_sheets(&self, e: StitchError) -> StitchError {
-        e.of_result(&|at| match at {
-            Entity::Face(f) => Some(self.name_face(f)).map(|(o, f)| (o, Entity::Face(f))),
-            Entity::Edge(e) => Some(self.name_edge(e)).map(|(o, e)| (o, Entity::Edge(e))),
-            Entity::Vertex(v) => Some(self.name_vertex(v)).map(|(o, v)| (o, Entity::Vertex(v))),
-            Entity::Shell(_) | Entity::Region(_) => None,
+        e.of_result(&|at| {
+            let (operand, at) = match at {
+                Entity::Face(f) => {
+                    let (operand, f) = self.name_face(f);
+                    (operand, Entity::Face(f))
+                }
+                Entity::Edge(e) => {
+                    let (operand, e) = self.copied_edge(e).unwrap_or_else(|| self.name_edge(e));
+                    (operand, Entity::Edge(e))
+                }
+                Entity::Vertex(v) => {
+                    let (operand, v) = self.name_vertex(v);
+                    (operand, Entity::Vertex(v))
+                }
+                Entity::Shell(_) | Entity::Region(_) => return None,
+            };
+            let sheet = self.sheets.get(operand.index())?;
+            let has = match at {
+                Entity::Face(f) => sheet.face(f).is_some(),
+                Entity::Edge(e) => sheet.edge(e).is_some(),
+                Entity::Vertex(v) => sheet.vertex(v).is_some(),
+                Entity::Shell(_) | Entity::Region(_) => false,
+            };
+            has.then_some((operand, at))
+        })
+    }
+
+    /// The sheet edge that draft edge `e` is the copy of, a pole's edge too, which
+    /// [`Self::name_edge`] does not know.
+    fn copied_edge(&self, e: EdgeId) -> Option<(Operand, EdgeId)> {
+        (0..).zip(&self.edge_at).find_map(|(i, copies)| {
+            let (&of, _) = copies.iter().find(|(_, copy)| **copy == e)?;
+            Some((Operand::from_raw(i), of))
         })
     }
 
