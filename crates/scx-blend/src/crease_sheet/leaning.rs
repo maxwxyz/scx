@@ -11,9 +11,10 @@ use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
-use scx_num::vector3d::Vec3;
-use scx_surface::Surface;
+use scx_num::interval::Ivl;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
+use scx_surface::{Cylinder, Surface};
 
 use super::{Creased, EndBy, Share, step};
 use crate::crease_trim::{Cut, end_face_plane};
@@ -72,6 +73,20 @@ fn change(
             .iter()
             .any(|f| !edge.fins().any(|fin| fin.face == *f))
     {
+        return Ok(None);
+    }
+    // A square cap at either end cannot split a section there. One side edge
+    // at each vertex can rule out both ends without walking either star: the
+    // cap must be the only face there besides the supports.
+    if [edge.start(), edge.end()].into_iter().all(|v| {
+        v.edges().take(2).flat_map(|e| e.fins().take(2)).any(|fin| {
+            let Some(Surface::Plane(p)) = body.face(fin.face).map(scx_brep::Face::surface) else {
+                return false;
+            };
+            let z = Vec3::from(p.frame().z());
+            ![f0, f1].contains(&fin.face) && square(n0.dot(z)) && square(n1.dot(z))
+        })
+    }) {
         return Ok(None);
     }
     // The middle of a piece on the cylinder can already lie beyond the top.
@@ -162,7 +177,24 @@ fn change(
                 let zone = cx.doc.resolution().zone().mm();
                 let extra = if ball {
                     let room = (radius - r) * rise.abs() / sideways - h;
-                    if room <= tol || within_zone(radius, r, h, sideways, rise.abs(), zone) {
+                    // A ball that gets stuck before the cut has its own route.
+                    if room <= tol {
+                        continue;
+                    }
+                    let (wall_at, slope_at) = if first {
+                        (p0.frame().origin(), p1.frame().origin())
+                    } else {
+                        (p1.frame().origin(), p0.frame().origin())
+                    };
+                    let wall = Cut {
+                        at: wall_at,
+                        normal: n,
+                    };
+                    let slope = Cut {
+                        at: slope_at,
+                        normal: v,
+                    };
+                    if keep_flat(centre_gap(cy, r, wall, slope, cut, ends), zone) {
                         continue;
                     }
                     // Continue by the height of the roll to put the cut halfway
@@ -302,30 +334,98 @@ pub(super) fn arc_map(
     Some(Curve2::Nurbs(Arc::new(map)))
 }
 
-/// Keep the usual trim where the entire change is within a zone, instead of
-/// cutting out a sliver coincident with the wall. Bound the depth difference
-/// on each horizontal line. k is how far the straight contact has gone past
-/// the seam, t distance from the seam in the same direction. Write D = R - r.
-/// With s and c the sine and cosine of the lean from vertical, only
-/// -k c²/s² <= t <= R k/D changes. Try the ball whose centre is
-/// x = D (s² t + c² k)/(D + r s²) past the seam. Its depth is the sum of
-/// two sags, at x on D and at length (t-x, (k-x)c/s) on r.
-/// Replacing each sag by its quadratic term gives an excess over the straight
-/// cut of (s² t + c² k)²/(2(D+r s²)), increasing up to the crossing of the
-/// two old quadratics. Past it the excess over the cylinder decreases to zero.
-/// Both sag arguments divided by their radii are at most m (check the two
-/// ends), so 1 - sqrt(1-u²) <= (u² + u⁴)/2 bounds the remainder. The bound
-/// increases with k, so it suffices to take k at the top.
-fn within_zone(big: f64, r: f64, h: f64, across: f64, rise: f64, zone: f64) -> bool {
-    let d = big - r;
-    let length = scx_num::fmath::hypot(across, rise);
-    let (s, c) = (across / length, rise / length);
-    let k = h * s / c;
-    let m = (k / d).max(k * c / (r * s * s));
-    if m >= 1.0 {
-        return false;
+/// The zone is closed. Without a certificate the ball rolls on.
+fn keep_flat(gap: Option<f64>, zone: f64) -> bool {
+    gap.is_some_and(|bound| bound <= zone)
+}
+
+/// Bound the distance between the two ball centres from the seam through the
+/// end plane (PF1377). At each height parallel to the cut both centres lie
+/// on the same line g in the offset slope. In the cylinder's cross-section
+/// call the direction along that line y, the one across it x. The straight
+/// centre lies on the offset wall, the round one on the circle of radius
+/// R-r. Their separation along g is the difference of the two y's divided
+/// by the length of the projection of a unit step along g.
+///
+/// Eliminate the axial coordinate from two plane equations to get a line
+/// in (x,y). The slope with the cut gives the last x. The first is on the
+/// seam shifted by r into the wall. Between them x is affine in height, so
+/// one interval covers the entire roll including its ends. Work outwards
+/// from the planes themselves, not the rounded station of the crossing.
+fn centre_gap(
+    cy: &Cylinder,
+    r: f64,
+    wall: Cut,
+    slope: Cut,
+    cut: Cut,
+    ends: [Point3; 2],
+) -> Option<f64> {
+    let len = |d: Vec3<Ivl>| d.dot(d).sqrt();
+    let unit = |d: Vec3| {
+        let d = d.map(Ivl::from);
+        d / len(d)
+    };
+    let from_axis =
+        |p: Point3| p.to_vec().map(Ivl::from) - cy.frame().origin().to_vec().map(Ivl::from);
+    let z = unit(cy.frame().z().into());
+    let [n, v, a] = [wall, slope, cut].map(|p| unit(p.normal));
+    let g = v.cross(a);
+    let across = z.cross(g);
+    let u = across / len(across);
+    let w = z.cross(u);
+    let r = Ivl::from(r);
+    let d = Ivl::from(cy.radius().mm()) - r;
+    let offset = v.dot(from_axis(slope.at)) + r;
+    let axial = v.dot(z);
+    let end =
+        (offset * a.dot(z) - a.dot(from_axis(cut.at)) * axial) / (v * a.dot(z) - a * axial).dot(u);
+    let [x0, x1] = ends.map(|p| (from_axis(p) + n * r).dot(u));
+    let x = end.hull(x0).hull(x1).hull(Ivl::from(0.0));
+    let line = n * axial - v * n.dot(z);
+    let y = ((n.dot(from_axis(wall.at)) + r) * axial - offset * n.dot(z) - x * line.dot(u))
+        / line.dot(w);
+    let square = d.square() - x.square();
+    // Require the near side throughout. A missing bound never selects the flat trim.
+    if !(d.lo > 0.0 && square.lo > 0.0 && (y * n.dot(w)).hi < 0.0) {
+        return None;
     }
-    let t = k * c * big.sqrt() / (r.sqrt() + c * big.sqrt());
-    let q = s * s * t + c * c * k;
-    q * q / (d + r * s * s) + big * m * m * m * m <= 2.0 * zone
+    let depth = Ivl::new(y.mig(), y.mag());
+    let gap = (depth - square.sqrt()) * len(g) / len(across);
+    gap.is_finite().then(|| gap.mag())
+}
+
+#[test]
+fn the_centre_bound_includes_the_cut_and_the_limit_itself() {
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+
+    // Axis z. The straight centre goes from (2, 0) to (2, 1/4) in the
+    // transverse plane. The gap is largest right at the end plane.
+    let Ok(cy) = Cylinder::new(Frame::WORLD, Length::from_mm(3.0), Sense::Forward) else {
+        unreachable!()
+    };
+    let ends = [Point3::new(3.0, 0.0, -1.0), Point3::new(3.0, 0.0, 0.0)];
+    let wall = Cut {
+        at: ends[0],
+        normal: -Vec3::X,
+    };
+    let slope = Cut {
+        at: Point3::new(0.0, -1.0, 0.0),
+        normal: Vec3::new(0.0, 4.0, -3.0),
+    };
+    let cut = Cut {
+        at: Point3::ORIGIN,
+        normal: -Vec3::Z,
+    };
+    let gap = centre_gap(&cy, 1.0, wall, slope, cut, ends);
+    let bound = gap.unwrap_or(f64::INFINITY);
+    let sag = 2.0 - (4.0_f64 - 0.25 * 0.25).sqrt();
+    assert!(sag <= bound && bound < sag + 1e-12);
+    assert!(keep_flat(gap, bound));
+    assert!(!keep_flat(gap, bound.next_down()));
+    // A cut parallel to the slope gives no last station.
+    assert!(!keep_flat(
+        centre_gap(&cy, 1.0, wall, slope, slope, ends),
+        bound
+    ));
 }

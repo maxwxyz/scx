@@ -158,7 +158,8 @@ fn the_ball_rolls_on_the_earlier_round_until_the_top_cuts_it() {
         (21.0, 6.0, 4.5, 3_061.184_787_432_243, 3_061.290_903_277_308),
         (22.2, 6.0, 5.0, 3_286.845_172_017_330, 3_286.870_893_928_868),
         (24.0, 8.0, 5.0, 3_586.763_165_046_007, 3_586.783_146_341_620),
-        // The last 0.0711 of height at w = 25 costs only 0.000000384 mm³.
+        // The last 0.0711 of height at w = 25 costs only 0.000000384 mm³,
+        // but the centre moves in by 3 - sqrt(9 - (5 sqrt(2) - 7)²) = 0.000842 mm.
         // Hold the original volume within the same tolerance as the other rows.
         (25.0, 8.0, 5.0, 3_786.781_617_645_607, 3_786.781_617_645_607),
     ] {
@@ -195,7 +196,11 @@ fn check_orders(w: f64, big: f64, r: f64, chamfer: bool, volume: f64, reverse: f
     let sharp = leaning(w, 45.0);
     let what = format!("w {w} R {big} r {r} chamfer {chamfer}");
     let first = blended(&sharp, &[up], big, false, proofs);
-    is(&what, &blended(&first, &[lean], r, chamfer, proofs), volume);
+    let made = blended(&first, &[lean], r, chamfer, proofs);
+    is(&what, &made, volume);
+    if !chamfer && w == 25.0 {
+        assert_eq!(made.faces().len(), 9, "{what}");
+    }
     let first = blended(&sharp, &[lean], r, chamfer, proofs);
     is(
         &format!("{what} in reverse"),
