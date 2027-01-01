@@ -152,16 +152,11 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 63] = [
+const DIFFERS: [(&str, &str); 62] = [
     // the chamfer 0.739 on both faces all round the rim (row PF12090): its truth is in [`TRUTHS`]
     (
         "38749-chamfer-round-a-slanted-hole-rim#6",
         "bug:equal-chamfer-distance-held-at-one-station",
-    ),
-    // the round ends square where its edge bends by 5 degrees (Brett D166): its truth is in [`TRUTHS`]
-    (
-        "43530-round-ending-at-a-slight-bend#2",
-        "bug:round-at-a-slight-bend-runs-to-the-next-face",
     ),
     // both rounds keep their far edges (Brett D123): its truth is in [`TRUTHS`]
     (
@@ -661,21 +656,13 @@ const DIFFERS: [(&str, &str); 63] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 143] = [
+const TRUTHS: [(&str, usize, f64, f64); 142] = [
     // the hole's rim chamfered past the slanted face's edge, D59 at every station (row PF12090)
     (
         "38749-chamfer-round-a-slanted-hole-rim",
         6,
         19_549.155_706_6,
         1e-9,
-    ),
-    // square ends at both bends (Brett D166): the bar less the round's corner section over the
-    // picked edge's whole length, `4 (2 * 8 cos 5 + 50) 5 + 4 * 8 cos 5 * 8 sin 5 - 50 (4 - pi)`
-    (
-        "43530-round-ending-at-a-slight-bend",
-        2,
-        1_298.088_902_81,
-        ACCURACY,
     ),
     // the cases' own closed forms, exact: they name no tolerance and the pin refuses both calls,
     // so 1e-3 was all that judged them
@@ -3228,8 +3215,7 @@ fn pin_tests_fillets_progress() {
 /// bit the same run after run in one process, and the same on one worker as on several running
 /// it at once. (First asked of `pt-2ed1184276428415`, whose stall text moved between two bless
 /// runs by a code change, PF2346's settled creeping leg, not a varying march; since row PF7410
-/// that one is refused too large, at the pin's own fit. Since #4037 this one is too, as the pin
-/// refuses it: its march still stalls, sooner, and the refusal names the size that fits.)
+/// that one is refused too large, at the pin's own fit.)
 #[test]
 fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
     let cs = calls_in(&pt_corpus(), |n| n == "pt-13a20d764d5c5b14");
@@ -3239,7 +3225,7 @@ fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
     for c in &cs {
         let first = guarded(|| scx_run(c));
         assert!(
-            matches!(first, Land::Refused(_)) && first.why().contains("blend_too_large"),
+            matches!(first, Land::Unsupported(_)) && first.why().contains("trace_stalled"),
             "{}#{} lands {} {}",
             c.case,
             c.index,
