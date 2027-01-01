@@ -30,6 +30,13 @@ pub enum Want {
     /// closes off with it is made material as for [`Want::Solid`], and each set of sheets that
     /// closes on its own, whatever else is left open.
     Closed,
+    /// As [`Want::Closed`], and each set of sheets that closes on its own is made a solid also where
+    /// another sheet is left open and no solid is among them: several pieces read as one body, some
+    /// of which close. A set that closes within one that stays open is a solid all the same, and the open
+    /// one stays a sheet round it: an open sheet bounds nothing, so the solid is no hollow of it. The
+    /// other way round, a sheet that stays open within a set that closes would lie in its material, and
+    /// the stitch is refused ([`StitchUnsupported::Nesting`](crate::StitchUnsupported::Nesting)).
+    EachClosed,
 }
 
 /// A stitch has no items to skip: it finishes whole or fails. An edge it leaves open is

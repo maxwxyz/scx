@@ -839,6 +839,11 @@ impl<'a> Assembler<'a> {
         self.read_since_0_8 = true;
     }
 
+    /// Whether it was said so.
+    pub(crate) const fn is_read_since_0_8(&self) -> bool {
+        self.read_since_0_8
+    }
+
     /// Whether a face of the body is a spline's or a procedural surface's (where
     /// [`Self::under`] Defer and Sample leaves an edge's gap to the fit, row PF5824). It asks the
     /// kinds of the faces alone. Whether a gap was left so is [`Assembled::left_to_fit`], which only
@@ -4216,7 +4221,7 @@ pub fn sew(
 /// [`BuildError::Stitch`] where the stitch refuses, or cannot close a solid.
 pub fn sew_on(
     exploded: &Brep,
-    mut parts: Assembled,
+    parts: Assembled,
     kind: SolidOrSheet,
     join: f64,
     cx: &mut Cx<'_>,
@@ -4226,6 +4231,22 @@ pub fn sew_on(
         SolidOrSheet::Solid => Want::Solid,
         SolidOrSheet::Sheet => Want::Sheets,
     };
+    sew_wanting(exploded, parts, want, join, cx, work)
+}
+
+/// [`sew_on`], for what `want` asks of the stitch.
+///
+/// # Errors
+///
+/// As [`sew_on`].
+pub(crate) fn sew_wanting(
+    exploded: &Brep,
+    mut parts: Assembled,
+    want: Want,
+    join: f64,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<(Brep, Assembled, StitchReport)> {
     let sewn = cx
         .metered(work, |cx| {
             sew_within(exploded, Length::from_mm(join), want, cx)

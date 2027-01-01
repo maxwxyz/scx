@@ -1180,6 +1180,9 @@ impl fmt::Display for ExtendUnsupported {
             Self::Along(_) => "a side running on past a corner would run along an edge of a face next to it",
             Self::CornerSecondPick(_) => "the extended faces can't meet at their corner: a face with another picked edge would have to move on to meet its neighbour at a corner (it grows once, by one distance, past all its picked edges)",
             Self::CornerShallow(_) => "the extended faces can't meet at their corner: a face would have to move its edge more than four times the distance to meet its neighbour at the corner (they meet the side they share at very different angles)",
+            Self::PoleOnRim(_) => "a ball's new rim runs so near a pole of the ball that the pole's side of it is not told, or through one where the ball's seam can't end",
+            Self::BallSeam(_) => "a ball's moved edges don't bound a part of it where its seam and poles are: a pole came into the face or left it, or an edge runs over one",
+            Self::BallRims(_) => "a ball's new rims are not circles apart from each other, so its seam can't be laid again",
             Self::CornerStill(_) => "the extended faces can't meet at their corner: a face's corner does not move along the side as its edge moves out",
             Self::CornerUnmet(_) => "the extended faces can't be made to meet exactly at their corner: a face's moved edge can't be found to the kernel's tolerance",
         })
@@ -1205,6 +1208,10 @@ impl fmt::Display for GapCause {
             Self::OtherCrossing { edge } => write!(
                 f,
                 "the new surfaces of edge {edge}'s faces meet for it only at another of their crossings"
+            ),
+            Self::MeetingEnded { edge, face } => write!(
+                f,
+                "edge {edge} no longer meets face {face} near its end, only farther on, past where it turns back"
             ),
             Self::NearTouch { vertex } => write!(
                 f,
