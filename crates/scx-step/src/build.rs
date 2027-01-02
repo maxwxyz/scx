@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use scx_base::union_find::Sets;
 use scx_brep::op::{Cx, Event};
@@ -583,11 +584,16 @@ fn close(
         .as_ref()
         .map_or((body, &[][..]), |l| (&l.body, l.notes.as_slice()));
     let sheets = exploded(body, |_| true);
-    let named = |why: BuildError| NotClosed {
-        face: face_at(&why, ex, body),
-        why,
+    // A solid that is not closed is refused, and its error says no more than it did.
+    let of_sheet = body.kind == SolidOrSheet::Sheet;
+    let (exploded, parts) = match run(ex, &sheets, cx, Some(join), None, work, by_0_8) {
+        Ok(made) => made,
+        Err(why) => {
+            let face = of_sheet.then(|| face_at(&why, ex, body, work, cx.stop));
+            let face = face.flatten();
+            return Err(NotClosed { why, face });
+        }
     };
-    let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work, by_0_8).map_err(named)?;
     // Two vertices a face keeps apart ([`Reading::rounds`]) stay two in the sewing: at half their
     // distance none is within reach of both.
     cx.stop.check().map_err(|_| BuildError::Cancelled)?;
@@ -600,30 +606,47 @@ fn close(
     let join = reach.fold(join, f64::min).max(zone);
     cx.trace.event(Event::Phase(SEWING));
     let faces = parts.faces.clone();
-    let (sewn, mut parts, report) = together::sewn(body, &exploded, parts, join, cx, work)
-        .map_err(|why| {
+    let (sewn, mut parts, report) = match together::sewn(body, &exploded, parts, join, cx, work) {
+        Ok(made) => made,
+        Err(why) => {
             let at = match &why {
-                BuildError::Stitch(e) => sheet_at(e, &exploded),
+                BuildError::Stitch(e) if of_sheet => sheet_at(e, &exploded, work, cx.stop),
                 _ => None,
             };
+            let at = at.filter(|_| may_look(faces.len(), work, cx.stop));
             let face = at.and_then(|at| faces.iter().find(|(_, f)| *f == at));
-            NotClosed {
-                face: face.map(|&(entity, _)| entity),
-                why,
-            }
-        })?;
+            let face = face.map(|&(entity, _)| entity);
+            return Err(NotClosed { why, face });
+        }
+    };
     parts.notes.splice(0..0, idle.iter().copied());
     parts.notes.extend(voids_not_held(body));
     parts.read_since_0_8 |= left.as_ref().is_some_and(|l| l.repeated);
-    let mut made = finished(ex, body, sewn, parts, Some(report), cx, work).map_err(named)?;
-    made.notes.extend(together::stays_open(body, &made));
+    let mut made = match finished(ex, body, sewn, parts, Some(report), cx, work) {
+        Ok(made) => made,
+        Err(why) => {
+            let face = of_sheet.then(|| face_at(&why, ex, body, work, cx.stop));
+            let face = face.flatten();
+            return Err(NotClosed { why, face });
+        }
+    };
+    let open = together::stays_open(body, &made, work, cx)?;
+    made.notes.extend(open);
     Ok(made)
+}
+
+/// Whether `n` entities may be looked through for the face a refusal is at: paid from `work` before
+/// they are read, and not once `stop` is set. [`closing`] asks both after, so neither end is taken for
+/// a refusal that names no face.
+fn may_look(n: usize, work: &mut Budget, stop: &Stop) -> bool {
+    !stop.is_set() && work.charge(u64::try_from(n).unwrap_or(u64::MAX)).is_ok()
 }
 
 /// The face of `exploded`, whose faces have edges and vertices of their own, that the refused
 /// sewing `why` is at: the first it names, else the one with the first edge or vertex it names.
-/// `None` where it names an entity of the sewn body alone, which was not given out.
-fn sheet_at(why: &StitchError, exploded: &Brep) -> Option<FaceId> {
+/// `None` where it names an entity of the sewn body alone, which was not given out, and where the
+/// look for it is not paid ([`may_look`]).
+fn sheet_at(why: &StitchError, exploded: &Brep, work: &mut Budget, stop: &Stop) -> Option<FaceId> {
     if let StitchError::Defect(StitchDefect::Finish(_) | StitchDefect::Pcurve { .. }) = why {
         return None;
     }
@@ -637,7 +660,7 @@ fn sheet_at(why: &StitchError, exploded: &Brep) -> Option<FaceId> {
     match of(|e| matches!(e, Entity::Face(_))).or_else(|| of(|_| true))? {
         Entity::Face(f) => Some(f),
         Entity::Edge(e) => exploded.edge(e)?.fins().next().map(|f| f.face),
-        Entity::Vertex(v) => (exploded.edges())
+        Entity::Vertex(v) if may_look(exploded.edges().len(), work, stop) => (exploded.edges())
             .find(|e| e.start().id() == v || e.end().id() == v)?
             .fins()
             .next()
@@ -1006,8 +1029,19 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
 }
 
 /// The face of `body` a refusal is at: the one it names ([`named_face`]), else the first with the
-/// edge it names.
-fn face_at(why: &BuildError, ex: &Exchange, body: &ImportedBody) -> Option<u64> {
+/// edge it names. `None` too where the look for it is not paid ([`may_look`]).
+fn face_at(
+    why: &BuildError,
+    ex: &Exchange,
+    body: &ImportedBody,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Option<u64> {
+    // The plans of the faces, looked through up to twice.
+    let faces: usize = body.shells.iter().map(|s| s.faces.len()).sum();
+    if !may_look(faces.saturating_mul(2), work, stop) {
+        return None;
+    }
     let entity = match *why {
         BuildError::Unfitted { face, .. } => return Some(face),
         BuildError::Curveless { edge, .. } | BuildError::Degenerate { edge } => edge,
@@ -1019,19 +1053,27 @@ fn face_at(why: &BuildError, ex: &Exchange, body: &ImportedBody) -> Option<u64> 
     if faces_of(body).any(|f| f.entity == entity) {
         return Some(entity);
     }
-    let mut at = None;
+    // Each bound is paid before it is followed, and the uses of its loop, by the length of their list,
+    // before they are read. Nothing past the loop that has the edge is followed.
     let mut loops = BTreeSet::new();
-    each_edge_loop(
-        ex,
-        body,
-        |_, l| loops.insert(l),
-        |face, uses| {
-            if at.is_none() && uses.iter().any(|&(edge, _)| edge == entity) {
-                at = Some(face);
-            }
-        },
-    );
-    at
+    for (face, bound) in bounds_of(ex, body) {
+        if !may_look(1, work, stop) {
+            return None;
+        }
+        let Some((id, lp)) = loop_of(ex, bound) else {
+            continue;
+        };
+        if !loops.insert(id) {
+            continue;
+        }
+        if !may_look(listed(lp, 1).len(), work, stop) {
+            return None;
+        }
+        if uses_of(ex, lp).any(|(edge, _)| edge == entity) {
+            return Some(face);
+        }
+    }
+    None
 }
 
 /// What a body planned as `planned` was built as: a surface model whose shells all close
@@ -2021,7 +2063,7 @@ fn import_on(
                     scratch.overruns(),
                 )
             };
-            let slots: Vec<_> = work.iter().map(|_| std::sync::OnceLock::new()).collect();
+            let slots: Vec<_> = work.iter().map(|_| OnceLock::new()).collect();
             pool.scope(work.len(), &|i| {
                 if let Some((slot, body)) = slots.get(i).zip(work.get(i)) {
                     slot.get_or_init(|| make(body));
@@ -2054,6 +2096,14 @@ fn import_on(
             match made {
                 Ok(b) => {
                     raised.extend(b.raised.iter().copied());
+                    said.extend(b.notes.iter().filter_map(|n| match *n {
+                        Note::HollowOnWall { face, wall } => Some(ImportWarning::HollowOnWall {
+                            body: b.entity,
+                            face,
+                            wall,
+                        }),
+                        _ => None,
+                    }));
                     built.push(b);
                 }
                 Err(why) => unbuilt.push(Unbuilt {
@@ -2167,49 +2217,66 @@ fn each_edge_loop(
     mut wanted: impl FnMut(u64, u64) -> bool,
     mut on: impl FnMut(u64, &[(u64, Option<bool>)]),
 ) {
-    let mut faces = BTreeSet::new();
-    let list = |p: &[scx_p21::Param], i: usize| {
-        p.get(i)
-            .and_then(scx_p21::Param::as_list)
-            .into_iter()
-            .flatten()
-            .filter_map(scx_p21::Param::as_ref_id)
-            .collect::<Vec<_>>()
-    };
-    for plan in body.shells.iter().flat_map(|s| &s.faces) {
-        if !faces.insert(plan.entity) {
-            continue;
-        }
-        let Some(fp) = ex.get(plan.entity).and_then(|f| {
-            f.record("ADVANCED_FACE")
-                .or_else(|| f.record("FACE_SURFACE"))
-        }) else {
+    for (face, bound) in bounds_of(ex, body) {
+        let Some((id, lp)) = loop_of(ex, bound) else {
             continue;
         };
-        for bid in list(fp, 1) {
-            let lp = ex.get(bid).and_then(|be| {
-                let bp = be
-                    .record("FACE_OUTER_BOUND")
-                    .or_else(|| be.record("FACE_BOUND"))?;
-                let lid = bp.get(1)?.as_ref_id()?;
-                let lp = ex.get(lid)?.record("EDGE_LOOP")?;
-                wanted(plan.entity, lid).then_some(lp)
-            });
-            let Some(lp) = lp else { continue };
-            let uses: Vec<(u64, Option<bool>)> = list(lp, 1)
-                .into_iter()
-                .filter_map(|oid| {
-                    let oe = ex.get(oid)?;
-                    let op = oe
-                        .record("ORIENTED_EDGE")
-                        .or_else(|| oe.record("SEAM_EDGE"))?;
-                    let way = op.get(4).and_then(scx_p21::Param::as_bool);
-                    Some((op.get(3)?.as_ref_id()?, way))
-                })
-                .collect();
-            on(plan.entity, &uses);
+        if wanted(face, id) {
+            let uses: Vec<_> = uses_of(ex, lp).collect();
+            on(face, &uses);
         }
     }
+}
+
+/// The list at `i` of a record's `params`; empty where there is none.
+fn listed(params: &[scx_p21::Param], i: usize) -> &[scx_p21::Param] {
+    let list = params.get(i).and_then(scx_p21::Param::as_list);
+    list.unwrap_or_default()
+}
+
+/// What the faces of `body` list as their bounds, each with the face, in the file's order; a face
+/// listed again is walked once. Nothing is read before it is asked for.
+fn bounds_of<'a>(
+    ex: &'a Exchange,
+    body: &'a ImportedBody,
+) -> impl Iterator<Item = (u64, &'a scx_p21::Param)> {
+    let mut faces = BTreeSet::new();
+    (body.shells.iter().flat_map(|s| &s.faces))
+        .filter(move |plan| faces.insert(plan.entity))
+        .filter_map(|plan| {
+            let f = ex.get(plan.entity)?;
+            let fp = f
+                .record("ADVANCED_FACE")
+                .or_else(|| f.record("FACE_SURFACE"))?;
+            Some((plan.entity, fp))
+        })
+        .flat_map(|(face, fp)| listed(fp, 1).iter().map(move |b| (face, b)))
+}
+
+/// The `EDGE_LOOP` of the face bound `bound` names, by its number, and its parameters.
+fn loop_of<'a>(ex: &'a Exchange, bound: &scx_p21::Param) -> Option<(u64, &'a [scx_p21::Param])> {
+    let be = ex.get(bound.as_ref_id()?)?;
+    let bp = be
+        .record("FACE_OUTER_BOUND")
+        .or_else(|| be.record("FACE_BOUND"))?;
+    let id = bp.get(1)?.as_ref_id()?;
+    Some((id, ex.get(id)?.record("EDGE_LOOP")?))
+}
+
+/// The `EDGE_CURVE`s an `EDGE_LOOP` of parameters `lp` lists, each with its `ORIENTED_EDGE`
+/// orientation, `None` where that is not one.
+fn uses_of<'a>(
+    ex: &'a Exchange,
+    lp: &'a [scx_p21::Param],
+) -> impl Iterator<Item = (u64, Option<bool>)> + 'a {
+    listed(lp, 1).iter().filter_map(|use_| {
+        let oe = ex.get(use_.as_ref_id()?)?;
+        let op = oe
+            .record("ORIENTED_EDGE")
+            .or_else(|| oe.record("SEAM_EDGE"))?;
+        let way = op.get(4).and_then(scx_p21::Param::as_bool);
+        Some((op.get(3)?.as_ref_id()?, way))
+    })
 }
 
 /// The `EDGE_CURVE`s of `body`, each once, in the order its faces list them, with their two
@@ -4728,5 +4795,82 @@ mod edge_ends_tests {
         let stop = Stop::new();
         stop.set();
         assert_eq!(ends(&[25], &stop), Err(Stopped));
+    }
+}
+
+#[cfg(test)]
+mod face_at_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::fmt::Write as _;
+
+    use scx_num::budget::{Budget, Stop};
+
+    use super::{BuildError, face_at};
+
+    /// The look for the face of the last edge of a loop of `n` pays the face's bound and every use of
+    /// its loop, whatever bounds come after: on one unit less nothing is named, and nor is it once the
+    /// stop is set. A bound that names no loop of edges is paid too.
+    #[test]
+    fn the_loop_with_the_edge_is_paid_whole_and_none_after_it() {
+        let text = include_str!("../tests/data/wall_edges_off.step");
+        for n in [4, 64, 1024] {
+            // Faces #901 of `n` uses and #902 of four, and one of the three bounds of #903 is no loop.
+            let mut more = String::new();
+            for k in 0..n {
+                let _ = writeln!(more, "#{}=EDGE_CURVE('',#12,#12,#8,.T.);", 10_000 + k);
+                let _ = writeln!(
+                    more,
+                    "#{}=ORIENTED_EDGE('',*,*,#{},.T.);",
+                    20_000 + k,
+                    10_000 + k
+                );
+            }
+            let uses: Vec<String> = (0..n).map(|k| format!("#{}", 20_000 + k)).collect();
+            let all = uses.join(",");
+            let four: Vec<String> = (0..4).map(|k| format!("#{}", 30_000 + k)).collect();
+            for k in 0..4 {
+                let _ = writeln!(more, "#{}=ORIENTED_EDGE('',*,*,#16,.T.);", 30_000 + k);
+            }
+            let _ = write!(
+                more,
+                "#911=EDGE_LOOP('',({all}));\n#912=EDGE_LOOP('',({}));\n\
+                 #913=VERTEX_LOOP('',#12);\n#921=FACE_BOUND('',#911,.T.);\n\
+                 #922=FACE_BOUND('',#912,.T.);\n#923=FACE_BOUND('',#913,.T.);\n\
+                 #901=ADVANCED_FACE('',(#921),#7,.T.);\n#902=ADVANCED_FACE('',(#922),#7,.T.);\n\
+                 #903=ADVANCED_FACE('',(#923,#922,#921),#7,.T.);\n",
+                four.join(",")
+            );
+            // The uses of the loops passed before, each bound followed, and the face that is named.
+            for (shell, before, bounds, named) in [
+                ("(#901,#902)", 0, 1, 901),
+                ("(#902,#901)", 4, 2, 901),
+                ("(#903,#901)", 4, 3, 903),
+            ] {
+                let text = text
+                    .replace("(#25)", shell)
+                    .replace("#25=ADVANCED_FACE", &format!("{more}#25=ADVANCED_FACE"));
+                let ex = scx_p21::parse(&text).unwrap().exchange;
+                let read = crate::read(&ex, &crate::ReadOptions::default()).unwrap();
+                let body = &read.bodies[0];
+                let why = BuildError::Degenerate {
+                    edge: 10_000 + n - 1,
+                };
+                let on = |limit: u64, stop: &Stop| {
+                    let mut work = Budget::new(limit);
+                    let face = face_at(&why, &ex, body, &mut work, stop);
+                    (face, work.used())
+                };
+                // The plans of the two faces, twice.
+                let cost = 2 * 2 + bounds + before + n;
+                let go = Stop::new();
+                assert_eq!(on(u64::MAX, &go), (Some(named), cost), "{shell} {n}");
+                assert_eq!(on(cost, &go), (Some(named), cost), "{shell} {n}");
+                assert_eq!(on(cost - 1, &go).0, None, "{shell} {n}");
+                let set = Stop::new();
+                set.set();
+                assert_eq!(on(u64::MAX, &set), (None, 0), "{shell} {n}");
+            }
+        }
     }
 }
