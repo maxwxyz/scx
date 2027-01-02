@@ -84,7 +84,11 @@ const UNIT: u64 = 1;
 ///
 /// **Closed sets of sheets**, for the same two: each is a solid, one inside another its cavity, and
 /// two that only stand against each other are two solids. Two that run through each other are
-/// refused ([`SolidFault::Crossing`](crate::SolidFault::Crossing)).
+/// refused ([`SolidFault::Crossing`](crate::SolidFault::Crossing)). So is one inside another that
+/// touches its wall, over an area, in a line or in a point
+/// ([`NestingPending::Touching`](crate::NestingPending::Touching)): the hollow would be open there,
+/// and the faces given have no hole for it. A Boolean subtraction makes that pocket.
+/// [`Want::AsSaved`] alone keeps such a hollow, and warns of it.
 /// Closed bodies that stand flush, so that faces of both leave one line alike, are told apart by
 /// their other edges, and each is stitched by itself with edges and vertices of its own (issue
 /// #3701). Where the edges do not tell every sheet's body, the line stays open
@@ -245,7 +249,13 @@ fn stitched_on(
     // what the reading noted and no body took is of no result
     drop(cx.scratch.take_owed(mark));
     let known = Bodies::Known(&flush);
-    let refused = match stitched_by(sheets, Want::Solid, along, known, budget, cx) {
+    // a file's bodies keep their hollows on a wall here too
+    let each = if want == Want::AsSaved {
+        want
+    } else {
+        Want::Solid
+    };
+    let refused = match stitched_by(sheets, each, along, known, budget, cx) {
         Ok(Made::Stitched(s)) => return Ok(*s),
         Ok(Made::Bodies(..)) => return Err(StitchError::Defect(StitchDefect::Draft)),
         // a budget or a stop says nothing of the bodies, and a failure of ours is told
@@ -319,6 +329,8 @@ fn pass(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Box<(Stitched, EdgeNames)>>, StitchError> {
+    let as_saved = want == Want::AsSaved;
+    let want = if as_saved { Want::Solid } else { want };
     let res = cx.doc.resolution();
     let n = same_document(sheets, cx)?;
     // Whether every sheet is a sheet: only then can the result be oriented. A sheet that came
@@ -566,12 +578,13 @@ fn pass(
     if let Bodies::Known(flush) = bodies {
         b.bodies_of = Some(flush);
     }
+    b.on_wall = as_saved.then(Vec::new);
     b.vertices(budget, cx.stop)?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
     b.copy(budget, cx.stop)?;
     let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised);
     *read = b.bodies.take();
-    let edges = edges.map_err(|e| b.of_sheets(e))?;
+    let edges = edges.map_err(|e| b.of_sheets(e, budget, cx.stop))?;
     if read.is_some() && want == Want::Solid {
         return Ok(None);
     }
@@ -676,15 +689,20 @@ fn pass(
     };
     let (mut body, changes) = if orient {
         let made = b.solid(&edges.left, cx, budget);
-        made.map_err(|e| b.of_sheets(e))?
+        made.map_err(|e| b.of_sheets(e, budget, cx.stop))?
     } else {
         b.face_one_way(*cx.doc, budget, cx.stop)?;
         std::mem::replace(&mut b.draft, Draft::new())
             .finish(cx.doc)
             .map_err(|u| {
-                b.of_sheets(StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))
+                let e = StitchError::Defect(StitchDefect::Finish(Box::new(u.cause)));
+                b.of_sheets(e, budget, cx.stop)
             })?
     };
+    warnings.extend(b.on_wall.iter().flatten().map(|&[own, wall]| Warning {
+        entity: Entity::Face(own),
+        kind: WarningKind::HollowOnWall { wall },
+    }));
     let changes = match first_changes {
         Some(c) => c.then(changes, &body, |o| o),
         None => changes,
@@ -887,6 +905,9 @@ pub(crate) struct Build<'a> {
     pub(crate) proofs: Proofs,
     /// The marks of sampled join tests that joined no pair: the body owes them.
     pub(crate) marks: Vec<Mark>,
+    /// Where a hollow that touches the wall it lies in is kept ([`Want::AsSaved`]), a face of each
+    /// such hollow and the wall's face it touches; `None` where one is refused.
+    pub(crate) on_wall: Option<Vec<[FaceId; 2]>>,
 }
 
 /// What [`Build::accuracy`] gives: the warnings, the raises and the report's entries.
@@ -922,6 +943,7 @@ impl<'a> Build<'a> {
             bodies_of: None,
             proofs,
             marks: Vec::new(),
+            on_wall: None,
         }
     }
 }
@@ -1473,7 +1495,8 @@ mod tests {
                         ),
                         _ => unreachable!(),
                     };
-                b.of_sheets(StitchError::Defect(StitchDefect::Finish(Box::new(cause))))
+                let e = StitchError::Defect(StitchDefect::Finish(Box::new(cause)));
+                b.of_sheets(e, &mut Budget::unlimited(), &Stop::new())
             };
         let named = |at: Entity| match told(at) {
             StitchError::Defect(StitchDefect::Joined { operand, at, .. }) => {

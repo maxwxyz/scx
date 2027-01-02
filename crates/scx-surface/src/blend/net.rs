@@ -135,6 +135,7 @@ mod revolve;
 pub mod rim;
 mod run_on;
 mod ser;
+mod side;
 mod smooth;
 mod square;
 mod taylor;
@@ -5627,8 +5628,21 @@ fn decide(
                     run,
                 },
             };
-            if over
-                && (crease.is_some() || p.depth < MAX_DEPTH || nearer)
+            // Within its allowance, a contact line may still go to the other side of the plane it
+            // leaves (row PF13965): the span is halved there too.
+            let turned = if over || !room || p.depth >= MAX_DEPTH {
+                false
+            } else {
+                match side::dips(blend, layout, &p.lo, &p.hi, memo, how, budget) {
+                    Ok(turned) => turned,
+                    Err(e) if paid => return Err(NetError::Exhausted(e)),
+                    Err(_) => {
+                        out_of_budget = true;
+                        false
+                    }
+                }
+            };
+            if (turned || (over && (crease.is_some() || p.depth < MAX_DEPTH || nearer)))
                 && bisect(
                     blend,
                     layout,
@@ -7616,16 +7630,11 @@ impl BlendNet {
     /// not explain.
     #[must_use]
     pub fn is_far(&self) -> bool {
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for p in self.net.points().points() {
-            for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-                *l = l.min(*x);
-                *h = h.max(*x);
-            }
-        }
-        let extent = lo.iter().zip(&hi).fold(0.0_f64, |m, (l, h)| m.max(h - l));
-        let reach = lo.iter().chain(&hi).fold(0.0_f64, |m, x| m.max(x.abs()));
-        extent.is_finite() && extent > 0.0 && reach.is_finite() && reach > FAR_REACH * extent
+        let points = self.net.points().points().iter();
+        Extent3d::hull(points.map(|&p| Point3::from(p))).is_some_and(|b| {
+            let (extent, reach) = (b.max_length(), b.max_dimension());
+            extent.is_finite() && extent > 0.0 && reach > FAR_REACH * extent
+        })
     }
 
     /// An interval holding the equal-area weight of its Gⁿ section (the pin's thumbweight)

@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::{Repair, poles_stay, repaired};
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Done};
 use scx_brep::{
     Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, UseGeom,
     VertexId,
@@ -65,6 +65,7 @@ use scx_surface::{
     curve_surface_gap, normals_oppose, recognize, recognize_kinds,
 };
 
+use crate::balance::{noted, on_balance};
 use crate::{Corner, CornerRoute, InsertError, Plan, SetbackWhy, TraceError};
 
 /// The start and unit direction of the line `curve` lies on over `interval`, within `tol`
@@ -2693,8 +2694,11 @@ pub(crate) fn flatten(
     };
     let with = planes.as_slice();
     let on = on.as_ref().unwrap_or(body);
-    let given = kept_lines(on, with, tol, &mut cx.budget(), cx.stop);
-    let done = scx_local::replace_faces_given(on, with, given, cx)?;
+    let mut own = cx.budget();
+    let given = noted(&mut own, cx, |own, cx| {
+        kept_lines(on, with, tol, own, cx.stop)
+    });
+    let done = replaced(on, with, given, &mut own, cx)?;
     let changes = match first {
         Some(first) => first.then(done.changes, &done.body, |o| o),
         None => done.changes,
@@ -2726,22 +2730,92 @@ pub(crate) fn flatten_beside_procedural(
                 .any(|u| u.edge().fins().any(|x| procedural(x.face)))
         })
     });
+    put_and_flattened(body, [&beside, &others], tol, cx)
+}
+
+/// [`flatten`] where a vertex may lie off the plane of a face at it by more than `tol`, as it may within the
+/// body's resolution: at the narrow strip a Boolean leaves where a cylinder touches a wall. Met again the
+/// planes would move it by more than [`flatten`] allows. So the edges of every face of `with` at such a vertex
+/// stay as they are ([`put_on`]), and the others are flattened after them.
+///
+/// perf: #4685: a unit for each use of the faces of `with`, and one more where there is such a vertex
+///
+/// # Errors
+///
+/// Those of [`flatten`]; a budget spent or a stop.
+pub(crate) fn flatten_holding(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
+    let mut own = cx.budget();
+    let (held, others) = noted(&mut own, cx, |own, cx| {
+        let mut pay = || {
+            cx.stop.check().map_err(|_| LocalError::Stopped)?;
+            own.charge(1)
+                .map_err(|e| LocalError::from(CurveError::Exhausted(e)))
+        };
+        let mut off: BTreeSet<VertexId> = BTreeSet::new();
+        for (face, s) in with {
+            let Surface::Plane(plane) = s else { continue };
+            let (o, n) = (plane.frame().origin(), Vec3::from(plane.frame().z()));
+            for u in body.face(*face).into_iter().flat_map(Face::uses) {
+                pay()?;
+                let e = u.edge();
+                let far = [e.start(), e.end()]
+                    .into_iter()
+                    .filter(|v| (v.point() - o).dot(n).abs() > tol);
+                off.extend(far.map(scx_brep::Vertex::id));
+            }
+        }
+        let (mut held, mut others) = (Vec::new(), Vec::new());
+        for (face, s) in with {
+            let mut at = false;
+            if !off.is_empty() {
+                for u in body.face(*face).into_iter().flat_map(Face::uses) {
+                    pay()?;
+                    at |= u.edge().ends().iter().any(|v| off.contains(v));
+                }
+            }
+            let to = if at { &mut held } else { &mut others };
+            to.push((*face, s.clone()));
+        }
+        Ok::<_, LocalError>((held, others))
+    })?;
+    put_and_flattened(body, [&held, &others], tol, cx)
+}
+
+/// `body` with the faces `beside` on their surfaces, every edge as it is ([`put_on`]), and then `others`
+/// flattened. The two edits are composed on what the first steps left of the context's budget, and the work is
+/// noted in the scratch.
+///
+/// # Errors
+///
+/// Those of [`flatten`]; a budget spent or a stop in the composition.
+fn put_and_flattened(
+    body: &Brep,
+    [beside, others]: [&[(FaceId, Surface)]; 2],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
     if beside.is_empty() {
-        return flatten(body, with, tol, cx);
+        return flatten(body, others, tol, cx);
     }
     let since = cx.scratch.charged();
-    let (on, first) = put_on(body, &beside, cx)?;
-    let (on, first) = held_still(body, &beside, on, first, tol)?;
+    let (on, first) = put_on(body, beside, cx)?;
+    let (on, first) = held_still(body, beside, on, first, tol)?;
     if others.is_empty() {
         return Ok((on, first));
     }
-    let (done, then) = flatten(&on, &others, tol, cx)?;
+    let (done, then) = flatten(&on, others, tol, cx)?;
     let mut budget = cx.budget();
     budget.record(cx.scratch.charged().saturating_sub(since));
-    let spent = budget.used();
+    let spent = budget.uncounted();
     let mut meter = scx_local::Meter::new(&mut budget, cx.stop);
     let changes = first.then_by(then, &done, |o| o, |n| meter.spend(n));
-    cx.scratch.note_charged(budget.used().saturating_sub(spent));
+    cx.scratch
+        .note_charged(budget.uncounted().saturating_sub(spent));
     Ok((done, changes?))
 }
 
@@ -2757,8 +2831,32 @@ pub(crate) fn flatten_given(
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes), LocalError> {
-    let done = scx_local::replace_faces_given(body, with, given, cx)?;
+    let done = replaced(body, with, given, &mut cx.budget(), cx)?;
     held_still(body, with, done.body, done.changes, tol)
+}
+
+/// [`scx_local::replace_faces_given`] on what `budget` has left, its work charged there and noted in the
+/// scratch once.
+///
+/// # Errors
+///
+/// The replacement's, or a spent budget.
+pub(crate) fn replaced(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    given: BTreeMap<EdgeId, Curve>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_local::Replaced>, LocalError> {
+    on_balance(
+        budget,
+        cx,
+        |cx| scx_local::replace_faces_given(body, with, given, cx),
+        |r| r.as_ref().map_or(0, |d| d.report.work),
+    )
+    .map_err(|Exhausted { limit }| {
+        LocalError::Boolean(scx_boolean::BooleanError::Exhausted { limit })
+    })?
 }
 
 /// `at`, `body` with the faces `with` on their planes, where no edge or face moved past `tol`.
@@ -2803,7 +2901,9 @@ pub(crate) fn put_on(
     walls: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes), LocalError> {
-    put_on_under(body, walls, &mut cx.budget(), cx)
+    noted(&mut cx.budget(), cx, |own, cx| {
+        put_on_under(body, walls, own, cx)
+    })
 }
 
 /// [`put_on`] on the caller's budget, shared with the proof and the filling.

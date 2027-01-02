@@ -30,8 +30,8 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{
-    Left, Seam, SolidFault, StitchDefect, StitchError, StitchRefusal, StitchUnsupported, Stitched,
-    Want, stitch, stitch_along, stitch_within,
+    Left, NestingPending, Seam, SolidFault, StitchDefect, StitchError, StitchRefusal,
+    StitchUnsupported, Stitched, Want, stitch, stitch_along, stitch_within,
 };
 use scx_surface::{Aim, Plane, Surface, curve_curve_gap, point_curve_gap};
 use scx_testkit::bodies::{Kind, generate};
@@ -1430,6 +1430,20 @@ fn a_result_that_fails_is_named_by_an_entity_the_caller_has() {
                 panic!("turn {turn}, sewn {sewn}: {refused:?}")
             };
             assert!(matches!(**cause, StitchDefect::Finish(_)), "{cause:?}");
+            // The look for the name is paid: on the least budget that gives it, and not on one less.
+            let on = |limit: u64| within(&sheets, 0.005, sewn, limit).unwrap_err();
+            let (mut short, mut enough) = (0, 1_u64 << 40);
+            while enough - short > 1 {
+                let mid = short + (enough - short) / 2;
+                if on(mid) == refused {
+                    enough = mid;
+                } else {
+                    short = mid;
+                }
+            }
+            assert_eq!(on(enough), refused);
+            let spent = on(short);
+            assert!(matches!(spent, StitchError::Exhausted { .. }), "{spent:?}");
             assert!(refused.loci().contains(&Locus::Entity(*at)));
             let k = operand.index();
             operands.insert(k);
@@ -1886,4 +1900,39 @@ fn a_sheet_within_a_set_that_closes_is_refused_as_a_solid() {
     );
     let b = made(Want::Closed).unwrap().done.body;
     assert!(!b.regions().any(scx_brep::Region::is_solid));
+}
+
+/// Of two sets that close, one on the wall of the other from within, neither is made a solid, with
+/// an open sheet beside them or not. Standing on it from outside they are two solids.
+#[test]
+fn a_set_on_the_wall_of_another_from_within_is_refused() {
+    for beside in [0, 1] {
+        for within in [true, false] {
+            let mut sheets = sides([0.0; 3], 1.0, 6);
+            let low = [0.25, 0.25, if within { 0.5 } else { 1.0 }];
+            sheets.extend(sides(low, 0.5, 6));
+            sheets.extend(sides([3.0, 0.0, 0.0], 1.0, beside));
+            let refs: Vec<&Brep> = sheets.iter().collect();
+            let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+            let doc = Document::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = stitch(&refs, Want::EachClosed, &mut cx);
+            if within {
+                let why = made.unwrap_err();
+                assert!(
+                    matches!(
+                        why,
+                        StitchError::Unsupported(StitchUnsupported::Nesting {
+                            why: NestingPending::Touching,
+                            ..
+                        })
+                    ),
+                    "{beside}: {why:?}"
+                );
+            } else {
+                let b = made.unwrap().done.body;
+                assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 2, "{beside}");
+            }
+        }
+    }
 }
