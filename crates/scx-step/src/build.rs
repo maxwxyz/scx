@@ -442,8 +442,8 @@ fn without_idle_voids(
 /// [`sew_within`] at that allowance: vertices and edges of different faces within it are one,
 /// each join certified, and a solid's result is oriented by the certified volume sign. What
 /// stays open past the allowance is [`BuildError::Stitch`] for a solid, and stays open (named
-/// in [`Built::stitch`]) for a sheet. Each set of faces that closes is a solid in a
-/// surface model of several shells ([`together`]). A sheet whose faces cannot be sewn (a face refused when
+/// in [`Built::stitch`]) for a sheet. Each set of faces that closes is a solid in a surface model
+/// of several shells ([`together`]). A sheet whose faces cannot be sewn (a face refused when
 /// built alone) is the sheet as the file wrote it, built first (the pin's `surface_part`,
 /// noted [`Owed::PinRetry`]).
 ///

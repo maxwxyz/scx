@@ -442,6 +442,24 @@ fn open_shells_that_share_their_edges_are_a_solid() {
     }
 }
 
+/// `CLOSED_SHELL`s that share edges are not put together: each says that it closes alone, and where
+/// none does the model is refused, as before.
+#[test]
+fn closed_shells_that_do_not_close_are_refused() {
+    let mut f = File::default();
+    let cube = f.cube(0.0, 10.0);
+    let shells: Vec<Shell> = (cube.chunks(3))
+        .map(|c| Shell {
+            faces: c.to_vec(),
+            closed: true,
+        })
+        .collect();
+    let r = imported(&f.of(&[shells]), &plain());
+    assert!(r.built.is_empty() && r.unbuilt.len() == 1);
+    let why = &r.unbuilt[0].why;
+    assert!(why.to_string().contains("different shells"), "{why}");
+}
+
 /// Which way each shell faces doesn't matter for what they bound.
 #[test]
 fn open_shells_may_face_either_way() {

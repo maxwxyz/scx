@@ -47,7 +47,8 @@ pub(super) struct Joined {
 
 /// `body` with the shells that stay open alone and share an `EDGE_CURVE` made one shell, where the
 /// first of them stands; `None` where no two do. So it is by the rules of 0.8.0, and for a face
-/// listed twice, whose uses tell nothing of what meets there.
+/// listed twice, whose uses tell nothing of what meets there. A model of `CLOSED_SHELL`s is left as it
+/// is and pays nothing: each says that it closes alone.
 ///
 /// # Errors
 ///
@@ -58,7 +59,8 @@ pub(super) fn joined(
     work: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Joined>> {
-    if body.shells.len() < 2 || !is_model(body) || body.source.is_as_in_0_8() {
+    let open = body.shells.iter().all(|s| !s.closed);
+    if body.shells.len() < 2 || !open || !is_model(body) || body.source.is_as_in_0_8() {
         return Ok(None);
     }
     stop.check().map_err(|_| BuildError::Cancelled)?;
@@ -127,7 +129,6 @@ pub(super) fn joined(
             shells.push(s.clone());
             continue;
         };
-        first.closed &= s.closed;
         let turn = first.reversed != s.reversed;
         first.faces.extend(s.faces.iter().cloned().map(|mut f| {
             f.reversed ^= turn;
