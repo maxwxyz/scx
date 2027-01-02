@@ -3,14 +3,14 @@
 //! body is not built.
 
 use core::fmt;
-use scx_brep::op::Outcome;
+use scx_brep::op::{Outcome, Warning, WarningKind};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::BooleanError;
 use scx_brep::{
-    Brep, Changes, EdgeId, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull,
+    Brep, Changes, EdgeId, Entity, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull,
     TransformError, VertexId,
 };
 use scx_check::{CheckError, Findings};
@@ -727,7 +727,8 @@ impl std::error::Error for AreaFault {}
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DirectrixFault {
-    /// The path is not a chain of lines and circular arcs or a supported single curve for a solid disc.
+    /// The path is not all of curves that a disc is swept along: lines, circular arcs, parts of an ellipse
+    /// or of a parabola, and splines of degree 2 or 3.
     Kind,
     /// It has a corner where this curve of it starts: its direction turns there by this angle, in
     /// radians.
@@ -735,6 +736,13 @@ pub enum DirectrixFault {
     /// The disc reaches the minimum radius of curvature (mm) of a smooth path, or goes past
     /// the centre of an arc (up to it in half a turn or more).
     Tight(f64),
+    /// The wall passed the distance bound, but freedom from folds was not proved.
+    FoldUndecided {
+        /// Smallest radius of curvature (mm) found at the stations of this run.
+        bend: f64,
+        /// Parameter of the run at that station.
+        parameter: f64,
+    },
     /// The swept wall could not be bounded within the allowed distance.
     Wall,
     /// The parameters that the disc is swept between are not all on it, or are more than a whole
@@ -751,9 +759,12 @@ impl DirectrixFault {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Kind => ErrorKind::Unsupported,
-            Self::Corner(_) | Self::Tight(_) | Self::Wall | Self::Outside | Self::Unsure => {
-                ErrorKind::Refused
-            }
+            Self::Corner(_)
+            | Self::Tight(_)
+            | Self::FoldUndecided { .. }
+            | Self::Wall
+            | Self::Outside
+            | Self::Unsure => ErrorKind::Refused,
         }
     }
 
@@ -764,6 +775,7 @@ impl DirectrixFault {
             Self::Kind => "step_directrix_kind",
             Self::Corner(_) => "step_directrix_corner",
             Self::Tight(_) => "step_directrix_tight",
+            Self::FoldUndecided { .. } => "step_directrix_fold_undecided",
             Self::Wall => "step_directrix_wall",
             Self::Outside => "step_directrix_outside",
             Self::Unsure => "step_directrix_unsure",
@@ -775,7 +787,7 @@ impl fmt::Display for DirectrixFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Kind => f.write_str(
-                "expected lines and circular arcs, or a full ellipse, one piece of a parabola or one piece of a cubic for a solid disc",
+                "expected a path of lines, circular arcs, parts of an ellipse or of a parabola, and splines of degree 2 or 3",
             ),
             Self::Corner(angle) => write!(
                 f,
@@ -787,6 +799,10 @@ impl fmt::Display for DirectrixFault {
                     "the disc reaches or exceeds the path’s radius of curvature of {radius} mm"
                 )
             }
+            Self::FoldUndecided { bend, parameter } => write!(
+                f,
+                "could not rule out a fold at the tightest sampled bend (radius {bend} mm at parameter {parameter})"
+            ),
             Self::Wall => f.write_str(
                 "the distance to the true swept wall could not be bounded within tolerance",
             ),
@@ -1115,13 +1131,14 @@ pub enum Note {
         /// Why it was not read as a hollow.
         why: HollowDoubt,
     },
-    /// Open shells of a surface model were taken together, as they share edges or had their gaps
-    /// closed ([`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps)), and have `edges` open
-    /// edges still: they stay a surface and hold no material. Given too for one shell whose gaps were
-    /// closed in part. A caller who expects a solid finds what is missing at the open edges
+    /// Open shells of a surface model were taken together, as they share edges or had their gaps closed
+    /// ([`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps)), and have `edges` open edges
+    /// still: they stay a surface and hold no material. Given too for one shell whose gaps were closed
+    /// in part. A caller who expects a solid finds what is missing at the open edges
     /// ([`scx_stitch::open_edges`] of [`Built::body`]). Where they only lie on each other,
     /// [`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps) joins them; where it was asked
-    /// for, a face is missing, or is farther off than the accuracy the file states. Where the budget ended the search for an edge's partner, [`StitchReport::left`](scx_stitch::StitchReport::left)
+    /// for, a face is missing, or is farther off than the accuracy the file states. Where the budget
+    /// ended the search for an edge's partner, [`StitchReport::left`](scx_stitch::StitchReport::left)
     /// in [`Built::stitch`] has that edge, with the share it had.
     ShellsStayOpen {
         /// The first of the shells.
@@ -1135,8 +1152,8 @@ pub enum Note {
     /// writes them as two. The faces were not joined there, as the file doesn't say that they meet, and
     /// the body stays a surface. To join them, read the file with
     /// [`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps): faces of several shells that
-    /// close then are a solid. Names the first two found, and there may be more. Not given where the search for them ran out of budget, nor where
-    /// one edge lies on several.
+    /// close then are a solid. Names the first two found, and there may be more. Not given where the
+    /// search for them ran out of budget, nor where one edge lies on several.
     OpenEdgesMeet {
         /// One `EDGE_CURVE`.
         edge: u64,
@@ -1144,12 +1161,11 @@ pub enum Note {
         with: u64,
     },
     /// Faces of a surface model close once their gaps are closed, and bound no solid: they enclose no
-    /// volume, cross each other or hold another sheet, or one set of them lies in another and doesn't
-    /// face as its hollow would. The body is the sheet of all its faces, joined. Its area and its faces
-    /// can be used, its volume can't: a caller who needs a solid has to take out or turn the faces
-    /// round `face` in the program that wrote the file. Where faces close
-    /// as the file writes them and are a solid, they stay one, and the body is what it is without its gaps
-    /// closed.
+    /// volume, cross each other or hold another sheet, or one set of them lies in another and touches
+    /// its wall or doesn't face as its hollow would. The body is the sheet of all its faces, joined.
+    /// Its area and its faces can be used, its volume can't: a caller who needs a solid has to take out
+    /// or turn the faces round `face` in the program that wrote the file. Where faces close as the file
+    /// writes them and are a solid, they stay one, and the body is what it is without its gaps closed.
     ClosedNotSolid {
         /// The body.
         body: u64,
@@ -1705,6 +1721,20 @@ pub enum Note {
         /// The body's box diagonal, in millimetres.
         size: f64,
     },
+    /// A hollow of the solid touches the wall it lies in, over an area, in a line or in a point,
+    /// within the contact tolerance, so a gap smaller than that counts too: it is open to the outside
+    /// there and the wall has no thickness. The faces were sewn ([`Built::stitch`]) and the hollow
+    /// kept as the file has it; the volume is right. A stitch or a Boolean of the caller's makes no
+    /// such body. One each such hollow; the import's report says
+    /// it too ([`ImportWarning::HollowOnWall`]), as do the body's
+    /// [`warnings`](scx_brep::op::Outcome::warnings) where [`Built::faces`] has both faces: not of
+    /// a body the file makes of others, which may have lost the hollow again.
+    HollowOnWall {
+        /// A face of the hollow that touches; `None` where no face of the file is known for it.
+        face: Option<u64>,
+        /// The wall's face it touches there, as above.
+        wall: Option<u64>,
+    },
     /// The import check found faults and the import-time heal ([`ReadOptions::heal`]) left
     /// fewer: the body is the healed one.
     ///
@@ -2020,10 +2050,35 @@ impl Outcome for Built {
         Cow::Owned(Changes::made(&self.body))
     }
 
-    /// Made from nothing, so nothing to say but the body's own Sampled and Decided records
-    /// ([`marked`](scx_brep::op::marked)), read when asked.
-    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
-        Cow::Owned(scx_brep::op::marked(Vec::new(), &self.body))
+    /// The hollows kept on the wall they lie in ([`Note::HollowOnWall`]), and, the body being made
+    /// from nothing, its own Sampled and Decided records ([`marked`](scx_brep::op::marked)), read
+    /// when asked. Of a face the build split, its first piece is named. A body the file makes of
+    /// others (a `SOLID_REPLICA`, a `BOOLEAN_RESULT`) lists no faces of the file, so of a hollow in
+    /// one of those the note and the import's report tell alone.
+    fn warnings(&self) -> Cow<'_, [Warning]> {
+        let on: Vec<[u64; 2]> = self
+            .notes
+            .iter()
+            .filter_map(|n| match *n {
+                Note::HollowOnWall { face, wall } => Some([face?, wall?]),
+                _ => None,
+            })
+            .collect();
+        let mut first: BTreeMap<u64, FaceId> = BTreeMap::new();
+        if !on.is_empty() {
+            for &(entity, f) in &self.faces {
+                first.entry(entity).or_insert(f);
+            }
+        }
+        let said = on.iter().filter_map(|[face, wall]| {
+            Some(Warning {
+                entity: Entity::Face(*first.get(face)?),
+                kind: WarningKind::HollowOnWall {
+                    wall: *first.get(wall)?,
+                },
+            })
+        });
+        Cow::Owned(scx_brep::op::marked(said.collect(), &self.body))
     }
 
     fn into_body(self) -> Brep {

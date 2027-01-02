@@ -33,7 +33,7 @@ use scx_p21::Exchange;
 use scx_stitch::{StitchError, StitchReport, Want, open_edges};
 use scx_surface::{Aim, curve_curve_gap};
 
-use super::{Result, allowance_of, each_edge_loop, nested, turned};
+use super::{Result, allowance_of, each_edge_loop, may_look, nested, turned};
 use crate::assemble::{Assembled, sew_on, sew_wanting};
 use crate::import::{BuildError, Built, Note};
 use crate::{ImportedBody, ShellPlan, ShellRole, SolidOrSheet};
@@ -185,7 +185,7 @@ pub(super) fn sewn(
     let (mark, before) = (cx.scratch.owed_mark(), cx.scratch.overruns());
     let kept = parts.clone();
     let face = match sew_wanting(exploded, parts, Want::EachClosed, join, cx, work) {
-        Ok(made) => match doubtful(body, &made.0, &made.1) {
+        Ok(made) => match doubtful(body, &made.0, &made.1, work, cx)? {
             None => return Ok(made),
             Some(face) => Some(face),
         },
@@ -198,6 +198,8 @@ pub(super) fn sewn(
                 Locus::Entity(Entity::Face(f)) => Some(f),
                 _ => None,
             });
+            // As long as the search for it is paid, like every other look a refusal asks for.
+            pay(kept.faces.len(), work, cx)?;
             at.and_then(|f| kept.faces.iter().find(|x| x.1 == f).map(|x| x.0))
         }
         Err(e) => return Err(e),
@@ -215,7 +217,19 @@ pub(super) fn sewn(
 /// faces inside another for a hollow. In a model it is one only where it faces into its own space, as
 /// the one round it faces out of the material ([`crate::assemble::hollows`]): every face of the two
 /// then looks away from the material, or, turned as a whole, every one into it.
-fn doubtful(body: &ImportedBody, built: &Brep, parts: &Assembled) -> Option<u64> {
+///
+/// # Errors
+///
+/// As [`pay`], for the faces looked through.
+fn doubtful(
+    body: &ImportedBody,
+    built: &Brep,
+    parts: &Assembled,
+    work: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<u64>> {
+    // The plans, the faces made and where each came from, and the faces again at the hollows.
+    pay(4 * built.faces().len(), work, cx)?;
     let reversed: BTreeMap<u64, bool> = (body.shells.iter())
         .flat_map(|s| s.faces.iter().map(|f| (f.entity, s.reversed)))
         .collect();
@@ -237,24 +251,53 @@ fn doubtful(body: &ImportedBody, built: &Brep, parts: &Assembled) -> Option<u64>
             };
             let inwards = turned::looks_inwards(built, face.id(), natural);
             if *first.get_or_insert(inwards) != inwards {
-                return Some(of);
+                return Ok(Some(of));
             }
         }
     }
-    None
+    Ok(None)
+}
+
+/// Pays `n` units of `work` for a look through as many entities, before it is made.
+///
+/// # Errors
+///
+/// [`BuildError::Cancelled`] where the stop is set, and [`BuildError::Exhausted`]: neither is taken
+/// for what the look would have found.
+fn pay(n: usize, work: &mut Budget, cx: &Cx<'_>) -> Result<()> {
+    if may_look(n, work, cx.stop) {
+        Ok(())
+    } else if cx.stop.is_set() {
+        Err(BuildError::Cancelled)
+    } else {
+        Err(nested::exhausted(cx))
+    }
 }
 
 /// That the gaps of `body`, a surface model sewn as `built`, were not all closed: several of its
 /// shells have an open edge still, or faces the file gives different edges were joined beside one.
 /// `None` for one shell with the open edges the file leaves it.
-pub(super) fn stays_open(body: &ImportedBody, built: &Built) -> Option<Note> {
+///
+/// # Errors
+///
+/// As [`pay`], for the edges and the faces looked through.
+pub(super) fn stays_open(
+    body: &ImportedBody,
+    built: &Built,
+    work: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Note>> {
     if !is_model(body) || built.stitch.is_none() {
-        return None;
+        return Ok(None);
     }
+    pay(built.body.edges().len(), work, cx)?;
     let open: BTreeSet<EdgeId> = open_edges(&built.body).into_iter().collect();
     if open.is_empty() {
-        return None;
+        return Ok(None);
     }
+    // The edges and their uses, and the faces here and in the plans.
+    let more = 2 * built.edges.len() + 2 * built.faces.len();
+    pay(2 * built.body.edges().len() + more, work, cx)?;
     // The connected sets of faces with an open edge.
     let mut sets = Sets::default();
     for e in built.body.edges() {
@@ -278,17 +321,21 @@ pub(super) fn stays_open(body: &ImportedBody, built: &Built) -> Option<Note> {
         .collect();
     let mut shells =
         (body.shells.iter()).filter(|s| s.faces.iter().any(|f| faces.contains(&f.entity)));
-    let shell = shells.next()?.entity;
+    let Some(shell) = shells.next().map(|s| s.entity) else {
+        return Ok(None);
+    };
     let shells = 1 + shells.count();
     let mut of: BTreeMap<EdgeId, u64> = BTreeMap::new();
     let closed_a_gap = built.edges.iter().any(|&(entity, e)| {
         *of.entry(e).or_insert(entity) != entity && fins(e).any(|f| of_left(f.face))
     });
-    (shells > 1 || closed_a_gap).then_some(Note::ShellsStayOpen {
-        shell,
-        shells,
-        edges: open.len(),
-    })
+    Ok(
+        (shells > 1 || closed_a_gap).then_some(Note::ShellsStayOpen {
+            shell,
+            shells,
+            edges: open.len(),
+        }),
+    )
 }
 
 /// An open edge, as it is looked for among the others.

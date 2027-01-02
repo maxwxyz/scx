@@ -30,12 +30,20 @@ pub enum Want {
     /// closes off with it is made material as for [`Want::Solid`], and each set of sheets that
     /// closes on its own, whatever else is left open.
     Closed,
+    /// As [`Want::Solid`], for a body that a file has as a solid and whose regions have to be made
+    /// from its faces: a saved one's again (`scx-import-sc`'s heal), and one whose faces an import
+    /// sews (`scx-step`'s, and `scx-cadir`'s through it; issue 3746). A hollow that touches the wall
+    /// it lies in, within the contact tolerance, is refused otherwise; here it is kept as the file has it, with a
+    /// [`HollowOnWall`](scx_brep::op::WarningKind::HollowOnWall) warning: a file that opened
+    /// goes on opening. No operation asks for this.
+    AsSaved,
     /// As [`Want::Closed`], and each set of sheets that closes on its own is made a solid also where
     /// another sheet is left open and no solid is among them: several pieces read as one body, some
     /// of which close. A set that closes within one that stays open is a solid all the same, and the open
     /// one stays a sheet round it: an open sheet bounds nothing, so the solid is no hollow of it. The
     /// other way round, a sheet that stays open within a set that closes would lie in its material, and
-    /// the stitch is refused ([`StitchUnsupported::Nesting`](crate::StitchUnsupported::Nesting)).
+    /// the stitch is refused ([`StitchUnsupported::Nesting`](crate::StitchUnsupported::Nesting)). So it
+    /// is for a hollow on the wall it lies in, as for [`Want::Solid`].
     EachClosed,
 }
 

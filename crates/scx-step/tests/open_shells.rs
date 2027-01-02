@@ -16,9 +16,10 @@
 
 use core::f64::consts::PI;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -943,6 +944,31 @@ fn a_part_with_two_hollows_keeps_them_beside_a_sheet() {
     }
 }
 
+/// A hollow that lies on the wall, or on two walls across from each other, would be open there. The
+/// stitch makes no such solid of sheets, and nothing in the file says that it is one: the body is a
+/// sheet, and the note is at a face of it.
+#[test]
+fn a_hollow_on_the_wall_is_no_solid() {
+    for axis in 0..3 {
+        for (down, up) in [(-5.0, 10.0), (-10.0, 5.0), (-10.0, 10.0)] {
+            let what = format!("from {down} to {up} along axis {axis}");
+            let (mut low, mut high) = ([-5.0; 3], [5.0; 3]);
+            (low[axis], high[axis]) = (down, up);
+            let mut f = File::of_own_edges();
+            let mut faces = f.cube(-10.0, 10.0);
+            faces.extend(f.boxed(low, high, 0.0, true));
+            let of: Vec<u64> = faces.iter().map(|&x| x as u64).collect();
+            let b = one(&f.of(&[each(&faces)]), &closing());
+            assert_sheet(&b, 12, 0, &what);
+            assert!(
+                matches!(told(&b)[..], [Note::ClosedNotSolid { face: Some(f), .. }] if of.contains(&f)),
+                "{what}: {:?}",
+                b.notes
+            );
+        }
+    }
+}
+
 /// A cube within a box that lacks a side: the cube is a solid, and the box a sheet round it.
 #[test]
 fn what_closes_within_an_open_box_is_a_solid() {
@@ -1012,11 +1038,9 @@ fn round_parts_close_wherever_their_seams_lie() {
     }
 }
 
-/// On any budget a model is what it is with work enough, or is refused for the budget, or is a sheet
-/// whose report names an edge the budget left undecided: the cube, and the sheets that close and are no
-/// solid, or don't close. None is told to be another thing for a step that ran out.
-#[test]
-fn a_short_budget_is_told_and_makes_nothing_else() {
+/// Models that close, that close and are no solid, and that stay open, with shared edges and with edges
+/// of their own.
+fn of_each_kind() -> Vec<(String, String)> {
     let mut texts = Vec::new();
     for own in [false, true] {
         for what in 0..4 {
@@ -1034,6 +1058,15 @@ fn a_short_budget_is_told_and_makes_nothing_else() {
             texts.push((format!("{what}, own edges {own}"), f.of(&[each(&faces)])));
         }
     }
+    texts
+}
+
+/// On any budget a model is what it is with work enough, or is refused for the budget, or is a sheet
+/// whose report names an edge the budget left undecided: the cube, and the sheets that close and are no
+/// solid, or don't close. None is told to be another thing for a step that ran out.
+#[test]
+fn a_short_budget_is_told_and_makes_nothing_else() {
+    let texts = of_each_kind();
     for (what, text) in &texts {
         let ex = parse(text).unwrap().exchange;
         let on = |limit: u64| {
@@ -1057,7 +1090,9 @@ fn a_short_budget_is_told_and_makes_nothing_else() {
         };
         let spent = |l: &Left| matches!(l, Left::Undecided { spent: Some(_), .. });
         let (step, mut short) = ((work / 300).max(1), 0);
-        for limit in (0..work).step_by(usize::try_from(step).unwrap()) {
+        // Every limit near the end, where what to note is looked for.
+        let coarse = (0..work).step_by(usize::try_from(step).unwrap());
+        for limit in coarse.chain(work.saturating_sub(300)..work) {
             match on(limit).0 {
                 Err(why) => {
                     assert_eq!(why.kind(), ErrorKind::Exhausted, "{what}, {limit}: {why:?}");
@@ -1106,4 +1141,58 @@ fn a_face_twice_beside_a_cube_is_named() {
         "{:?}",
         b.notes
     );
+}
+
+/// Sets `stop` when the faces, each built alone, are about to be sewn.
+struct StopAtSewing<'a>(&'a Stop);
+
+impl Trace for StopAtSewing<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("closing.sewing") {
+            self.0.set();
+        }
+    }
+}
+
+/// A stop by the caller is the import's own error, whenever it comes: no note stands for it, and no
+/// body is another than without it.
+#[test]
+fn a_stop_is_told_and_makes_nothing_else() {
+    for (what, text) in &of_each_kind() {
+        let ex = parse(text).unwrap().exchange;
+        let on = |stop: &Stop, trace: &dyn Trace| {
+            let (doc, settings) = (Document::default(), Settings::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, trace);
+            let mut r = import(&ex, &closing(), &mut cx).unwrap();
+            r.built.pop().ok_or_else(|| r.unbuilt.remove(0).why)
+        };
+        let shape = |b: &Built| {
+            let solids = b.body.regions().filter(|r| r.is_solid()).count();
+            (b.kind, solids, open_edges(&b.body).len(), told(b))
+        };
+        let whole = on(&Stop::new(), &NoTrace).unwrap();
+        let stop = Stop::new();
+        match on(&stop, &StopAtSewing(&stop)) {
+            Err(why) => assert_eq!(why.kind(), ErrorKind::Cancelled, "{what}: {why:?}"),
+            // It closes as written, and nothing of it is sewn.
+            Ok(b) => assert!(b.stitch.is_none() && !stop.is_set(), "{what}"),
+        }
+        for wait in 0..60 {
+            let stop = Stop::new();
+            let made = std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_micros(20 * wait));
+                    stop.set();
+                });
+                on(&stop, &NoTrace)
+            });
+            match made {
+                Ok(b) => assert_eq!(shape(&b), shape(&whole), "{what}, {wait}"),
+                Err(why) => {
+                    assert_eq!(why.kind(), ErrorKind::Cancelled, "{what}, {wait}: {why:?}");
+                }
+            }
+        }
+    }
 }

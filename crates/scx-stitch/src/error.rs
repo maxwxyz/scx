@@ -311,11 +311,13 @@ pub enum NestingPending {
     /// non-manifold point).
     Unclear,
     /// Every vertex of the inner sheet lies on the outer one or is known too loosely to be off
-    /// it, or the containers do not nest: the sheets touch. Of a body, a lone vertex or a wire
-    /// beside a space a sheet closes off: it is not proved clear of the space's faces, which it
-    /// may touch or cross, nor, of a body, to stand against them only. Of a sheet's face at such a
-    /// space, or of two closed sets of sheets: it is not settled whether it crosses another; at such
-    /// a space, too, it meets a face of the solid where no vertex they share holds it.
+    /// it, or the containers do not nest: the sheets touch. So does a sheet that would be a hollow
+    /// and meets the sheet it lies in, over an area, in a line or in a point. Of a body, a lone
+    /// vertex or a wire beside a space a sheet closes off: it is not proved clear of the space's
+    /// faces, which it may touch or cross, nor, of a body, to stand against them only. Of a sheet's
+    /// face at such a space, or of two closed sets of sheets: it is not settled whether it crosses
+    /// another; at such a space, too, it meets a face of the solid where no vertex they share holds
+    /// it.
     Touching,
     /// A body, a lone vertex or a wire lies in the space a sheet closes off with a solid it is
     /// not joined to: made material, the space would bury it (row PF6547). The same of a closed
@@ -550,7 +552,7 @@ impl StitchDefect {
 
     /// This failure of the result, as [`Self::Joined`] at the sheet's entity that `name` gives
     /// for the first it names; itself where it names none that a sheet has.
-    fn of_result(self, name: &impl Fn(Entity) -> Option<(Operand, Entity)>) -> Self {
+    fn of_result(self, name: &mut impl FnMut(Entity) -> Option<(Operand, Entity)>) -> Self {
         if !matches!(self, Self::Pcurve { .. } | Self::Finish(_)) {
             return self;
         }
@@ -594,7 +596,10 @@ impl StitchError {
 
     /// The error of the sheets put together: a failure that names the result's entities names the
     /// sheets' ([`StitchDefect::Joined`]), which `name` gives.
-    pub(crate) fn of_result(self, name: &impl Fn(Entity) -> Option<(Operand, Entity)>) -> Self {
+    pub(crate) fn of_result(
+        self,
+        name: &mut impl FnMut(Entity) -> Option<(Operand, Entity)>,
+    ) -> Self {
         match self {
             Self::Defect(d) => Self::Defect(d.of_result(name)),
             e => e,
@@ -719,8 +724,13 @@ impl fmt::Display for StitchError {
             ),
             Self::Unsupported(StitchUnsupported::Nesting { operand, at, why }) => write!(
                 f,
-                "{operand}: {at}: the closed sheet's nesting waits on {}",
-                why.name()
+                "{operand}: {at}: the closed sheet's nesting waits on {}{}",
+                why.name(),
+                if matches!(why, NestingPending::Touching) {
+                    "; to open a pocket where a body in another meets its wall, subtract it with a Boolean"
+                } else {
+                    ""
+                }
             ),
             Self::Unsupported(StitchUnsupported::Loose { at }) => {
                 write!(f, "{at}: a wire or lone vertex, which sewing would lose")
@@ -991,11 +1001,13 @@ mod tests {
         assert_eq!(defect(written()), StitchError::Defect(written()));
         // A result the sheets were being joined into is never given out: its failure is at the
         // sheet's entity that the first one it names stands for, and marks that alone.
-        let of = |e: Entity| match e {
+        let mut of = |e: Entity| match e {
             Entity::Face(x) => Some((op(2), Entity::Face(FaceId::from_raw(x.raw() - 1)))),
             _ => None,
         };
-        let joined = StitchError::Defect(written()).of_result(&of).named(&name);
+        let joined = StitchError::Defect(written())
+            .of_result(&mut of)
+            .named(&name);
         assert_eq!(
             joined,
             StitchError::Defect(StitchDefect::Joined {
@@ -1018,13 +1030,13 @@ mod tests {
             StitchError::Defect(written()),
             StitchError::Defect(StitchDefect::Draft),
         ] {
-            assert_eq!(e.clone().of_result(&|_| None), e);
+            assert_eq!(e.clone().of_result(&mut |_| None), e);
         }
         let turn = StitchError::Unsupported(StitchUnsupported::Turn {
             operand: op(2),
             face: f(1),
         });
-        assert_eq!(turn.clone().of_result(&of), turn);
+        assert_eq!(turn.clone().of_result(&mut of), turn);
         // The same failure of a sheet's own draft marks the sheet's face alone.
         let own = StitchError::Defect(written()).of_sheet(op(1)).named(&name);
         assert_eq!(
